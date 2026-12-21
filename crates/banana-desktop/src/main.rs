@@ -117,14 +117,14 @@ mod desktop {
         PickFolder(Vec<String>),
         /// A credit link the page asked to open; already passed `config::external_link`.
         OpenLink(String),
+        /// A SoundCloud OAuth URL to open in the user's default browser.
+        OpenAuthUrl(String),
+        /// A `banana://soundcloud/callback?...` URL delivered from a second instance or cold launch.
+        SoundCloudCallback(String),
     }
 
-    /// Opens a checked SoundCloud link in the user's default browser, never in a
-    /// Banana window. At most one a second, so a page cannot flood the browser.
-    fn open_link(link: &str, last: &mut Option<Instant>) {
-        let Some(link) = config::external_link(link) else {
-            return;
-        };
+    /// Launches a validated HTTPS URL in the user's default browser via `explorer.exe`.
+    fn open_in_browser(url: &str, last: &mut Option<Instant>) {
         let now = Instant::now();
         if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
             return;
@@ -143,12 +143,29 @@ mod desktop {
         // it, and the guard must be a named binding (`let _ =` drops it at once).
         let spawn_guard = banana_win32::spawn_guard();
         let opened = std::process::Command::new(Path::new(&windows).join("explorer.exe"))
-            .arg(link)
+            .arg(url)
             .spawn();
         drop(spawn_guard);
         if opened.is_err() {
             log("link open failed");
         }
+    }
+
+    /// Opens a checked SoundCloud link in the user's default browser, never in a
+    /// Banana window. At most one a second, so a page cannot flood the browser.
+    fn open_link(link: &str, last: &mut Option<Instant>) {
+        let Some(link) = config::external_link(link) else {
+            return;
+        };
+        open_in_browser(link, last);
+    }
+
+    /// Opens a checked SoundCloud OAuth authorization URL in the user's default browser.
+    fn open_auth_url(url: &str, last: &mut Option<Instant>) {
+        let Some(url) = config::soundcloud_auth_url(url) else {
+            return;
+        };
+        open_in_browser(url, last);
     }
 
     /// The folder the user picks. In `cdp-test` builds `BANANA_TEST_PICK_FOLDER`
@@ -441,12 +458,24 @@ mod desktop {
             }
         }
 
+        let startup_callback = banana_win32::extract_callback_arg(std::env::args());
+
         // Bound first, so it drops last and holds the instance mutex for the whole run.
         let mut guard = Win32InstanceGuard::new();
         match guard.acquire(INSTANCE_APP_ID) {
             Ok(InstanceOutcome::Primary) => {}
-            Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
+            Ok(InstanceOutcome::ForwardedToPrimary) => {
+                if let Some(callback) = startup_callback {
+                    let _ = banana_win32::send_callback_to_primary(INSTANCE_APP_ID, &callback);
+                }
+                return Ok(0);
+            }
             Err(_) => return Err(StartupError::Setup("single instance check")),
+        }
+
+        // Register per-user `banana://` protocol so browser OAuth redirects reach this binary.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = banana_win32::register_url_protocol(banana_win32::BANANA_PROTOCOL_KEY, &exe);
         }
 
         let local_app_data = std::env::var_os("LOCALAPPDATA")
@@ -511,6 +540,13 @@ mod desktop {
         let mut event_loop = builder.build();
         let proxy = event_loop.create_proxy();
         let _ = slot.set(proxy.clone());
+
+        let cb_proxy = proxy.clone();
+        let callback_listener =
+            banana_win32::CallbackListener::start(INSTANCE_APP_ID, move |url| {
+                let _ = cb_proxy.send_event(UserEvent::SoundCloudCallback(url));
+            })
+            .ok();
 
         // Resource 1 is the yellow app icon from banana.rc. A missing resource
         // is not fatal: Windows then shows its default icon.
@@ -581,6 +617,7 @@ mod desktop {
                             media_keys,
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
+                        CoreEvent::OpenAuthUrl(url) => UserEvent::OpenAuthUrl(url),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -653,6 +690,9 @@ mod desktop {
             light: false,
             modes: WindowModes::default(),
         };
+        if let Some(callback) = startup_callback {
+            let _ = view.core.send(CoreMsg::SoundCloudCallback(callback));
+        }
         let clock = Instant::now();
         let mut probe = Probe::default();
         view.rebuild(probe.generation())
@@ -785,6 +825,16 @@ mod desktop {
                     let _ = view.core.send(CoreMsg::PickerClosed);
                 }
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
+                Event::UserEvent(UserEvent::OpenAuthUrl(url)) => {
+                    open_auth_url(&url, &mut last_link)
+                }
+                Event::UserEvent(UserEvent::SoundCloudCallback(url)) => {
+                    let _ = view.core.send(CoreMsg::SoundCloudCallback(url));
+                    if ready {
+                        hidden = false;
+                        view.show_window();
+                    }
+                }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media
@@ -842,6 +892,7 @@ mod desktop {
         drop(view.taskbar.take());
         drop(view.webview.take());
         drop(view);
+        drop(callback_listener);
         drop(guard);
 
         if status == i32::from(EXIT_FATAL) {

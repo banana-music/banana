@@ -3,11 +3,8 @@ use super::catalog::{Catalog, Results, tracks};
 use crate::ApiError;
 use banana_core::track::{PlainText, TrackMeta};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::{
-    digest,
-    rand::{SecureRandom, SystemRandom},
-};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -49,6 +46,24 @@ impl std::fmt::Debug for Tokens {
     }
 }
 
+impl Tokens {
+    /// Encodes the token pair into a zeroizing JSON buffer for OS credential storage.
+    pub fn to_json_bytes(&self) -> Result<Zeroizing<Vec<u8>>, ApiError> {
+        serde_json::to_vec(self)
+            .map(Zeroizing::new)
+            .map_err(|_| ApiError::Decode)
+    }
+
+    /// Decodes a token pair previously stored by [`Tokens::to_json_bytes`].
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, ApiError> {
+        let tokens: Self = serde_json::from_slice(bytes).map_err(|_| ApiError::Decode)?;
+        if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
+            return Err(ApiError::Decode);
+        }
+        Ok(tokens)
+    }
+}
+
 impl Drop for Tokens {
     fn drop(&mut self) {
         self.access_token.zeroize();
@@ -69,6 +84,11 @@ impl AccountSession {
             tokens,
             received_at: Instant::now(),
         }
+    }
+
+    /// Current tokens for persisting to the OS credential store after sign-in or rotation.
+    pub fn tokens(&self) -> &Tokens {
+        &self.tokens
     }
 
     pub fn name(&mut self, catalog: &Catalog) -> Result<PlainText, ApiError> {
@@ -200,16 +220,14 @@ impl Authorization {
         if !status.available || status.redirect_uri.as_deref() != Some(CALLBACK) {
             return Err(ApiError::Offline);
         }
-        let rng = SystemRandom::new();
         let mut verifier_bytes = Zeroizing::new([0; 32]);
         let mut state_bytes = [0; 32];
-        rng.fill(&mut *verifier_bytes)
-            .map_err(|_| ApiError::Offline)?;
-        rng.fill(&mut state_bytes).map_err(|_| ApiError::Offline)?;
+        getrandom::fill(&mut *verifier_bytes).map_err(|_| ApiError::Offline)?;
+        getrandom::fill(&mut state_bytes).map_err(|_| ApiError::Offline)?;
         let verifier = Zeroizing::new(URL_SAFE_NO_PAD.encode(*verifier_bytes));
         let state = URL_SAFE_NO_PAD.encode(state_bytes);
-        let hash = digest::digest(&digest::SHA256, verifier.as_bytes());
-        let challenge = URL_SAFE_NO_PAD.encode(hash.as_ref());
+        let hash = Sha256::digest(verifier.as_bytes());
+        let challenge = URL_SAFE_NO_PAD.encode(hash);
         let mut url =
             Url::parse("https://secure.soundcloud.com/authorize").map_err(|_| ApiError::Decode)?;
         url.query_pairs_mut().extend_pairs([

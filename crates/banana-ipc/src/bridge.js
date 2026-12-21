@@ -6,7 +6,7 @@
     }
 
     const ops = [
-        "search", "soundCloudSearch", "addSoundCloudLink", "playNext", "playNextRun", "addToEnd", "appendArtistTrack", "playNow", "startCollection", "resolveKeepQueue",
+        "search", "soundCloudSearch", "soundCloudSignIn", "soundCloudSignOut", "addSoundCloudLink", "playNext", "playNextRun", "addToEnd", "appendArtistTrack", "playNow", "startCollection", "resolveKeepQueue",
         "move", "moveTo", "remove", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
@@ -14,7 +14,7 @@
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleMix", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss"
     ];
     const emptyOps = new Set([
-        "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
+        "soundCloudSignIn", "soundCloudSignOut", "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
         "requestSettings", "addFolder", "rescan", "clearArtCache", "appleSignOut", "appleRetry"
     ]);
     const listeners = new Set();

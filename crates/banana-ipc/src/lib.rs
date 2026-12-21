@@ -37,6 +37,8 @@ pub enum OpName {
     // Ui
     Search,
     SoundCloudSearch,
+    SoundCloudSignIn,
+    SoundCloudSignOut,
     PlayNext,
     PlayNextRun,
     AddToEnd,
@@ -118,6 +120,8 @@ pub enum Inbound {
     SoundCloudSearch {
         query: String,
     },
+    SoundCloudSignIn,
+    SoundCloudSignOut,
     AddSoundCloudLink(banana_core::soundcloud::Permalink),
     PlayerReport(banana_core::player::PlayerReport),
     Authorized {
@@ -210,6 +214,8 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::AddSoundCloudLink(_) => f.write_str("AddSoundCloudLink"),
             Self::SoundCloudSearch { .. } => f.write_str("SoundCloudSearch"),
+            Self::SoundCloudSignIn => f.write_str("SoundCloudSignIn"),
+            Self::SoundCloudSignOut => f.write_str("SoundCloudSignOut"),
             Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
             Self::Authorized { music_user_token } => f
                 .debug_struct("Authorized")
@@ -435,6 +441,14 @@ pub enum Outbound {
     SoundCloudCatalogStatus {
         available: bool,
     },
+    SoundCloudAccountStatus {
+        state: SoundCloudAccountState,
+        available: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<banana_core::track::PlainText>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<SoundCloudAccountReason>,
+    },
     SoundCloudSearchResults {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
@@ -582,6 +596,24 @@ pub enum Outbound {
         generation: u32,
         items: Vec<ArtRecord>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudAccountState {
+    Unavailable,
+    Disconnected,
+    SigningIn,
+    Connected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudAccountReason {
+    NotAvailable,
+    Cancelled,
+    Expired,
+    Failed,
 }
 
 /// Which music source a reference or collection belongs to. Apple Music is the first remote provider; `OnThisPc` is
@@ -1175,6 +1207,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
             op,
             Search
                 | SoundCloudSearch
+                | SoundCloudSignIn
+                | SoundCloudSignOut
                 | PlayNext
                 | PlayNextRun
                 | AddToEnd
@@ -1399,6 +1433,14 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 SoundCloudSearch => return Err(IpcError::Bounds),
                 _ => Inbound::Search { query },
             }
+        }
+        SoundCloudSignIn => {
+            parse::<EmptyPayload>(payload)?;
+            Inbound::SoundCloudSignIn
+        }
+        SoundCloudSignOut => {
+            parse::<EmptyPayload>(payload)?;
+            Inbound::SoundCloudSignOut
         }
         AppleSignIn => {
             let AppleSignInPayload { click } = parse(payload)?;

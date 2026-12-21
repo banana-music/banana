@@ -1,6 +1,6 @@
 import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
 import {PLAYLIST_SORTS, SERVICES, SERVICE_NAMES, applyShownOrder, filterByService, groupPlaylists, joinWords, playlistMatch, playlistServices, playlistSource, rowSrLabel, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
-import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
+import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, liveSoundCloudConnected, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
@@ -184,6 +184,12 @@ function appleFailedCard() {
 /* Rows that hold the list's shape while Apple's playlists load: static, hidden from assistive tech. */
 const appleSkeleton = (n = 4) => '<div class="plskelrows" aria-hidden="true">' + Array.from({length: n}, () => '<div class="plskelrow"><span class="art"></span><span class="ln"><span class="t"></span><span class="s"></span></span></div>').join('') + '</div>';
 
+function soundCloudConnectedCard() {
+ const name = SIDEBAR.soundcloud.account;
+ const line = name ? 'Signed in as ' + name + '. Account playlists are coming soon.' : 'Signed in. Account playlists are coming soon.';
+ return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon('soundcloud', 'lg muted') + '<span class="plsynctitle">SoundCloud</span></div><p>' + esc(line) + '</p></div>';
+}
+
 function emptyConnectCard() {
  return '<div class="plconnectcard" role="status"><h3>Bring your playlists in</h3><p>Connect Apple Music, Spotify or SoundCloud and your playlists show up here.</p><button class="plconnectbtn" data-act="plConnect">Connect a service</button></div>';
 }
@@ -239,6 +245,7 @@ export function renderPlaylists(opts) {
   if (hasQuery) html += noMatchHtml(PLS.filter.trim(), shown === 0);
  } else {
   if (appleFail) html += appleFailedCard();
+  if (!providerActive() && liveSoundCloudConnected() && !hasQuery && (chosen === 'all' || chosen === 'soundcloud')) html += soundCloudConnectedCard();
   if (failed.length) html += failed.map(syncFailedCard).join('');
   const folderList = !grouped && !hasQuery && Array.isArray(store.plFolders) ? store.plFolders : [];
   const folderRows = folderList.map(f => ({folder: f, rows: list.filter(p => p.local && p.folderId === f.id)})).filter(x => x.rows.length);

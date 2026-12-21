@@ -807,6 +807,8 @@ impl Router {
             },
             Inbound::Search { .. }
             | Inbound::SoundCloudSearch { .. }
+            | Inbound::SoundCloudSignIn
+            | Inbound::SoundCloudSignOut
             | Inbound::AddSoundCloudLink(_)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }

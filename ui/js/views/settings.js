@@ -6,6 +6,7 @@ import {ALWAYS_ON_NOTE, BIT_DEPTHS, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE
 import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
+import {soundCloudAccountRow, soundCloudAccountSupported} from '../soundcloud.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
 import {H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
@@ -113,7 +114,7 @@ export const pick = (k, label, desc, opts, disabled) => {
 export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => keysHtml([ks]);
-const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
+const accountRow = (id, line, act, label, disabled = false, title = 'Service actions are coming in a later update') => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled' + (title ? ' title="' + esc(title) + '"' : '') : '') + '>' + label + '</button></div>';
 function accountRowsHtml() {
  if (P.active) {
   return SERVICES.map(id => {
@@ -135,7 +136,13 @@ function accountRowsHtml() {
    rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
   }
  }
- for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Connecting this service is coming in a later update.', 'accountConnect', 'Connect', !providerHost));
+ rows.push(accountRow('spotify', providerHost ? 'Not connected' : 'Not connected. Connecting this service is coming in a later update.', 'accountConnect', 'Connect', !providerHost));
+ if (soundCloudAccountSupported()) {
+  const sc = soundCloudAccountRow();
+  rows.push(accountRow('soundcloud', sc.line, sc.act, sc.label, sc.disabled, sc.title));
+ } else {
+  rows.push(accountRow('soundcloud', providerHost ? 'Not connected' : 'Not connected. Connecting this service is coming in a later update.', 'accountConnect', 'Connect', !providerHost));
+ }
  return rows.join('');
 }
 function crossfadeLengthRow() {

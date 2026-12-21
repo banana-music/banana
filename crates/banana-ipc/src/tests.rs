@@ -21,6 +21,57 @@ fn soundcloud_search_limits_the_query_to_120_utf8_bytes() {
 }
 
 #[test]
+fn soundcloud_account_ops_require_empty_ui_payloads_and_status_serializes() {
+    let make = |sender: &str, op: &str, payload: serde_json::Value| {
+        let body =
+            json!({"v": 1, "id": 9, "sender": sender, "op": op, "payload": payload}).to_string();
+        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        frame.extend_from_slice(body.as_bytes());
+        frame
+    };
+    assert!(matches!(
+        decode(&make("ui", "soundCloudSignIn", json!({})), Sender::Ui),
+        Ok((9, Inbound::SoundCloudSignIn))
+    ));
+    assert!(matches!(
+        decode(&make("ui", "soundCloudSignOut", json!({})), Sender::Ui),
+        Ok((9, Inbound::SoundCloudSignOut))
+    ));
+    assert!(matches!(
+        decode(
+            &make("ui", "soundCloudSignIn", json!({"extra": 1})),
+            Sender::Ui
+        ),
+        Err(IpcError::Schema)
+    ));
+    assert!(matches!(
+        decode(
+            &make("player", "soundCloudSignIn", json!({})),
+            Sender::Player
+        ),
+        Err(IpcError::NotAllowed)
+    ));
+    let wire = serde_json::to_value(Outbound::SoundCloudAccountStatus {
+        state: SoundCloudAccountState::Connected,
+        available: true,
+        account: Some(banana_core::track::PlainText::sanitize("MockUser")),
+        reason: None,
+    })
+    .unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "op": "soundCloudAccountStatus",
+            "payload": {
+                "state": "connected",
+                "available": true,
+                "account": "MockUser"
+            }
+        })
+    );
+}
+
+#[test]
 fn local_id_validates_all_string_inputs() {
     use banana_core::ids::LocalId;
 
@@ -121,7 +172,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search soundCloudSearch addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search soundCloudSearch soundCloudSignIn soundCloudSignOut addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -678,6 +729,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
     let variants = [
         OpName::Search,
         OpName::SoundCloudSearch,
+        OpName::SoundCloudSignIn,
+        OpName::SoundCloudSignOut,
         OpName::AddSoundCloudLink,
         OpName::PlayNext,
         OpName::PlayNextRun,

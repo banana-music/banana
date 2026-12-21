@@ -33,7 +33,7 @@ import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
-import {addLink, looksLikeSoundCloud} from './soundcloud.js';
+import {addLink, looksLikeSoundCloud, soundCloudAccountSupported, soundCloudSignIn, soundCloudSignOut} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
@@ -56,6 +56,10 @@ function providerAccountAction(service, action, trusted) {
   if (action === 'disconnect') { appleSignOut(); return; }
   if (action === 'signIn' || action === 'connect') { appleSignIn(trusted); return; }
   if (action === 'retry') { appleRetry(); return; }
+ }
+ if (service === 'soundcloud' && soundCloudAccountSupported()) {
+  if (action === 'disconnect') { soundCloudSignOut(trusted); return; }
+  if (action === 'signIn' || action === 'connect') { soundCloudSignIn(trusted); return; }
  }
  if (!hasOp('providerAction')) { toast((serviceName(service) || 'That service') + ' actions are coming in a later update.'); return; }
  if (!beginProviderAction(service, action)) return;

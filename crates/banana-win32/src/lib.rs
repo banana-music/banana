@@ -10,6 +10,13 @@
 
 mod activation;
 #[cfg(windows)]
+mod callback;
+#[cfg(not(windows))]
+#[path = "callback_stub.rs"]
+mod callback;
+#[cfg(all(test, windows))]
+mod callback_tests;
+#[cfg(windows)]
 mod credential;
 #[cfg(not(windows))]
 #[path = "credential_stub.rs"]
@@ -31,6 +38,11 @@ mod job;
 #[path = "job_stub.rs"]
 mod job;
 mod message_box;
+#[cfg(windows)]
+mod protocol;
+#[cfg(not(windows))]
+#[path = "protocol_stub.rs"]
+mod protocol;
 #[cfg(windows)]
 mod spawn;
 #[cfg(not(windows))]
@@ -60,6 +72,10 @@ mod tests;
 #[cfg(windows)]
 pub use activation::is_message_ref;
 pub use activation::{activate_message_id, install_activation_hook, is_message, is_message_id};
+pub use callback::{
+    CallbackListener, MAX_CALLBACK_BYTES, SOUNDCLOUD_CALLBACK_PREFIX, extract_callback_arg,
+    is_soundcloud_callback, send_callback_to_primary,
+};
 pub use credential::{
     MAX_CREDENTIAL_BYTES, MAX_TARGET_CHARS, delete_generic_credential, read_generic_credential,
     write_generic_credential,
@@ -67,6 +83,7 @@ pub use credential::{
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;
 pub use message_box::message_box;
+pub use protocol::{BANANA_PROTOCOL_KEY, read_url_protocol_command, register_url_protocol};
 pub use spawn::{
     ChildProcess, SpawnGuard, SpawnRequest, SpawnedProcess, spawn_guard, spawn_in_job,
 };

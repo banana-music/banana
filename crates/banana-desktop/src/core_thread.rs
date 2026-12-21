@@ -29,6 +29,7 @@ use crate::{
     discord_rpc::{DiscordPresence, presence_from_snapshot},
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
+    soundcloud_account::{self, AccountCommand, AccountStatus},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -246,6 +247,9 @@ pub enum CoreMsg {
     SoundCloudLink(ResolvedLink),
     SoundCloudReport(PlayerReport),
     SoundCloudCatalogStatus(bool),
+    SoundCloudAccountStatus(AccountStatus),
+    SoundCloudAuthUrl(String),
+    SoundCloudCallback(String),
     SoundCloudSearchResults(
         u32,
         Result<Vec<banana_core::track::TrackMeta>, banana_api::ApiError>,
@@ -282,6 +286,8 @@ pub enum CoreEvent {
     PickFolder {
         roots: Vec<String>,
     },
+    /// Open a checked SoundCloud OAuth URL in the user's browser.
+    OpenAuthUrl(String),
     Quit,
 }
 
@@ -850,7 +856,12 @@ fn run(
         let origin = option_env!("BANANA_SOUNDCLOUD_BROKER_URL")?;
         SoundCloudCatalog::spawn(origin, tx.clone())
     });
+    let account_worker = soundcloud.as_ref().and_then(|(_, tx)| {
+        let origin = option_env!("BANANA_SOUNDCLOUD_BROKER_URL")?;
+        soundcloud_account::spawn(origin, tx.clone())
+    });
     let mut catalog_available = false;
+    let mut account_status = AccountStatus::unavailable();
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -874,6 +885,26 @@ fn run(
                     }
                     continue;
                 }
+                if matches!(decoded, Ok((_, Inbound::SoundCloudSignIn))) {
+                    if let Some(worker) = &account_worker {
+                        let _ = worker.send(AccountCommand::StartSignIn);
+                    } else if !deliver(&mut sink, vec![AccountStatus::unavailable().to_outbound()])
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                if matches!(decoded, Ok((_, Inbound::SoundCloudSignOut))) {
+                    if let Some(worker) = &account_worker {
+                        let _ = worker.send(AccountCommand::SignOut);
+                    } else {
+                        account_status = AccountStatus::unavailable();
+                        if !deliver(&mut sink, vec![account_status.to_outbound()]) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 let asked_settings = matches!(decoded, Ok((_, Inbound::RequestSettings)));
                 let mut messages = match decoded {
                     Ok((id, message)) => router.relay_with_id(id, message),
@@ -883,6 +914,9 @@ fn run(
                     messages.push(Outbound::SoundCloudCatalogStatus {
                         available: catalog_available,
                     });
+                }
+                if asked_settings && soundcloud.is_some() {
+                    messages.push(account_status.to_outbound());
                 }
                 if let (Some((art, tx)), Some(request)) =
                     (&soundcloud, router.take_soundcloud_link())
@@ -919,11 +953,30 @@ fn run(
             }
             Ok(CoreMsg::SoundCloudCatalogStatus(available)) => {
                 catalog_available = available;
+                if let Some(worker) = &account_worker {
+                    let _ = worker.send(AccountCommand::BrokerAvailable(available));
+                }
                 if !deliver(
                     &mut sink,
                     vec![Outbound::SoundCloudCatalogStatus { available }],
                 ) {
                     break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudAccountStatus(status)) => {
+                account_status = status;
+                if !deliver(&mut sink, vec![account_status.to_outbound()]) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudAuthUrl(url)) => {
+                if !sink(CoreEvent::OpenAuthUrl(url)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudCallback(url)) => {
+                if let Some(worker) = &account_worker {
+                    let _ = worker.send(AccountCommand::Callback(url));
                 }
             }
             Ok(CoreMsg::SoundCloudSearchResults(id, result)) => {

@@ -22,6 +22,7 @@ pub mod media;
 pub mod roots;
 pub mod shell;
 pub mod soundcloud;
+pub mod soundcloud_account;
 #[cfg(windows)]
 pub mod startup;
 #[cfg(windows)]

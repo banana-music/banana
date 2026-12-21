@@ -747,9 +747,60 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  const prod = section('accounts');
  delete bridge.providerAction;
  assert.match(prod, /Connecting this service is coming in a later update\./);
- assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 2);
+ assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 1);
+ assert.equal((prod.match(/disabled title="Not available yet">Connect<\/button>/g) || []).length, 1);
  resetProviderState(); loadLibrary(DEMO);
  store.plService = 'all'; store.plGroup = false; store.plCollapsed = {}; store.plSort = 'custom'; store.plOrder = [];
+});
+
+test('SoundCloud account row and sidebar reflect host account status honestly', async () => {
+ const {onAccountStatus, resetSoundCloudAccount, linkPanel} = await import('../../ui/js/soundcloud.js');
+ resetProviderState();
+ resetSoundCloudAccount();
+ loadLibrary(DEMO);
+ const bridge = globalThis.window.banana;
+ const hadSignIn = Object.prototype.hasOwnProperty.call(bridge, 'soundCloudSignIn');
+ const hadSignOut = Object.prototype.hasOwnProperty.call(bridge, 'soundCloudSignOut');
+ const hadAdd = Object.prototype.hasOwnProperty.call(bridge, 'addSoundCloudLink');
+ const prevSignIn = bridge.soundCloudSignIn;
+ const prevSignOut = bridge.soundCloudSignOut;
+ const prevAdd = bridge.addSoundCloudLink;
+ bridge.soundCloudSignIn = () => 1;
+ bridge.soundCloudSignOut = () => 2;
+ bridge.addSoundCloudLink = () => 3;
+ try {
+  // With no SoundCloud key on the broker, sign-in says not available yet and paste-a-link stays usable.
+  onAccountStatus({state: 'unavailable', available: false, reason: 'notAvailable'});
+  const unavail = section('accounts');
+  assert.match(unavail, /SoundCloud sign-in is not available yet\./);
+  assert.match(unavail, /data-act="accountConnect" data-service="soundcloud" disabled title="Not available yet">Connect<\/button>/);
+  assert.doesNotMatch(listHtml(), /Signed in/);
+  const paste = linkPanel('https://soundcloud.com/artist/track');
+  assert.match(paste, /data-act="scAdd">Add to queue<\/button>/);
+
+  // When the broker is available and disconnected, Connect is enabled.
+  onAccountStatus({state: 'disconnected', available: true});
+  const ready = section('accounts');
+  assert.match(ready, /<div class="lt">SoundCloud<\/div><div class="ld">Not connected<\/div><\/div><button class="btn ghost acctbtn" data-act="accountConnect" data-service="soundcloud">Connect<\/button>/);
+
+  // Signing in disables the button while waiting for the browser callback.
+  onAccountStatus({state: 'signingIn', available: true});
+  assert.match(section('accounts'), /Finish signing in in your browser\./);
+
+  // Connected shows the username in Settings > Accounts and reflects the connection in the sidebar.
+  onAccountStatus({state: 'connected', available: true, account: 'NeonListener'});
+  const conn = section('accounts');
+  assert.match(conn, /Connected as NeonListener/);
+  assert.match(conn, /data-act="accountDisconnect" data-service="soundcloud">Disconnect<\/button>/);
+  assert.match(listHtml(), /Signed in as NeonListener\./);
+ } finally {
+  resetSoundCloudAccount();
+  if (hadSignIn) bridge.soundCloudSignIn = prevSignIn; else delete bridge.soundCloudSignIn;
+  if (hadSignOut) bridge.soundCloudSignOut = prevSignOut; else delete bridge.soundCloudSignOut;
+  if (hadAdd) bridge.addSoundCloudLink = prevAdd; else delete bridge.addSoundCloudLink;
+  resetProviderState();
+  loadLibrary(DEMO);
+ }
 });
 
 test('refreshing Settings restores panel or control focus without scrolling or stealing focus', t => {

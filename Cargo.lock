@@ -141,9 +141,10 @@ version = "0.0.0"
 dependencies = [
  "banana-core",
  "base64 0.22.1",
- "ring",
+ "getrandom 0.4.4",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "ureq",
  "url",

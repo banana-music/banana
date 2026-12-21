@@ -1,10 +1,13 @@
 import {hasOp, live, send} from './host.js';
 import {artPath} from './logic/clean.js';
+import {setSidebarSoundCloud} from './providers.js';
 import {route} from './router.js';
 import {Lib, song} from './state.js';
-import {esc} from './ui/dom.js';
+import {$, esc} from './ui/dom.js';
 import {SERVICE_PATHS} from './ui/icons.js';
 import {renderView} from './views/index.js';
+import {refreshSettings} from './views/settings.js';
+import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- SoundCloud links and credit ----------
    A pasted track link goes to the host, which reads its title, uploader and artwork from
@@ -64,6 +67,79 @@ export const LOOKUP_TIMEOUT_MS = 15000;
 export const SC = {state: 'idle', link: null, error: null, timer: 0};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
 const catalog = {available: false, term: '', request: null, tracks: [], state: '', timer: 0};
+
+const ACCOUNT_STATES = new Set(['unavailable', 'disconnected', 'signingIn', 'connected']);
+const ACCOUNT_REASONS = new Set(['notAvailable', 'cancelled', 'expired', 'failed']);
+export const SC_ACCOUNT = {state: 'unavailable', available: false, account: '', reason: 'notAvailable', received: false};
+
+export const soundCloudAccountSupported = () => hasOp('soundCloudSignIn');
+
+export function resetSoundCloudAccount() {
+ Object.assign(SC_ACCOUNT, {state: 'unavailable', available: false, account: '', reason: 'notAvailable', received: false});
+ setSidebarSoundCloud({connected: false, account: ''});
+}
+
+export function onAccountStatus(payload) {
+ if (!payload || typeof payload !== 'object' || !ACCOUNT_STATES.has(payload.state)) return;
+ const available = payload.available === true;
+ const account = typeof payload.account === 'string' ? payload.account.trim().slice(0, 64) : '';
+ const reason = ACCOUNT_REASONS.has(payload.reason) ? payload.reason : null;
+ Object.assign(SC_ACCOUNT, {state: payload.state, available, account, reason, received: true});
+ setSidebarSoundCloud({connected: payload.state === 'connected', account});
+ renderPlaylists();
+ const dlg = $('#settings');
+ if (dlg && dlg.open) refreshSettings();
+}
+
+export function soundCloudAccountRow() {
+ if (!SC_ACCOUNT.received || SC_ACCOUNT.state === 'unavailable') {
+  return {
+   line: 'SoundCloud sign-in is not available yet. You can still paste public track links in Search.',
+   act: 'accountConnect',
+   label: 'Connect',
+   disabled: true,
+   title: 'Not available yet'
+  };
+ }
+ if (SC_ACCOUNT.state === 'signingIn') {
+  return {
+   line: 'Finish signing in in your browser.',
+   act: 'accountConnect',
+   label: 'Signing in...',
+   disabled: true,
+   title: ''
+  };
+ }
+ if (SC_ACCOUNT.state === 'connected') {
+  return {
+   line: SC_ACCOUNT.account ? 'Connected as ' + SC_ACCOUNT.account : 'Connected',
+   act: 'accountDisconnect',
+   label: 'Disconnect',
+   disabled: false,
+   title: ''
+  };
+ }
+ const line = SC_ACCOUNT.reason === 'cancelled' ? 'Sign-in was cancelled. Try again when you are ready.'
+  : SC_ACCOUNT.reason === 'expired' ? 'Session expired. Sign in again to reconnect.'
+  : SC_ACCOUNT.reason === 'failed' ? 'Could not sign in to SoundCloud. Try again.'
+  : 'Not connected';
+ return {line, act: 'accountConnect', label: 'Connect', disabled: false, title: ''};
+}
+
+export function soundCloudSignIn(trusted) {
+ if (!trusted || !hasOp('soundCloudSignIn') || !SC_ACCOUNT.available) return;
+ if (SC_ACCOUNT.state === 'signingIn') return;
+ send('soundCloudSignIn');
+ SC_ACCOUNT.state = 'signingIn';
+ SC_ACCOUNT.reason = null;
+ const dlg = $('#settings');
+ if (dlg && dlg.open) refreshSettings();
+}
+
+export function soundCloudSignOut(trusted) {
+ if (!trusted || !hasOp('soundCloudSignOut')) return;
+ send('soundCloudSignOut');
+}
 
 export function onCatalogStatus(payload) {
  const available = payload?.available === true && hasOp('soundCloudSearch');

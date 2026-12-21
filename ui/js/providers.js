@@ -18,7 +18,17 @@ export const P = {active: false, fixture: null, accounts: {}, retryTimers: new M
    account, never library playlists: they are not in Lib.playlists and never saved. saved holds the Banana-owned saved
    catalog playlists the sidebar merges while an Apple account is connected. error is the failure code of the read,
    retrying is true while one quiet retry is scheduled, partial when rows loaded and only a further page failed. */
-export const SIDEBAR = {apple: {on: false, connected: false, enabled: null, state: 'idle', error: null, partial: false, retrying: false, count: null, rows: [], saved: []}};
+export const SIDEBAR = {
+ apple: {on: false, connected: false, enabled: null, state: 'idle', error: null, partial: false, retrying: false, count: null, rows: [], saved: []},
+ soundcloud: {connected: false, account: ''}
+};
+export function setSidebarSoundCloud(snap) {
+ SIDEBAR.soundcloud = {
+  connected: !!(snap && snap.connected),
+  account: snap && typeof snap.account === 'string' ? snap.account.slice(0, 64) : ''
+ };
+}
+export const liveSoundCloudConnected = () => SIDEBAR.soundcloud.connected === true;
 export function setSidebarApple(snap) {
  SIDEBAR.apple = {
   on: !!(snap && snap.on), connected: !!(snap && snap.connected), enabled: snap && snap.enabled ? snap.enabled : null,
@@ -151,6 +161,7 @@ export function connectedServices() {
  if (P.active) return SERVICES.filter(isServiceConnected);
  const found = new Set();
  if (liveAppleConnected()) found.add('apple');
+ if (liveSoundCloudConnected()) found.add('soundcloud');
  for (const p of Lib.playlists.values()) {
   const source = playlistSource(p);
   if (SERVICES.includes(source)) found.add(source);

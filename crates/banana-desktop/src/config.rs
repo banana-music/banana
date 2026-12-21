@@ -110,6 +110,26 @@ pub fn external_link(uri: &str) -> Option<&str> {
     (link.as_str() == uri).then_some(uri)
 }
 
+/// Checks a SoundCloud OAuth authorization URL before handing it to the user's browser.
+pub fn soundcloud_auth_url(uri: &str) -> Option<&str> {
+    if uri.len() > 2048 {
+        return None;
+    }
+    let query = uri.strip_prefix("https://secure.soundcloud.com/authorize?")?;
+    if query.is_empty()
+        || !query.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'-' | b'_' | b'.' | b'~' | b'%' | b'=' | b'&' | b'+' | b':' | b'/'
+                )
+        })
+    {
+        return None;
+    }
+    Some(uri)
+}
+
 pub fn browser_arguments() -> String {
     format!(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,{}",

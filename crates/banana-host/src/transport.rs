@@ -66,6 +66,7 @@ pub(super) fn write_message(
         | Outbound::Prompt(_)
         | Outbound::SearchResults { .. }
         | Outbound::SoundCloudCatalogStatus { .. }
+        | Outbound::SoundCloudAccountStatus { .. }
         | Outbound::SoundCloudSearchResults { .. }
         | Outbound::Library(_)
         | Outbound::LibraryBegin { .. }
