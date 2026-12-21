@@ -1463,6 +1463,7 @@ fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
     let sink: EventSink = Arc::new(move |event| tell.lock().unwrap().send(event).is_ok());
     let wanted = |name: &str| {
         vec![(
+            None,
             0,
             format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
         )]
