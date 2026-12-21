@@ -21,10 +21,11 @@ mod catalog_tests;
 mod tests;
 
 pub use browse::{
-    AddonArtist, AddonCollection, AddonCollectionSummary, CollectionKind, MAX_COLLECTIONS,
-    MAX_CURSOR_BYTES, MAX_REF_BYTES, ProviderArtistView, ProviderCollectionSummaryView,
-    ProviderCollectionView, canonical_soundcloud_set, canonical_soundcloud_user, is_browse_ref,
-    is_cursor, to_artist_view, to_collection_summary_view, to_collection_view,
+    AddonArtist, AddonCollection, AddonCollectionSummary, AddonCredit, BrowseKind, CollectionKind,
+    MAX_COLLECTIONS, MAX_CREDITS, MAX_CURSOR_BYTES, MAX_REF_BYTES, ProviderArtistView,
+    ProviderCollectionSummaryView, ProviderCollectionView, ProviderCredit, browse_ref,
+    canonical_soundcloud_set, canonical_soundcloud_user, is_browse_ref, is_cursor, to_artist_view,
+    to_collection_summary_view, to_collection_view, to_credits,
 };
 pub use catalog::{
     CATALOG, INDEX_ASSET, IndexError, MAX_INDEX_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILE_BYTES,
@@ -41,10 +42,10 @@ pub use manifest::{
     is_addon_id, is_source, parse_manifest,
 };
 pub use protocol::{
-    AccountAction, AccountNeed, AddonMessage, ErrorCode, FrameError, FrameReader, HostMessage,
-    MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_SEARCH_ARTISTS,
-    MAX_SEARCH_COLLECTIONS, MAX_TO_ADDON, MAX_TRACKS, MAX_USER_CODE_CHARS, PROTOCOL, PlaybackState,
-    encode_frame, is_sign_in_url, write_message,
+    AccountAction, AccountNeed, AddonMessage, ErrorCode, FEATURES, FEATURES_ENV, FrameError,
+    FrameReader, HostMessage, MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES,
+    MAX_SEARCH_ARTISTS, MAX_SEARCH_COLLECTIONS, MAX_TO_ADDON, MAX_TRACKS, MAX_USER_CODE_CHARS,
+    PROTOCOL, PlaybackState, encode_frame, is_sign_in_url, write_message,
 };
 pub use store::{
     AccountState, AccountView, AddonState, AddonView, Check, ENABLED_FILE, Enabled,

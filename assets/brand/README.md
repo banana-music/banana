@@ -35,7 +35,9 @@ Yellow is too light to read on white. On light backgrounds use the black mark, t
   - `badge` (SVG only): yellow mark on the ink tile, works anywhere
   - PNGs come 256, 512, 1024 and 2048 px wide.
 - `app-icons/png/yellow` and `app-icons/png/dark`: square icons from 16 to 1024 px. Yellow is the main icon, dark is an alternative for dark themes.
-- `app-icons/png/yellow/icon-yellow-small-square-256.png`: the small cut at 256 px, with square corners. For places that crop the picture to a circle and show it tiny, such as the corner image in Discord. Made from `app-icons/svg/icon-yellow-small.svg` without the rounded corners.
+- `app-icons/png/yellow/icon-yellow-small-square-256.png`: the small cut at 256 px, with square corners. Released builds use it as Discord's corner picture, so it stays. Made from `app-icons/svg/icon-yellow-small.svg` without the rounded corners.
+- `app-icons/png/dark/icon-dark-discord-small-256.png`: Discord's corner picture, the yellow wave on the ink background, small enough that Discord's circle clips no bar. Made from `app-icons/svg/icon-dark-discord-small.svg`.
+- `app-icons/png/dark/icon-dark-discord-cover-512.png`: Discord's large picture for a song without a cover, the same wave at the size of the card preview's tile. Made from `app-icons/svg/icon-dark-discord-cover.svg`.
 - `app-icons/windows/icon-*.ico`: 16 to 256 px in one file.
 - `app-icons/macos/icon-*.icns`: uses Apple's padded icon layout (the tile sits inside a margin).
 - `app-icons/linux/hicolor/`: drop into `/usr/share/icons/hicolor/` or your package's icon folder, named `banana`.

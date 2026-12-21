@@ -18,7 +18,7 @@ import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
-import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
+import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {scCredit, scLogoStatic} from '../soundcloud.js';
@@ -275,7 +275,7 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickTag(e.key) ? '*' + pickTag(e.key).label : '')), S.locked, side, autoplayNotice()]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickTag(e.key) ? '*' + pickTag(e.key).label : '')), S.locked, side, autoplayNotice()]);
  // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
  const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
  if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }

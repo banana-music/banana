@@ -569,10 +569,13 @@ pub enum Outbound {
         can_check_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
+    /// `credits` holds the credited artists of each track, in the order of `tracks`, and is left out when no track has any.
     ProviderSearchResults {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         failed: bool,
     },
     /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
@@ -599,24 +602,33 @@ pub enum Outbound {
         query_id: u32,
         covers: Vec<ProviderCover>,
     },
-    /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded.
+    /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded, and `problem` then says why
+    /// when that is known. `credits` is as in `providerSearchResults`.
     ProviderArtist {
         source: String,
         query_id: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         artist: Option<banana_addon::ProviderArtistView>,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
-    /// The answer to `providerCollection`. `failed` is true when the collection could not be loaded.
+    /// The answer to `providerCollection`. `failed`, `problem` and `credits` are as in `providerArtist`.
     ProviderCollection {
         source: String,
         query_id: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         collection: Option<banana_addon::ProviderCollectionView>,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
     /// The answer to `providerArtistTracks`: one page of the artist's tracks, newest first. `next` is the `cursor` that asks
     /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
@@ -914,6 +926,27 @@ fn is_art_key_text(text: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid Apple browse art key")]
 pub struct AppleBrowseArtKeyError;
+
+fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
+    credits.iter().all(Vec::is_empty)
+}
+
+/// Why an artist or album page of an add-on could not be loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowseProblem {
+    /// The add-on could not reach its service.
+    Offline,
+    /// The service asked to wait.
+    RateLimited,
+    NotFound,
+    /// The add-on has an account and nobody is signed in to it.
+    SignedOut,
+    /// The add-on did not answer in time.
+    TimedOut,
+    /// No running add-on serves pages for the source.
+    Off,
+}
 
 /// The cover of one add-on search result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

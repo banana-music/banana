@@ -251,3 +251,30 @@ test('applySearchTopGlow sets --glow for hex, rgb, and artist avatar arrays with
  assert.match(html, /class="findCard findTop artist" data-accent="#E0533D"/);
  assert.doesNotMatch(html, /class="findCard findTop[^"]*"[^>]*style=/);
 });
+
+test('artist navigation skips unavailable pages independently of play order', async () => {
+ const {preferredArtistSource} = await import('../../ui/js/views/search.js');
+ const pages = new Map(['local','soundcloud','apple','spotify'].map(id => [id,{id}]));
+ for (const src of ['spotify','apple','soundcloud','local']) {
+  assert.equal(preferredArtistSource(pages),src);
+  pages.set(src,{id:null});
+ }
+ assert.equal(preferredArtistSource(pages),undefined);
+});
+
+test('Spotify needs browse access and valid artist credits to take priority', async () => {
+ const {artistPage,preferredArtistSource} = await import('../../ui/js/views/search.js');
+ const id = '0123456789ABCDEFGHIJKL';
+ const s = {artistName:'North Hall',addonArtists:[{name:'North Hall',id}]};
+ const apple = {id:'123'};
+ for (const page of [artistPage('spotify',s,()=>false),
+  artistPage('spotify',{artistName:s.artistName},()=>true),
+  artistPage('spotify',{...s,addonArtists:[{name:s.artistName,id:'bad'}]},()=>true)]) {
+  assert.equal(page,null);
+  assert.equal(preferredArtistSource(new Map([['spotify',page],['apple',apple]])),'apple');
+ }
+ const page = artistPage('spotify',s,()=>true);
+ assert.equal(page.route,'spotifyArtist');
+ assert.equal(page.id,id);
+ assert.equal(preferredArtistSource(new Map([['apple',apple],['spotify',page]])),'spotify');
+});

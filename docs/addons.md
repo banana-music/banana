@@ -116,7 +116,7 @@ Every add-on process runs:
 1. **In its own AppContainer**, named `Banana.Addon.<id>`, with only the `internetClient` capability. It cannot read the user's files, Banana's data or other add-ons. Banana lets it read and run its own add-on folder.
 2. **With one writable folder**, its AppContainer folder under `%LOCALAPPDATA%\Packages`. Its path is in `BANANA_ADDON_DATA`. Keep any state there, such as a sign-in.
 3. **In a kill-on-close job**, so it ends when Banana ends.
-4. **With a clean environment**: `SystemRoot`, `LOCALAPPDATA`, `TEMP` and `TMP` (all inside its own folder), `BANANA_ADDON_DATA` and `BANANA_ADDON_PROTOCOL=1`. Nothing else from Banana or the user is passed on.
+4. **With a clean environment**: `SystemRoot`, `LOCALAPPDATA`, `TEMP` and `TMP` (all inside its own folder), `BANANA_ADDON_DATA`, `BANANA_ADDON_PROTOCOL=1` and `BANANA_ADDON_FEATURES` (see [Optional fields](#optional-fields)). Nothing else from Banana or the user is passed on.
 
 Nothing from an add-on runs in the page. The page only gets tracks and states that Banana built and checked.
 
@@ -141,6 +141,8 @@ Banana to the add-on:
 | `hello` | `protocol: 1`, `banana` (Banana's version) | `hello` |
 | `search` | `id`, `query` (1 to 120 bytes) | `results` or `error` |
 | `catalogSearch` | `id`, `query` (1 to 120 bytes); only to an add-on that lists `catalogSearch` | `catalog` or `error` |
+| `artist` | `id`, `ref` (at most 500 bytes); only to an add-on that lists `browse` | `artist` or `error` |
+| `collection` | `id`, `ref` (at most 500 bytes); only to an add-on that lists `browse` | `collection` or `error` |
 | `account` | `id`, `action`: `status`, `signIn` or `signOut` | `account` or `error` |
 | `artistTracks` | `id`, `ref` (the artist's link, or the link of an album or playlist, which lists that release's songs in its own order), optional `cursor` (left out for the first page, otherwise the `next` of the page before). Sent only to an add-on whose `hello` listed `browseTracks`. | `artistTracks` or `error` |
 | `play` | `id`, `track` (the add-on's track id), `positionMs` | `playback` events, or `error` |
@@ -159,9 +161,51 @@ The add-on to Banana:
 | `results` | `id`, `tracks` (at most 50) |
 | `artistTracks` | `id`, `tracks` (at most 50; an artist's newest first, a release's in the release's own order), optional `next` (1 to 400 printable characters with no quotes or angle brackets: the `cursor` that asks for the page after this one; left out after the last page). A page may hold no tracks and still have a `next`. Optional `incomplete: true` says the list goes on past what the add-on could reach (a missing `next` is then not the end). |
 | `catalog` | `id`, `artists` and `collections` (at most 10 each, see below) |
+| `artist` | `id`, `artist`, `tracks` (at most 50), `collections` (at most 50, see below) |
+| `collection` | `id`, `collection`, `tracks` (at most 50) |
 | `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode` |
 | `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported` or `failed`; optional `retryAfterMs` |
+
+#### Optional fields
+
+Some fields came after the first add-ons were released. `BANANA_ADDON_FEATURES` holds one word for each kind this Banana reads, with spaces between them. An add-on sends such a field only when its word is there, because a Banana that does not know a field stops the add-on. Without the variable, send none of them. The words are not in `hello`: released add-ons refuse a `hello` with a field they do not know, but they ignore a variable.
+
+| Word | Fields |
+|---|---|
+| `artists` | `artists` on a track, on each entry of `collections` and on `collection`: at most 20 of `{ "id", "name" }`, one for each credited artist. `id` is the `ref` of that artist's page. |
+| `releaseDate` | `releaseDate` on each entry of `collections` and on `collection`: `YYYY-MM-DD`, `YYYY-MM` or `YYYY`. |
+
+`artist` stays the full credit as one text and is always required. A credit whose `id` or `name` fails its check, or a day that does not exist, is left out and the rest stays. SoundCloud credits are ignored, since the uploader's page follows from the permalink.
+
+#### Artist and album pages (`browse`)
+
+An add-on with `browse` answers two requests: `artist`, with the artist, their top songs and their releases, and `collection`, with one album, EP, single or playlist and its songs.
+
+```json
+{"type": "artist", "id": 9, "ref": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF"}
+```
+
+```json
+{"type": "artist", "id": 9,
+ "artist": {"id": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF", "name": "Band",
+            "permalink": "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF"},
+ "tracks": [],
+ "collections": [
+   {"id": "spotify:album:4aawyAB9vmqN3uQ7FjRGTy", "title": "First", "kind": "album", "artist": "Band",
+    "permalink": "https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy", "releaseYear": "2024", "trackCount": 9}
+ ]}
+```
+
+The fields of `artist` and of a `collections` entry are those of `catalogSearch` below, and `collection` may also have `artistPermalink` and `description`. Each source has its own rules for `ref`, `id` and `permalink`. An item that breaks one is left out, and a page whose own artist or album breaks one counts as failed.
+
+| Source | `ref` | `id` and `permalink` |
+|---|---|---|
+| `soundcloud` | the page's permalink | A profile `https://soundcloud.com/<user>` or a set `https://soundcloud.com/<user>/sets/<slug>`. |
+| `spotify` | `spotify:artist:<id>` or `spotify:album:<id>`; anything else is answered `notFound` without asking the add-on | `<id>` is exactly 22 letters and digits, and the permalink is `https://open.spotify.com/artist/<id>` or `https://open.spotify.com/album/<id>` with the same id. `artistPermalink` is the page of the first of `artists`. |
+| others | 1 to 500 printable ASCII characters without `<`, `>` or quotes | Any plain `https://` address. |
+
+Answer `error` with `offline`, `rateLimited` or `notFound` when that is the reason, because the page tells the user. When the reason is that nobody is signed in, answer `failed`: Banana already knows it from the `account` answers and says so.
 
 #### Artists and albums of a search (`catalogSearch`)
 
@@ -191,7 +235,7 @@ An add-on whose manifest and `hello` list `catalogSearch` (next to `search`) is 
 - Both lists are always present, may be empty, and are at most 10 long, in the add-on's own order of relevance. When only part of it could be found, the add-on sends that part. It answers `error` when nothing could be asked. Banana then keeps the tracks and offers to try the artists and albums again.
 - Each artist has the fields of the `artist` answer's `artist`, and each collection those of its `collections` entries, with the same checks: `id`, `name` or `title`, `kind` (`album`, `ep`, `single` or `playlist`), `artist` and `permalink` are required, the rest optional, and an unknown field breaks the protocol. A SoundCloud `permalink` must be a profile (`https://soundcloud.com/<user>`) or a set (`https://soundcloud.com/<user>/sets/<slug>`); an item that fails a check is left out. Banana does not show `description` or `location` in search.
 - An add-on that does not list `catalogSearch` is never sent one and works as before. A Banana that does not know `catalogSearch` refuses the manifest (Settings says it needs a newer Banana), and its update check never offers such a release.
-- Pictures follow the track covers' rules: only SoundCloud's picture hosts, fetched by Banana, never by the page.
+- Pictures follow the track covers' rules: only the picture hosts of the source, fetched by Banana, never by the page.
 
 `id` is a number Banana picks, and each request gets exactly one answer. Banana keeps at most 4 requests out at once per add-on, not counting one `catalogSearch`, and at most one of them a search. A newer search waits until the one out is answered or times out, and replaces an older one that is still waiting, which is answered as failed. An add-on may work through its searches in turn, so this way a search the user already typed past never holds up the newest one for longer than the search that is already out. A `catalogSearch` is the exception: it runs next to the search, and a `search` must be answered even while a `catalogSearch` is stalled. A request without an answer after 15 seconds fails. One late answer to it is ignored; Banana remembers the last 64 requests that timed out, and an answer to an older one counts as an id it never sent.
 
@@ -230,13 +274,13 @@ A track:
   "durationMs": 215000, "permalink": "https://soundcloud.com/uploader/night-drive" }
 ```
 
-- `id`: 1 to 200 bytes of letters, digits and `:._/-`. The add-on's own id for the track.
+- `id`: 1 to 200 bytes of letters, digits and `:._/-`. The add-on's own id for the track. For `spotify` it is `spotify:track:` and exactly 22 letters and digits.
 - `title` and `artist`: required, 1 to 512 bytes. A track without an artist is dropped, so credit is never blank.
 - `album`: optional, at most 512 bytes. A blank or longer album is left out and the track stays. `durationMs`: optional, at most 24 hours.
 - `permalink`: required for `soundcloud`. It must be a public SoundCloud track link, not a playlist.
-- `artworkUrl`: optional, the cover. For `soundcloud` it must be an `https://` address on SoundCloud's picture hosts (`i1.sndcdn.com` and the same with another number), without a query. Banana downloads the 300 px form of it itself, at most 256 KiB, keeps it in memory only and shows it from its own `/art/` route. Any other address is ignored and the result shows the source's logo instead.
+- `artworkUrl`: optional, the cover. For `soundcloud` it must be an `https://` address on SoundCloud's picture hosts (`i1.sndcdn.com` and the same with another number), without a query. Banana downloads the 300 px form of it. For `spotify` it must be `https://i.scdn.co/image/` and 40 lowercase hex digits, and Banana downloads it as it is, so name the size close to 300 px. Banana fetches the picture itself, at most 256 KiB (512 KiB for the picture at the top of a page), keeps it in memory only and shows it from its own `/art/` route. Any other address is ignored and the result shows the source's logo instead.
 
-A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays through SoundCloud's official widget with the uploader's credit and SoundCloud's mark, exactly like a pasted link. A track of any other source is kept only when its add-on has `play`: it is named by the source and `id`, and only that add-on plays it. The page can queue it only from a search result Banana still holds, so the text shown is always what the add-on sent.
+A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays through SoundCloud's official widget with the uploader's credit and SoundCloud's mark, exactly like a pasted link. A track of any other source is kept only when its add-on has `play`: it is named by the source and `id`, and only that add-on plays it. The page can queue it only from a search result, artist page or album page Banana still holds, so the text shown is always what the add-on sent.
 
 ## Page messages
 
@@ -248,12 +292,13 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 - `uninstallAddon { id }` removes an installed add-on.
 - `addonAccount { id, action }` with `signIn` or `signOut`. `signOut` also cancels a waiting sign-in.
 - `openAddonSignIn { id }` opens that add-on's waiting sign-in address in the default browser, at most once a second. The page names only the add-on, never the address.
-- `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, failed }`, where `query_id` is the request's envelope id. With no add-on serving that source, `failed` is true at once.
+- `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, credits, failed }`, where `query_id` is the request's envelope id. `credits` has one list for each track, in the same order, of `{ id, name }` for its credited artists. It is left out when no track has any. With no add-on serving that source, `failed` is true at once.
 - `providerSearchCatalog { source, query }` asks an add-on with `catalogSearch` for the artists, albums and playlists of the same query, in parallel. The answer has the same name: `providerSearchCatalog { source, query_id, artists, collections, failed }`, with an envelope id of its own. An artist has `id`, `name`, `permalink` and optional `followersCount`, `trackCount`, `playlistCount` and `verified`. A collection has `id`, `title`, `kind`, `artist`, `permalink` and optional `releaseYear` and `trackCount`.
 - Search shows the tracks as soon as they are there, and SoundCloud's artists and albums as cards when they land. They are scored by the same rules as every other card and can become the top result. The page keeps still for them: the cards follow the ones from other sources in each section, a section that only they fill goes last, and no song row moves. An artist named exactly like an Apple Music or local artist in the results joins that card.
 - `providerSearchArt { source, query_id, covers }` follows with the covers of either answer as they arrive. Each cover has `index`, the result's place in `tracks`, and `art_url`, a local `/art/` path. A cover from `providerSearchCatalog` also has `of: "artist"` or `of: "collection"`, and `index` is then its place in that list. A newer request of the same kind stops the downloads of the one before.
+- `providerArtist { source, ref }` and `providerCollection { source, ref }` ask an add-on with `browse` for a page. The answers have the same names: `providerArtist { source, query_id, artist, tracks, credits, collections, failed, problem }` and `providerCollection { source, query_id, collection, tracks, credits, failed, problem }`. `credits` is as in a search. A collection may have `artists` and `releaseDate`. When `failed` is true, `problem` says why if that is known: `offline`, `rateLimited`, `notFound`, `signedOut`, `timedOut`, or `off` when no running add-on serves pages for the source.
 - `providerArtistTracks { source, ref, cursor? }` from the page asks for one page of all an artist's tracks, newest first, whether or not they are on a release. The `ref` can also be the link of an album or playlist, and then the page lists that release's songs in its own order: a release page does this for a release whose `providerCollection` answer held fewer songs than its `trackCount` (an answer holds at most 50), and Play and Shuffle on it keep loading the rest into the queue. Nothing changes for an add-on that did not list `browseTracks`: the page shows the songs of the answer and says how many there are. It has no `cursor` for the first page, and then the `next` of the page before. The answer is `providerArtistTracks { source, query_id, tracks, next?, failed }`. `failed` is true at once when no running add-on of that source listed `browseTracks`, so the page keeps the tracks of its `providerArtist` answer. The answer has `partial: true` when the list has a gap the page cannot fill: a page cut to fit one message (it has no `next`, because the page after it would start past the tracks that were left out) or a page the add-on called `incomplete`.
-- `providerBrowseArt { source, query_id, covers }` follows a `providerArtist`, `providerCollection` or `providerArtistTracks` answer the same way. A `providerArtistTracks` page has no picture of its own, so its `index` starts at 1 for its first track. `index` 0 is the page's own picture (the artist's avatar, or the release's cover), then come the `tracks` in order, then an artist's `collections`. The page's own picture and the releases are downloaded at 500 px (at most 512 KiB), tracks at 300 px. A release without a picture shows the artist's avatar, and a release page without one shows a track's. A newer request does not stop them, because the page keeps what it loaded.
+- `providerBrowseArt { source, query_id, covers }` follows a `providerArtist`, `providerCollection` or `providerArtistTracks` answer the same way. A `providerArtistTracks` page has no picture of its own, so its `index` starts at 1 for its first track. `index` 0 is the page's own picture (the artist's avatar, or the release's cover), then come the `tracks` in order, then an artist's `collections`. The page's own picture and the releases may be up to 512 KiB, and SoundCloud's are downloaded at 500 px; tracks are 300 px. A release without a picture shows the artist's avatar, and a release page without one shows a track's. A newer request does not stop them, because the page keeps what it loaded.
 - One page message holds at most 64 KiB of JSON. When an add-on's tracks do not all fit in one `providerSearchResults`, Banana keeps as many of the first ones as fit and leaves out the rest. Fifty tracks with title, artist and album at 512 bytes each come to about 107 KB, so with very long text expect fewer than 50. Short text is never cut.
 
 Without the supervisor (outside the desktop app) these page operations are refused.
