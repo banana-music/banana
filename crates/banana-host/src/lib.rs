@@ -741,8 +741,10 @@ impl Router {
                 self.soundcloud.invalidate_links();
                 (Input::Account(AccountEvent::SignedOut), true)
             }
-            Inbound::AddSoundCloudLink(permalink) if embedded && self.soundcloud.enabled => {
-                return self.soundcloud.request_link(permalink);
+            Inbound::AddSoundCloudLink(permalink, placement)
+                if embedded && self.soundcloud.enabled =>
+            {
+                return self.soundcloud.request_link(permalink, placement);
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
@@ -785,6 +787,22 @@ impl Router {
                     query_id: id,
                     source,
                     query,
+                });
+                return Vec::new();
+            }
+            Inbound::ProviderArtist { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Artist {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
+            Inbound::ProviderCollection { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Collection {
+                    query_id: id,
+                    source,
+                    target,
                 });
                 return Vec::new();
             }
@@ -864,7 +882,7 @@ impl Router {
                 }
             },
             Inbound::Search { .. }
-            | Inbound::AddSoundCloudLink(_)
+            | Inbound::AddSoundCloudLink(..)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }
             | Inbound::Rescan
@@ -886,6 +904,8 @@ impl Router {
             | Inbound::AppleArtDemand(_)
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
+            | Inbound::ProviderArtist { .. }
+            | Inbound::ProviderCollection { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }
@@ -1167,6 +1187,7 @@ impl Router {
         players: &mut Vec<PlayerCommand>,
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
+        self.soundcloud.note_input(&input);
         // Clearing the queue also clears what was saved, and what was still waiting to come back.
         if self.mode == HostMode::Local
             && let Input::Command(command @ Command::ClearQueue) = &input

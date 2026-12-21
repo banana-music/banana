@@ -88,6 +88,8 @@ pub enum OpName {
     AppleArtDemand,
     AppleArtMiss,
     ProviderSearch,
+    ProviderArtist,
+    ProviderCollection,
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
@@ -121,7 +123,10 @@ pub enum Inbound {
     Search {
         query: String,
     },
-    AddSoundCloudLink(banana_core::soundcloud::Permalink),
+    AddSoundCloudLink(
+        banana_core::soundcloud::Permalink,
+        banana_core::session::SoundCloudPlacement,
+    ),
     PlayerReport(banana_core::player::PlayerReport),
     Authorized {
         music_user_token: banana_core::secret::Secret,
@@ -206,6 +211,16 @@ pub enum Inbound {
         source: String,
         query: String,
     },
+    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`.
+    ProviderArtist {
+        source: String,
+        target: String,
+    },
+    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`.
+    ProviderCollection {
+        source: String,
+        target: String,
+    },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
         id: String,
@@ -238,7 +253,7 @@ impl fmt::Debug for Inbound {
                 .debug_struct("Search")
                 .field("query_len", &query.len())
                 .finish(),
-            Self::AddSoundCloudLink(_) => f.write_str("AddSoundCloudLink"),
+            Self::AddSoundCloudLink(..) => f.write_str("AddSoundCloudLink"),
             Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
             Self::Authorized { music_user_token } => f
                 .debug_struct("Authorized")
@@ -319,6 +334,16 @@ impl fmt::Debug for Inbound {
                 .debug_struct("ProviderSearch")
                 .field("source", source)
                 .field("query_len", &query.len())
+                .finish(),
+            Self::ProviderArtist { source, target } => f
+                .debug_struct("ProviderArtist")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .finish(),
+            Self::ProviderCollection { source, target } => f
+                .debug_struct("ProviderCollection")
+                .field("source", source)
+                .field("target_len", &target.len())
                 .finish(),
             Self::SetAddonEnabled { id, enabled } => f
                 .debug_struct("SetAddonEnabled")
@@ -492,6 +517,25 @@ pub enum Outbound {
     ProviderSearchResults {
         source: String,
         query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
+    },
+    /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded.
+    ProviderArtist {
+        source: String,
+        query_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        artist: Option<banana_addon::ProviderArtistView>,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
+        failed: bool,
+    },
+    /// The answer to `providerCollection`. `failed` is true when the collection could not be loaded.
+    ProviderCollection {
+        source: String,
+        query_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        collection: Option<banana_addon::ProviderCollectionView>,
         tracks: Vec<banana_core::track::TrackMeta>,
         failed: bool,
     },
@@ -1279,6 +1323,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtDemand
                 | AppleArtMiss
                 | ProviderSearch
+                | ProviderArtist
+                | ProviderCollection
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
@@ -1332,6 +1378,9 @@ struct SearchPayload {
 #[serde(deny_unknown_fields)]
 struct SoundCloudLinkPayload {
     permalink: banana_core::soundcloud::Permalink,
+    /// Where the track goes once it resolves; Play next when absent.
+    #[serde(default)]
+    placement: banana_core::session::SoundCloudPlacement,
 }
 
 #[derive(Deserialize)]
@@ -1435,6 +1484,14 @@ struct ProviderSearchPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderBrowsePayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AddonIdPayload {
     id: String,
 }
@@ -1480,8 +1537,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
         AddSoundCloudLink => {
-            let SoundCloudLinkPayload { permalink } = parse(payload)?;
-            Inbound::AddSoundCloudLink(permalink)
+            let SoundCloudLinkPayload {
+                permalink,
+                placement,
+            } = parse(payload)?;
+            Inbound::AddSoundCloudLink(permalink, placement)
         }
         Search | AppleSearch => {
             let SearchPayload { query } = parse(payload)?;
@@ -1553,6 +1613,18 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             Inbound::ProviderSearch {
                 source,
                 query: query.to_owned(),
+            }
+        }
+        ProviderArtist | ProviderCollection => {
+            let ProviderBrowsePayload { source, target } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            let target = target.trim().to_owned();
+            if op == ProviderArtist {
+                Inbound::ProviderArtist { source, target }
+            } else {
+                Inbound::ProviderCollection { source, target }
             }
         }
         SetAddonEnabled => {

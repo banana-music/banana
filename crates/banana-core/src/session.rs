@@ -26,6 +26,19 @@ pub struct SessionConfig {
     pub shuffle_seed: u64,         // injected; tests use a constant
 }
 
+/// Where a resolved SoundCloud link goes: the same three places a local song can be sent to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudPlacement {
+    /// Play next: behind the picks already waiting.
+    #[default]
+    Next,
+    /// Add to queue: after every pick and the collection lane.
+    End,
+    /// Play now: it starts at once and the song playing moves to history; the queue stays as it is.
+    Now,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", tag = "type")]
 pub enum Command {
@@ -53,6 +66,8 @@ pub enum Command {
     QueueSoundCloud {
         track: TrackMeta,
         thumbnail_url: Option<String>,
+        #[serde(default)]
+        placement: SoundCloudPlacement,
     },
     PlayNow {
         track: TrackMeta,
@@ -687,34 +702,32 @@ impl Session {
         match command {
             Command::PlayNext { track } => self.queue_pick(track, Origin::Pick, changes),
             Command::PlayNextRun { track, join } => self.queue_pick_run(track, join, changes),
-            Command::AddToEnd { track } => self.queue_add_to_end(track, true, changes),
-            Command::AppendArtistTrack { track } => self.queue_add_to_end(track, false, changes),
+            Command::AddToEnd { track } => {
+                self.queue_add_to_end(track, Origin::Queued, true, changes);
+            }
+            Command::AppendArtistTrack { track } => {
+                self.queue_add_to_end(track, Origin::Queued, false, changes);
+            }
             Command::ClearQueue => self.clear_queue(changes),
             Command::QueueSoundCloud {
                 track,
                 thumbnail_url,
+                placement,
             } => {
-                self.queue_pick(
-                    track,
-                    Origin::SoundCloud {
-                        thumbnail_url,
-                        sound_url: None,
-                    },
-                    changes,
-                );
+                let origin = |queued| Origin::SoundCloud {
+                    thumbnail_url,
+                    sound_url: None,
+                    queued,
+                };
+                match placement {
+                    SoundCloudPlacement::Next => self.queue_pick(track, origin(false), changes),
+                    SoundCloudPlacement::End => {
+                        self.queue_add_to_end(track, origin(true), true, changes);
+                    }
+                    SoundCloudPlacement::Now => self.play_now(track, origin(false), changes),
+                }
             }
-            Command::PlayNow { track, origin } => {
-                let first = self
-                    .queue
-                    .upcoming()
-                    .next()
-                    .filter(|entry| entry.track.identity == track.identity)
-                    .map(|entry| entry.id);
-                let entry = first
-                    .and_then(|id| self.queue.remove(id))
-                    .unwrap_or_else(|| self.new_entry(track, origin));
-                self.start(entry, true, changes);
-            }
+            Command::PlayNow { track, origin } => self.play_now(track, origin, changes),
             Command::StartCollection {
                 source,
                 tracks,
@@ -1129,8 +1142,28 @@ impl Session {
         changes.say(NoticeKind::Jumped { title }, undo);
     }
 
-    fn queue_add_to_end(&mut self, track: TrackMeta, manual: bool, changes: &mut Changes) {
-        let entry = self.new_entry(track, Origin::Queued);
+    /// Starts `track` at once. When the first song up next is the same track, that entry is the one that starts.
+    fn play_now(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
+        let first = self
+            .queue
+            .upcoming()
+            .next()
+            .filter(|entry| entry.track.identity == track.identity)
+            .map(|entry| entry.id);
+        let entry = first
+            .and_then(|id| self.queue.remove(id))
+            .unwrap_or_else(|| self.new_entry(track, origin));
+        self.start(entry, true, changes);
+    }
+
+    fn queue_add_to_end(
+        &mut self,
+        track: TrackMeta,
+        origin: Origin,
+        manual: bool,
+        changes: &mut Changes,
+    ) {
+        let entry = self.new_entry(track, origin);
         if manual {
             let title = entry.track.title.clone();
             let undo = self.record(
