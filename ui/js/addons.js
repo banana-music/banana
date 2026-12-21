@@ -421,13 +421,13 @@ export function serviceAddon(source) {
  return ADDONS.list.find(a => a.official === true && a.source === source) || null;
 }
 
-// Whether songs of `source` can play right now: its add-on is installed and on, and signed in where it has an account.
-// A host without add-ons does not decide this here, so the page keeps listing every service it always did.
+// Whether songs of `source` can play right now: an add-on that serves it is on, and signed in where it has an account.
+// Any provider counts, official or copied in by hand, because the host starts both and only one serves a source at a
+// time. A host without add-ons does not decide this here, so the page keeps listing every service it always did.
 export function servicePlayable(source) {
  if (!hasOp('installAddon')) return true;
- const addon = serviceAddon(source);
- if (!addon || addon.state !== 'on') return false;
- return !addon.capabilities.includes('account') || addon.account?.state === 'signedIn';
+ return ADDONS.list.some(addon => addon.source === source && addon.state === 'on'
+  && (!addon.capabilities.includes('account') || addon.account?.state === 'signedIn'));
 }
 
 // What the More menu holds for an add-on, as the page sees it now.
@@ -530,6 +530,8 @@ function rowModel(addon, label) {
   model.status = 'Checking your account...';
  } else if (account.state === 'signedIn') {
   model.status = account.display ? 'Connected as ' + account.display : 'Connected';
+  // A Disconnect that did not work leaves the account connected; the row says so and keeps Disconnect to try again.
+  if (account.problem) model.lines.push('<div class="ld">' + esc(ACCOUNT_PROBLEM_TEXT[account.problem]) + '</div>');
   accountMain = canAct ? rowBtn('addonSignOut', 'Disconnect', id) : '';
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
  } else {

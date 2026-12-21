@@ -211,6 +211,15 @@ test('signed in shows who, with Disconnect in the same place; a name with markup
  assert.equal(statusOf(bare), 'Connected');
 });
 
+test('a Disconnect that did not work stays visible on the connected row, with Disconnect to try again', () => {
+ const row = rowOf(show([spotify({account: {state: 'signedIn', display: 'Nate', problem: 'signOutFailed'}})]), SP);
+ assert.equal(statusOf(row), 'Connected as Nate');
+ assert.match(row, /Sign-out did not work\. Try again\./);
+ assert.deepEqual(buttons(row), [['addonSignOut', 'Disconnect'], ['addonMore', '']]);
+ const clean = rowOf(show([spotify({account: {state: 'signedIn', display: 'Nate'}})]), SP);
+ assert.doesNotMatch(clean, /did not work/);
+});
+
 test('a sign-in that did not work says so and keeps Connect', () => {
  const row = rowOf(show([spotify({account: {state: 'signedOut', problem: 'signInFailed'}})]), SP);
  assert.equal(statusOf(row), 'Sign-in did not work. Try again.');
@@ -366,6 +375,18 @@ test('Play songs from lists only services that can play now, without rewriting t
  show([soundcloud(), spotify({state: 'available'})]);
  assert.match(sectionHtml('accounts'), /Play songs from/, 'two choices: the card is back');
  assert.equal(saved(), undefined, 'nothing was saved by listing');
+});
+
+test('a hand-copied provider that is on counts for Play songs from, like an official one', () => {
+ const ids = () => [...sectionHtml('accounts').matchAll(/data-set="playFrom" data-val="([^"]+)"/g)].map(m => m[1]);
+ show([soundcloud({state: 'available'}), spotify({state: 'available'}), manual({source: 'soundcloud'})]);
+ assert.deepEqual(ids(), ['soundcloud', 'local'], 'a copied SoundCloud provider that is on can play');
+ show([soundcloud({state: 'available'}), spotify({state: 'available'}), manual({source: 'spotify', capabilities: ['search', 'account'], account: {state: 'signedOut'}})]);
+ assert.deepEqual(ids(), [], 'a copied provider with an account still needs the sign-in');
+ show([soundcloud({state: 'available'}), spotify({state: 'available'}), manual({source: 'spotify', capabilities: ['search', 'account'], account: {state: 'signedIn', display: 'a'}})]);
+ assert.deepEqual(ids(), ['spotify', 'local']);
+ show([soundcloud({state: 'available'}), spotify({state: 'available'}), manual({source: 'soundcloud', state: 'off'})]);
+ assert.deepEqual(ids(), [], 'off cannot play');
 });
 
 test('a menu opened over a modal dialog sits inside it, and goes home when no dialog is open', async () => {
