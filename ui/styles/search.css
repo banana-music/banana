@@ -121,11 +121,12 @@
 .findArt .scArtFallback{width:100%;height:100%}
 .findArt .scArtFallback svg{width:46px;height:46px}
 .findTrack .scArtFallback svg{width:22px;height:22px}
-/* A top result with SoundCloud's linked logo: the last line is beside the card's button, in the same place as inside it. The
-   button still covers the whole card. */
-.findTop.linked .findOpen{height:auto;padding-bottom:0}
+/* A top result with SoundCloud's linked logo: the last line is beside the card's button. The two are centered together, as a
+   button centers what it holds, so the line is in the same place as inside it. The button still covers the whole card. */
+.findTop.linked{display:flex;flex-direction:column;justify-content:center}
+.findTop.linked .findOpen{height:auto;padding-block:0}
 .findTop.linked .findOpen::after{content:"";position:absolute;inset:0;border-radius:inherit}
-.findTop.linked>.findMeta{position:relative;padding:0 92px 24px 24px;pointer-events:none}
+.findTop.linked>.findMeta{position:relative;padding:0 92px 0 24px;pointer-events:none}
 .findTop.linked .sclogo{pointer-events:auto}
 /* The song's link is being read: its play button pulses until it starts. */
 [aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:findBusy 1s ease-in-out infinite alternate}
