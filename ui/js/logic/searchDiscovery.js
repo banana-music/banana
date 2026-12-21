@@ -102,7 +102,7 @@ function textFields(kind, item, field) {
  return [];
 }
 
-function tagMatches(kind, item, tag) {
+export function tagMatches(kind, item, tag) {
  if (tag.field === 'year') {
   const range = parseYearFilter(tag.value);
   if (!range) return false;
@@ -158,7 +158,8 @@ export function suggestions(data, raw, limit = 5, source = 'all') {
  if (parsed.lyrics || parsed.fields.length || !parsed.freeText) return [];
  const q = fold(parsed.freeText), qWords = q.split(' ').filter(Boolean);
  if (!q) return [];
- const sourceOk = x => source === 'all' || (x.srcs ? x.srcs.includes(source) : x.src === source);
+ // What lands after the songs (`scOnly`) adds no suggestion: that row is above the results and would push them down.
+ const sourceOk = x => !x.scOnly && (source === 'all' || (x.srcs ? x.srcs.includes(source) : x.src === source));
  const candidates = [];
  const add = (kind, label, pop) => {
   const text = String(label ?? '').trim();

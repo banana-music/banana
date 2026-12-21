@@ -2141,3 +2141,26 @@ fn a_next_song_that_ends_early_lets_the_first_one_fade_out_instead_of_stopping()
     assert!(step < 0.002, "no click in the fade-out: {step}");
     assert!(before > 0.2);
 }
+
+// ---- Levels for the full screen player ----
+
+#[test]
+fn the_engine_reports_the_levels_of_what_was_heard_and_none_while_paused() {
+    let files = Fixtures::new();
+    let path = files.write("levels.wav", &wav(RATE, RATE * 2, tone(440.0, 0.5)));
+    let mut harness = Harness::new([(1, path)]);
+    assert_eq!(harness.engine.levels(), None, "nothing before a song");
+    harness.load(1, slot(1), [None, None], true);
+    harness.primed();
+    harness.advance(400);
+    wait(|| harness.engine.levels().is_some());
+    let levels = harness.engine.levels().expect("levels while playing");
+    // A 440 Hz sine at half scale: loud, and mostly in the 150 to 500 Hz band.
+    assert!(levels.rms > 180, "{levels:?}");
+    let loudest = (0..5).max_by_key(|&k| levels.bands[k]);
+    assert_eq!(loudest, Some(1), "{levels:?}");
+
+    harness.send(PlayerCommand::Pause);
+    harness.advance(100);
+    wait(|| harness.engine.levels().is_none());
+}

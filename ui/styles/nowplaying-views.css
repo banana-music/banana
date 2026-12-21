@@ -9,65 +9,124 @@
 :root.light .fs,:root.light .mini{--pb-track:var(--track-off);--pb-bub-bg:#1A1813;--pb-bub-fg:#F5F1E6}
 
 /* ---------- Full screen ---------- */
-.fs{--fs-art:clamp(160px,calc(var(--ui-view-h) - 400px),520px);position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:var(--bg);color:var(--text);overflow:hidden;opacity:0;transform:translateY(24px);transition:opacity .26s var(--ease),transform .26s var(--ease)}
+/* Design handoff "Drift and pulse" (21 December): a dark stage over three blurred, drifting copies of the cover. The stage is dark
+   in both themes; the queue drawer keeps the theme's panel colours. */
+.fs{--fs-cover:clamp(200px,calc(var(--ui-view-h) - 460px),620px);--fs-glow:255 210 63;position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:#0E0D0B;color:#FFFFFF;overflow:hidden;opacity:0;transform:translateY(24px);transition:opacity .26s var(--ease),transform .26s var(--ease)}
 .fs[hidden]{display:none}
 .fs:not(.in){pointer-events:none}
 .fs.in{opacity:1;transform:none}
-/* The cover's colour glows from the top left, as the page's own tint does (views/shared.js setTint). */
-.fs::before{content:"";position:absolute;inset:0;background:radial-gradient(70% 60% at 28% 0%,var(--fs-tint,transparent),transparent 100%);pointer-events:none}
-.fs-top{position:relative;z-index:1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;height:64px;padding:0 24px;flex:none}
-.fs-from{text-align:center;font:500 13px var(--ui);color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fs-tools{display:flex;gap:4px}
-.fs-tools .fs-tool-on{width:auto;min-width:28px;padding:0 8px;color:var(--accent-text);background:var(--s5)}
+/* The background: the copies in one breathing layer, then a dark layer and a vignette. Only transform and filter animate. */
+.fs-bg{position:absolute;inset:0;overflow:hidden;background:#0E0D0B;pointer-events:none}
+.fs-bg::after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(10,9,8,0) 45%,rgba(10,9,8,.6) 100%),rgba(10,9,8,.42)}
+.fs-breath{position:absolute;inset:0;animation:fsBreathe 4.8s ease-in-out infinite}
+.fs-copy{position:absolute;aspect-ratio:1;overflow:hidden}
+.fs-copy canvas,.fs-copy svg{display:block;width:100%;height:100%}
+.fs-copy.c1{left:-20%;top:-30%;width:90%;filter:blur(90px) saturate(1.5);opacity:.8;animation:fsDrift1 46s ease-in-out infinite alternate}
+.fs-copy.c2{right:-25%;top:-10%;width:85%;filter:blur(100px) saturate(1.5);opacity:.7;transform:rotate(180deg) scale(1.1);animation:fsDrift2 58s ease-in-out infinite alternate}
+.fs-copy.c3{left:10%;bottom:-60%;width:100%;filter:blur(110px) saturate(1.4);opacity:.6;transform:rotate(90deg);animation:fsDrift3 38s ease-in-out infinite alternate}
+@keyframes fsDrift1{from{transform:translate(0,0) rotate(0deg) scale(1)}to{transform:translate(18%,12%) rotate(120deg) scale(1.2)}}
+@keyframes fsDrift2{from{transform:translate(0,0) rotate(180deg) scale(1.1)}to{transform:translate(-16%,18%) rotate(40deg) scale(.9)}}
+@keyframes fsDrift3{from{transform:translate(0,0) rotate(90deg) scale(1)}to{transform:translate(12%,-20%) rotate(250deg) scale(1.25)}}
+/* The board's steady breath, for songs Banana cannot hear. A local song drives --fs-b (0 to 1) instead (fullscreenMotion.js). */
+@keyframes fsBreathe{0%,100%{filter:brightness(1)}50%{filter:brightness(1.06)}}
+.fs.fs-live .fs-breath{animation:none;filter:brightness(calc(1 + .06 * var(--fs-b,0)))}
+.fs-top{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;height:84px;padding:0 28px;flex:none}
+.fs-from{display:none}
+.fs-tools{display:flex;gap:6px}
+.fs-tools .fs-tool-on{width:auto;min-width:44px;padding:0 12px;color:var(--accent-text);background:rgba(255,255,255,.12)}
 .fs-badge{font-size:12px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .fs-moreinfo{display:block;margin-top:10px;font-size:13px}
-.fs .iconbtn,.mini .iconbtn{color:var(--text2)}
-.fs .iconbtn:hover,.mini .iconbtn:hover{color:var(--text)}
-.fs .iconbtn[aria-pressed="true"],.mini .iconbtn[aria-pressed="true"]{color:var(--accent-text)}
-.fs .iconbtn:focus-visible,.fs .ctl:focus-visible,.fs [role="slider"]:focus-visible,.mini .iconbtn:focus-visible,.mini .ctl:focus-visible,.mini [role="slider"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fs-top .iconbtn{width:44px;height:44px;border-radius:50%;color:rgba(255,255,255,.82);transition:background 140ms ease-out,color 140ms ease-out}
+.fs-top .iconbtn svg{width:22px;height:22px}
+.fs-top .fs-close svg{width:24px;height:24px}
+.fs-top .iconbtn:hover:not(:disabled){color:#FFFFFF;background:rgba(255,255,255,.12)}
+.fs-top .iconbtn[aria-pressed="true"]{color:var(--accent);background:rgba(255,255,255,.12)}
+.mini .iconbtn{color:var(--text2)}
+.mini .iconbtn:hover{color:var(--text)}
+.mini .iconbtn[aria-pressed="true"]{color:var(--accent-text)}
+.fs .iconbtn:focus-visible,.fs .ctl:focus-visible,.fs .heart:focus-visible,.fs [role="slider"]:focus-visible,.fs .textlink:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.mini .iconbtn:focus-visible,.mini .ctl:focus-visible,.mini [role="slider"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fs-body{position:relative;z-index:1;flex:1;min-height:0;display:flex}
-.fs-main{flex:1;min-width:0;overflow-y:auto;container:fsmain/inline-size;padding:0 40px 32px}
-.fs-grid{min-height:100%;max-width:1100px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;gap:28px}
-.fs-art{width:min(100%,var(--fs-art));aspect-ratio:1;position:relative}
-.fs-art .art,.fs-art .fsart{width:100%;height:100%;border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.5)}
-.fs-art .blank{display:grid;place-items:center;background:var(--s4)}
+.fs-main{flex:1;min-width:0;overflow-y:auto;container:fsmain/inline-size;padding:0 40px 60px}
+.fs-grid{min-height:100%;max-width:1336px;margin:0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:40px}
+.fs-art{flex:none;width:min(100%,var(--fs-cover),420px);min-height:0;aspect-ratio:1;position:relative}
+.fs-art .art,.fs-art .fsart{position:relative;width:100%;height:100%;border-radius:22px;box-shadow:0 40px 100px rgba(0,0,0,.55)}
+/* The glow, in the cover's most saturated colour (--fs-glow), breathes with the background. Its peak is drawn once; the breath
+   only fades and grows it (filter and transform). */
+.fs-art::before{content:"";position:absolute;inset:0;border-radius:22px;box-shadow:0 0 90px rgb(var(--fs-glow) / .16);filter:opacity(.375);transform:scale(.985);animation:fsGlow 4.8s ease-in-out infinite;pointer-events:none}
+@keyframes fsGlow{0%,100%{filter:opacity(.375);transform:scale(.985)}50%{filter:opacity(1);transform:scale(1.015)}}
+.fs.fs-live .fs-art::before{animation:none;filter:opacity(calc(.375 + .625 * var(--fs-b,0)));transform:scale(calc(.985 + .03 * var(--fs-b,0)))}
+.fs-art .blank{display:grid;place-items:center;background:#2A2620}
 .fs-art .blank svg{width:96px;height:58px;opacity:.5}
-.fs-side{width:100%;max-width:520px;display:flex;flex-direction:column;gap:18px;min-width:0}
-.fs-head{display:flex;align-items:flex-start;gap:12px}
-.fs-ti{flex:1;min-width:0}
-.fs-title{font:700 clamp(24px,3.4vw,34px)/1.15 var(--display);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fs-by{font-size:16px;color:var(--text2);margin-top:6px}
-.fs-head .heart{flex:none;width:44px;height:44px}
-.fs-head .heart svg{width:24px;height:24px}
+.fs-side{width:100%;max-width:620px;display:flex;flex-direction:column;gap:34px;min-width:0}
+.fs-head{display:flex;align-items:flex-start;gap:20px}
+.fs-ti{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.fs-title{font:700 clamp(32px,3.48cqi,64px)/1.02 var(--display);letter-spacing:-.02em;color:#FFFFFF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-bottom:.06em}
+.fs-by{font:400 20px/1.3 var(--ui);color:rgba(255,255,255,.75)}
+.fs-by .textlink{color:inherit}
+.fs-head .heart{flex:none;width:44px;height:44px;margin-top:8px;border-radius:50%;color:rgba(255,255,255,.82)}
+.fs-head .heart svg{width:26px;height:26px}
 .fs-head .npwarn{flex-basis:100%}
-.fs .prog{margin-top:6px}
-.fs .ctrls{justify-content:center;gap:24px}
-.fs .ctl{width:44px;height:44px}
+/* Progress: the bar, then the wave mark and the elapsed time on the left, the length on the right. */
+.fs .prog{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-areas:"seek seek seek seek" "wave pos . dur";align-items:center;column-gap:10px;row-gap:5px;margin:0}
+.fs .prog .seek{grid-area:seek}
+.fs .prog [data-tpos]{grid-area:pos}
+.fs .prog [data-tdur]{grid-area:dur}
+.fs .prog .tm{min-width:0;width:auto;font:600 14px/1 var(--ui);color:rgba(255,255,255,.72);font-variant-numeric:tabular-nums;text-align:left}
+.fs .prog [data-tdur]{text-align:right}
+.fs .seek>.track{height:6px;background:rgba(255,255,255,.18)}
+.fs .seek>.knob{width:14px;height:14px;margin:-7px 0 0 -7px;background:#FFFFFF;box-shadow:0 2px 8px rgba(0,0,0,.4);transform:scale(1)}
+.fs-wave{grid-area:wave;display:inline-flex;align-items:center;gap:3px;height:16px}
+.fs-wave i{width:3px;height:16px;border-radius:2px;background:var(--accent);opacity:.85;transform-origin:center;animation:fsBar 900ms ease-in-out infinite alternate}
+.fs-wave i:nth-child(1){animation-duration:820ms}
+.fs-wave i:nth-child(2){animation-duration:1040ms;animation-delay:-300ms}
+.fs-wave i:nth-child(3){animation-duration:760ms;animation-delay:-150ms}
+.fs-wave i:nth-child(4){animation-duration:960ms;animation-delay:-450ms}
+.fs-wave i:nth-child(5){animation-duration:880ms;animation-delay:-220ms}
+@keyframes fsBar{from{transform:scaleY(.45)}to{transform:scaleY(.9)}}
+.fs.fs-paused .fs-wave i,.fs.fs-live .fs-wave i{animation:none;transform:scaleY(.45)}
+/* Transport: 36px apart, Play an 84px accent circle that grows on hover. */
+.fs .ctrls{justify-content:center;gap:36px}
+.fs .ctl{width:44px;height:44px;color:rgba(255,255,255,.82)}
 .fs .ctl svg{width:22px;height:22px}
-.fs .ctl.big{width:64px;height:64px}
-.fs .ctl.big .pmbox{width:28px;height:28px}
+.fs [data-ctl="prev"],.fs [data-ctl="next"]{color:#FFFFFF}
+.fs [data-ctl="prev"] svg,.fs [data-ctl="next"] svg{width:26px;height:26px}
+.fs .ctl:hover:not(:disabled){color:#FFFFFF;background:rgba(255,255,255,.12)}
+.fs .ctl.big{width:84px;height:84px;background:var(--accent);box-shadow:0 12px 32px rgba(255,210,63,.28);transition:transform 140ms ease-out}
+.fs .ctl.big:hover:not(:disabled){background:var(--accent);filter:none;transform:scale(1.05)}
+.fs .ctl.big .pmbox{width:30px;height:30px}
+.fs .ctl.tg[aria-pressed="true"],.fs .ctl.tg[data-mode="one"]{color:var(--accent)}
 .volrow{display:flex;align-items:center;justify-content:center;gap:8px}
 .volrow .vol{width:160px}
-.fs-slots{display:grid;gap:12px;margin-top:6px}
-.fs-slot{background:var(--hover);border-radius:12px;padding:14px 16px}
-.fs-slot h3{font:600 12px/1 var(--ui);letter-spacing:.06em;text-transform:uppercase;color:var(--text2);margin-bottom:10px}
-.fs-dl div{display:flex;gap:12px;padding:3px 0;font-size:14px;min-width:0}
-.fs-dl dt{flex:none;width:64px;color:var(--text2)}
-.fs-dl dd{min-width:0;overflow-wrap:anywhere}
+.fs .volrow{gap:3px}
+.fs .volrow .vol{width:220px}
+.fs .vol>.track{height:5px;background:rgba(255,255,255,.18)}
+.fs .vol .fill{background:#FFFFFF}
+.fs .vol>.knob{background:#FFFFFF}
+/* The cards under the controls (Credits and the hooks): frosted glass. */
+.fs-slots{display:grid;gap:12px}
+.fs-slot{padding:20px 24px;border-radius:18px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.09);backdrop-filter:blur(24px)}
+.fs-slot h3{font:700 12px/1 var(--ui);letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.6);margin-bottom:12px}
+.fs-dl{display:grid;grid-template-columns:110px minmax(0,1fr);row-gap:8px;font-size:15px;line-height:19px}
+.fs-dl div{display:contents}
+.fs-dl dt{color:rgba(255,255,255,.62)}
+.fs-dl dd{min-width:0;margin:0;overflow-wrap:anywhere}
+.fs-dl .textlink{color:inherit}
 /* The queue drawer: the panel's own rows (player.css .uprow) in a 360px column; under 900px it floats over the view. */
-.fs-queue{width:360px;flex:none;display:flex;flex-direction:column;min-height:0;padding:0 20px 20px;background:var(--np-bg);border-left:1px solid var(--b1);animation:fsQueueIn .22s var(--ease)}
+.fs-queue{position:relative;z-index:1;width:360px;flex:none;display:flex;flex-direction:column;min-height:0;padding:0 20px 20px;background:var(--np-bg);color:var(--text);border-left:1px solid var(--b1);animation:fsQueueIn .22s var(--ease)}
 .fs-queue[hidden]{display:none}
 .fs-qhead{display:flex;align-items:center;gap:8px;height:48px;flex:none}
 .fs-qhead h3{flex:1;font:600 14px/1 var(--ui);color:var(--text2)}
 .fs-uplist{flex:1}
 @keyframes fsQueueIn{from{opacity:0;transform:translateX(16px)}to{opacity:1;transform:none}}
+/* Cover and column side by side, 96px apart at the board's size, both narrowing with the window. */
 @container fsmain (min-width:820px){
- .fs-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);justify-items:stretch;gap:56px}
- .fs-art{justify-self:end;width:min(100%,clamp(220px,calc(var(--ui-view-h) - 200px),560px))}
- .fs-side{justify-self:start;align-self:center}
+ .fs-grid{flex-direction:row;gap:clamp(40px,7.2cqi,96px)}
+ .fs-art{width:min(var(--fs-cover),42cqi)}
+ .fs-side{flex:0 1 620px;width:auto}
 }
 @media (max-width:900px){.fs-queue{position:absolute;right:0;top:0;bottom:0;z-index:2;width:min(360px,100%);box-shadow:var(--shadow)}}
-@media (max-height:640px){.fs-top{height:52px}.fs-main{padding:0 24px 20px}.fs-grid{gap:18px}.fs .ctl.big{width:56px;height:56px}}
+@media (max-height:640px){.fs-top{height:56px}.fs-main{padding:0 24px 20px}.fs-side{gap:18px}.fs .ctl.big{width:64px;height:64px}}
 
 /* ---------- Mini player ---------- */
 /* The window keeps its own size (the shell sets it), so the page ignores the Appearance zoom here and fills the window. */
@@ -101,3 +160,9 @@ html.mini-mode section.mini:not([hidden]){display:flex}
 /* Reduced motion (the setting or the OS): nothing in either view animates or transitions, and every control keeps working. */
 .reduce-motion .fs,.reduce-motion .fs *,.reduce-motion .fs *::before,.reduce-motion .fs *::after,.reduce-motion .mini *,.reduce-motion .mini *::before,.reduce-motion .mini *::after{animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){.fs,.fs *,.fs *::before,.fs *::after,.mini *,.mini *::before,.mini *::after{animation:none!important;transition:none!important}}
+/* Reduced motion: the background is a still, blurred cover, the breath and glow rest, and the wave mark stands still at full height
+   (screen 06), whatever the song had set. */
+.reduce-motion .fs .fs-breath{filter:none!important}
+.reduce-motion .fs .fs-art::before{filter:opacity(.375)!important;transform:none!important}
+.reduce-motion .fs .fs-wave i{transform:none!important}
+@media (prefers-reduced-motion:reduce){.fs .fs-breath{filter:none!important}.fs .fs-art::before{filter:opacity(.375)!important;transform:none!important}.fs .fs-wave i{transform:none!important}}

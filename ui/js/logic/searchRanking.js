@@ -173,13 +173,15 @@ export function rankSongs(list) {
 // Every item has pop (0 to 30): local play counts or the provider's shelf order (higher is earlier).
 // Songs and albums have one src, artists have srcs[], playlists have src ('library' for the user's own) and songs[] (song ids).
 // Songs may carry isrc and len (seconds) so that the same song from two sources shows once (see sameSong).
-export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
+// `extraTags` are field filters that did not come from the query (the Artist, Year and Genre pills): they narrow every kind
+// exactly like the same typed `artist:`, `year:` or `genre:` filter, and the typed query is left as it is.
+export function search(catalog, query, source, preferred = R.defaultPrefer[0], extraTags = []) {
   const parsed = parseSearchQuery(query);
   const ok = (it) => source === 'all' || (it.srcs ? it.srcs.includes(source) : it.src === source);
   const none = (lyricsUnavailable = false) => ({top: null, songs: [], artists: [], albums: [], yours: [], others: [],
     counts: {songs: 0, artists: 0, albums: 0, playlists: 0}, lyricsUnavailable, parsed});
   if (parsed.lyrics) return none(true);
-  const tags = parsed.fields;
+  const tags = extraTags.length ? [...parsed.fields, ...extraTags] : parsed.fields;
   const hasTags = tags.length > 0;
   const queryWords = words(parsed.freeText);
   if (!queryWords.length && !hasTags) return none();
@@ -193,8 +195,11 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
   const containsQuery = allowContains(qNorm) ? qNorm : '';
   const hasContains = text => !!containsQuery && normalize(text).includes(containsQuery);
   const coverOf = fields => wordsCovered(queryWords, fields, significant);
+  // SoundCloud's own artists, albums and playlists (`scOnly`) land after everything else, so they follow the cards that
+  // are already there instead of pushing them along. The top result is picked from all of them by score alone.
   const ranked = (list) => list.filter((x) => x.score > 0)
-    .sort((a, b) => (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
+    .sort((a, b) => (a.scOnly ? 1 : 0) - (b.scOnly ? 1 : 0)
+      || (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
   const localExact = (name, src) => src === 'local' && normalize(name) === qNorm;
   // The query names an artist when its whole free text equals one of a song's credited names.
   const freeNorm = queryWords.join(' ');
