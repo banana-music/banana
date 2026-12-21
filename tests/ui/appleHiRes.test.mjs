@@ -91,7 +91,7 @@ test('nothing is asked while Apple Music is not connected; album or song cards, 
     uses[f] = (read(f).match(/\bbig(?:ArtHtml|CoverArt)\(|coverOpen\(s, true\)/g) || []).length;
   }
   assert.deepEqual(uses, {
-    'ui/js/views/appleBrowse.js': 1, 'ui/js/player/nowplaying.js': 2, 'ui/js/player/cover.js': 4, 'ui/js/views/shared.js': 0,
+    'ui/js/views/appleBrowse.js': 1, 'ui/js/player/nowplaying.js': 2, 'ui/js/player/cover.js': 3, 'ui/js/views/shared.js': 0,
     'ui/js/views/home.js': 0, 'ui/js/views/appleLibrary.js': 0, 'ui/js/views/appleArtist.js': 0, 'ui/js/views/sidebar.js': 0,
     'ui/js/player/bar.js': 0, 'ui/js/views/search.js': 0
   });

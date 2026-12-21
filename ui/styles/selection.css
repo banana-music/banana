@@ -13,6 +13,8 @@ html.light{--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3);--sel-bg:rgba(255
 .tt tbody tr.selected:focus-visible td:first-child{box-shadow:inset 2px 2px 0 var(--text),inset 0 -2px 0 var(--text),inset 5px 0 0 var(--sel-line)}
 .findRows .findRow.selected{border-radius:8px;box-shadow:inset 3px 0 0 var(--sel-line)}
 .view.has-sel .tt tbody tr{cursor:default}
+.uplist .uprow.selected,.fs-uplist .uprow.selected{background:var(--sel-bg);box-shadow:inset 3px 0 0 var(--sel-line)}
+.app:has(.fs:not([hidden])) .selbar{left:0;right:0;bottom:20px;z-index:41}
 
 /* 2. The count bar: a pill over the page's bottom edge, centred on the page (not the sidebar or the Now playing panel). */
 .selbar{position:absolute;left:var(--sidebar);right:var(--np);bottom:calc(var(--bar) + 18px);z-index:40;display:flex;justify-content:center;padding:0 16px;pointer-events:none}

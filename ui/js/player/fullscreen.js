@@ -1,3 +1,4 @@
+import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {S, album, albumTitle, artistName, curSong} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
@@ -176,7 +177,7 @@ export function renderFullscreen() {
   if (queueOpen) {
    const qk = JSON.stringify([autoplayNotice(), ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
    const covers = S.up.map(e => artKey(songCover(e.song).art)).join('|');
-   if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
+   if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); paintQueue(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
    cache.covers = covers;
   }
  }
@@ -193,6 +194,7 @@ export function openFullscreen(opts = {}) {
  r.innerHTML = shellHtml();
  r.hidden = false;
  if (r.classList) { r.classList.remove('in'); r.classList.toggle('q-open', queueOpen); }
+ clearSel();
  setInert(true);
  renderFullscreen();
  // Forcing a layout between hidden=false and .in lets the fade and rise run; reduced motion skips them in CSS.
@@ -213,6 +215,7 @@ export function closeFullscreen(opts = {}) {
  cancelWithin(r);
  open = false;
  if (r.classList) r.classList.remove('in');
+ clearSel();
  setInert(false);
  if (motionReduced()) finishClose(); else { clearTimeout(closeTimer); closeTimer = setTimeout(finishClose, 260); if (closeTimer && typeof closeTimer.unref === 'function') closeTimer.unref(); }
  const back = trigger; trigger = null;
@@ -224,6 +227,7 @@ export function closeFullscreen(opts = {}) {
 }
 export function toggleFullscreen(opts) { return open ? closeFullscreen(opts) : openFullscreen(opts); }
 export function toggleFsQueue(on) {
+ clearSel();
  queueOpen = on === undefined ? !queueOpen : !!on;
  const r = root();
  if (r && r.classList) r.classList.toggle('q-open', queueOpen);

@@ -18,6 +18,12 @@ The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`,
 
 Views draw by building HTML strings and replacing the view's content. Clicks and keys reach the page through listeners that `main.js` installs, never through `onclick` attributes, which the CSP blocks.
 
+## Selecting songs
+
+Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. From the keyboard, use Ctrl+Space to toggle a row, Shift+Up or Shift+Down to extend the range, and Tab to reach the actions. Ctrl+A selects the current list, including rows that Up next has yet to draw. Escape clears the selection.
+
+`selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only.
+
 ## Talking to the host
 
 Only `ui/js/host.js` may use `window.banana`, the object that `crates/banana-ipc/src/bridge.js` puts on the page. A test fails if any other file names it.
