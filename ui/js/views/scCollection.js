@@ -1,6 +1,7 @@
 import {canProviderBrowse, providerCollectionState, requestProviderCollection} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
 import {normalizeListValue} from '../logic/listTools.js';
+import {dateHeading, dateLabel} from '../logic/trackDates.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {scLink, scLogoStatic, scSetLink, scUserLink} from '../soundcloud.js';
 import {Lib, S} from '../state.js';
@@ -35,8 +36,9 @@ export function kindLabel(kind) {
  return 'Playlist';
 }
 
-/* The page's song for a track of an artist or release page, with its picture once the host has sent it. */
-export function registerBrowseTrack(track, art) {
+/* The page's song for a track of an artist or release page, with its day when the add-on knew it, and its picture once the
+   host has sent it. */
+export function registerBrowseTrack(track, art, date) {
  const link = scLink(track?.identity?.soundCloud);
  const title = typeof track?.title === 'string' ? track.title.trim() : '';
  const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
@@ -53,6 +55,7 @@ export function registerBrowseTrack(track, art) {
   durationMs: Number.isFinite(+(track.durationMs ?? track.duration_ms)) ? Math.max(0, Math.round(+(track.durationMs ?? track.duration_ms))) : 0,
   identity: {soundCloud: link},
   art: art || s.art || null,
+  date: date || s.date || null,
   sc: {link, sound: null}
  });
  Lib.songs.set(id, s);
@@ -62,11 +65,12 @@ export function registerBrowseTrack(track, art) {
 /* The song rows of a release, and of an artist's whole list. `rows` holds each song and its place for a picture.
    `owner` is the artist whose page this is: a release lists every song's uploader (releases mix uploaders), while an artist's
    own list names one only when it is someone else. The Album column shows only when some song has an album, which a
-   SoundCloud track seldom has. `first` is the number of the first row. */
+   SoundCloud track seldom has. Without one, that column holds the day of each song when some song has a day.
+   `first` is the number of the first row. */
 export function trackRowsHtml(rows, owner, first = 1) {
  if (!rows.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
- const album = rows.some(({s}) => s.albumName);
- const head = '<div class="findRow findHead"><span>#</span><span>Title</span>' + (album ? '<span class="findAlbum">Album</span>' : '') + '<span>Time</span></div>';
+ const album = rows.some(({s}) => s.albumName), column = album ? 'Album' : dateHeading(rows.map(({s}) => s.date));
+ const head = '<div class="findRow findHead"><span>#</span><span>Title</span>' + (column ? '<span class="findAlbum">' + column + '</span>' : '') + '<span>Time</span></div>';
  const body = rows.map(({s, at}, i) => {
   const playing = S.cur && S.cur.song === s.id;
   const heart = likeableSong(s) ? heartBtn(s.id) : '';
@@ -79,12 +83,12 @@ export function trackRowsHtml(rows, owner, first = 1) {
    '<div><button class="ellipsis" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
    (showArtist ? '<span class="findMeta">' + scMarkHtml(12) + '<span class="ellipsis">' + showArtist + '</span></span>' : '') +
    '</div></div>' +
-   (album ? '<span class="findAlbum ellipsis">' + esc(s.albumName) + '</span>' : '') +
+   (column ? '<span class="findAlbum ellipsis">' + esc(album ? s.albumName : dateLabel(s.date)) + '</span>' : '') +
    '<span>' + esc(s.durationMs ? fmt(s.durationMs) : '') + '</span>' +
    (acts ? '<span class="findacts">' + acts + '</span>' : '') +
    '</div>';
  }).join('');
- return '<div class="findRows full' + (album ? '' : ' noalbum') + '">' + head + body + '</div>';
+ return '<div class="findRows full' + (column ? '' : ' noalbum') + '">' + head + body + '</div>';
 }
 
 /* What the filter box looks at in a song: its title, its uploader when that is not the page's own artist (typing the artist's
@@ -120,7 +124,7 @@ export function viewScCollection(rawRef) {
  }
 
  const col = entry.collection;
- const rows = (entry.tracks || []).map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i]), at: 1 + i})).filter(row => row.s);
+ const rows = (entry.tracks || []).map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i], entry.dates?.[i]), at: 1 + i})).filter(row => row.s);
  const tracks = rows.map(row => row.s);
  const cover = coverSource(entry, ref);
  setTint(coverTint(cover));

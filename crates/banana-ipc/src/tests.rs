@@ -3464,12 +3464,34 @@ fn addons_and_provider_results_have_stable_wire_names() {
         query_id: 4,
         tracks: Vec::new(),
         credits: vec![Vec::new()],
+        dates: vec![None],
         failed: true,
     };
     assert_eq!(
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    // The days of the tracks, in their order. A release date and the day of an upload are told apart.
+    let day = |day: &str, uploaded| {
+        Some(banana_addon::ProviderDate {
+            day: day.into(),
+            uploaded,
+        })
+    };
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderSearchResults {
+            source: "soundcloud".into(),
+            query_id: 4,
+            tracks: Vec::new(),
+            credits: Vec::new(),
+            dates: vec![day("2013", false), None, day("2024-05-01", true)],
+            failed: false,
+        })
+        .unwrap(),
+        json!({"op": "providerSearchResults",
+            "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": false,
+                "dates": [{"day": "2013"}, null, {"day": "2024-05-01", "uploaded": true}]}})
     );
     let artist = banana_addon::to_artist_view(
         "soundcloud",
@@ -3502,6 +3524,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .into_iter()
         .map(|credit| vec![credit])
         .collect(),
+        dates: Vec::new(),
         collections: Vec::new(),
         failed: true,
         problem: Some(BrowseProblem::RateLimited),
@@ -3528,6 +3551,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
             collection: None,
             tracks: Vec::new(),
             credits: Vec::new(),
+            dates: Vec::new(),
             failed: true,
             problem: None,
         })
@@ -3614,6 +3638,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         source: "soundcloud".into(),
         query_id: 6,
         tracks: Vec::new(),
+        dates: Vec::new(),
         next: next.map(str::to_owned),
         partial: false,
         failed,
@@ -3628,6 +3653,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
             source: "soundcloud".into(),
             query_id: 6,
             tracks: Vec::new(),
+            dates: Vec::new(),
             next: None,
             partial: true,
             failed: false,

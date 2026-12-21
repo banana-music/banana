@@ -74,7 +74,7 @@ function songsHtml(entry, a, rows, ref) {
  const retry = '<button class="linkbtn" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Try again</button>';
  const section = (list, foot) => '<section class="sec scall" aria-label="Songs"><div class="sechead"><h2>Songs</h2></div>' + list + foot + '</section>';
  if (feed) {
-  const feedRows = feed.pages.flatMap(page => page.tracks.map((track, i) => ({s: registerBrowseTrack(track, page.art[1 + i]), at: 'p' + page.answered + '.' + (1 + i)}))).filter(row => row.s);
+  const feedRows = feed.pages.flatMap(page => page.tracks.map((track, i) => ({s: registerBrowseTrack(track, page.art[1 + i], page.dates?.[i]), at: 'p' + page.answered + '.' + (1 + i)}))).filter(row => row.s);
   // A first page that failed leaves the artist answer's own tracks, so the list is never empty because of a failure alone.
   const shown = feedRows.length ? feedRows : feed.state === 'failed' && rows.length > SC_ARTIST_TOP_ROWS ? rows : [];
   const more = feedHasMore(feed);
@@ -119,7 +119,7 @@ export function viewScArtist(rawRef) {
 
  const a = entry.artist;
  const list = entry.tracks || [];
- const rows = list.map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i]), at: 1 + i})).filter(row => row.s);
+ const rows = list.map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i], entry.dates?.[i]), at: 1 + i})).filter(row => row.s);
  const collections = (entry.collections || []).map((col, i) => ({...col, at: 1 + list.length + i, art: entry.art?.[1 + list.length + i]}));
  const releases = collections.filter(c => c.kind !== 'playlist').sort((x, y) => (+y.releaseYear || 0) - (+x.releaseYear || 0));
  const playlists = collections.filter(c => c.kind === 'playlist');

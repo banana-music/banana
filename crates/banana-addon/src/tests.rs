@@ -1050,3 +1050,39 @@ fn credits_name_artist_pages_of_their_source_and_are_bounded() {
     assert!(results(MAX_CREDITS).is_ok());
     assert_eq!(results(MAX_CREDITS + 1), Err(FrameError::Malformed));
 }
+
+#[test]
+fn a_track_takes_its_release_date_and_only_then_the_day_of_its_upload() {
+    let dated = |extra: serde_json::Value| {
+        let mut raw = json!({"id": "soundcloud:tracks:1", "title": "Song", "artist": "Uploader",
+            "permalink": "https://soundcloud.com/uploader/song"});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let track = serde_json::from_value::<AddonTrack>(raw).unwrap();
+        assert!(
+            to_track_meta("soundcloud", &track, false).is_some(),
+            "a day never costs the track"
+        );
+        to_date(&track).map(|date| (date.day, date.uploaded))
+    };
+    let day = |day: &str, uploaded| Some((day.to_owned(), uploaded));
+    assert_eq!(
+        dated(json!({"releaseDate": "2003-06-02", "uploadDate": "2007-09-22"})),
+        day("2003-06-02", false)
+    );
+    assert_eq!(dated(json!({"releaseDate": "2003"})), day("2003", false));
+    assert_eq!(
+        dated(json!({"uploadDate": "2012-05-23"})),
+        day("2012-05-23", true)
+    );
+    // A day that is not on the calendar is no day, and none is made up in its place.
+    assert_eq!(
+        dated(json!({"releaseDate": "2023-02-29", "uploadDate": "2024-02-29"})),
+        day("2024-02-29", true)
+    );
+    for bad in ["2024-02-30", "2024-05-01T10:00:00Z", "0000", "soon", ""] {
+        assert_eq!(dated(json!({"releaseDate": bad, "uploadDate": bad})), None);
+    }
+    assert_eq!(dated(json!({})), None);
+}

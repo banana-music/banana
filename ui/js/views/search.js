@@ -10,6 +10,7 @@ import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js'
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {creditSegments} from '../logic/artistCredits.js';
+import {dateYear} from '../logic/trackDates.js';
 import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
@@ -173,6 +174,8 @@ function catalog(q) {
      len: lenOf(s),
      src: providerSrc,
      pop,
+     year: dateYear(track.date),
+     yearUploaded: !!track.date?.uploaded,
      providerMatch: true
     });
    });
@@ -456,7 +459,8 @@ function songByline(x, s, top = false) {
   if (page) pages.set(v.src, page);
  }
  const src = preferredArtistSource(pages);
- const year = top && x.year ? ' · ' + esc(x.year) : '';
+ // The card shows a bare year, which reads as the year the song came out, so the year of an upload stays off it.
+ const year = top && x.year && !x.yearUploaded ? ' · ' + esc(x.year) : '';
  if (!src) {
   const name = esc(artistName(s) || x.artist);
   const search = ids.length === 1 && s?.sc && name;

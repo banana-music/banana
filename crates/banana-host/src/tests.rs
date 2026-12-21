@@ -2810,6 +2810,7 @@ fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
         query_id: 1,
         tracks: vec![found.clone()],
         credits: Vec::new(),
+        dates: Vec::new(),
         failed: false,
     }]);
     router.relay(play(&claimed));

@@ -660,3 +660,41 @@ test('pictures of an artist page land on the avatar, the rows and the releases t
   assert.doesNotMatch(draw(), new RegExp(art(9)));
  });
 });
+
+const dayCells = html => [...html.matchAll(/<span class="findAlbum ellipsis">([^<]*)<\/span>/g)].map(m => m[1]);
+const heading = html => /<div class="findRow findHead"><span>#<\/span><span>Title<\/span>(?:<span class="findAlbum">([^<]*)<\/span>)?/.exec(html)?.[1];
+
+test('a song list without albums shows the day of each song, and its heading says what kind of day that is', async () => {
+ await withArtist({tracks: numbered(1, 2)}, ({asked, draw}) => {
+  draw();
+  const page = (first, dates, next) => {
+   onBridge({op: 'providerArtistTracks', payload: {source: 'soundcloud', query_id: asked.at(-1).query, failed: false, tracks: numbered(first, 3), dates, next}});
+   return songsOf(draw());
+  };
+  const more = () => requestProviderArtistTracks('soundcloud', 'https://soundcloud.com/uploader');
+  let html = page(100, [{day: '2024-05-01', uploaded: true}, null, {day: '2023-12-31', uploaded: true}], 'p2');
+  assert.equal(heading(html), 'Uploaded');
+  assert.deepEqual(dayCells(html), ['1 May 2024', '', '31 Dec 2023'], 'a song without a day has an empty cell, so the columns line up');
+  more();
+  // A release date on a later page: the column holds both kinds now, and no longer calls them all uploads.
+  html = page(200, [{day: '2003'}, {day: '2016-01'}, {day: '2024-13-99x'}]);
+  assert.equal(heading(html), 'Date');
+  assert.deepEqual(dayCells(html).slice(3), ['2003', 'Jan 2016', '']);
+ }, {feed: true});
+ await withArtist({tracks: numbered(1, 2)}, ({asked, draw}) => {
+  draw();
+  onBridge({op: 'providerArtistTracks', payload: {source: 'soundcloud', query_id: asked[0].query, failed: false, tracks: numbered(300, 2), dates: [{day: '2003-06-02'}, null]}});
+  assert.equal(heading(songsOf(draw())), 'Released');
+ }, {feed: true});
+});
+
+test('songs of an add-on that sends no days are listed as before', async () => {
+ await withArtist({tracks: numbered(1, 2)}, ({draw, answer}) => {
+  draw();
+  answer({tracks: numbered(400, 3)});
+  const html = songsOf(draw());
+  assert.equal(heading(html), undefined);
+  assert.deepEqual(dayCells(html), []);
+  assert.match(html, /findRows full noalbum/);
+ }, {feed: true});
+});

@@ -128,7 +128,8 @@ export function preferOrder(preferred) {
 }
 
 /* songs: already scored. Each result keeps the details of the version it plays from (the first in `prefer`), lists every
-   version in versions[] and srcs[] in that order, and takes the best score and pop of its versions. Same grouping as the
+   version in versions[] and srcs[] in that order, and takes the best score and pop of its versions. Its year is the first
+   one a version knows, with a year that is only the upload's (`yearUploaded`) last. Same grouping as the
    design board's mergeSongs (a song joins the first group holding a version it is the same song as), found through two
    indexes instead of comparing every pair, so a whole local library stays quick. */
 export function mergeSongs(songs, prefer) {
@@ -153,8 +154,9 @@ export function mergeSongs(songs, prefer) {
  return groups.map((vs) => {
   if (vs.length === 1) return {...vs[0], versions: vs, srcs: [vs[0].src]};
   vs.sort((a, b) => rank(a.src) - rank(b.src));
+  const dated = vs.find((v) => v.year && !v.yearUploaded) || vs.find((v) => v.year);
   // Two copies on one service (the album and a compilation, say) still name that service once.
-  return {...vs[0], versions: vs, srcs: [...new Set(vs.map((v) => v.src))],
+  return {...vs[0], ...(dated ? {year: dated.year, yearUploaded: !!dated.yearUploaded} : {}), versions: vs, srcs: [...new Set(vs.map((v) => v.src))],
    score: Math.max(...vs.map((v) => v.score)), pop: Math.max(...vs.map((v) => v.pop || 0)),
    byArtist: vs.some((v) => v.byArtist)};
  });
@@ -186,6 +188,9 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
   const queryWords = words(parsed.freeText);
   if (!queryWords.length && !hasTags) return none();
   const byFields = (kind, item) => matchesAllFields(kind, item, tags);
+  // A song's year is known once its versions are merged, so that filter waits until then: a 2013 song uploaded again in
+  // 2019 is a 2013 song, and the count beside a year is the number of songs it leaves.
+  const yearTags = tags.filter((t) => t.field === 'year'), otherTags = tags.filter((t) => t.field !== 'year');
   const browseAll = !queryWords.length;
   const multi = queryWords.length > 1;
   const contentWords = multi ? queryWords.filter(w => !STOP_WORDS.has(w)) : queryWords;
@@ -207,7 +212,7 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
   const byQueryArtist = (artist) => !!freeNorm
     && (normalize(artist || '') === freeNorm || creditNames(artist).includes(freeNorm));
 
-  const scored = catalog.songs.filter(ok).filter((s) => byFields('song', s)).map((s) => {
+  const found = catalog.songs.filter(ok).filter((s) => matchesAllFields('song', s, otherTags)).map((s) => {
     if (browseAll) return {...s, kind: 'song', score: 1};
     const cover = coverOf([s.title, s.artist, s.album]);
     const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album);
@@ -238,7 +243,8 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
     return { ...s, kind: 'song', score, byArtist: score > 1 && byQueryArtist(s.artist) };
   }).filter((s) => s.score > 0);
   // The same song from several sources is one result that plays from the preferred one.
-  const songs = rankSongs(mergeSongs(scored, preferOrder(preferred)));
+  const songs = rankSongs(mergeSongs(found, preferOrder(preferred)).filter((s) => matchesAllFields('song', s, yearTags)));
+  const scored = yearTags.length ? songs.flatMap((s) => s.versions) : found;
   // Songs whose own title matches a non-stop-word query word (or the whole query) drive related artists and albums.
   const titleHit = (title) => qualifies(coverOf([title]), allStop) || hasContains(title);
   const titleHits = browseAll ? [] : scored.filter((s) => titleHit(s.title));

@@ -51,4 +51,4 @@ pub use store::{
     AccountState, AccountView, AddonState, AddonView, Check, ENABLED_FILE, Enabled,
     MAX_ENABLED_BYTES, Release, Removed, catalog_view, view,
 };
-pub use track::{AddonTrack, to_track_meta};
+pub use track::{AddonTrack, ProviderDate, to_date, to_track_meta};

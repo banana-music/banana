@@ -3,6 +3,7 @@ import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
+import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
@@ -709,7 +710,7 @@ function cachedSearch(source, term) {
 function cacheSearch(entry) {
  const key = cacheKey(entry.source, entry.term);
  searchCache.delete(key);
- searchCache.set(key, {tracks: entry.tracks, credits: entry.credits, art: entry.art, found: entry.found, answered: entry.answered, at: Date.now()});
+ searchCache.set(key, {tracks: entry.tracks, credits: entry.credits, dates: entry.dates, art: entry.art, found: entry.found, answered: entry.answered, at: Date.now()});
  while (searchCache.size > SEARCH_CACHE_SIZE) searchCache.delete(searchCache.keys().next().value);
 }
 
@@ -742,7 +743,7 @@ function startProviderSearch(source, term, fresh = false) {
   const ask = hit.found.state !== 'done' && canCatalogSearch(source);
   // They count as on their way from the first drawing on, so a kept answer without songs does not say "No results" yet.
   if (ask) hit.found = {...newFound(), state: 'loading'};
-  const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
+  const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, dates: hit.dates, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
   if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);
   return;
@@ -792,6 +793,9 @@ export function retryProviderSearch(source) {
  if (retried && route.name === 'search') renderView({keepFocus: true});
 }
 
+/* The day of each track of an answer, or null, in the order of its tracks. */
+const datesOf = payload => Array.isArray(payload.dates) ? payload.dates.slice(0, MAX_RESULTS).map(cleanDate) : [];
+
 export function onProviderSearchResults(payload) {
  if (!payload || typeof payload !== 'object') return;
  const entry = providerSearches.get(payload.source);
@@ -804,6 +808,7 @@ export function onProviderSearchResults(payload) {
  evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
  entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
+ entry.dates = datesOf(payload);
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
  if (route.name === 'search') renderView({keepFocus: true});
@@ -925,7 +930,7 @@ export function providerSearchTracks(source, raw) {
    const album = typeof track.album === 'string' ? track.album.trim() : '';
    const rawMs = +(track.durationMs ?? track.duration_ms);
    const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
-   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null}];
+   return [{link, title, artist, album, durationMs, date: entry.dates?.[index] || null, art: entry.art?.[index] || null}];
   });
  }
  return entry.tracks.flatMap((track, index) => {
@@ -938,7 +943,7 @@ export function providerSearchTracks(source, raw) {
   const identity = track?.identity && typeof track.identity === 'object' && !Array.isArray(track.identity) ? track.identity : null;
   const rawServiceId = identity && typeof identity[source] === 'string' ? identity[source].trim() : '';
   const idKey = rawServiceId || String(index);
-  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), art: entry.art?.[index] || null}];
+  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), date: entry.dates?.[index] || null, art: entry.art?.[index] || null}];
  });
 }
 
@@ -1126,7 +1131,7 @@ export function onProviderArtistTracks(payload) {
  if (payload.failed === true || !Array.isArray(payload.tracks)) {
   feed.state = 'failed';
  } else {
-  feed.pages.push({answered: payload.query_id, tracks, art: []});
+  feed.pages.push({answered: payload.query_id, tracks, dates: datesOf(payload), art: []});
   // A page may hold no tracks and still have more after it (SoundCloud's own pages are often empty), so only a missing cursor ends the list. The next page waits for a click.
   feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
   // Some tracks were left out (the add-on could not list them, or they did not fit one message): the list says so at its end.
@@ -1157,6 +1162,7 @@ export function onProviderArtist(payload) {
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
   entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
+  entry.dates = datesOf(payload);
   entry.answered = payload.query_id;
   entry.art = [];
   entry.state = 'done';
@@ -1182,6 +1188,7 @@ export function onProviderCollection(payload) {
   entry.collection = payload.collection;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
+  entry.dates = datesOf(payload);
   entry.answered = payload.query_id;
   entry.art = [];
   entry.state = 'done';

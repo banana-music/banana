@@ -24,7 +24,8 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 ///
 /// - `artists`: `artists` on a track, a collection summary and a collection.
 /// - `releaseDate`: `releaseDate` on a collection summary and a collection.
-pub const FEATURES: &str = "artists releaseDate";
+/// - `trackDates`: `releaseDate` and `uploadDate` on a track.
+pub const FEATURES: &str = "artists releaseDate trackDates";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.

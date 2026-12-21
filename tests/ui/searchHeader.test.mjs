@@ -157,3 +157,69 @@ test('the stylesheet puts the dropdown 8px under the field and gives the menu si
  assert.match(css, /\.findPills\[data-wrapped\] \.findPillDiv\{display:none\}/);
  assert.match(css, /\.findPills\[data-wrapped\]\{flex-basis:100%\}/, 'a wrapped group always takes its own line, so it cannot creep back up without its divider');
 });
+
+test('a year filter goes by the year of the merged song: a release year before the year of an upload', () => {
+ const v = (id, src, title, len, extra) => ({id, src, title, artist: 'Band', album: '', time: '', len, pop: 5, genre: '', year: '', ...extra});
+ const data = {artists: [], albums: [], playlists: [], songs: [
+  v('l1', 'local', 'Love One', 100, {year: 2013}), v('s1', 'soundcloud', 'Love One', 100, {year: '2019', yearUploaded: true}),
+  v('a2', 'apple', 'Love Two', 200), v('s2', 'soundcloud', 'Love Two', 200, {year: '2019', yearUploaded: true}),
+  v('s3', 'soundcloud', 'Love Three', 300, {year: '2019'}),
+  v('s4', 'soundcloud', 'Love Four', 400)
+ ]};
+ const all = search(data, 'love', 'all', 'apple');
+ assert.equal(all.songs.length, 4);
+ assert.deepEqual(pillValues('year', all.songs).map(y => y.value + ':' + y.count), ['2019:2', '2013:1'], 'the song without a year is in no year');
+ for (const {value, count} of pillValues('year', all.songs)) {
+  assert.equal(search(data, 'love', 'all', 'apple', [{field: 'year', value}]).counts.songs, count, value);
+  assert.equal(search(data, 'love year:' + value, 'all', 'apple').counts.songs, count, value);
+ }
+ // The upload stays out of the way of the year the song came out, and the merged row keeps both versions.
+ const [one] = search(data, 'love year:2013', 'all', 'apple').songs;
+ assert.deepEqual(one.versions.map(x => x.id), ['s1', 'l1']);
+ // With only SoundCloud picked there is no other version, so the year is the upload's.
+ assert.deepEqual(ids(search(data, 'love year:2019', 'soundcloud', 'apple')), ['s1', 's2', 's3']);
+});
+
+test('SoundCloud songs with a day are in the Year menu, its count, the pill and a typed year', async t => {
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+ const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
+ const {onBridge} = await import('../../ui/js/host.js');
+ const {viewSearch} = await import('../../ui/js/views/search.js');
+ const bridge = globalThis.window.banana, had = bridge.providerSearch;
+ let query = 900;
+ bridge.providerSearch = () => ++query;
+ t.after(() => { bridge.providerSearch = had; resetAddons(); router.setRoute({name: 'home'}); });
+ onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud (unofficial)', source: 'soundcloud', capabilities: ['search'], state: 'on'}]});
+ const songs = html => [...html.matchAll(/class="findRow[^"]*" data-song="([^"]*)"/g)].map(m => m[1].split('/').at(-1)).sort();
+ const track = n => ({title: 'Stress Relief ' + n, artist: 'Uploader ' + n, duration_ms: 1000 * n, identity: {soundCloud: 'https://soundcloud.com/uploader/song-' + n}});
+ // Runs a query to its answer. The songs: released 2003, uploaded 2012, uploaded 2012, a broken day, and no day at all.
+ const answered = (q, dates = [{day: '2003-06-02'}, {day: '2012-05-23', uploaded: true}, {day: '2012', uploaded: true}, {day: 'soon'}, null]) => {
+  router.setRoute({name: 'search', q});
+  onSearchInput(q);
+  viewSearch(q);
+  t.mock.timers.tick(300);
+  onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: query, failed: false, tracks: [1, 2, 3, 4, 5].map(track), ...(dates ? {dates} : {})}});
+  return viewSearch(q);
+ };
+ const tab = () => searchAction('findTab', {dataset: {tab: 'songs'}});
+ assert.ok(pillBtn(answered('stress relief'), 'year'));
+ searchAction('findPill', {dataset: {id: 'year'}});
+ let html = viewSearch('stress relief');
+ assert.deepEqual([...html.matchAll(/data-v="(\d+)"[^]*?<span class="fc">(\d+)<\/span>/g)].map(m => m[1] + ':' + m[2]), ['2012:2', '2003:1'], 'no year is made up for the other two');
+ searchAction('findPillPick', {dataset: {id: 'year', v: '2012'}});
+ tab();
+ assert.deepEqual(songs(viewSearch('stress relief')), ['song-2', 'song-3']);
+ // The top card shows a year only when it is the one the song came out.
+ assert.doesNotMatch(viewSearch('stress relief'), / · 2012/);
+
+ html = answered('stress relief year:2003');
+ tab();
+ assert.deepEqual(songs(viewSearch('stress relief year:2003')), ['song-1']);
+ assert.match(html, / · 2003/);
+
+ // An add-on that sends no days (0.2.0): the songs are found as before, and there is no Year pill to offer.
+ html = answered('stress', null);
+ assert.ok(!pillBtn(html, 'year'));
+ tab();
+ assert.equal(songs(viewSearch('stress')).length, 5);
+});
