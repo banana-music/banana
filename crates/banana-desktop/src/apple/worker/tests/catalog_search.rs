@@ -317,6 +317,29 @@ fn a_repeated_search_comes_from_cache_and_an_older_waiting_search_is_never_sent(
 }
 
 #[test]
+fn an_empty_phrase_search_tries_the_same_seed_in_either_word_order() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    for (id, term) in [(550, "runaway kanye"), (551, "kanye runaway")] {
+        rig.link.0.lock().unwrap().search_all_replies = [BrowseReply::EmptySearch].into();
+        let out = rig.browse(id, search_req(term));
+        assert_eq!(
+            shelves(&page_for(&out, id).expect("fallback page").4).len(),
+            4
+        );
+        assert!(page_for(&rig.browse(id + 10, search_req(term)), id + 10).is_some());
+    }
+    assert_eq!(
+        search_terms(&rig)
+            .into_iter()
+            .map(|(term, _)| term)
+            .collect::<Vec<_>>(),
+        ["runaway kanye", "runaway", "kanye runaway", "runaway"]
+    );
+}
+
+#[test]
 fn a_search_too_large_asks_for_fewer_and_a_rate_limit_backs_off_then_says_busy() {
     let mut rig = new_rig(&[]);
     quick_browse(&mut rig);

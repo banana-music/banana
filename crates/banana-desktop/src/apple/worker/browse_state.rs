@@ -316,6 +316,7 @@ pub(super) struct BrowseJob {
     pub(super) offset: u32,
     pub(super) limit: u8,
     pub(super) attempt: u8,
+    pub(super) search_fallback: Option<String>,
     pub(super) pending: Option<BrowsePending>,
     pub(super) in_flight: bool,
     pub(super) not_before: Duration,
