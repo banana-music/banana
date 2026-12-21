@@ -8,7 +8,7 @@ const {songMenuItems} = await import('../../ui/js/actions.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {routeValid, setRoute} = await import('../../ui/js/router.js');
 const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
-const {onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
+const {SC, onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
@@ -266,9 +266,51 @@ test('A single-track Play now during an in-progress collection batch runs next a
     {id: 12, track: {identity: {soundCloud: links[1]}}}
    ]);
    assert.deepEqual(queued[3], {permalink: links[2], placement: 'end'});
+   onLinkQueued([
+    {id: 11, track: {identity: {soundCloud: solo}}},
+    {id: 10, track: {identity: {soundCloud: links[0]}}},
+    {id: 12, track: {identity: {soundCloud: links[1]}}},
+    {id: 13, track: {identity: {soundCloud: links[2]}}}
+   ]);
    assert.equal(queued.length, 4);
   });
  } finally {
+  clearTimeout(SC.timer);
+  SC.state = 'idle';
+  resetLink();
+  resetAddons();
+ }
+});
+
+test('Queueing two 50-track collections before the first lookup finishes preserves every track in order', async () => {
+ resetAddons();
+ resetLink();
+ const queued = [];
+ try {
+  await withBridge({
+   addSoundCloudLink: payload => { queued.push(payload); return queued.length; }
+  }, () => {
+   const first = Array.from({length: 50}, (_, i) => `https://soundcloud.com/uploader/first-${i + 1}`);
+   const second = Array.from({length: 50}, (_, i) => `https://soundcloud.com/uploader/second-${i + 1}`);
+   const expected = [...first, ...second];
+
+   assert.equal(queueLinks(first), true);
+   assert.equal(queueLinks(second), true);
+   assert.equal(queued.length, 1);
+   assert.equal(SC.batch.length, 99);
+
+   const entries = [];
+   for (let i = 0; i < expected.length; i++) {
+    assert.deepEqual(queued[i], {permalink: expected[i], placement: 'end'});
+    entries.push({id: 100 + i, track: {identity: {soundCloud: expected[i]}}});
+    onLinkQueued(entries);
+   }
+   assert.equal(queued.length, 100);
+   assert.equal(SC.batch.length, 0);
+  });
+ } finally {
+  clearTimeout(SC.timer);
+  SC.state = 'idle';
   resetLink();
   resetAddons();
  }
