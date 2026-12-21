@@ -206,8 +206,44 @@ mod tests {
     use super::*;
     use std::{
         io::{BufRead, BufReader, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
     };
+
+    fn respond(stream: &mut TcpStream, request_line: &str, reply: &str) -> (String, String) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = BufReader::new(&mut *stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), request_line);
+        let mut auth = String::new();
+        let mut length = 0;
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            let (key, value) = line.split_once(':').unwrap();
+            if key.eq_ignore_ascii_case("authorization") {
+                auth = value.trim().to_owned();
+            }
+            if key.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        (auth, String::from_utf8(body).unwrap())
+    }
 
     #[test]
     fn broker_errors_and_oversize_responses_do_not_become_search_results() {
@@ -263,6 +299,78 @@ mod tests {
         ] {
             assert_eq!(catalog.search("test").unwrap_err(), expected);
         }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn account_uses_the_broker_for_sign_in_and_account_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .proxy(None)
+            .build()
+            .new_agent();
+        let catalog = Catalog { origin, agent };
+        let server = std::thread::spawn(move || {
+            for (request, response) in [
+                (
+                    "GET /v1/status HTTP/1.1",
+                    r#"{"available":true,"clientId":"mock","redirectUri":"banana://soundcloud/callback"}"#,
+                ),
+                (
+                    "POST /v1/oauth/exchange HTTP/1.1",
+                    r#"{"access_token":"mock-access","refresh_token":"mock-refresh","expires_in":3600}"#,
+                ),
+                ("GET /v1/me HTTP/1.1", r#"{"username":"Mock Listener"}"#),
+                (
+                    "POST /v1/oauth/refresh HTTP/1.1",
+                    r#"{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}"#,
+                ),
+                (
+                    "GET /v1/me/likes/tracks HTTP/1.1",
+                    r#"{"items":[{"permalink":"https://soundcloud.com/artist/track","title":"Track","uploader":"Artist","durationMs":48000}],"more":true}"#,
+                ),
+                ("POST /v1/disconnect HTTP/1.1", r#"{"disconnected":true}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (auth, body) = respond(&mut stream, request, response);
+                match request {
+                    "POST /v1/oauth/exchange HTTP/1.1" => {
+                        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(body["code"], "mock-code");
+                        assert_eq!(body["verifier"].as_str().unwrap().len(), 43);
+                        assert!(auth.is_empty());
+                    }
+                    "POST /v1/oauth/refresh HTTP/1.1" => {
+                        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(body, serde_json::json!({"refreshToken": "mock-refresh"}));
+                        assert!(auth.is_empty());
+                    }
+                    "GET /v1/me HTTP/1.1" => assert_eq!(auth, "Bearer mock-access"),
+                    "GET /v1/status HTTP/1.1" => assert!(auth.is_empty()),
+                    _ => assert_eq!(auth, "Bearer rotated-access"),
+                }
+            }
+        });
+        let pending = catalog.begin_sign_in().unwrap();
+        let (_, state) = pending
+            .url
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .unwrap();
+        let callback = format!("banana://soundcloud/callback?code=mock-code&state={state}");
+        let tokens = catalog.finish_sign_in(pending, &callback).unwrap();
+        assert_eq!(
+            catalog.account_name(&tokens).unwrap().as_str(),
+            "Mock Listener"
+        );
+        let tokens = catalog.refresh_account(&tokens).unwrap();
+        let (likes, more) = catalog.account_likes(&tokens).unwrap();
+        assert!(more);
+        assert_eq!(likes.len(), 1);
+        assert_eq!(likes[0].artist.as_str(), "Artist");
+        catalog.disconnect_account(&tokens).unwrap();
         server.join().unwrap();
     }
 
