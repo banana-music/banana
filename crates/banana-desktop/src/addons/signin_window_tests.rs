@@ -672,6 +672,8 @@ fn an_unanswered_restore_can_be_forgotten_from_the_signed_out_row() {
     let sessions = FakeSessions::holding(GOOD);
     let mut harness = started("restore-forget", ADDON, token_never_answered, &sessions);
     harness.until(has_account(AccountState::Checking));
+    // The status answer comes in and the kept session is sent; nothing answers it.
+    settle(&mut harness);
     harness.now += REQUEST_TIMEOUT;
     let out = harness.addons.tick(harness.now);
     let account = account_for(&out, ADDON).unwrap();
@@ -691,10 +693,27 @@ fn an_unanswered_restore_can_be_forgotten_from_the_signed_out_row() {
 }
 
 #[test]
+fn a_status_check_that_fails_before_the_restore_offers_to_forget_the_kept_session() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("restore-no-status", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::Checking));
+    // The status question is still out: it times out before the session was ever offered.
+    harness.now += REQUEST_TIMEOUT;
+    let out = harness.addons.tick(harness.now);
+    let account = account_for(&out, ADDON).unwrap();
+    assert_eq!(account.state, AccountState::SignedOut);
+    assert_eq!(account.problem, Some(SESSION_RESTORE_FAILED));
+    ask(&mut harness, false);
+    assert_eq!(sessions.saved(), None);
+}
+
+#[test]
 fn a_new_window_sign_in_forgets_the_prior_session_before_opening() {
     let sessions = FakeSessions::holding(GOOD);
     let mut harness = started("restore-replace", ADDON, token_never_answered, &sessions);
     harness.until(has_account(AccountState::Checking));
+    // The status answer comes in and the kept session is sent; nothing answers it.
+    settle(&mut harness);
     harness.now += REQUEST_TIMEOUT;
     harness.addons.tick(harness.now);
 

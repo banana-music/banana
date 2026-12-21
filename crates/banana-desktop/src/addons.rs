@@ -1317,6 +1317,7 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.failed(action);
+                            flag_kept_session(&mut self.sessions, account, action);
                         }
                     }
                     Request::Token { epoch, restore } => {
@@ -2426,6 +2427,7 @@ impl Addons {
                     && account.epoch == epoch
                 {
                     account.failed(action);
+                    flag_kept_session(&mut self.sessions, account, action);
                 }
             }
             (
@@ -2511,6 +2513,26 @@ impl Addons {
             out.extend(self.views());
         }
         out
+    }
+}
+
+/// A first status check that failed leaves a kept session untried. The row says so, which is also what offers to
+/// forget it.
+fn flag_kept_session(
+    sessions: &mut Option<Box<dyn SessionStore>>,
+    account: &mut Account,
+    action: AccountAction,
+) {
+    if action == AccountAction::Status
+        && account.window_ok
+        && !account.restored
+        && account.wait.is_none()
+        && account.view.state == AccountState::SignedOut
+        && sessions
+            .as_mut()
+            .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)))
+    {
+        account.view.problem = Some(SESSION_RESTORE_FAILED);
     }
 }
 
