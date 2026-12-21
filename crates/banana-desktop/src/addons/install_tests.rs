@@ -837,6 +837,46 @@ fn a_check_never_offers_the_same_or_an_older_release() {
 }
 
 #[test]
+fn a_check_does_not_offer_the_installed_version_when_local_files_differ_but_reinstall_repairs_them()
+{
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"current program").publish(&github);
+    let mut harness = harness("check-same-version-differs", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.addons.shutdown();
+
+    // The program on disk is changed by hand, at the same version the release has.
+    let mut again = Harness::with_fakes(
+        "check-same-version-differs-2",
+        &[(ID, "soundcloud", hello_search)],
+        &[],
+    );
+    again.addons.installer = Some(
+        Installer::new(Arc::new(github.clone()), signed).idle_timeout(Duration::from_millis(200)),
+    );
+    std::fs::write(again.folder(ID).join("bin").join(EXE), b"edited by hand").unwrap();
+    std::fs::write(
+        again.folder(ID).join("addon.json"),
+        serde_json::to_vec(&Release::new("0.2.0", b"").manifest).unwrap(),
+    )
+    .unwrap();
+    again.addons.start(again.now);
+    let out = again.check(false);
+    assert!(
+        list(&out).is_none_or(|views| views.iter().all(|view| !view.update)),
+        "the same version is not news, whatever is on disk"
+    );
+    assert!(!view_of(&again.addons.views(), ID).update);
+    assert_eq!(again.exe().as_deref(), Some(&b"edited by hand"[..]));
+
+    // An explicit Reinstall of that version still puts the release's files back.
+    again.installed(ID);
+    assert_eq!(again.exe().as_deref(), Some(&b"current program"[..]));
+    assert!(!view_of(&again.addons.views(), ID).update);
+}
+
+#[test]
 fn a_check_does_not_offer_a_release_this_banana_cannot_read_and_an_install_leaves_the_working_one()
 {
     let github = FakeGitHub::default();

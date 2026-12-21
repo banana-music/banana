@@ -222,13 +222,18 @@ impl Installer {
     }
 
     /// Whether a newer release of `listed` than the installed one is out, and one this Banana can run: the version it
-    /// offers. It reads the newest release and its signed file list, and one small file the list names (the manifest,
-    /// checked against its listed size and hash), and nothing is written. A release whose manifest this Banana cannot
-    /// read (it needs a newer Banana), or that is not newer than what is installed, is not offered.
+    /// offers. Newer means a later version number; the same version with different files on disk is not offered. It
+    /// reads the newest release and its signed file list, and one small file the list names (the manifest, checked
+    /// against its listed size and hash), and nothing is written. A release whose manifest this Banana cannot read (it
+    /// needs a newer Banana), or that is not newer than what is installed, is not offered.
     pub fn check(&self, listed: &Official, addons_dir: &Path) -> Result<Option<String>, Failure> {
         let deadline = Instant::now() + CHECK_TIMEOUT;
         let newest = self.newest(listed, deadline)?;
-        if is_up_to_date(&addons_dir.join(listed.id), listed.id, &newest.index) {
+        // Only a strictly newer version is news. A release at the installed version never is, even when the files on disk
+        // differ from it: that is a repair, which the user asks for with Reinstall (`prepare` still does it).
+        let installed = read_manifest(&addons_dir.join(listed.id))
+            .and_then(|bytes| parse_manifest(&bytes, listed.id).ok());
+        if !installed.is_some_and(|one| is_later_version(&newest.index.version, &one.version)) {
             return Ok(None);
         }
         let file = newest
