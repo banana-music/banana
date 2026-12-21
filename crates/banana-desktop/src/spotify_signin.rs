@@ -88,6 +88,12 @@ pub fn is_profile_path(app_data: &Path, path: &Path) -> bool {
     })
 }
 
+/// Whether a failed window open hands the waiting address to the system browser. A refused address
+/// ([`SignInError::Url`]) is never sent anywhere; profile, window and web view failures fall back to the browser.
+pub fn opens_in_browser_on_failure(error: SignInError) -> bool {
+    !matches!(error, SignInError::Url)
+}
+
 /// Deletes the sign-in profile folder, retrying briefly because WebView2 child processes can hold files for a
 /// moment. A missing folder is already clean.
 pub fn remove_profile_dir(profile: &Path) -> io::Result<()> {
@@ -349,6 +355,21 @@ mod tests {
             fitted_inner_size(1.0, None, 39),
             PhysicalSize::new(560, 900)
         );
+    }
+
+    #[test]
+    fn only_window_failures_auto_open_the_browser() {
+        assert!(
+            !opens_in_browser_on_failure(SignInError::Url),
+            "a refused address never opens in the browser"
+        );
+        for error in [
+            SignInError::Profile,
+            SignInError::Window,
+            SignInError::WebView,
+        ] {
+            assert!(opens_in_browser_on_failure(error), "{error:?}");
+        }
     }
 
     #[test]
