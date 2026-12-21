@@ -70,6 +70,8 @@ const SOURCE_TAKEN: &str = "sourceTaken";
 /// Account `problem` codes.
 const SIGN_IN_FAILED: &str = "signInFailed";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
+/// The official Spotify add-on whose device-code sign-in opens in Banana's Spotify sign-in window.
+pub const SPOTIFY_ADDON: &str = "spotify-librespot";
 
 /// A started add-on process, as the supervisor needs it.
 pub trait AddonProcess: Send {
@@ -650,6 +652,37 @@ impl Addons {
     /// The sign-in link to open in the user's browser, once, after they asked for it.
     pub fn take_sign_in_link(&mut self) -> Option<String> {
         self.open_link.take()
+    }
+
+    /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the official
+    /// Spotify add-on's device-code sign-in uses this window; every other add-on keeps the browser link flow.
+    pub fn sign_in_window(&self) -> Option<(String, Option<String>)> {
+        let account = self
+            .slots
+            .get(SPOTIFY_ADDON)?
+            .running
+            .as_ref()?
+            .account
+            .as_ref()?;
+        if account.view.state != AccountState::SigningIn {
+            return None;
+        }
+        Some((account.view.url.clone()?, account.view.code.clone()))
+    }
+
+    /// The Spotify sign-in window was closed by the user: cancels a still waiting Spotify sign-in, exactly like the
+    /// page's Cancel. A sign-in that already finished is left signed in.
+    pub fn cancel_sign_in_window(&mut self, now: Instant) -> Vec<Outbound> {
+        if self.sign_in_window().is_none() {
+            return Vec::new();
+        }
+        self.request(
+            AddonRequest::Account {
+                id: SPOTIFY_ADDON.to_owned(),
+                sign_in: false,
+            },
+            now,
+        )
     }
 
     /// The user's sign-in or sign-out. Signing out while a sign-in waits cancels it.
