@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Banana">
+<title>Banana</title>
+<rect width="256" height="256" fill="#14120F"/>
+<!-- The mark fills 17 of 24 parts of the width, as in the card preview, so Discord's circle clips no bar. -->
+<g transform="translate(128 128) scale(1.74359) translate(-60 -52)">
+<g fill="#FFD23F">
+<rect x="14" y="54" width="12" height="22" rx="6"/>
+<rect x="34" y="40.2" width="12" height="27.3" rx="6"/>
+<rect x="54" y="28" width="12" height="34" rx="6"/>
+<rect x="74" y="40.2" width="12" height="27.3" rx="6"/>
+<rect x="94" y="54" width="12" height="22" rx="6"/>
+</g>
+</g>
+</svg>
