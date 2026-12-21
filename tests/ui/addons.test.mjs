@@ -27,7 +27,9 @@ const {A} = await import('../../ui/js/host.js');
 const {viewLiked} = await import('../../ui/js/views/library.js');
 const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
 const {SC, onLinkQueued} = await import('../../ui/js/soundcloud.js');
-const {selectSource, viewSearch} = await import('../../ui/js/views/search.js');
+const {searchAction, selectSource, viewSearch} = await import('../../ui/js/views/search.js');
+const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
+const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
 async function withBridge(overrides, fn) {
  const bridge = globalThis.window.banana;
@@ -294,7 +296,10 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
   artists: [
    {id: 'soundcloud:users:7', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx', followersCount: 1200},
    {id: 'soundcloud:users:8', name: 'Elsewhere', permalink: 'https://evil.example/inoqx'},
-   {id: 'soundcloud:users:9', name: 'inoqx archive', permalink: 'https://soundcloud.com/inoqx-archive'}
+   {id: 'soundcloud:users:9', name: 'inoqx archive', permalink: 'https://soundcloud.com/inoqx-archive'},
+   // Another profile with the same name, and the first one listed twice.
+   {id: 'soundcloud:users:10', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx-sc'},
+   {id: 'soundcloud:users:7', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx'}
   ],
   collections: [
    {id: 'soundcloud:playlists:3', title: 'INOQX LOST FILES', kind: 'album', artist: 'inoqx', permalink: 'https://soundcloud.com/inoqx/sets/lost-files', releaseYear: '2025', trackCount: 8},
@@ -302,8 +307,13 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
    {id: 'soundcloud:playlists:5', title: 'inoqx bad', kind: 'mixtape', artist: 'x', permalink: 'https://soundcloud.com/x/sets/bad'}
   ]}});
  try {
-  await withBridge({providerSearch: payload => { sent.push(payload.query); return ++nextId; }}, async () => {
-   onAddons(addon(['search', 'catalogSearch']));
+  const browsed = [];
+  await withBridge({
+   providerSearch: payload => { sent.push(payload.query); return ++nextId; },
+   providerArtist: payload => { browsed.push(['artist', payload.ref]); return 900 + browsed.length; },
+   providerCollection: payload => { browsed.push(['collection', payload.ref]); return 900 + browsed.length; }
+  }, async () => {
+   onAddons(addon(['search', 'browse', 'catalogSearch']));
    selectSource('soundcloud');
    setRoute({name: 'search', q: 'inoqx'});
    viewSearch('inoqx');
@@ -320,25 +330,46 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
    for (const t of ['songs', 'artists', 'albums', 'playlists']) assert.match(html, new RegExp('data-tab="' + t + '"[^>]*>[A-Z][a-z]+<span>[1-9]'));
    // The artist whose page is not on soundcloud.com and the set of an unknown kind are left out.
    assert.doesNotMatch(html, /Elsewhere|inoqx bad/);
-   assert.match(html, /data-route="scArtist" data-id="https:\/\/soundcloud\.com\/inoqx-archive"/);
+   assert.match(html, /data-tab="artists"[^>]*>Artists<span>3<\/span>/);
+   searchAction('findTab', {dataset: {tab: 'artists'}});
+   assert.match(viewSearch('inoqx'), /data-route="scArtist" data-id="https:\/\/soundcloud\.com\/inoqx-archive"/);
+   searchAction('findTab', {dataset: {tab: 'all'}});
    assert.match(html, /data-route="scCollection" data-id="https:\/\/soundcloud\.com\/inoqx\/sets\/lost-files"/);
    assert.match(html, /data-route="scCollection" data-id="https:\/\/soundcloud\.com\/zzzm\/sets\/inoqx-favourites"/);
+   // Two profiles named inoqx are two cards, told apart by their address; the one listed twice is one card.
+   assert.equal((html.match(/data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/g) || []).length, 1);
+   assert.equal((html.match(/data-sc-ref="https:\/\/soundcloud\.com\/inoqx-sc"/g) || []).length, 1);
+   // Following a card opens a SoundCloud page that loads from the add-on.
+   const artistPage = viewScArtist('https://soundcloud.com/inoqx');
+   const setPage = viewScCollection('https://soundcloud.com/inoqx/sets/lost-files');
+   assert.doesNotMatch(artistPage + setPage, /Turn on the SoundCloud add-on/);
+   assert.deepEqual(browsed, [['artist', 'https://soundcloud.com/inoqx'], ['collection', 'https://soundcloud.com/inoqx/sets/lost-files']]);
    // A picture for the artist replaces the mark on its card, and comes back with the next render.
    const art = '/art/' + 'c'.repeat(32) + '.jpg';
    onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: nextId, covers: [{index: 0, art_url: art, of: 'artist'}, {index: 9, art_url: art, of: 'artist'}, {index: 0, art_url: art, of: 'nothing'}]}});
    const drawn = viewSearch('inoqx');
    assert.ok(drawn.slice(drawn.indexOf('findTop'), drawn.indexOf('</section>', drawn.indexOf('findTop'))).includes('src="' + art + '"'));
 
-   // In All sources, a SoundCloud artist named like a library artist joins that artist's card.
+   // In All sources, the first SoundCloud profile named like a library artist joins that artist's card; the other
+   // profile with that name keeps a card of its own.
    loadLibrary({artists: [{id: 'ar1', name: 'inoqx', avatar: ['#2A2620', '#3A352C', '#4A4438']}], albums: [], songs: [], playlists: []});
    selectSource('all');
    resetProviderSearch();
    viewSearch('inoqx');
    const all = viewSearch('inoqx');
-   assert.equal((all.match(/>inoqx<\/strong>/g) || []).length, 1, 'one inoqx artist card');
    assert.match(all, /aria-label="On this computer, SoundCloud"/);
    assert.doesNotMatch(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/);
-   assert.match(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx-archive"/);
+   assert.match(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx-sc"/);
+
+   // Without browse, Banana can't open SoundCloud pages: no SoundCloud-only cards, but the join still names SoundCloud.
+   onAddons(addon(['search', 'catalogSearch']));
+   setRoute({name: 'search', q: 'inoqx b'});
+   viewSearch('inoqx b');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   answer();
+   const noPages = viewSearch('inoqx b');
+   assert.doesNotMatch(noPages, /data-sc-ref|data-route="scArtist"|data-route="scCollection"/);
+   assert.match(noPages, /aria-label="On this computer, SoundCloud"/);
 
    // An add-on that did not say catalogSearch gets no cards from such fields.
    onAddons(addon(['search']));

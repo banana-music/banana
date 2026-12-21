@@ -205,29 +205,34 @@ function catalog(q) {
 }
 
 /* SoundCloud artists, albums and playlists from an add-on with `catalogSearch`. They are ranked by the same rules as every
-   other card. An artist whose name is exactly that of an Apple Music or local artist in the results joins it: the card
-   names both services and opens the Apple Music or local page. Any other one gets a card of its own that opens Banana's
-   SoundCloud page for it. The add-on's order stands in for popularity, as Apple's shelf order does. */
+   other card. The first SoundCloud profile whose name is exactly that of an Apple Music or local artist in the results
+   joins it: the card names both services and opens the Apple Music or local page. Every other profile is its own card,
+   told apart by its address, since SoundCloud has many profiles with one name. Its card, and an album's or playlist's,
+   opens Banana's SoundCloud page for it, so those cards show only while the add-on can serve that page (`browse`). The
+   add-on's order stands in for popularity, as Apple's shelf order does. */
 function withProviderCards(data, providerTerm) {
  if (!providerTerm || !activeProviderSourcesFor(source).includes('soundcloud')) return data;
+ const pages = canProviderBrowse('soundcloud');
  const byName = new Map();
  for (const a of data.artists) {
   const key = normalize(a.name);
   if (key && !byName.has(key)) byName.set(key, a);
  }
+ const profiles = new Set();
  providerSearchArtists('soundcloud', providerTerm).forEach((a, i) => {
+  if (profiles.has(a.permalink)) return;
+  profiles.add(a.permalink);
   const pop = Math.max(0, 30 - 2 * i), joined = byName.get(normalize(a.name));
-  if (joined) {
-   if (joined.srcs.includes('soundcloud')) return;
+  if (joined && !joined.srcs.includes('soundcloud')) {
    joined.srcs = [...joined.srcs, 'soundcloud'];
    joined.pop = Math.max(joined.pop || 0, pop);
    return;
   }
-  const artist = {id: 'sc:artist:' + a.permalink, name: a.name, srcs: ['soundcloud'], src: 'soundcloud', pop, scOnly: true,
-   scRef: a.permalink, art: a.art || null, genres: []};
-  byName.set(normalize(a.name), artist);
-  data.artists.push(artist);
+  if (!pages) return;
+  data.artists.push({id: 'sc:artist:' + a.permalink, name: a.name, srcs: ['soundcloud'], src: 'soundcloud', pop, scOnly: true,
+   scRef: a.permalink, art: a.art || null, genres: []});
  });
+ if (!pages) return data;
  providerSearchCollections('soundcloud', providerTerm).forEach((c, i) => {
   const pop = Math.max(0, 30 - 2 * i);
   const base = {id: 'sc:collection:' + c.permalink, src: 'soundcloud', pop, scOnly: true, scRef: c.permalink, art: c.art || null};
