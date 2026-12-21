@@ -6,7 +6,7 @@ use super::*;
 /// The most playback events one add-on may send in a second. A position a few times a second is plenty, so a flood
 /// this large is a broken add-on.
 pub const MAX_EVENTS_PER_SECOND: u32 = 100;
-/// How long a play may say nothing before it counts as failed.
+/// How long a play that should be playing may go without saying so before it counts as failed.
 pub const PLAY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The one track an add-on plays, or holds paused until the user presses play.
@@ -24,7 +24,7 @@ pub(super) struct Play {
     started: bool,
     /// The track ran out. Playing it again starts it anew.
     ended: bool,
-    /// A play that was sent and said nothing by then failed.
+    /// A play that should be playing and has not said so by then failed. Unset while paused or ended.
     answer_by: Option<Instant>,
 }
 
@@ -39,6 +39,7 @@ impl Addons {
                 };
                 play.playing = true;
                 if play.id.is_some() && !play.ended {
+                    play.answer_by = Some(now + PLAY_TIMEOUT);
                     self.send_to_play(|id| HostMessage::Resume { id });
                 } else {
                     self.begin(now);
@@ -140,7 +141,7 @@ impl Addons {
         }
         match state {
             PlaybackState::Playing => {
-                play.answer_by = None;
+                play.answer_by = play.playing.then(|| now + PLAY_TIMEOUT);
                 // Sound that started before a pause reached the add-on is not playing as far as the queue goes.
                 if play.playing {
                     play.position_ms = position_ms;
@@ -152,8 +153,9 @@ impl Addons {
                 }
             }
             PlaybackState::Paused => {
-                play.answer_by = None;
+                // While the queue wants sound, a pause is not progress and the deadline stands.
                 if !play.playing {
+                    play.answer_by = None;
                     play.position_ms = position_ms;
                     self.reports
                         .push(PlayerReport::Paused { entry, position_ms });

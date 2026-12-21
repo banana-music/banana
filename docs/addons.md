@@ -164,7 +164,7 @@ An add-on with `play` plays its own tracks through the computer's audio. Banana 
 
 - `play` starts a track. Its `id` names this play, and every later message about it carries the same `id`. Banana sends `volume` just before it, and again whenever the volume changes.
 - Send `playback` when the state changes, and every second or so while the track plays so the position moves. `durationMs` once is enough. `ended` means the track ran out; `failed`, or an `error` with the play's `id`, means it could not be played.
-- A play that says nothing for 20 seconds counts as failed.
+- While a track should be playing, 20 seconds without a `playing` event counts as failed. A paused or ended play may stay silent.
 - Events and errors for an earlier play are ignored, so an add-on need not race a `stop`.
 - More than 100 `playback` events in a second stops the add-on.
 

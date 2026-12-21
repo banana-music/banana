@@ -1310,3 +1310,41 @@ fn an_entry_no_running_add_on_can_play_fails_at_once() {
         }]
     );
 }
+
+#[test]
+fn a_play_that_goes_quiet_after_starting_fails_unless_paused_or_ended() {
+    let failed = PlayerReport::Failed {
+        entry: ENTRY(),
+        reason: UnavailableReason::AddonUnavailable,
+    };
+    let started =
+        |reports: &[PlayerReport]| reports.contains(&PlayerReport::Started { entry: ENTRY() });
+    let quiet = |harness: &mut Harness| {
+        harness.addons.tick(harness.now + playback::PLAY_TIMEOUT);
+        harness.addons.take_reports()
+    };
+
+    let (mut harness, window) = loaded("quiet", player, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, started);
+    assert_eq!(quiet(&mut harness), std::slice::from_ref(&failed));
+
+    // Paused, silence is expected. Resumed, it is not.
+    let (mut harness, window) = loaded("quiet-paused", player, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, started);
+    command(&mut harness, PlayerCommand::Pause);
+    reports_until(&mut harness, |reports| {
+        matches!(reports.last(), Some(PlayerReport::Paused { .. }))
+    });
+    assert!(quiet(&mut harness).is_empty());
+    command(&mut harness, PlayerCommand::Play);
+    assert_eq!(quiet(&mut harness), std::slice::from_ref(&failed));
+
+    let (mut harness, window) = loaded("quiet-ended", ends_at_once, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Ended { entry: ENTRY() })
+    });
+    assert!(quiet(&mut harness).is_empty());
+}
