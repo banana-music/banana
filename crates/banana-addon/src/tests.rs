@@ -776,7 +776,26 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
     .unwrap();
     assert!(matches!(
         last,
-        AddonMessage::ArtistTracks { next: None, .. }
+        AddonMessage::ArtistTracks {
+            next: None,
+            incomplete: false,
+            ..
+        }
+    ));
+    let cut = AddonMessage::decode(
+        &serde_json::to_vec(
+            &json!({"type": "artistTracks", "id": 11, "tracks": [], "incomplete": true}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        cut,
+        AddonMessage::ArtistTracks {
+            next: None,
+            incomplete: true,
+            ..
+        }
     ));
     for bad in [
         json!({"type": "artistTracks", "id": 9, "tracks": [], "next": ""}),

@@ -3393,12 +3393,26 @@ fn addons_and_provider_results_have_stable_wire_names() {
         query_id: 6,
         tracks: Vec::new(),
         next: next.map(str::to_owned),
+        partial: false,
         failed,
     };
     assert_eq!(
         serde_json::to_value(tracks(Some("o=9"), false)).unwrap(),
         json!({"op": "providerArtistTracks",
             "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "next": "o=9", "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderArtistTracks {
+            source: "soundcloud".into(),
+            query_id: 6,
+            tracks: Vec::new(),
+            next: None,
+            partial: true,
+            failed: false,
+        })
+        .unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "partial": true, "failed": false}})
     );
     assert_eq!(
         serde_json::to_value(tracks(None, true)).unwrap(),

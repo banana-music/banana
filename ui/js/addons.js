@@ -2,6 +2,7 @@ import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, scLink} from './logic/clean.js';
+import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
 import {artArrived, artHtml, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
@@ -907,14 +908,19 @@ export function providerFeedState(source, ref) {
  return providerArtists.get(browseKey(source, ref))?.feed || null;
 }
 
+/* The feed names another page and the page limit has not been reached. A list that names one beyond the limit is cut short
+   on purpose, and says so, instead of offering a button that would do nothing. */
+export const feedHasMore = feed => !!feed && !!feed.next && feed.pages.length < MAX_FEED_PAGES;
+export const feedCapped = feed => !!feed && !!feed.next && feed.pages.length >= MAX_FEED_PAGES;
+
 export function requestProviderArtistTracks(source, rawRef) {
  const ref = String(rawRef || '').trim();
  const entry = providerArtists.get(browseKey(source, ref));
  if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
- const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, request: null, timer: 0});
+ const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
  if (feed.state === 'loading') return feed;
  // Everything is here once a page names no next one, and a catalog stops growing at the page limit.
- if (feed.pages.length && (!feed.next || feed.pages.length >= MAX_FEED_PAGES)) return feed;
+ if (feed.pages.length && !feedHasMore(feed)) return feed;
  const cursor = feed.pages.length ? feed.next : null;
  const request = send('providerArtistTracks', cursor ? {source, ref, cursor} : {source, ref});
  feed.request = request;
@@ -925,6 +931,7 @@ export function requestProviderArtistTracks(source, rawRef) {
    feed.request = null;
    feed.state = 'failed';
    if (route.name === 'scArtist' && route.id === ref) renderView({keepFocus: true});
+   runBus.wake();
   }, SEARCH_TIMEOUT_MS);
  }
  return feed;
@@ -947,9 +954,12 @@ export function onProviderArtistTracks(payload) {
   feed.pages.push({answered: payload.query_id, tracks, art: []});
   // A page may hold no tracks and still have more after it (SoundCloud's own pages are often empty), so only a missing cursor ends the list. The next page waits for a click.
   feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
+  // Some tracks were left out (the add-on could not list them, or they did not fit one message): the list says so at its end.
+  if (payload.partial === true) feed.partial = true;
   feed.state = 'ready';
  }
  if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
+ runBus.wake();
 }
 
 export function onProviderArtist(payload) {

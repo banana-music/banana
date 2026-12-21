@@ -10,6 +10,7 @@ const {routeValid, setRoute} = await import('../../ui/js/router.js');
 const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
 const {SC, onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
+const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
@@ -463,6 +464,117 @@ test('a failure of the song list never takes the artist page away', async () => 
   assert.match(html, /aria-label="Top songs"/);
   assert.match(songsOf(html), /Could not load all songs\./);
  }, {feed: true});
+});
+
+test('an artist with releases but no top songs still asks for the song list, and a failed first page keeps its Try again', async () => {
+ await withArtist({collections: [scSet(1, 'album', '2023')]}, ({ref, asked, draw, answer}) => {
+  let html = draw();
+  assert.equal(asked.length, 1, 'the list is asked for although the overview holds no songs');
+  assert.match(songsOf(html), /Loading songs\.\.\./);
+  answer({tracks: [], failed: true});
+  html = draw();
+  assert.match(songsOf(html), /Could not load all songs\. <button[^>]*data-act="scArtistSongs"/);
+  requestProviderArtistTracks('soundcloud', ref);
+  answer({tracks: numbered(1, 5)});
+  assert.equal(songRows(songsOf(draw())), 5);
+ }, {feed: true});
+ // Nothing at all: the song list alone makes the page, and an empty one says so.
+ await withArtist({}, ({draw, answer}) => {
+  assert.match(draw(), /Loading songs\.\.\./);
+  answer({tracks: numbered(1, 3)});
+  const html = draw();
+  assert.doesNotMatch(html, /No public tracks or releases/);
+  assert.equal(songRows(songsOf(html)), 3);
+ }, {feed: true});
+ await withArtist({}, ({draw, answer}) => {
+  draw();
+  answer({tracks: []});
+  assert.match(draw(), /No public tracks or releases found/);
+ }, {feed: true});
+});
+
+test('a song list that was cut short says so, and no button asks for more that cannot come', async () => {
+ // The add-on or the host left songs out and named no next page.
+ await withArtist({tracks: numbered(1, 2)}, ({draw, answer}) => {
+  draw();
+  answer({tracks: numbered(100, 20), partial: true});
+  const html = songsOf(draw());
+  assert.equal(songRows(html), 20);
+  assert.match(html, /Some songs could not be listed\./);
+  assert.doesNotMatch(html, /Show more songs|scmore/);
+ }, {feed: true});
+ // The page limit: 40 pages, and a cursor after the last one.
+ await withArtist({tracks: numbered(1, 2)}, ({ref, asked, draw, answer}) => {
+  draw();
+  for (let page = 0; page < 40; page++) {
+   if (page) requestProviderArtistTracks('soundcloud', ref);
+   answer({tracks: numbered(100 + page * 3, 3), next: 'page-' + (page + 2)});
+  }
+  const html = songsOf(draw());
+  assert.equal(asked.length, 40);
+  assert.equal(songRows(html), 120);
+  assert.doesNotMatch(html, /Show more songs|scArtistSongs|scmore/, 'no button that would send nothing');
+  assert.match(html, /Showing the first 120 of 76 songs|Showing the first 120 songs\. The rest are not listed here\./);
+  requestProviderArtistTracks('soundcloud', ref);
+  assert.equal(asked.length, 40, 'nothing is sent past the limit');
+ }, {feed: true});
+});
+
+test('the song list has a filter box that looks through every song, asking for the rest of the pages while words are typed', async () => {
+ await withArtist({tracks: numbered(1, 2)}, ({ref, asked, draw, answer}) => {
+  draw();
+  answer({tracks: numbered(100, 10), next: 'page-2'});
+  let html = songsOf(draw());
+  assert.match(html, /class="listq" type="search" data-list-filter="scSongs:/);
+  assert.match(html, /placeholder="Filter songs"/);
+  assert.match(html, /10 songs/);
+  assert.equal(asked.length, 1);
+
+  setListQuery('scSongs:' + ref, 'track 103');
+  html = songsOf(draw());
+  assert.equal(asked.length, 2, 'a word typed asks for the next page');
+  assert.deepEqual(asked.map(({query, ...ask}) => ask)[1], {source: 'soundcloud', ref, cursor: 'page-2'});
+  assert.equal(songRows(html), 1, 'only the songs that match are listed');
+  assert.match(html, /Showing 1 of 10 songs/);
+  assert.match(html, /Loading more songs/);
+  answer({tracks: numbered(110, 10), next: 'page-3'});
+  html = songsOf(draw());
+  assert.equal(asked.length, 3, 'and the next, until the list ends');
+  answer({tracks: numbered(120, 10)});
+  html = songsOf(draw());
+  assert.equal(asked.length, 3);
+  assert.equal(songRows(html), 1, 'only Track 103 matches');
+  setListQuery('scSongs:' + ref, 'no such song');
+  html = songsOf(draw());
+  assert.match(html, /No songs match "no such song"/);
+  assert.equal(songRows(html), 0);
+  clearListQuery('scSongs:' + ref);
+  assert.equal(songRows(songsOf(draw())), 30);
+ }, {feed: true});
+});
+
+test('a release page has the same filter box and Play and Shuffle for its songs', async () => {
+ resetAddons();
+ try {
+  await withBridge({providerCollection: () => 700, addSoundCloudLink: () => 1}, () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud (unofficial)', source: 'soundcloud', capabilities: ['search', 'resolve', 'browse'], state: 'on'}]});
+   const set = 'https://soundcloud.com/uploader/sets/night-ep';
+   setRoute({name: 'scCollection', id: set});
+   viewScCollection(set);
+   onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: 700, failed: false, collection: {id: 'soundcloud:playlists:7', title: 'Night EP', kind: 'ep', artist: 'Uploader', permalink: set, trackCount: 4}, tracks: numbered(1, 4)}});
+   let html = viewScCollection(set);
+   assert.match(html, /data-list-filter="scCollection:/);
+   assert.equal(songRows(html), 4);
+   assert.match(html, /data-shuffle="1"/);
+   setListQuery('scCollection:' + set, 'track 3');
+   html = viewScCollection(set);
+   assert.equal(songRows(html), 1);
+   clearListQuery('scCollection:' + set);
+  });
+ } finally {
+  setRoute({name: 'home'});
+  resetAddons();
+ }
 });
 
 test('pictures of an artist page land on the avatar, the rows and the releases they are numbered for', async () => {

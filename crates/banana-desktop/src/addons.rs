@@ -458,6 +458,7 @@ fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
         query_id,
         tracks: Vec::new(),
         next: None,
+        partial: false,
         failed: true,
     }
 }
@@ -864,12 +865,14 @@ impl Addons {
                 id: request,
                 tracks,
                 next,
+                incomplete,
             } => self.answer(
                 &id,
                 request,
                 Reply::ArtistTracks {
                     tracks: &tracks,
                     next,
+                    incomplete,
                 },
                 now,
             ),
@@ -1806,7 +1809,14 @@ impl Addons {
             (Request::Artist(query_id), Reply::Error) => {
                 out.push(failed_artist(&source, query_id));
             }
-            (Request::ArtistTracks(query_id), Reply::ArtistTracks { tracks, next }) => {
+            (
+                Request::ArtistTracks(query_id),
+                Reply::ArtistTracks {
+                    tracks,
+                    next,
+                    incomplete,
+                },
+            ) => {
                 let (tracks, track_art): (Vec<_>, Vec<_>) = tracks
                     .iter()
                     .filter_map(|track| {
@@ -1816,7 +1826,7 @@ impl Addons {
                         ))
                     })
                     .unzip();
-                let message = fit_artist_tracks(source.clone(), query_id, tracks, next);
+                let message = fit_artist_tracks(source.clone(), query_id, tracks, next, incomplete);
                 // The same numbering as an artist page without its own picture: index 0 is left unused, the tracks follow.
                 let wanted = match &message {
                     Outbound::ProviderArtistTracks { tracks, .. } => browse_art(
@@ -1963,6 +1973,7 @@ enum Reply<'a> {
     ArtistTracks {
         tracks: &'a [banana_addon::AddonTrack],
         next: Option<String>,
+        incomplete: bool,
     },
     Account {
         signed_in: bool,
@@ -2052,21 +2063,23 @@ fn fit_artist_tracks(
     query_id: u32,
     mut tracks: Vec<banana_core::track::TrackMeta>,
     next: Option<String>,
+    incomplete: bool,
 ) -> Outbound {
-    let make = |tracks: Vec<banana_core::track::TrackMeta>, next: Option<String>| {
+    let make = |tracks: Vec<banana_core::track::TrackMeta>, next: Option<String>, partial: bool| {
         Outbound::ProviderArtistTracks {
             source: source.clone(),
             query_id,
             tracks,
             next,
+            partial,
             failed: false,
         }
     };
     let fits = |count: usize, next: Option<String>| {
-        banana_ipc::encode(&make(tracks[..count].to_vec(), next)).is_ok()
+        banana_ipc::encode(&make(tracks[..count].to_vec(), next, true)).is_ok()
     };
     if fits(tracks.len(), next.clone()) {
-        return make(tracks, next);
+        return make(tracks, next, incomplete);
     }
     let (mut low, mut high) = (0, tracks.len());
     while high - low > 1 {
@@ -2078,7 +2091,7 @@ fn fit_artist_tracks(
         }
     }
     tracks.truncate(low);
-    let out = make(tracks, None);
+    let out = make(tracks, None, true);
     if banana_ipc::encode(&out).is_ok() {
         out
     } else {

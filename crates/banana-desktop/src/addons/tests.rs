@@ -2103,6 +2103,8 @@ fn hello_browse_tracks(message: &Value) -> Vec<Value> {
         Some("hello") => vec![json!({"type": "hello", "protocol": 1,
             "capabilities": ["search", "browse", "browseTracks"]})],
         Some("artistTracks") => match message["cursor"].as_str() {
+            Some("cut") => vec![json!({"type": "artistTracks", "id": message["id"],
+                "tracks": [track(3, "cut")], "incomplete": true})],
             None => vec![json!({"type": "artistTracks", "id": message["id"],
                 "tracks": [track(0, "first"), track(1, "first")], "next": "after-1"})],
             Some(cursor) => vec![json!({"type": "artistTracks", "id": message["id"],
@@ -2151,6 +2153,7 @@ fn an_artists_tracks_come_a_page_at_a_time_with_their_pictures() {
             source,
             tracks,
             next,
+            partial: false,
             failed: false,
             ..
         }) => {
@@ -2190,6 +2193,24 @@ fn an_artists_tracks_come_a_page_at_a_time_with_their_pictures() {
         }
         other => panic!("unexpected last page: {other:?}"),
     }
+
+    // A list the add-on could not follow to its end is passed on as partial, not as finished.
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 52,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: Some("cut".into()),
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 52).is_some());
+    assert!(matches!(
+        artist_tracks_of(&out, 52),
+        Some(Outbound::ProviderArtistTracks {
+            next: None,
+            partial: true,
+            failed: false,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -2289,12 +2310,14 @@ fn a_page_of_tracks_too_big_for_the_page_is_cut_and_loses_its_cursor_and_an_erro
         Outbound::ProviderArtistTracks {
             tracks,
             next,
+            partial,
             failed: false,
             ..
         } => {
             assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS);
-            // The page after would start past the tracks that were cut, so none is offered.
+            // The page after would start past the tracks that were cut, so none is offered, and the page is told it has a gap.
             assert_eq!(*next, None);
+            assert!(*partial);
         }
         other => panic!("unexpected oversized page: {other:?}"),
     }

@@ -1,0 +1,210 @@
+// Play and Shuffle on a SoundCloud artist or release page start the first song and queue the rest as the queue runs low.
+// The host here is a small stand-in: it answers every addSoundCloudLink the page sends and publishes the queue it would
+// hold. All data is synthetic.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installEnv} from './env.mjs';
+
+const env = installEnv();
+globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
+const {onBridge} = await import('../../ui/js/host.js');
+const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
+const {setRoute} = await import('../../ui/js/router.js');
+const {RUN_LOW, RUN_WINDOW, SC, cancelRun, resetLink} = await import('../../ui/js/soundcloud.js');
+const {playPage} = await import('../../ui/js/scPlay.js');
+const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
+const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
+const {S} = await import('../../ui/js/state.js');
+
+const REF = 'https://soundcloud.com/uploader';
+const SET = 'https://soundcloud.com/uploader/sets/night-ep';
+const link = n => 'https://soundcloud.com/uploader/track-' + n;
+const track = n => ({identity: {soundCloud: link(n)}, title: 'Track ' + n, artist: 'Uploader', durationMs: 180000});
+const range = (from, to) => Array.from({length: to - from + 1}, (_, i) => track(from + i));
+const linksOf = tracks => tracks.map(t => t.identity.soundCloud);
+
+/* The host: one song playing, the rest in the tail. Every request the page sends is answered, then the queue is published. */
+let nextId, current, tail, played, asked, request, widest;
+const entry = (id, url) => ({entry: {id, track: {identity: {soundCloud: url}, title: 'T', artist: 'U', album: null, durationMs: null}, origin: {soundCloud: {}}}, availability: {state: 'confirmed'}});
+const publish = () => onBridge({op: 'snapshot', payload: {state: 'open', rev: 1, current, picks: [], lane: [], tail, playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: tail.length > 0, hasHistory: false}});
+function settleHost() {
+ for (let i = 0; i < 2000; i++) {
+  const calls = env.take();
+  if (!calls.length) return;
+  for (const [op, payload] of calls) {
+   if (op !== 'addSoundCloudLink') continue;
+   const e = entry(++nextId, payload.permalink);
+   if (payload.placement === 'now') { current = e; played.push(payload.permalink); } else tail.push(e);
+   widest = Math.max(widest, tail.length);
+   publish();
+  }
+ }
+ throw new Error('the host never went quiet');
+}
+/* The song ends and the next one starts. */
+function endSong() {
+ current = tail.shift() || null;
+ if (current) played.push(current.entry.track.identity.soundCloud);
+ publish();
+ settleHost();
+}
+const playToTheEnd = () => { for (let i = 0; i < 400 && current; i++) endSong(); };
+
+function setup({feed = true, tracks = range(1, 8), pages = []} = {}) {
+ resetAddons(); resetLink(); cancelRun();
+ SC.random = Math.random;
+ nextId = 100; current = null; tail = []; played = []; asked = []; widest = 0; request = 900;
+ env.take();
+ const bridge = globalThis.window.banana;
+ bridge.providerArtist = () => ++request;
+ bridge.providerCollection = () => ++request;
+ bridge.providerArtistTracks = payload => { asked.push(payload); return ++request; };
+ bridge.addSoundCloudLink = payload => { env.calls.push(['addSoundCloudLink', payload]); return 1; };
+ onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud (unofficial)', source: 'soundcloud', capabilities: ['search', 'resolve', 'browse', ...(feed ? ['browseTracks'] : [])], state: 'on'}]});
+ publish(); env.take(); played = [];
+ setRoute({name: 'scArtist', id: REF});
+ viewScArtist(REF);
+ onBridge({op: 'providerArtist', payload: {source: 'soundcloud', query_id: request, failed: false, artist: {id: 'soundcloud:users:42', name: 'Uploader', permalink: REF, trackCount: 76}, tracks, collections: []}});
+ viewScArtist(REF);
+ const answer = (payload) => onBridge({op: 'providerArtistTracks', payload: {source: 'soundcloud', query_id: request, failed: false, ...payload}});
+ return {answer, pages};
+}
+const sentLinks = () => env.calls.filter(([op]) => op === 'addSoundCloudLink').map(([, p]) => p.permalink);
+
+test('Play on an artist page starts the first top song and queues the rest: top songs, then every song, each once', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ // The first page of the list is asked for as the page opens.
+ assert.equal(asked.length, 1);
+ answer({tracks: range(1, 30), next: 'p2'});
+ assert.equal(playPage('artist', REF, false), true);
+ assert.deepEqual(env.calls.map(([op, p]) => [op, p.placement]), [['addSoundCloudLink', 'now']]);
+ assert.equal(env.calls[0][1].permalink, link(1), 'the first song plays at once');
+ assert.equal(asked.length, 1, 'thirty songs wait, so the next page is not asked for yet');
+ settleHost();
+ assert.equal(current.entry.track.identity.soundCloud, link(1));
+ assert.deepEqual(tail.map(e => e.entry.track.identity.soundCloud), linksOf(range(2, 7)), 'Up next is filled, in order');
+
+ // Songs play; the queue is topped up when it runs low, and the list asks for its next page when the run runs low.
+ for (let i = 0; i < 24; i++) endSong();
+ assert.equal(asked.length, 2, 'the next page is asked for once the waiting songs run out');
+ assert.deepEqual(asked[1], {source: 'soundcloud', ref: REF, cursor: 'p2'});
+ answer({tracks: range(31, 60), next: 'p3'});
+ for (let i = 0; i < 30; i++) endSong();
+ answer({tracks: range(61, 76)});
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 76)), 'every song played once, in list order');
+ assert.ok(widest <= RUN_LOW + RUN_WINDOW, 'the host never holds the whole list: ' + widest);
+ assert.equal(SC.run, null, 'the run is over');
+});
+
+test('a song that is in Top songs and in the list is queued once, and top songs come first', () => {
+ const {answer} = setup({tracks: [track(40), track(3), track(2), track(1), track(7), track(9), track(10)]});
+ answer({tracks: range(1, 12)});
+ playPage('artist', REF, false);
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf([track(40), track(3), track(2), track(1), track(7), track(9), ...[4, 5, 6, 8, 10, 11, 12].map(track)]));
+});
+
+test('Play starts at once while the song list is still loading, and the songs that arrive are queued behind it', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ playPage('artist', REF, false);
+ settleHost();
+ assert.equal(played[0], link(1));
+ assert.deepEqual(tail.map(e => e.entry.track.identity.soundCloud), linksOf(range(2, 6)), 'the top songs are queued while the list loads');
+ // The first page arrives after the run began: its songs follow the top songs.
+ answer({tracks: range(1, 20)});
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 20)));
+});
+
+test('a page of songs that fails keeps the songs already queued and ends the run quietly', () => {
+ const {answer} = setup({tracks: range(1, 6)});
+ answer({tracks: range(7, 12), next: 'p2'});
+ playPage('artist', REF, false);
+ settleHost();
+ for (let i = 0; i < 5; i++) endSong();
+ answer({tracks: [], failed: true});
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 12)), 'everything that was loaded still plays');
+ assert.equal(SC.run, null);
+});
+
+test('the run stops adding songs when the listener starts something else', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ answer({tracks: range(1, 40), next: 'p2'});
+ playPage('artist', REF, false);
+ settleHost();
+ const before = [link(1), ...tail.map(e => e.entry.track.identity.soundCloud)];
+ // The listener plays a song of their own: the core starts it and drops the rest of the queue it held.
+ current = entry(++nextId, 'https://soundcloud.com/other/song');
+ tail = [];
+ publish();
+ settleHost();
+ assert.equal(SC.run, null, 'the run is cancelled');
+ assert.deepEqual(env.take(), [], 'nothing more is sent');
+ assert.deepEqual(before, linksOf(range(1, 7)));
+ assert.equal(S.up.length, 0);
+});
+
+test('Shuffle mixes every song once, also the ones that arrive later', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ let seed = 7;
+ SC.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+ answer({tracks: range(1, 30), next: 'p2'});
+ playPage('artist', REF, true);
+ settleHost();
+ for (let i = 0; i < 25; i++) endSong();
+ answer({tracks: range(31, 50)});
+ playToTheEnd();
+ assert.equal(played.length, 50);
+ assert.equal(new Set(played).size, 50, 'no song twice');
+ assert.deepEqual([...played].sort(), linksOf(range(1, 50)).sort());
+ assert.notDeepEqual(played, linksOf(range(1, 50)), 'the order is mixed');
+ assert.notDeepEqual(played.slice(0, 6), linksOf(range(1, 6)));
+});
+
+test('an add-on that cannot list every song plays what the artist answer held', () => {
+ setup({feed: false, tracks: range(1, 9)});
+ assert.equal(asked.length, 0);
+ playPage('artist', REF, false);
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 9)));
+});
+
+test('Play and Shuffle on a release queue every song it holds, in order or mixed', () => {
+ setup({tracks: []});
+ setRoute({name: 'scCollection', id: SET});
+ viewScCollection(SET);
+ onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: request, failed: false, collection: {id: 'soundcloud:playlists:7', title: 'Night EP', kind: 'ep', artist: 'Uploader', permalink: SET, trackCount: 12}, tracks: range(1, 12)}});
+ const html = viewScCollection(SET);
+ assert.match(html, /data-act="scRun" data-kind="collection"[^>]*>[^<]*<svg[\s\S]*?Play</);
+ assert.match(html, /data-shuffle="1"[^>]*>[\s\S]*?Shuffle</);
+ assert.equal(playPage('collection', SET, false), true);
+ settleHost();
+ assert.deepEqual(tail.map(e => e.entry.track.identity.soundCloud), linksOf(range(2, 7)));
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 12)));
+
+ playPage('collection', SET, true);
+ settleHost();
+ playToTheEnd();
+ assert.equal(new Set(played.slice(12)).size, 12);
+ assert.equal(played.length, 24);
+});
+
+test('the artist page offers Play and Shuffle, also when it has releases and a song list but no top songs', () => {
+ const {answer} = setup({tracks: []});
+ let html = viewScArtist(REF);
+ assert.match(html, /aria-label="Shuffle Uploader"/);
+ assert.match(html, /aria-label="Play Uploader"/);
+ assert.match(html, /data-act="scRun" data-kind="artist"[^>]*data-shuffle="1"/);
+ answer({tracks: range(1, 3)});
+ assert.equal(playPage('artist', REF, false), true);
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 3)));
+ html = viewScArtist(REF);
+ assert.match(html, /aria-label="Songs"/);
+});

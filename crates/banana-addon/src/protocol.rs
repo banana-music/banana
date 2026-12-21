@@ -168,6 +168,9 @@ pub enum AddonMessage {
         tracks: Vec<AddonTrack>,
         #[serde(default)]
         next: Option<String>,
+        /// True when the list goes on past what the add-on could reach, so a missing `next` is not the end.
+        #[serde(default)]
+        incomplete: bool,
     },
     Account {
         id: u32,

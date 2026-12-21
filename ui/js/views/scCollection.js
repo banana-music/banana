@@ -6,6 +6,7 @@ import {Lib, S} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {MARK_SMALL, SERVICE_PATHS, icon} from '../ui/icons.js';
+import {arrangeListFor, listEmptyHtml, listToolbarHtml} from './listControls.js';
 import {heartBtn, likeableSong, overflowBtn, setTint} from './shared.js';
 
 /* The header cover: SoundCloud's picture once the host has sent it. */
@@ -85,6 +86,14 @@ export function trackRowsHtml(rows, owner, first = 1) {
  return '<div class="findRows full' + (album ? '' : ' noalbum') + '">' + head + body + '</div>';
 }
 
+/* The song rows under a filter box, as on an Apple album. The box filters the songs the page holds, by title, uploader and
+   album; `key` names this list so its words are kept while the page redraws. */
+export function songListHtml(key, label, rows, owner) {
+ if (!rows.length) return trackRowsHtml(rows, owner);
+ const info = arrangeListFor(key, rows, {textOf: ({s}) => [s.title, s.artistName, s.albumName].filter(Boolean).join(' ')});
+ return listToolbarHtml(key, label, info) + (info.items.length ? trackRowsHtml(info.items, owner) : listEmptyHtml(key, info.query, label));
+}
+
 export function viewScCollection(rawRef) {
  const ref = scSetLink(rawRef);
  if (!ref) {
@@ -120,8 +129,10 @@ export function viewScCollection(rawRef) {
  const chips = [col.releaseYear || '', totalCount ? plural(totalCount, 'song', 'songs') : ''].filter(Boolean);
  const chipsHtml = '<div class="chips">' + chips.map(t => '<span class="chip">' + esc(t) + '</span>').join('') + '<span class="chip chip-sc">' + scLogoStatic() + '</span></div>';
 
+ // Play and Shuffle queue the whole release, not only its first song.
  const playBtn = tracks.length
-  ? '<button class="btn primary" data-act="scBrowsePlay" data-link="' + esc(tracks[0].sc.link) + '">' + icon('play') + 'Play</button>'
+  ? '<button class="btn primary" data-act="scRun" data-kind="collection" data-id="' + esc(ref) + '">' + icon('play') + 'Play</button>' +
+   '<button class="btn ghost" data-act="scRun" data-kind="collection" data-id="' + esc(ref) + '" data-shuffle="1">' + icon('shuffle') + 'Shuffle</button>'
   : '';
  const queueBtn = tracks.length
   ? '<button class="btn ghost" data-act="scBrowseQueue" data-id="' + esc(ref) + '">' + icon('queue') + 'Add to queue</button>'
@@ -137,6 +148,6 @@ export function viewScCollection(rawRef) {
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  trackRowsHtml(rows, null) + shown +
+  songListHtml('scCollection:' + ref, col.title, rows, null) + shown +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }
