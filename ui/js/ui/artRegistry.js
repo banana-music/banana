@@ -36,6 +36,12 @@ export const ART = {
  sub: Math.floor(Math.random() * 0xffffffff), seq: 0, asked: new Map(), timer: 0
 };
 
+/* Parts of the page that draw covers away from where a scroll would show them (the genre tiles of Home sit below the shelves)
+   say which tokens they want ahead of time, as `near`: each source returns tokens, and is asked whenever demand is worked out.
+   A source that wants a cover only after its token is named is told when a page names covers (`pageHooks`, with the tokens). */
+export const demandSources = new Set();
+export const pageHooks = new Set();
+
 function forget() { ART.entries.clear(); prune(); }
 function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); }
 /* Keeps the records of the covers a queue entry or a page still names. */
@@ -188,6 +194,7 @@ export function onArtPage(p) {
  }
  const bound = prune();
  if (!told.length) return;
+ for (const hook of pageHooks) hook(told);
  // A page can change a player cover through a shared token or a song thumbnail.
  if (reset || ART.revived || told.some(token => bound.has(token)) ||
      (songs.size && queueEntries().some(e => songs.has(e.song)))) afterRecords();
@@ -204,8 +211,10 @@ function lay(tokens, named = false) {
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
   if (!path || artBroken(path) || now === path) continue;
-  if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}))) { redraw = true; continue; }
-  watchCover(base(el));
+  // A genre tile cover is a small picture that takes no tint, so it is not sampled.
+  const plain = el.classList.contains('gcart');
+  if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}, '', {tint: !plain}))) { redraw = true; continue; }
+  if (!plain) watchCover(base(el));
  }
  syncAppleSidebar(true);
  if (redraw) artFailed();
@@ -311,6 +320,7 @@ function onScreen() {
    else if (r.bottom > box.top - height && r.top < box.bottom + height && !want.has(token)) want.set(token, 'near');
   });
  }
+ for (const source of demandSources) for (const token of source()) if (ART.tokens.has(token) && !want.has(token)) want.set(token, 'near');
  const artist = route.name === 'appleArtist' ? AA.cache.get(route.id) : null;
  for (const token of artist ? [artist.bannerToken, artist.logoToken] : []) if (ART.tokens.has(token)) want.set(token, 'visible');
  for (const root of [$('#view'), $('#pllist')]) {
