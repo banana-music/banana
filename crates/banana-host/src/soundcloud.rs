@@ -6,6 +6,7 @@ use banana_api::{
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
+    queue::KeepQueueChoice,
     session::{Command, Input, SoundCloudPlacement},
     track::TrackMeta,
 };
@@ -16,11 +17,14 @@ pub struct LinkRequest {
     epoch: u64,
     pub permalink: Permalink,
     placement: SoundCloudPlacement,
+    /// How many plays the page had started when it asked, so a later choice is not overruled by this one.
+    plays: u64,
 }
 
 #[derive(Debug)]
 pub struct ResolvedLink {
     epoch: u64,
+    plays: u64,
     result: Result<Command, ApiError>,
 }
 
@@ -74,6 +78,7 @@ impl LinkRequest {
         });
         ResolvedLink {
             epoch: self.epoch,
+            plays: self.plays,
             result,
         }
     }
@@ -84,9 +89,12 @@ pub(super) struct SoundCloud {
     pub(super) enabled: bool,
     pub(super) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,
-    request: Option<(Permalink, SoundCloudPlacement)>,
+    /// The link waiting for the shell's lookup, where it goes, and the play count when it was asked for.
+    request: Option<(Permalink, SoundCloudPlacement, u64)>,
     in_flight: bool,
     epoch: u64,
+    /// Counts the commands that start a song: a link asked for before one of them cannot start its own song after it.
+    plays: u64,
 }
 
 impl Router {
@@ -95,12 +103,13 @@ impl Router {
     }
 
     pub fn take_soundcloud_link(&mut self) -> Option<LinkRequest> {
-        let (permalink, placement) = self.soundcloud.request.take()?;
+        let (permalink, placement, plays) = self.soundcloud.request.take()?;
         self.soundcloud.in_flight = true;
         Some(LinkRequest {
             epoch: self.soundcloud.epoch,
             permalink,
             placement,
+            plays,
         })
     }
 
@@ -109,31 +118,46 @@ impl Router {
         if result.epoch != self.soundcloud.epoch {
             return Vec::new();
         }
+        let overruled = result.plays != self.soundcloud.plays;
         match result.result {
-            Ok(command) => self.session.validate(&command).map_or_else(
-                |_| {
-                    vec![Outbound::Error {
-                        code: IpcError::NotAllowed,
-                    }]
-                },
-                |()| {
-                    // A track that starts now ends any artist play still filling the queue, like any other play now.
-                    if matches!(
-                        command,
-                        Command::QueueSoundCloud {
-                            placement: SoundCloudPlacement::Now,
-                            ..
-                        }
-                    ) {
-                        self.cancel_artist_play();
-                    }
-                    self.apply(Input::Command(command)).0
-                },
-            ),
+            Ok(mut command) => {
+                // Another song was started after this link was asked for: the link is still added, behind it, and
+                // does not take over a choice the listener made later.
+                if overruled
+                    && let Command::QueueSoundCloud { placement, .. } = &mut command
+                    && *placement == SoundCloudPlacement::Now
+                {
+                    *placement = SoundCloudPlacement::Next;
+                }
+                self.queue_resolved_link(command)
+            }
             Err(_) => vec![Outbound::Error {
                 code: IpcError::SoundCloudLookupFailed,
             }],
         }
+    }
+
+    fn queue_resolved_link(&mut self, command: Command) -> Vec<Outbound> {
+        self.session.validate(&command).map_or_else(
+            |_| {
+                vec![Outbound::Error {
+                    code: IpcError::NotAllowed,
+                }]
+            },
+            |()| {
+                // A track that starts now ends any artist play still filling the queue, like any other play now.
+                if matches!(
+                    command,
+                    Command::QueueSoundCloud {
+                        placement: SoundCloudPlacement::Now,
+                        ..
+                    }
+                ) {
+                    self.cancel_artist_play();
+                }
+                self.apply(Input::Command(command)).0
+            },
+        )
     }
 
     pub fn soundcloud_lookup_start_failed(&mut self) -> Vec<Outbound> {
@@ -195,8 +219,31 @@ impl SoundCloud {
                 code: IpcError::SoundCloudLookupBusy,
             }];
         }
-        self.request = Some((permalink, placement));
+        self.request = Some((permalink, placement, self.plays));
         Vec::new()
+    }
+
+    /// Notes a command that starts a song. Every command goes through the session by way of one place in the router,
+    /// so none is missed, whichever way it came (page, tray, Apple Music).
+    pub(super) fn note_input(&mut self, input: &Input) {
+        let Input::Command(command) = input else {
+            return;
+        };
+        let starts_song = matches!(
+            command,
+            Command::PlayNow { .. }
+                | Command::StartCollection { .. }
+                | Command::Jump { .. }
+                | Command::Next
+                | Command::Previous
+                | Command::ResolveKeepQueue {
+                    choice: KeepQueueChoice::StartInstead,
+                    ..
+                }
+        );
+        if starts_song {
+            self.plays = self.plays.wrapping_add(1);
+        }
     }
 
     /// The regular engine sees only the contiguous prefix before a SoundCloud
@@ -501,6 +548,7 @@ mod tests {
             epoch: router.soundcloud.epoch,
             permalink: Permalink::parse("https://soundcloud.com/uploader/sets/mix").unwrap(),
             placement: SoundCloudPlacement::Next,
+            plays: router.soundcloud.plays,
         };
         router.finish_soundcloud_link(resolve(pending));
         router.relay(Inbound::Command(Command::TogglePlay));
@@ -795,6 +843,120 @@ mod handoff_tests {
         // The widget starts it: until then the page is told it is not playing yet.
         assert!(!playing);
         assert_eq!(router.take_soundcloud_commands().len(), 1);
+    }
+
+    fn current_title(router: &Router) -> String {
+        match router.snapshot() {
+            QueueSnapshot::Open {
+                current: Some(current),
+                ..
+            } => current.entry.track.title.as_str().to_owned(),
+            _ => panic!("something plays"),
+        }
+    }
+
+    fn waiting_titles(router: &Router) -> Vec<String> {
+        match router.snapshot() {
+            QueueSnapshot::Open { picks, .. } => picks
+                .iter()
+                .map(|view| view.entry.track.title.as_str().to_owned())
+                .collect(),
+            QueueSnapshot::Locked { .. } => panic!("open queue"),
+        }
+    }
+
+    fn resolved(request: LinkRequest) -> ResolvedLink {
+        request.resolve(
+            Ok(soundcloud::Metadata {
+                title: "Widget track".to_owned().into(),
+                author: "Artist".to_owned().into(),
+                thumbnail_url: None,
+            }),
+            |_| None,
+        )
+    }
+
+    /// A song the listener starts after pressing Play now on a link must stay: the link comes in behind it.
+    #[test]
+    fn a_later_choice_is_not_taken_over_by_a_link_that_arrives_after_it() {
+        let permalink = || Permalink::parse("https://soundcloud.com/artist/track").unwrap();
+        let play_now = |name: &str| Command::PlayNow {
+            track: track(name),
+            origin: Origin::Pick,
+        };
+        // What the listener can do meanwhile: each starts a different song.
+        let choose_again = |how: &str, router: &mut Router| match how {
+            "play now" => {
+                router.relay(Inbound::Command(play_now("newer")));
+            }
+            "next" => {
+                router.relay(Inbound::Command(Command::Next));
+            }
+            "previous" => {
+                router.relay(Inbound::Command(Command::Previous));
+            }
+            "jump" => {
+                let QueueSnapshot::Open { picks, .. } = router.snapshot() else {
+                    panic!("open queue")
+                };
+                router.relay(Inbound::Command(Command::Jump {
+                    entry: picks[0].entry.id,
+                }));
+            }
+            _ => {
+                router.relay(Inbound::TrayAction(banana_ipc::TrayActionWire::Next));
+            }
+        };
+        for taken in [false, true] {
+            for name in ["play now", "next", "previous", "jump", "tray next"] {
+                let mut router = Router::new(HostMode::Demo);
+                router.enable_soundcloud();
+                router.relay(Inbound::Command(play_now("playing")));
+                router.relay(Inbound::Command(Command::PlayNext {
+                    track: track("upnext"),
+                }));
+                router.relay(Inbound::AddSoundCloudLink(
+                    permalink(),
+                    SoundCloudPlacement::Now,
+                ));
+                // The shell may or may not have picked the request up when the listener chooses again.
+                let request = if taken {
+                    Some(router.take_soundcloud_link().unwrap())
+                } else {
+                    None
+                };
+                choose_again(name, &mut router);
+                let before = current_title(&router);
+                let request = request.unwrap_or_else(|| router.take_soundcloud_link().unwrap());
+                router.finish_soundcloud_link(resolved(request));
+                assert_eq!(current_title(&router), before, "{name} (taken: {taken})");
+                assert!(
+                    waiting_titles(&router).contains(&"Widget track".to_owned()),
+                    "the link is still added behind it: {name} (taken: {taken})"
+                );
+            }
+        }
+
+        // Anything that does not start a song leaves Play now alone.
+        for harmless in [
+            Command::TogglePlay,
+            Command::PlayNext {
+                track: track("anotherpick"),
+            },
+            Command::SetShuffle { on: true },
+        ] {
+            let mut router = Router::new(HostMode::Demo);
+            router.enable_soundcloud();
+            router.relay(Inbound::Command(play_now("playing")));
+            router.relay(Inbound::AddSoundCloudLink(
+                permalink(),
+                SoundCloudPlacement::Now,
+            ));
+            let request = router.take_soundcloud_link().unwrap();
+            router.relay(Inbound::Command(harmless.clone()));
+            router.finish_soundcloud_link(resolved(request));
+            assert_eq!(current_title(&router), "Widget track", "{harmless:?}");
+        }
     }
 
     #[test]

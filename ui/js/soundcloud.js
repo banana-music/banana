@@ -70,7 +70,7 @@ const DONE = new Set(Object.values(PLACEMENTS));
 /* One link at a time: the host also refuses a second while one resolves. A request that arrives while one resolves waits
    its turn (the newest one wins), so a second click on a song is not lost. `state` is idle, adding, failed, or what
    the finished request did: added (next), queued (end) or playing (now), and MESSAGES has a line for each. */
-export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), later: null};
+export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
 function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
@@ -80,8 +80,8 @@ function settle(state, error = null) {
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 /* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
-   mistaken for its result. For Play now only the song playing counts: that is where the track will be. */
-const entriesWith = (link, placement) => new Set((placement === 'now' ? [S.cur] : [S.cur, ...S.up]).filter(e => e && song(e.song) && song(e.song).sc && song(e.song).sc.link === link).map(e => e.key));
+   mistaken for its result. */
+const entriesWith = link => new Set([S.cur, ...S.up].filter(e => e && song(e.song) && song(e.song).sc && song(e.song).sc.link === link).map(e => e.key));
 
 export function addLink(text, placement = 'next') {
  if (!PLACEMENTS[placement]) placement = 'next';
@@ -97,7 +97,9 @@ export function addLink(text, placement = 'next') {
  // The default placement keeps the message the host has always been sent.
  send('addSoundCloudLink', placement === 'next' ? {permalink: parsed.link} : {permalink: parsed.link, placement});
  clearTimeout(SC.timer);
- SC.state = 'adding'; SC.error = null; SC.placement = placement; SC.before = entriesWith(parsed.link, placement);
+ SC.state = 'adding'; SC.error = null; SC.placement = placement; SC.before = entriesWith(parsed.link);
+ // The song playing when Play now was pressed: only a different one counts as its result.
+ SC.beforeCurrent = S.cur && SC.before.has(S.cur.key) ? S.cur.key : null;
  SC.timer = setTimeout(() => { if (SC.state === 'adding') settle('failed', 'timeout'); }, LOOKUP_TIMEOUT_MS);
  rerender();
 }
@@ -116,11 +118,16 @@ export function onLinkError(code) {
  return true;
 }
 /* `entries` are the queue entries of a snapshot, the one playing first. The request is done when an entry for its link
-   shows up that was not there before it was sent. */
+   shows up that was not there before it was sent. Play now ends as "playing" when that entry is the song playing, and as
+   "added" when it is waiting in the queue: the host does that when the listener started another song while the link was
+   being read, so the late link never takes over. */
 export function onLinkQueued(entries) {
  if (SC.state !== 'adding' || !SC.link) return;
- const places = SC.placement === 'now' ? entries.slice(0, 1) : entries;
- if (places.some(e => e && e.track && e.track.identity && e.track.identity.soundCloud === SC.link && !SC.before.has(e.id))) settle(PLACEMENTS[SC.placement]);
+ const holds = e => !!(e && e.track && e.track.identity && e.track.identity.soundCloud === SC.link);
+ const now = entries[0];
+ // A copy that was waiting up next and is now the song playing has an old id but a new place.
+ if (SC.placement === 'now' && holds(now) && now.id !== SC.beforeCurrent) { settle('playing'); return; }
+ if (entries.some(e => holds(e) && !SC.before.has(e.id))) settle(SC.placement === 'now' ? 'added' : PLACEMENTS[SC.placement]);
 }
 
 /* Each queue entry is its own song, so a playlist's current sound never renames another entry. */

@@ -89,6 +89,18 @@ test('Play now finishes when the track becomes current, also when it was the fir
   reset();
 });
 
+test('Play now ends as added when the host kept the link behind a song the listener chose meanwhile', () => {
+  reset();
+  snapshot(entry(70, OTHER));
+  playLink(TRACK); sent();
+  assert.equal(SC.state, 'adding');
+  // Another song was started while the link was read: the host adds the link behind it instead of taking over.
+  snapshot(entry(72, 'https://soundcloud.com/a/new'), [entry(71, TRACK)]);
+  assert.equal(SC.state, 'added');
+  assert.equal(MESSAGES[SC.state], 'Added to Up next.');
+  reset();
+});
+
 test('a different request that arrives while one resolves waits its turn; the same one is dropped', () => {
   reset();
   playLink(TRACK); sent();

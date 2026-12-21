@@ -1169,6 +1169,7 @@ impl Router {
         players: &mut Vec<PlayerCommand>,
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
+        self.soundcloud.note_input(&input);
         // Clearing the queue also clears what was saved, and what was still waiting to come back.
         if self.mode == HostMode::Local
             && let Input::Command(command @ Command::ClearQueue) = &input
