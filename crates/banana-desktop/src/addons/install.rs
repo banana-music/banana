@@ -31,6 +31,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest a whole install may take.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The longest a check for a newer release may take: it reads three small files and at most one more.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 3;
 const MAX_RELEASE_BYTES: u64 = 256 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -120,6 +122,9 @@ pub enum Failure {
     Signature,
     /// The release is incomplete, or does not match its own file list, or is not a valid add-on.
     Package,
+    /// The release is signed and complete, and its manifest asks for something this Banana does not know: it needs a
+    /// newer Banana. Nothing is replaced.
+    Newer,
 }
 
 impl Failure {
@@ -129,6 +134,7 @@ impl Failure {
             Self::Download => "downloadFailed",
             Self::Signature => "badSignature",
             Self::Package => "badPackage",
+            Self::Newer => "newerSchema",
         }
     }
 }
@@ -147,6 +153,32 @@ pub enum Prepared {
 struct Release {
     tag_name: String,
     assets: Vec<Asset>,
+}
+
+/// The newest release and its checked file list.
+struct Newest {
+    release: Release,
+    index: PackageIndex,
+}
+
+impl Release {
+    /// The address of one asset of the release. It is built from the fixed repository, so an answer cannot send Banana
+    /// anywhere else.
+    fn address(&self, listed: &Official, name: &str) -> Result<String, Failure> {
+        let expected = asset_url(listed.repo, &self.tag_name, name).ok_or(Failure::Package)?;
+        self.assets
+            .iter()
+            .any(|asset| asset.name == name && asset.browser_download_url == expected)
+            .then_some(expected)
+            .ok_or(Failure::Package)
+    }
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -189,24 +221,49 @@ impl Installer {
         self
     }
 
-    /// Gets the newest release of `listed` ready to move into `addons_dir`. Nothing outside a new staging folder is
-    /// written, and that folder is removed again on any failure.
-    pub fn prepare(&self, listed: &Official, addons_dir: &Path) -> Result<Prepared, Failure> {
-        let deadline = Instant::now() + INSTALL_TIMEOUT;
+    /// Whether a newer release of `listed` than the installed one is out, and one this Banana can run: the version it
+    /// offers. Newer means a later version number; the same version with different files on disk is not offered. It
+    /// reads the newest release and its signed file list, and one small file the list names (the manifest, checked
+    /// against its listed size and hash), and nothing is written. A release whose manifest this Banana cannot read (it
+    /// needs a newer Banana), or that is not newer than what is installed, is not offered.
+    pub fn check(&self, listed: &Official, addons_dir: &Path) -> Result<Option<String>, Failure> {
+        let deadline = Instant::now() + CHECK_TIMEOUT;
+        let newest = self.newest(listed, deadline)?;
+        // Only a strictly newer version is news. A release at the installed version never is, even when the files on disk
+        // differ from it: that is a repair, which the user asks for with Reinstall (`prepare` still does it).
+        let installed = read_manifest(&addons_dir.join(listed.id))
+            .and_then(|bytes| parse_manifest(&bytes, listed.id).ok());
+        if !installed.is_some_and(|one| is_later_version(&newest.index.version, &one.version)) {
+            return Ok(None);
+        }
+        let file = newest
+            .index
+            .files
+            .iter()
+            .find(|file| file.path == Path::new(MANIFEST_FILE))
+            .ok_or(Failure::Package)?;
+        if file.size > MAX_MANIFEST_BYTES as u64 {
+            return Ok(None);
+        }
+        let url = newest.release.address(listed, &file.asset)?;
+        let bytes = self.small(&url, file.size, deadline, Failure::Package)?;
+        if bytes.len() as u64 != file.size || hex_sha256(&bytes) != file.sha256 {
+            return Err(Failure::Package);
+        }
+        Ok(parse_manifest(&bytes, listed.id)
+            .ok()
+            .filter(|manifest| {
+                manifest.version == newest.index.version
+                    && manifest.provider.source == listed.source
+            })
+            .map(|manifest| manifest.version))
+    }
+
+    /// The newest release of `listed` and its file list, after the signature and every check on the list.
+    fn newest(&self, listed: &Official, deadline: Instant) -> Result<Newest, Failure> {
         let release = self.latest(listed, deadline)?;
-        // The address is built from the fixed repository, so an answer cannot send Banana anywhere else.
-        let address = |name: &str| -> Result<String, Failure> {
-            let expected =
-                asset_url(listed.repo, &release.tag_name, name).ok_or(Failure::Package)?;
-            release
-                .assets
-                .iter()
-                .any(|asset| asset.name == name && asset.browser_download_url == expected)
-                .then_some(expected)
-                .ok_or(Failure::Package)
-        };
-        let index_url = address(INDEX_ASSET)?;
-        let signature_url = address(SIGNATURE_ASSET)?;
+        let index_url = release.address(listed, INDEX_ASSET)?;
+        let signature_url = release.address(listed, SIGNATURE_ASSET)?;
         let bytes = self.small(
             &index_url,
             MAX_INDEX_BYTES as u64,
@@ -226,13 +283,22 @@ impl Installer {
                     IndexError::Package => Failure::Package,
                 },
             )?;
-        if is_up_to_date(&addons_dir.join(listed.id), listed.id, &index) {
+        Ok(Newest { release, index })
+    }
+
+    /// Gets the newest release of `listed` ready to move into `addons_dir`. Nothing outside a new staging folder is
+    /// written, and that folder is removed again on any failure.
+    pub fn prepare(&self, listed: &Official, addons_dir: &Path) -> Result<Prepared, Failure> {
+        let deadline = Instant::now() + INSTALL_TIMEOUT;
+        let newest = self.newest(listed, deadline)?;
+        let index = &newest.index;
+        if is_up_to_date(&addons_dir.join(listed.id), listed.id, index) {
             return Ok(Prepared::UpToDate);
         }
         let urls: Vec<String> = index
             .files
             .iter()
-            .map(|file| address(&file.asset))
+            .map(|file| newest.release.address(listed, &file.asset))
             .collect::<Result<_, _>>()?;
 
         fs::create_dir_all(addons_dir).map_err(|_| Failure::Download)?;
@@ -243,7 +309,7 @@ impl Installer {
             .iter()
             .zip(&urls)
             .try_for_each(|(file, url)| self.file(url, file, &staging, deadline))
-            .and_then(|()| check_staged(&staging, listed, &index));
+            .and_then(|()| check_staged(&staging, listed, index));
         match staged {
             Ok(()) => Ok(Prepared::Staged(staging)),
             Err(failure) => {
@@ -427,13 +493,22 @@ fn read_manifest(folder: &Path) -> Option<Vec<u8>> {
 }
 
 /// The checks every add-on gets, plus: the manifest is the listed add-on, at the release's version, serving its source.
+/// The manifest's bytes match the signed list by now, so one this Banana cannot read was written for a newer Banana
+/// (`Failure::Newer`), not damaged on the way.
 fn check_staged(staging: &Path, listed: &Official, index: &PackageIndex) -> Result<(), Failure> {
-    let manifest = read_manifest(staging)
-        .and_then(|bytes| parse_manifest(&bytes, listed.id).ok())
-        .filter(|manifest| {
-            manifest.version == index.version && manifest.provider.source == listed.source
-        })
-        .ok_or(Failure::Package)?;
+    let bytes = read_manifest(staging).ok_or(Failure::Package)?;
+    // The id and version are read first and plainly, so a release that is some other add-on, or another version than
+    // the list says, is never mistaken for one that only needs a newer Banana.
+    let named: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Package)?;
+    if named.get("id").and_then(serde_json::Value::as_str) != Some(listed.id)
+        || named.get("version").and_then(serde_json::Value::as_str) != Some(index.version.as_str())
+    {
+        return Err(Failure::Package);
+    }
+    let manifest = parse_manifest(&bytes, listed.id).map_err(|_| Failure::Newer)?;
+    if manifest.provider.source != listed.source {
+        return Err(Failure::Package);
+    }
     executable_path(staging, &manifest).map_err(|_| Failure::Package)?;
     Ok(())
 }

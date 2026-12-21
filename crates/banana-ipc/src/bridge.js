@@ -12,11 +12,11 @@
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
         "requestSettings", "setSetting", "setSound", "windowTheme", "windowMode", "addFolder", "removeFolder", "rescan", "clearArtCache",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleMix", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
-        "providerSearch", "providerArtist", "providerCollection", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn"
+        "providerSearch", "providerArtist", "providerCollection", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates"
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "addFolder", "rescan", "clearArtCache", "appleSignOut", "appleRetry"
+        "requestSettings", "addFolder", "rescan", "clearArtCache", "appleSignOut", "appleRetry", "checkAddonUpdates"
     ]);
     const listeners = new Set();
     let nextId = 1;

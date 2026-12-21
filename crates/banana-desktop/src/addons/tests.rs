@@ -351,7 +351,7 @@ impl Harness {
 
 fn list(out: &[Outbound]) -> Option<&[AddonView]> {
     out.iter().rev().find_map(|message| match message {
-        Outbound::Addons { addons } => Some(addons.as_slice()),
+        Outbound::Addons { addons, .. } => Some(addons.as_slice()),
         _ => None,
     })
 }
