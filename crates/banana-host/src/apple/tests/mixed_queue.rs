@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn a_drop_before_a_widget_pick_resolves_every_track_and_undo_keeps_the_pick() {
+    let (mut router, _) = router();
+    router.enable_soundcloud();
+    found(&mut router, &[apple("1", "From Apple")]);
+    router.apply(Input::Command(Command::QueueSoundCloud {
+        track: TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                Permalink::parse("https://soundcloud.com/a/b").unwrap(),
+            ),
+            ..local(1)
+        },
+        thumbnail_url: None,
+        placement: Default::default(),
+    }));
+    let anchor = open(&router).2[0].entry.clone();
+    let insert = |id| Command::InsertBefore {
+        tracks: vec![local(1), apple(id, "page title")],
+        before: Some(anchor.id),
+    };
+    command(&mut router, insert("999"));
+    assert_eq!(open(&router).2.len(), 1);
+    command(&mut router, insert("1"));
+    let picks = open(&router).2;
+    assert_eq!(picks[0].entry.track.title.as_str(), "Local 1");
+    assert_eq!(picks[1].entry.track.title.as_str(), "From Apple");
+    assert_eq!(picks[2].entry, anchor);
+    command(
+        &mut router,
+        Command::Undo {
+            scope: banana_core::undo::UndoScope::Global,
+        },
+    );
+    let remaining = open(&router).2;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].entry, anchor);
+}
+
+#[test]
 fn an_apple_item_right_after_a_playing_soundcloud_item_is_checked_before_it_plays() {
     let (mut router, _) = router();
     router.enable_soundcloud();
