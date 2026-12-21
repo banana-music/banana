@@ -118,6 +118,14 @@ fn text(value: &str, max_chars: usize) -> Option<PlainText> {
     (!clean.as_str().is_empty()).then_some(clean)
 }
 
+/// 1 to 20 characters of letters, digits, `.`, `+` and `-`.
+pub(crate) fn is_version(version: &str) -> bool {
+    (1..=20).contains(&version.len())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+}
+
 fn executable(value: &str) -> Option<PathBuf> {
     if value.len() > 200 || !value.to_ascii_lowercase().ends_with(".exe") || value.contains(':') {
         return None;
@@ -153,12 +161,7 @@ pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, Manif
         return Err(bad);
     }
     let name = text(&raw.name, 60).ok_or(bad)?;
-    let version_ok = (1..=20).contains(&raw.version.len())
-        && raw
-            .version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
-    if !version_ok || raw.kind != "provider" {
+    if !is_version(&raw.version) || raw.kind != "provider" {
         return Err(bad);
     }
     let description = match raw.description.as_deref() {

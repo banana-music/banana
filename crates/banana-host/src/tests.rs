@@ -2572,4 +2572,26 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
         ]
     );
     assert!(router.take_addon_requests().is_empty());
+
+    let install = wire("ui", 73, "installAddon", r#"{"id":"soundcloud-web"}"#);
+    let uninstall = wire("ui", 74, "uninstallAddon", r#"{"id":"my-addon"}"#);
+    for frame in [&install, &uninstall] {
+        assert_eq!(
+            error_code(&plain.handle(Sender::Ui, frame)),
+            Some(IpcError::NotAllowed)
+        );
+        assert!(router.handle(Sender::Ui, frame).is_empty());
+    }
+    assert!(plain.take_addon_requests().is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![
+            AddonRequest::Install {
+                id: "soundcloud-web".into()
+            },
+            AddonRequest::Uninstall {
+                id: "my-addon".into()
+            },
+        ]
+    );
 }

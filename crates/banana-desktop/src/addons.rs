@@ -7,18 +7,20 @@
 //! `providerSearchResults` with tracks checked by `banana_addon::to_track_meta`, and a broken add-on is just stopped.
 //!
 //! The processes themselves come from a [`Launcher`]: on Windows the AppContainer one in [`launch`], in tests a fake.
-//! See `docs/addons.md`.
+//! Official add-ons are installed and updated by [`install`], one at a time on a thread of its own; the supervisor moves
+//! the result into place here, after stopping the old process. See `docs/addons.md`.
 
 use banana_addon::{
-    AddonMessage, AddonState, Capability, Check, Discovered, ENABLED_FILE, Enabled, FrameReader,
-    HostMessage, MAX_IN_FLIGHT, PROTOCOL, discover, executable_path, hash_file, to_track_meta,
-    view, write_message,
+    AddonMessage, AddonState, CATALOG, Capability, Check, Discovered, ENABLED_FILE, Enabled,
+    FrameReader, HostMessage, MAX_IN_FLIGHT, PROTOCOL, catalog_view, discover, executable_path,
+    hash_file, official, to_track_meta, view, write_message,
 };
 use banana_host::AddonRequest;
 use banana_ipc::Outbound;
 use banana_store::{FileBackend, PrefsBackend};
+use install::{Failure, Installer, Prepared};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -27,6 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod install;
 #[cfg(windows)]
 pub mod launch;
 
@@ -43,6 +46,8 @@ pub const MAX_LATE: usize = 64;
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
+/// The `notice` code for an install that found the newest release already installed.
+const UP_TO_DATE: &str = "upToDate";
 const STOPPED: &str = "stopped";
 const SOURCE_TAKEN: &str = "sourceTaken";
 
@@ -90,6 +95,8 @@ enum EventKind {
     Broken,
     /// Its standard output closed between frames: the process ended.
     Ended,
+    /// The install thread is done with this id.
+    Installed(Result<Prepared, Failure>),
 }
 
 /// The way an add-on's reader thread reaches the core thread. False when the core thread is gone.
@@ -105,9 +112,15 @@ pub struct Addons {
     launcher: Box<dyn Launcher>,
     sink: EventSink,
     next_run: u64,
-    /// A list with at least one add-on was sent, so an empty one must be sent too when the last one goes.
-    shown: bool,
     banana: String,
+    /// Without one (tests of the rest) an install fails at once.
+    installer: Option<Installer>,
+    /// Official add-ons waiting to be installed. The first one is being fetched.
+    installing: VecDeque<String>,
+    /// Why the last install of an add-on failed, until it is tried or switched again.
+    install_problems: BTreeMap<String, &'static str>,
+    /// Add-ons an install found nothing to do for, until the next request about add-ons.
+    up_to_date: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Addons {
@@ -186,7 +199,8 @@ fn failed_search(source: &str, query_id: u32) -> Outbound {
 }
 
 impl Addons {
-    /// The supervisor over `data_dir\addons`, with the choices in `data_dir\addons.json`. Reads nothing yet.
+    /// The supervisor over `data_dir\addons`, with the choices in `data_dir\addons.json`. Reads nothing yet, and fetches
+    /// nothing until the user asks for an install.
     pub fn new(data_dir: &Path, launcher: Box<dyn Launcher>, sink: EventSink) -> Self {
         Self::with_store(
             data_dir.join(ADDONS_DIR),
@@ -197,6 +211,13 @@ impl Addons {
             launcher,
             sink,
         )
+        .with_installer(Installer::github())
+    }
+
+    /// Where official add-ons are installed from.
+    pub fn with_installer(mut self, installer: Installer) -> Self {
+        self.installer = Some(installer);
+        self
     }
 
     pub fn with_store(
@@ -214,26 +235,37 @@ impl Addons {
             launcher,
             sink,
             next_run: 0,
-            shown: false,
             banana: env!("CARGO_PKG_VERSION").to_owned(),
+            installer: None,
+            installing: VecDeque::new(),
+            install_problems: BTreeMap::new(),
+            up_to_date: BTreeSet::new(),
         }
     }
 
     /// Reads the add-ons and the saved choices, forgets add-ons that were deleted, and starts each one that is on, one
-    /// at a time. With no add-ons this writes nothing and returns nothing.
+    /// at a time. With no add-ons this writes nothing and returns nothing; the official cards are sent when Settings
+    /// asks.
     pub fn start(&mut self, now: Instant) -> Vec<Outbound> {
+        install::remove_leftovers(&self.dir);
         self.enabled = match self.store.read() {
             Ok(Some(bytes)) => Enabled::parse(&bytes),
             _ => Enabled::default(),
         };
         let mut out = self.refresh();
         self.start_ready(now);
-        out.extend(self.views());
+        if !self.found.is_empty() {
+            out.extend(self.views());
+        }
         out
     }
 
     /// One page request the router queued.
     pub fn request(&mut self, request: AddonRequest, now: Instant) -> Vec<Outbound> {
+        // A notice answers one request about add-ons; the next one clears it.
+        if !matches!(request, AddonRequest::Search { .. }) {
+            self.up_to_date.clear();
+        }
         match request {
             AddonRequest::Search {
                 query_id,
@@ -241,6 +273,8 @@ impl Addons {
                 query,
             } => self.search(query_id, &source, query, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
+            AddonRequest::Install { id } => self.install(&id),
+            AddonRequest::Uninstall { id } => self.uninstall(&id, now),
             AddonRequest::Refresh => {
                 let mut out = self.refresh();
                 out.extend(self.views());
@@ -252,6 +286,9 @@ impl Addons {
     /// Something an add-on's reader thread saw. Events of a run that was stopped since are dropped.
     pub fn event(&mut self, event: AddonEvent, now: Instant) -> Vec<Outbound> {
         let AddonEvent { id, run, kind } = event;
+        if let EventKind::Installed(result) = kind {
+            return self.installed(&id, result, now);
+        }
         let Some(running) = self
             .slots
             .get_mut(&id)
@@ -270,6 +307,8 @@ impl Addons {
                 };
                 return self.stop_failed(&id, problem, now);
             }
+            // Handled above.
+            EventKind::Installed(_) => return Vec::new(),
         };
         match message {
             AddonMessage::Hello {
@@ -431,15 +470,14 @@ impl Addons {
     }
 
     fn views(&mut self) -> Vec<Outbound> {
-        if self.found.is_empty() && !self.shown {
-            return Vec::new();
-        }
-        let addons: Vec<_> = self
+        let installing = |id: &str| self.installing.iter().any(|one| one == id);
+        let mut addons: Vec<_> = self
             .found
             .iter()
             .map(|one| {
                 let slot = self.slots.get(&one.id);
                 let (state, problem) = match slot {
+                    _ if installing(&one.id) => (AddonState::Installing, None),
                     Some(Slot {
                         running: Some(running),
                         ..
@@ -457,11 +495,165 @@ impl Addons {
                     ),
                     None => (AddonState::Off, None),
                 };
-                view(one, state, problem)
+                // A failed update leaves the installed add-on as it was, with the reason on it.
+                let problem = problem.or_else(|| self.install_problems.get(&one.id).copied());
+                let enabled = self.enabled.pinned(&one.id).is_some();
+                let mut addon = view(one, enabled, state, problem);
+                addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
+                addon
             })
             .collect();
-        self.shown = !addons.is_empty();
+        addons.extend(
+            CATALOG
+                .iter()
+                .filter(|listed| !self.found.iter().any(|one| one.id == listed.id))
+                .map(|listed| {
+                    let state = if installing(listed.id) {
+                        AddonState::Installing
+                    } else {
+                        AddonState::Available
+                    };
+                    let problem = self.install_problems.get(listed.id).copied();
+                    catalog_view(listed, state, problem)
+                }),
+        );
         vec![Outbound::Addons { addons }]
+    }
+
+    /// Queues the install, or update, of official add-on `id`.
+    fn install(&mut self, id: &str) -> Vec<Outbound> {
+        let mut out = self.refresh();
+        if official(id).is_some() && !self.installing.iter().any(|one| one == id) {
+            self.install_problems.remove(id);
+            self.installing.push_back(id.to_owned());
+            if self.installing.len() == 1 {
+                self.fetch_next();
+            }
+        }
+        out.extend(self.views());
+        out
+    }
+
+    /// Starts the thread for the first queued install. One that cannot start is answered at once and the next is tried.
+    fn fetch_next(&mut self) {
+        while let Some(id) = self.installing.front().cloned() {
+            let started = match (official(&id), self.installer.clone()) {
+                (Some(listed), Some(installer)) => {
+                    let (dir, sink, id) = (self.dir.clone(), Arc::clone(&self.sink), id.clone());
+                    thread::Builder::new()
+                        .name("banana-addon-install".into())
+                        .spawn(move || {
+                            let result = installer.prepare(listed, &dir);
+                            // The core thread is gone when this fails; the next start removes the staging folder.
+                            sink(AddonEvent {
+                                id,
+                                run: 0,
+                                kind: EventKind::Installed(result),
+                            });
+                        })
+                        .is_ok()
+                }
+                _ => false,
+            };
+            if started {
+                return;
+            }
+            self.install_problems.insert(id, Failure::Download.code());
+            self.installing.pop_front();
+        }
+    }
+
+    /// The install thread is done: moves a new folder into place and starts the next install. A new add-on stays off. An
+    /// updated one that was on shows `changed`, so the user agrees to the new program before it runs.
+    fn installed(
+        &mut self,
+        id: &str,
+        result: Result<Prepared, Failure>,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        if self.installing.front().is_none_or(|front| front != id) {
+            return Vec::new();
+        }
+        // Forgets a deleted folder's old choice first, so a fresh copy can never start on it.
+        let mut out = self.refresh();
+        match result {
+            Err(failure) => {
+                self.install_problems.insert(id.to_owned(), failure.code());
+            }
+            Ok(Prepared::UpToDate) => {
+                self.up_to_date.insert(id.to_owned());
+            }
+            Ok(Prepared::Staged(staged)) => {
+                out.extend(self.stop_now(id));
+                // An update is new code even when the executable is the same, so an add-on that is on waits for the
+                // user again. That is saved before the files move, so a crash in between cannot start them unasked.
+                let before = self.enabled.clone();
+                let mut saved = true;
+                if self.enabled.require_agreement(id) {
+                    let failed = self.save();
+                    saved = failed.is_empty();
+                    out.extend(failed);
+                }
+                if !saved || install::swap_in(&self.dir, id, &staged).is_err() {
+                    let _ = fs::remove_dir_all(&staged);
+                    self.install_problems
+                        .insert(id.to_owned(), Failure::Download.code());
+                    if self.enabled != before {
+                        self.enabled = before;
+                        out.extend(self.save());
+                    }
+                }
+                // Checked again from the start, whatever it was before.
+                self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
+                out.extend(self.refresh());
+            }
+        }
+        self.installing.pop_front();
+        self.fetch_next();
+        self.start_ready(now);
+        out.extend(self.views());
+        out
+    }
+
+    /// Removes an installed add-on: its process, its saved choice, its folder and its sandbox with the data in it.
+    fn uninstall(&mut self, id: &str, now: Instant) -> Vec<Outbound> {
+        let mut out = self.refresh();
+        let installed = self.found.iter().any(|one| one.id == id);
+        if installed && !self.installing.iter().any(|one| one == id) {
+            self.install_problems.remove(id);
+            out.extend(self.stop_now(id));
+            if self.enabled.turn_off(id) {
+                out.extend(self.save());
+            }
+            self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
+            // A folder that cannot be moved stays listed, turned off. Once it is gone, `refresh` removes the sandbox.
+            let _ = install::remove_folder(&self.dir, id);
+            out.extend(self.refresh());
+            self.start_ready(now);
+        }
+        out.extend(self.views());
+        out
+    }
+
+    /// Ends add-on `id` before its files are touched, waiting for it up to [`SHUTDOWN_WAIT`].
+    fn stop_now(&mut self, id: &str) -> Vec<Outbound> {
+        let Some(mut running) = self.slots.get_mut(id).and_then(|slot| slot.running.take()) else {
+            return Vec::new();
+        };
+        let out = fail_open(&mut running);
+        let Running {
+            writer,
+            mut process,
+            ..
+        } = running;
+        let _ = writer.send(HostMessage::Shutdown);
+        drop(writer);
+        let until = Instant::now() + SHUTDOWN_WAIT;
+        while Instant::now() < until && !process.exited() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        process.kill();
+        out
     }
 
     /// Starts every add-on that is on and not running, except ones that need the user (changed, failed). One that waited
@@ -607,7 +799,13 @@ impl Addons {
 
     fn set_enabled(&mut self, id: &str, on: bool, now: Instant) -> Vec<Outbound> {
         let mut out = self.refresh();
-        let Some(found) = self.found.iter().find(|one| one.id == id).cloned() else {
+        let busy = self.installing.iter().any(|one| one == id);
+        if !busy {
+            self.install_problems.remove(id);
+        }
+        // Its files are about to change, so the switch waits until the install is done.
+        let found = self.found.iter().find(|one| one.id == id && !busy).cloned();
+        let Some(found) = found else {
             out.extend(self.views());
             return out;
         };

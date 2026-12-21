@@ -258,8 +258,20 @@ struct Harness {
 
 impl Harness {
     fn new(tag: &str, addons: &[(&str, &str, Behavior)]) -> Self {
+        Self::with_fakes(tag, addons, &[])
+    }
+
+    /// `not_installed` are fake processes for add-ons the test installs itself.
+    fn with_fakes(
+        tag: &str,
+        addons: &[(&str, &str, Behavior)],
+        not_installed: &[(&str, Behavior)],
+    ) -> Self {
         let scratch = Scratch::new(tag);
-        let mut behaviors = HashMap::new();
+        let mut behaviors: HashMap<String, Behavior> = not_installed
+            .iter()
+            .map(|&(id, behavior)| (id.to_owned(), behavior))
+            .collect();
         for &(id, source, behavior) in addons {
             scratch.addon(id, source);
             behaviors.insert(id.to_owned(), behavior);
@@ -359,10 +371,21 @@ fn results(out: &[Outbound]) -> Vec<(u32, bool, usize)> {
 }
 
 #[test]
-fn without_add_ons_nothing_is_sent_written_or_started() {
+fn without_add_ons_nothing_is_written_or_started_and_settings_gets_the_official_cards() {
     let mut harness = Harness::new("none", &[]);
     assert!(harness.addons.start(harness.now).is_empty());
-    assert!(harness.request(AddonRequest::Refresh).is_empty());
+    let out = harness.request(AddonRequest::Refresh);
+    assert_eq!(
+        list(&out)
+            .unwrap()
+            .iter()
+            .map(|view| (view.id.as_str(), view.state, view.official))
+            .collect::<Vec<_>>(),
+        [
+            ("soundcloud-web", AddonState::Available, true),
+            ("spotify-librespot", AddonState::Available, true),
+        ]
+    );
     assert_eq!(harness.store.saved(), None);
     assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 0);
     // A search of a source no add-on serves fails at once instead of hanging.
@@ -533,8 +556,9 @@ fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_o
         std::fs::remove_dir_all(harness.folder(id)).unwrap();
     }
     let out = harness.request(AddonRequest::Refresh);
-    // The list was shown before, so the now empty one is sent.
-    assert_eq!(list(&out).map(<[AddonView]>::len), Some(0));
+    // Nothing is installed any more, so only the two official cards are left.
+    let left: Vec<_> = list(&out).unwrap().iter().map(|view| view.state).collect();
+    assert_eq!(left, [AddonState::Available, AddonState::Available]);
     assert_eq!(*harness.spy.removed.lock().unwrap(), ["running", "was-on"]);
     // "was-on" was retired on its own thread when it was turned off; "running" was ended right away.
     let give_up = Instant::now() + Duration::from_secs(5);
@@ -546,6 +570,35 @@ fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_o
     // Nothing left to remove the next time.
     harness.request(AddonRequest::Refresh);
     assert_eq!(harness.spy.removed.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn an_add_on_that_is_on_but_can_no_longer_be_read_can_still_be_switched_off() {
+    let mut harness = Harness::new("broken-on", &[("soundcloud-web", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    harness.until(has_state("soundcloud-web", AddonState::On));
+    harness.addons.shutdown();
+    std::fs::write(
+        harness.folder("soundcloud-web").join(MANIFEST_FILE),
+        b"not json",
+    )
+    .unwrap();
+
+    let enabled = |out: &[Outbound]| list(out).unwrap()[0].enabled;
+    let out = harness.request(AddonRequest::Refresh);
+    assert_eq!(
+        state_of(&out, "soundcloud-web").map(|(state, _)| state),
+        Some(AddonState::Invalid)
+    );
+    assert!(enabled(&out));
+    let out = harness.switch("soundcloud-web", false);
+    assert!(!enabled(&out));
+    // Off, and still remembered as having a sandbox to remove with its folder.
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": ["soundcloud-web"]})
+    );
 }
 
 #[test]
@@ -772,3 +825,6 @@ fn shutdown_ends_every_add_on_within_the_wait() {
     assert!(started.elapsed() <= SHUTDOWN_WAIT + Duration::from_millis(500));
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
 }
+
+#[path = "install_tests.rs"]
+mod install_tests;

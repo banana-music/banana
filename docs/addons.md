@@ -1,8 +1,8 @@
 # Add-ons
 
-An add-on is an optional provider that Banana does not ship. It lives in its own repository, and the user installs it by copying a folder. Banana holds only the interface: how it finds add-ons, checks them, starts them in a sandbox and talks to them. With no add-on installed, Banana behaves exactly as before. It starts no process, writes no file and shows no Settings group.
+An add-on is an optional provider that Banana does not ship. It lives in its own repository. The user installs an official one with a button in Settings, or any add-on by copying its folder. Banana holds only the interface: how it finds, installs and checks add-ons, starts them in a sandbox and talks to them. With no add-on installed, Banana starts no add-on process, writes no add-on file and makes no network request for add-ons. Settings only offers the official ones.
 
-The code is in `crates/banana-addon` (manifest, discovery, saved choices, protocol, track checks), `crates/banana-win32/src/sandbox.rs` (the AppContainer) and `crates/banana-desktop/src/addons.rs` (the supervisor on the core thread).
+The code is in `crates/banana-addon` (manifest, discovery, saved choices, protocol, track checks, and `catalog.rs` with the official add-ons and their release checks), `crates/banana-win32/src/sandbox.rs` (the AppContainer), `crates/banana-desktop/src/addons.rs` (the supervisor on the core thread) and `crates/banana-desktop/src/addons/install.rs` (download and install).
 
 ## Where add-ons live
 
@@ -17,8 +17,36 @@ The code is in `crates/banana-addon` (manifest, discovery, saved choices, protoc
 
 - The folder name must equal the manifest's `id`. Loose files and folders without a manifest are ignored.
 - Banana reads at most 16 add-on folders, in name order. Any more are listed as invalid.
-- Banana never writes inside an add-on folder. It only adds a read permission for the add-on's own sandbox.
-- To uninstall, delete the folder. The next time Banana reads the add-on folders (at start, when Settings opens or when a switch changes), it stops the add-on, drops it from `addons.json` and removes its AppContainer profile with the data in it. This also happens for an add-on that was turned off before its folder was deleted. A folder that still exists but was not read (past the limit of 16) keeps its entry.
+- Banana never changes a file inside an add-on folder. It only adds a read permission for the add-on's own sandbox. Install, update and uninstall replace or delete the folder as a whole.
+- Folders whose names start with `.install-` or `.old-` are Banana's own temporary folders. Any left over are deleted at the next start.
+
+## Installing an official add-on
+
+Banana has a built-in list of the add-ons it can install:
+
+| id | Repository | Source |
+|---|---|---|
+| `soundcloud-web` | `banana-music/banana-soundcloud` | `soundcloud` |
+| `spotify-librespot` | `banana-music/banana-spotify` | `spotify` |
+
+The page names an add-on by id only. No repository or address comes from the page. Nothing is fetched until the user asks for an install or update, and there is no background check. One install runs at a time, on its own thread:
+
+1. Banana asks GitHub for the newest release of the repository. It says nothing about itself beyond the user agent `Banana`. A repository without a release shows `notPublished`, which is a normal state.
+2. It downloads the file list `banana-addon.json` and its signature, and checks the signature with the key built into Banana before it reads the list.
+3. It stops here when there is nothing to do: every listed file is already installed with the listed content, or the installed version is later than the release's. An install never goes back to an older version.
+4. It downloads each listed file into a temporary folder, checking its size and SHA-256 as it arrives.
+5. It checks that folder like any add-on. The manifest's id, version and source must match the list and Banana's own entry.
+6. It stops the add-on if it runs, moves the old folder aside and moves the new one into place. If the move fails, the old folder is put back.
+
+Release files are fetched over HTTPS from the repository's release addresses, with at most 3 redirects, each to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`. Banana gives up after 15 seconds without a connection, 60 seconds without data or 10 minutes in all.
+
+A newly installed add-on is off. After any update, an add-on that was on shows `changed` and does not run until the user turns it on again, even when the executable is the same, because other files may have changed. When there was nothing to do, the card gets the notice `upToDate`. A failed install leaves what was there before and puts the reason on the card. GitHub limits anonymous requests, so many tries in one hour can end in `downloadFailed` for a while.
+
+## Uninstalling
+
+**Uninstall** stops the add-on, drops it from `addons.json`, deletes its folder and removes its AppContainer profile with the data in it, such as a sign-in. It works for every installed add-on, including one copied by hand. If the folder cannot be moved, the add-on stays listed and turned off.
+
+Deleting the folder by hand does the same the next time Banana reads the add-on folders (at start, when Settings opens or when a switch changes). This also happens for an add-on that was turned off before its folder was deleted. A folder that still exists but was not read (past the limit of 16) keeps its entry.
 
 ## The manifest
 
@@ -126,12 +154,15 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 
 ## Page messages
 
-- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes, once at least one add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `state` (`off`, `starting`, `on`, `failed`, `changed` or `invalid`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped` or `sourceTaken`).
-- `setAddonEnabled { id, enabled }` from the page turns one on or off.
+- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install that found nothing newer. The next add-on request clears it.
+- An official add-on that is not installed is listed too, with state `available`, or `installing` while it is fetched. Its `version` is empty, its `capabilities` list is empty and it has no `description` or `homepage`.
+- `setAddonEnabled { id, enabled }` from the page turns one on or off. It is ignored while that add-on is being installed.
+- `installAddon { id }` installs or updates an official add-on. Any other id is refused. For an installed add-on that is already current, the fresh list carries `notice: "upToDate"` on it.
+- `uninstallAddon { id }` removes an installed add-on.
 - `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, failed }`, where `query_id` is the request's envelope id. With no add-on serving that source, `failed` is true at once.
 - One page message holds at most 64 KiB of JSON. When an add-on's tracks do not all fit in one `providerSearchResults`, Banana keeps as many of the first ones as fit and leaves out the rest. Fifty tracks with title, artist and album at 512 bytes each come to about 107 KB, so with very long text expect fewer than 50. Short text is never cut.
 
-Without the supervisor (outside the desktop app) both page operations are refused.
+Without the supervisor (outside the desktop app) these page operations are refused.
 
 ## Intended for now
 
@@ -148,3 +179,38 @@ These differ from the first design on purpose and will change when the work that
 - A Windows x64 `.exe` that speaks the protocol on standard input and output: answer `hello` within 5 seconds, serve what it declared, and exit on `shutdown` or when its input ends.
 - It must work inside an AppContainer with only internet access. It cannot read user files, so keep state in `BANANA_ADDON_DATA`.
 - A SoundCloud add-on sends every track with a public `permalink`, a title and the uploader. Banana plays it through the widget.
+
+## Publishing a release
+
+This is how an official add-on reaches the **Install** button. Publish a full GitHub release (not a draft or a pre-release) tagged `v<version>`, with these assets and no archive:
+
+- every file of the add-on folder, each as its own asset
+- `banana-addon.json`, the file list
+- `banana-addon.json.sig`, the signature over that list
+
+```json
+{
+  "schema": 1,
+  "id": "soundcloud-web",
+  "version": "0.1.0",
+  "files": [
+    { "asset": "banana-soundcloud.exe", "path": "bin/banana-soundcloud.exe", "size": 3609600, "sha256": "a75c..." },
+    { "asset": "addon.json", "path": "addon.json", "size": 524, "sha256": "9112..." }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `schema` | `1`. Unknown fields are refused. |
+| `id` | The add-on's id in Banana's list. |
+| `version` | The same as in `addon.json`. Use dotted numbers, such as `0.2.0`, so Banana can tell which is later. |
+| `files` | 1 to 32 entries. One of them must have the path `addon.json`. |
+| `asset` | The asset's name on the release: ASCII letters, digits, `.`, `_` and `-`, not starting with `.`, at most 100 characters. |
+| `path` | Where the file goes, with `/`: ASCII letters, digits, spaces and `._-+`, at most 200 characters. No Windows device names, no part ending in a dot or space, no two paths that differ only in letter case. |
+| `size` | In bytes. At most 64 MiB for one file and 128 MiB for all. |
+| `sha256` | 64 lowercase hex characters. |
+
+The tag may hold ASCII letters, digits, `.`, `_` and `-`, at most 40 characters. The list is at most 64 KiB.
+
+The signature is the raw 64-byte Ed25519 signature over the exact bytes of `banana-addon.json`, so the file must not be reformatted after signing. Both official add-ons use one key. Its private half stays out of the repositories, in a release secret. Its public half is `PUBLIC_KEY` in `catalog.rs`, so changing the key, or adding an add-on to the list, needs a new Banana release.

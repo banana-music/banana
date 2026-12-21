@@ -13,6 +13,10 @@ pub enum AddonRequest {
     },
     /// Turn an add-on on or off.
     SetEnabled { id: String, enabled: bool },
+    /// Install an official add-on, or update it to its newest release.
+    Install { id: String },
+    /// Remove an installed add-on and its data.
+    Uninstall { id: String },
     /// Settings opened: look for added or removed add-ons and send the list.
     Refresh,
 }

@@ -89,6 +89,8 @@ pub enum OpName {
     AppleArtMiss,
     ProviderSearch,
     SetAddonEnabled,
+    InstallAddon,
+    UninstallAddon,
     // Player
     PlayerReport,
     Authorized,
@@ -207,6 +209,14 @@ pub enum Inbound {
         id: String,
         enabled: bool,
     },
+    /// Install an official add-on, or update it. The page only names it; the host knows where it comes from.
+    InstallAddon {
+        id: String,
+    },
+    /// Remove an installed add-on and its data.
+    UninstallAddon {
+        id: String,
+    },
 }
 
 impl fmt::Debug for Inbound {
@@ -304,6 +314,10 @@ impl fmt::Debug for Inbound {
                 .field("id", id)
                 .field("enabled", enabled)
                 .finish(),
+            Self::InstallAddon { id } => f.debug_struct("InstallAddon").field("id", id).finish(),
+            Self::UninstallAddon { id } => {
+                f.debug_struct("UninstallAddon").field("id", id).finish()
+            }
         }
     }
 }
@@ -1247,6 +1261,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtMiss
                 | ProviderSearch
                 | SetAddonEnabled
+                | InstallAddon
+                | UninstallAddon
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -1398,6 +1414,12 @@ struct ProviderSearchPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AddonIdPayload {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AddonEnabledPayload {
     id: String,
     enabled: bool,
@@ -1504,6 +1526,21 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 return Err(IpcError::Bounds);
             }
             Inbound::SetAddonEnabled { id, enabled }
+        }
+        InstallAddon => {
+            let AddonIdPayload { id } = parse(payload)?;
+            // Only an add-on Banana lists can be installed.
+            if banana_addon::official(&id).is_none() {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::InstallAddon { id }
+        }
+        UninstallAddon => {
+            let AddonIdPayload { id } = parse(payload)?;
+            if !banana_addon::is_addon_id(&id) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::UninstallAddon { id }
         }
         AppleSignOut | AppleRetry => {
             match payload {
