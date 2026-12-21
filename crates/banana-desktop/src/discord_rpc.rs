@@ -49,11 +49,11 @@ const INVISIBLE_PAD: char = '\u{200b}';
 const MAX_IMAGE_URL_BYTES: usize = 300;
 /// Discord's activity type for "Listening to Banana".
 const LISTENING: u8 = 2;
-/// Banana's logo for the large picture. Both logos are files in the public repository, at a fixed commit so that moving
-/// one later does not break it.
-const LOGO_URL: &str = "https://raw.githubusercontent.com/banana-music/banana/6107b2afd2d3aec1370c9a3088fc019137a569a7/assets/brand/app-icons/png/yellow/icon-yellow-512.png";
-/// The logo for the corner picture, which Discord crops to a tiny circle: the cut for small sizes, without rounded corners.
-const SMALL_LOGO_URL: &str = "https://raw.githubusercontent.com/banana-music/banana/15f506a19bcebb4f70f87a27a094c9a681bc38db/assets/brand/app-icons/png/yellow/icon-yellow-small-square-256.png";
+/// Banana's picture for a song without a cover: the yellow wave on the ink tile, as the preview in Settings draws it. Both
+/// pictures are files in the public repository, at a fixed commit so that moving one later does not break it.
+const LOGO_URL: &str = "https://raw.githubusercontent.com/banana-music/banana/12825155c19e0c018ed33f1b0162fe2e108f47ff/assets/brand/app-icons/png/dark/icon-dark-discord-cover-512.png";
+/// The same wave for the corner picture, which Discord crops to a tiny circle, small enough that no bar is clipped.
+const SMALL_LOGO_URL: &str = "https://raw.githubusercontent.com/banana-music/banana/12825155c19e0c018ed33f1b0162fe2e108f47ff/assets/brand/app-icons/png/dark/icon-dark-discord-small-256.png";
 const LOGO_TEXT: &str = "Banana";
 const BANANA_BUTTON: &str = "Listen on Banana";
 const BANANA_PAGE: &str = "https://github.com/banana-music/banana";
@@ -275,8 +275,51 @@ pub(crate) struct Preview {
     track: PresenceTrack,
     position_ms: u32,
     art: Option<String>,
+    /// The art path Banana holds the artist's picture at, once it has downloaded it (see [`ArtistPicture`]).
+    artist_art: Option<String>,
     /// A sample song, shown before anything has been played.
     sample: bool,
+}
+
+/// The artist's picture for the preview. The page may draw only Banana's own art, so the desktop downloads the picture
+/// Discord is given and keeps the path here, one at a time and keyed by its address: an answer for a song that has gone
+/// is dropped, and a failed download is not tried again until the address changes.
+#[derive(Debug, Default)]
+pub(crate) struct ArtistPicture {
+    address: Option<String>,
+    path: Option<String>,
+}
+
+impl ArtistPicture {
+    /// The address to download now, if any: the preview draws `address` and it was not asked for yet, or its picture was
+    /// dropped from the art store since.
+    pub(crate) fn wanted(
+        &mut self,
+        address: Option<&str>,
+        held: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if self.address.as_deref() == address && self.path.as_deref().is_none_or(held) {
+            return None;
+        }
+        self.address = address.map(str::to_owned);
+        self.path = None;
+        self.address.clone()
+    }
+
+    /// The download of `address` ended, at `path` or with no picture.
+    pub(crate) fn arrived(&mut self, address: &str, path: Option<String>) {
+        if self.address.as_deref() == Some(address) {
+            self.path = path;
+        }
+    }
+
+    /// Gives `preview` the picture of its own artist, when it is here.
+    pub(crate) fn attach(&self, preview: &mut Preview) {
+        preview.artist_art = preview
+            .artist_address()
+            .filter(|address| self.address.as_deref() == Some(*address))
+            .and(self.path.clone());
+    }
 }
 
 /// The sample song's cover: never sent to Discord, it only tells the page to draw a blank cover.
@@ -307,11 +350,20 @@ pub(crate) fn preview_from_snapshot(
         track: PresenceTrack { card, ..track },
         position_ms: *position_ms,
         art: art_path_of(entry).map(str::to_owned),
+        artist_art: None,
         sample: false,
     })
 }
 
 impl Preview {
+    /// The address of the artist picture the card shows in its corner, when it shows one.
+    pub(crate) fn artist_address(&self) -> Option<&str> {
+        match self.track.card.small_image {
+            SmallImage::Artist => self.track.artist_picture.as_deref(),
+            SmallImage::Logo | SmallImage::None => None,
+        }
+    }
+
     /// The sample song the preview shows before anything has been played, under the user's choices like a real one. It is
     /// paused part way in, so its time stands still.
     pub(crate) fn sample(card: DiscordCard) -> Self {
@@ -331,6 +383,7 @@ impl Preview {
             },
             position_ms: 84_000,
             art: None,
+            artist_art: None,
             sample: true,
         }
     }
@@ -350,7 +403,11 @@ impl Preview {
             elapsed_ms: None,
             ..p.track.clone()
         };
-        if still(self) != still(shown) || self.art != shown.art || self.sample != shown.sample {
+        if still(self) != still(shown)
+            || self.art != shown.art
+            || self.artist_art != shown.artist_art
+            || self.sample != shown.sample
+        {
             return true;
         }
         let expected =
@@ -362,7 +419,8 @@ impl Preview {
 /// What the page draws for the Discord card in Settings: the activities [`activity_payload`] builds for Discord from the
 /// preview's song, as it would be playing and paused, so the preview cannot show other rules than the card. `paused` is
 /// null when a paused song is hidden. `advancing` says whether the song plays, so the page moves the time on; `art` is the
-/// cover's art path, which stands for the `cover` address; `logo` and `smallLogo` are the addresses of Banana's logos.
+/// cover's art path, which stands for the `cover` address, and `artistArt` the artist picture's, once Banana holds it;
+/// `logo` and `smallLogo` are the addresses of Banana's pictures.
 pub(crate) fn preview_payload(preview: Option<&Preview>, now_unix_ms: u64) -> Value {
     let Some(preview) = preview else {
         return Value::Null;
@@ -387,6 +445,7 @@ pub(crate) fn preview_payload(preview: Option<&Preview>, now_unix_ms: u64) -> Va
         "sample": preview.sample,
         "now": now_unix_ms,
         "art": preview.art,
+        "artistArt": preview.artist_art,
         "cover": preview.track.cover,
         "logo": LOGO_URL,
         "smallLogo": SMALL_LOGO_URL,
@@ -1369,6 +1428,82 @@ mod tests {
         assert!(hidden["paused"].is_null());
         assert!(hidden["playing"].is_object());
         assert!(preview_payload(None, now).is_null());
+    }
+
+    #[test]
+    fn the_preview_gets_the_artist_picture_banana_downloaded_for_its_own_song() {
+        const A: &str = "https://i1.sndcdn.com/avatars-a-t300x300.jpg";
+        const B: &str = "https://i1.sndcdn.com/avatars-b-t300x300.jpg";
+        const PATH: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+        let card = DiscordCard {
+            small_image: SmallImage::Artist,
+            ..DiscordCard::default()
+        };
+        let preview = |artist: &'static str, card| {
+            let snapshot = sample_snapshot("Song", "Artist", None, true, 1_000, Some(200_000));
+            preview_from_snapshot(&snapshot, card, no_art, move |_| Some(artist.to_owned()))
+                .expect("a song")
+        };
+        let held = |_: &str| true;
+        let mut picture = ArtistPicture::default();
+        let first = preview(A, card);
+        assert_eq!(
+            picture.wanted(first.artist_address(), held).as_deref(),
+            Some(A)
+        );
+        assert_eq!(picture.wanted(first.artist_address(), held), None, "once");
+        let mut shown = first.clone();
+        picture.attach(&mut shown);
+        assert!(
+            preview_payload(Some(&shown), 0)["artistArt"].is_null(),
+            "loading"
+        );
+        picture.arrived(A, Some(PATH.to_owned()));
+        let mut arrived = first.clone();
+        picture.attach(&mut arrived);
+        assert!(arrived.differs_from(&shown, 0), "the page is told it came");
+        assert_eq!(preview_payload(Some(&arrived), 0)["artistArt"], PATH);
+        assert_eq!(picture.wanted(first.artist_address(), held), None);
+        // Dropped from the art store: fetched again.
+        assert_eq!(
+            picture.wanted(first.artist_address(), |_| false).as_deref(),
+            Some(A)
+        );
+
+        // The next song's artist: a late answer for the old one never lands on it.
+        let second = preview(B, card);
+        assert_eq!(
+            picture.wanted(second.artist_address(), held).as_deref(),
+            Some(B)
+        );
+        picture.arrived(A, Some(PATH.to_owned()));
+        let mut next = second.clone();
+        picture.attach(&mut next);
+        assert!(preview_payload(Some(&next), 0)["artistArt"].is_null());
+        // A failed download keeps the drawn figure and is not tried again.
+        picture.arrived(B, None);
+        assert_eq!(picture.wanted(second.artist_address(), held), None);
+
+        // Only the Artist choice draws it, and the sample song has none.
+        let logo = preview(A, DiscordCard::default());
+        assert_eq!(logo.artist_address(), None);
+        assert_eq!(Preview::sample(card).artist_address(), None);
+        assert_eq!(picture.wanted(None, held), None);
+    }
+
+    #[test]
+    fn the_logos_are_the_dark_pictures_pinned_to_one_commit() {
+        for (url, name) in [
+            (LOGO_URL, "icon-dark-discord-cover-512.png"),
+            (SMALL_LOGO_URL, "icon-dark-discord-small-256.png"),
+        ] {
+            let rest = url
+                .strip_prefix("https://raw.githubusercontent.com/banana-music/banana/")
+                .expect("the public repository");
+            let (commit, path) = rest.split_once('/').expect("a path");
+            assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert_eq!(path, format!("assets/brand/app-icons/png/dark/{name}"));
+        }
     }
 
     #[test]

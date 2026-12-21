@@ -241,7 +241,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  assert.match(p, /<div class="dcline first">Lovers Rock<\/div><div class="dcline">TV Girl<\/div><div class="dcline">Who Really Cares<\/div>/);
  assert.match(p, new RegExp('<img alt="" src="' + art + '">'), 'the cover Banana holds, not the web address');
  assert.doesNotMatch(p, /mzstatic|x\.test/, 'no web address reaches the page');
- assert.match(p, /dcwave[\s\S]*is-playing/);
+ assert.match(p, /class="dcsmall dcwave"><svg class="bn-np bn-np--s"/, 'the still mark, not the playing one');
  assert.match(p, /<span class="dcnow">1:24<\/span>[\s\S]*<span>3:33<\/span>/);
  assert.match(p, /<span class="dcbutton">Listen on Banana<\/span><span class="dcbutton">Open Song<\/span>/);
  assert.match(p, /Listening to Lovers Rock/);
@@ -253,7 +253,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  assert.deepEqual(env.take(), []);
  assert.match(p, /TV Girl \u00b7 Paused/);
  assert.doesNotMatch(p, /dcbar|elapsed/);
- assert.match(p, /dcwave[\s\S]*is-still/);
+ assert.match(p, /class="dcsmall dcwave"><svg class="bn-np bn-np--s"/, 'the same picture while paused');
  assert.equal(discordPreviewState().mode, 'paused');
  // Hidden while paused: Discord shows nothing, and the member list says Online.
  send({ playing, paused: null, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
@@ -268,7 +268,13 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  send({ playing: other, paused, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
  p = preview();
  assert.match(p, /class="dccover dclogo"/);
- assert.match(p, /class="dcsmall dcartist"/);
+ assert.match(p, /class="dcsmall dcartist"><svg/);
+ assert.doesNotMatch(p, /dcartist">[^]*?<img/, 'the drawn figure until Banana holds the picture');
+ const face = '/art/' + 'cd'.repeat(16) + '.jpg';
+ send({ playing: other, paused, advancing: false, now: NOW, art, artistArt: face, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ assert.match(preview(), new RegExp('class="dcsmall dcartist"><svg[^]*?</svg><img alt="" src="' + face + '"></span>'));
+ assert.equal(cleanDiscordPreview({ playing, now: NOW, artistArt: 'https://i1.sndcdn.com/a.jpg' }).artistArt, null, 'only the app\'s own art path');
+ send({ playing: other, paused, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
  assert.match(p, /<span class="dcnow">1:24<\/span> elapsed/);
  assert.doesNotMatch(p, /dcbar/);
  assert.match(p, /Listening to Banana/);
