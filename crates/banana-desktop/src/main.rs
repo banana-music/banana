@@ -972,11 +972,13 @@ mod desktop {
                             ) {
                                 Ok(opened) => sign_in_window = Some(opened),
                                 Err(error) => {
-                                    // The browser link flow stays available in Settings, with the address and code.
+                                    // The window could not open: fall back to the system browser with the same waiting
+                                    // address, the same path Open link used.
                                     let _ = spotify_signin::clear_profile_dir(&app_dir);
                                     log(&format!(
                                         "spotify sign-in window unavailable reason={error:?}"
                                     ));
+                                    open_sign_in(&info.url, &mut last_link);
                                 }
                             }
                         }
