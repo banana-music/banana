@@ -1,0 +1,321 @@
+import {hasOp, send} from './host.js';
+import {sources} from './logic/searchSources.js';
+import {route} from './router.js';
+import {MESSAGES, SC, scLink, scLogo} from './soundcloud.js';
+import {$, esc} from './ui/dom.js';
+import {renderView} from './views/index.js';
+import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
+
+const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
+const OFFICIAL_SOURCES = new Set(['apple', 'local']);
+const PROBLEMS = new Set([
+ 'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
+ 'notPublished', 'downloadFailed', 'badSignature', 'badPackage'
+]);
+const CAPABILITIES = new Set(['search', 'resolve', 'play', 'account']);
+const MAX_ADDONS = 32;
+const MAX_RESULTS = 50;
+const MAX_QUERY_BYTES = 120;
+const SEARCH_DEBOUNCE_MS = 250;
+const SEARCH_TIMEOUT_MS = 15000;
+const SAFE_HTTPS = /^https:\/\/[^\s<>"]{1,192}$/;
+
+const PROBLEM_TEXT = {
+ manifest: 'This add-on has an invalid manifest file.',
+ executable: 'This add-on is missing a valid executable.',
+ tooMany: 'Banana already loaded the maximum number of add-ons.',
+ newerSchema: 'This add-on needs a newer version of Banana.',
+ didNotStart: 'This add-on did not start.',
+ stopped: 'This add-on stopped unexpectedly. Turn it off and on again to restart it.',
+ sourceTaken: 'Another add-on already serves this source.',
+ notPublished: 'Not published yet.',
+ downloadFailed: 'Download failed. Check your connection and try again.',
+ badSignature: 'Download could not be verified. Nothing was installed.',
+ badPackage: 'The download was incomplete or invalid. Nothing was installed.'
+};
+
+export const ADDONS = {list: []};
+const searchState = {source: '', term: '', request: null, tracks: [], state: '', timer: 0};
+let pendingUninstall = null;
+
+function cleanText(value, max) {
+ return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function cleanHomepage(value) {
+ if (typeof value !== 'string') return '';
+ const url = value.trim();
+ return url.length <= 200 && SAFE_HTTPS.test(url) ? url : '';
+}
+
+function cleanAddon(raw) {
+ if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+ const id = cleanText(raw.id, 64);
+ const state = STATES.has(raw.state) ? raw.state : null;
+ if (!id || !state) return null;
+ const name = cleanText(raw.name, 80) || id;
+ const version = cleanText(raw.version, 32);
+ const kind = cleanText(raw.kind, 24);
+ const source = cleanText(raw.source, 32);
+ const capabilities = Array.isArray(raw.capabilities)
+  ? raw.capabilities.filter(c => typeof c === 'string' && CAPABILITIES.has(c))
+  : [];
+ const description = cleanText(raw.description, 300);
+ const disclaimer = cleanText(raw.disclaimer, 600);
+ const homepage = cleanHomepage(raw.homepage);
+ const problem = PROBLEMS.has(raw.problem) ? raw.problem : null;
+ const official = typeof raw.official === 'boolean' ? raw.official : null;
+ const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, official, enabled};
+}
+
+export function resetAddons() {
+ ADDONS.list = [];
+ pendingUninstall = null;
+ resetProviderSearch();
+}
+
+export function clearUninstallConfirm() {
+ pendingUninstall = null;
+}
+
+export function pendingUninstallId() {
+ return pendingUninstall;
+}
+
+function refreshSettingsSafe() {
+ const dlg = $('#settings');
+ if (dlg && dlg.open) {
+  if (eqDragging()) holdRefresh();
+  else refreshSettings();
+ }
+}
+
+function focusAddonAction(act, id) {
+ if (typeof id !== 'string' || !id) return;
+ const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/["\\]/g, '\\$&');
+ const el = $('#settings .sbody [data-act="' + act + '"][data-addon="' + escId + '"]');
+ if (el && !el.disabled && typeof el.focus === 'function') el.focus({preventScroll: true});
+}
+
+export function onAddons(payload) {
+ if (!payload || typeof payload !== 'object' || !Array.isArray(payload.addons)) return;
+ const clearedId = pendingUninstall;
+ ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+ pendingUninstall = null;
+ refreshSettingsSafe();
+ if (clearedId) focusAddonAction('uninstallAddon', clearedId);
+ if (route.name === 'search') renderView({keepFocus: true});
+}
+
+export const hasAddons = () => ADDONS.list.length > 0;
+
+export function searchAddonFor(source) {
+ if (typeof source !== 'string' || !source || OFFICIAL_SOURCES.has(source)) return null;
+ return ADDONS.list.find(a => a.state === 'on' && a.source === source && a.capabilities.includes('search')) || null;
+}
+
+export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source);
+
+export function addonStateText(addon) {
+ if (!addon) return '';
+ if (addon.state === 'installing') return 'Installing...';
+ if (addon.state === 'available') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'Not installed';
+ if (addon.state === 'changed') return 'This add-on changed since you turned it on. Turn it on again to use the new version.';
+ if (addon.state === 'invalid') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'This add-on could not be loaded.';
+ if (addon.state === 'failed') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'This add-on stopped unexpectedly. Turn it off and on again to restart it.';
+ if (addon.state === 'starting') return 'Starting...';
+ if (addon.state === 'on') return 'On';
+ return 'Off';
+}
+
+export function isAddonSwitchOn(addon) {
+ if (!addon) return false;
+ if (addon.state === 'invalid') return addon.enabled === true;
+ return addon.state === 'on' || addon.state === 'starting' || addon.state === 'failed';
+}
+
+export function toggleAddon(id, enabled) {
+ if (!hasOp('setAddonEnabled') || typeof id !== 'string' || !id) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
+ if (addon.state === 'invalid' && enabled !== false) return false;
+ send('setAddonEnabled', {id: addon.id, enabled: enabled === true});
+ return true;
+}
+
+export function installAddon(id) {
+ if (!hasOp('installAddon') || typeof id !== 'string' || !id) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!addon || addon.official !== true || addon.state !== 'available') return false;
+ send('installAddon', {id: addon.id});
+ return true;
+}
+
+export function requestUninstallAddon(id) {
+ if (!hasOp('uninstallAddon') || typeof id !== 'string' || !id) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
+ pendingUninstall = addon.id;
+ refreshSettingsSafe();
+ focusAddonAction('cancelUninstallAddon', addon.id);
+ return true;
+}
+
+export function cancelUninstallAddon() {
+ if (pendingUninstall === null) return false;
+ const id = pendingUninstall;
+ pendingUninstall = null;
+ refreshSettingsSafe();
+ focusAddonAction('uninstallAddon', id);
+ return true;
+}
+
+export function confirmUninstallAddon(id) {
+ if (!hasOp('uninstallAddon') || typeof id !== 'string' || !id || pendingUninstall !== id) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ pendingUninstall = null;
+ if (!addon || addon.state === 'available' || addon.state === 'installing') {
+  refreshSettingsSafe();
+  focusAddonAction('uninstallAddon', id);
+  return false;
+ }
+ send('uninstallAddon', {id: addon.id});
+ refreshSettingsSafe();
+ focusAddonAction('uninstallAddon', id);
+ return true;
+}
+
+function sourceInfo(sourceId) {
+ const known = sources.find(s => s.id === sourceId);
+ if (known) {
+  const mark = '<svg class="addonsrc-ic" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="' + known.logo + '"/></svg>';
+  return {label: known.name, html: '<span class="addonsrc">' + mark + '<span>' + esc(known.name) + '</span></span>'};
+ }
+ if (!sourceId) return {label: '', html: ''};
+ return {label: sourceId, html: '<span class="addonsrc"><span>' + esc(sourceId) + '</span></span>'};
+}
+
+export function addonsGroupHtml() {
+ if (!hasAddons()) return '';
+ const canToggle = hasOp('setAddonEnabled');
+ const canInstall = hasOp('installAddon');
+ const canUninstall = hasOp('uninstallAddon');
+ const rows = ADDONS.list.map(addon => {
+  const src = sourceInfo(addon.source);
+  const manualTag = addon.official === false ? ' <span class="addonver">Not from Banana</span>' : '';
+  const title = esc(addon.name)
+   + (addon.version ? ' <span class="addonver">' + esc(addon.version) + '</span>' : '')
+   + (src.html ? ' ' + src.html : '')
+   + manualTag;
+  const desc = addon.description ? '<div class="ld">' + esc(addon.description) + '</div>' : '';
+  const stateLine = '<div class="ld addonstate">' + esc(addonStateText(addon)) + '</div>';
+  const disclaimer = addon.disclaimer ? '<div class="ld addondisc">' + esc(addon.disclaimer) + '</div>' : '';
+  const homepage = addon.homepage
+   ? '<div class="ld addonhome">' + esc(addon.homepage) + '</div>'
+   : '';
+  let controls;
+  if (addon.state === 'available' || addon.state === 'installing') {
+   const busy = addon.state === 'installing';
+   controls = canInstall
+    ? '<div class="addonacts"><button class="btn ghost" data-act="installAddon" data-addon="' + esc(addon.id) + '"' + (busy ? ' disabled aria-busy="true"' : '') + '>' + (busy ? 'Installing...' : 'Install') + '</button></div>'
+    : '';
+  } else {
+   const checked = isAddonSwitchOn(addon);
+   const disabled = (addon.state === 'invalid' && !checked) || !canToggle;
+   const switchBtn = '<button class="switch" role="switch" data-act="toggleAddon" data-addon="' + esc(addon.id) + '" aria-checked="' + checked + '" aria-label="' + esc('Enable ' + addon.name) + '"' + (disabled ? ' disabled' : '') + '></button>';
+   const uninstallBtn = !canUninstall
+    ? ''
+    : pendingUninstall === addon.id
+     ? '<button class="btn ghost" data-act="cancelUninstallAddon" data-addon="' + esc(addon.id) + '">Keep</button><button class="btn ghost" data-act="confirmUninstallAddon" data-addon="' + esc(addon.id) + '" title="Deletes this add-on and its saved data">Confirm uninstall</button>'
+     : '<button class="btn ghost" data-act="uninstallAddon" data-addon="' + esc(addon.id) + '" title="Removes this add-on and its saved data">Uninstall</button>';
+   controls = '<div class="addonacts">' + uninstallBtn + switchBtn + '</div>';
+  }
+  return '<div class="srow addonrow"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + disclaimer + homepage + '</div>' + controls + '</div>';
+ });
+ return '<section class="sgroup" aria-label="Add-ons"><h3>Add-ons</h3><div class="scard">' + rows.join('') + '</div></section>';
+}
+
+export function resetProviderSearch() {
+ clearTimeout(searchState.timer);
+ Object.assign(searchState, {source: '', term: '', request: null, tracks: [], state: '', timer: 0});
+}
+
+function startProviderSearch(source, term) {
+ resetProviderSearch();
+ searchState.source = source;
+ searchState.term = term;
+ searchState.state = 'loading';
+ searchState.timer = setTimeout(() => {
+  searchState.request = send('providerSearch', {source, query: term});
+  if (searchState.request === null) {
+   searchState.state = 'failed';
+   if (route.name === 'search') renderView({keepFocus: true});
+   return;
+  }
+  searchState.timer = setTimeout(() => {
+   searchState.request = null;
+   searchState.state = 'failed';
+   if (route.name === 'search') renderView({keepFocus: true});
+  }, SEARCH_TIMEOUT_MS);
+ }, SEARCH_DEBOUNCE_MS);
+}
+
+export function retryProviderSearch() {
+ if (!searchState.source || !searchState.term || !canProviderSearch(searchState.source)) return;
+ startProviderSearch(searchState.source, searchState.term);
+ if (route.name === 'search') renderView({keepFocus: true});
+}
+
+export function onProviderSearchResults(payload) {
+ if (!payload || typeof payload !== 'object') return;
+ if (searchState.request === null || payload.source !== searchState.source || payload.query_id !== searchState.request) return;
+ clearTimeout(searchState.timer);
+ searchState.timer = 0;
+ searchState.request = null;
+ searchState.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+ searchState.state = payload.failed === true ? 'failed' : 'done';
+ if (route.name === 'search') renderView({keepFocus: true});
+}
+
+export function providerSearchPanel(source, raw) {
+ if (!canProviderSearch(source)) return '';
+ const term = String(raw || '').trim();
+ const label = sourceInfo(source).label || source;
+ const heading = '<h1>' + esc(label) + ' results for ' + esc(term) + '</h1>';
+ if (new TextEncoder().encode(term).length > MAX_QUERY_BYTES) {
+  resetProviderSearch();
+  return '<div class="find">' + heading + '<p>Shorten your search and try again.</p></div>';
+ }
+ if (source !== searchState.source || term !== searchState.term) {
+  startProviderSearch(source, term);
+ }
+ let body;
+ if (searchState.state === 'loading') {
+  body = '<p role="status">Searching ' + esc(label) + '...</p>';
+ } else if (searchState.state === 'failed') {
+  body = '<p role="status">Could not reach ' + esc(label) + '. <button class="btn ghost" data-act="providerSearchRetry">Try again</button></p>';
+ } else if (source === 'soundcloud') {
+  const pending = SC.state === 'adding';
+  const rows = searchState.tracks.flatMap(track => {
+   const link = scLink(track?.identity?.soundCloud);
+   if (!link || typeof track.title !== 'string' || !track.title.trim() || typeof track.artist !== 'string' || !track.artist.trim()) return [];
+   const feedback = SC.link === link && SC.state !== 'idle'
+    ? '<p role="status">' + esc(MESSAGES[SC.error || SC.state]) + '</p>'
+    : '';
+   return '<div class="srow"><div><strong>' + esc(track.title) + '</strong><p>Uploaded by ' + esc(track.artist)
+    + '</p>' + scLogo(link, 'Open ' + track.title + ' on SoundCloud', '', true) + ' '
+    + '<a class="textlink" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a>'
+    + feedback + '</div><button class="btn ghost" data-act="scSearchAdd" data-link="' + esc(link) + '"'
+    + (pending ? ' disabled' : '') + '>Add to queue</button></div>';
+  });
+  body = rows.length ? rows.join('') : '<p>No SoundCloud tracks found.</p>';
+ } else {
+  const rows = searchState.tracks.flatMap(track => {
+   if (!track || typeof track.title !== 'string' || !track.title.trim() || typeof track.artist !== 'string' || !track.artist.trim()) return [];
+   return '<div class="srow"><div><strong>' + esc(track.title) + '</strong><p>' + esc(track.artist) + '</p></div></div>';
+  });
+  body = rows.length ? rows.join('') : '<p>No ' + esc(label) + ' tracks found.</p>';
+ }
+ return '<div class="find">' + heading + body + '</div>';
+}
