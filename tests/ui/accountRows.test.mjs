@@ -157,12 +157,12 @@ test('Spotify signs in in its own window, with no address or code on show; Open 
  const row = rowOf(show([spotify({account: {state: 'signingIn', url, code: 'ABCD-1234'}})]), SP);
  assert.equal(statusOf(row), 'Finish in the Spotify window.');
  assert.doesNotMatch(row, /addonurl|addoncode|ABCD|accounts\.spotify\.com|Your code|href=/);
- assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [['addonSignOut', 'Cancel'], ['addonMore', '']]);
  assert.equal(addonSignIn(SP, true), false);
- assert.equal(openAddonSignIn(SP, false), false);
- assert.equal(openAddonSignIn(SP, true), true);
+ // The host opens the window, and the system browser if that fails, so the page has no escape button for it.
+ assert.doesNotMatch(row, /Open link/);
  assert.equal(addonSignOut(SP), true);
- assert.deepEqual(sentOps(), [['openAddonSignIn', {id: SP}], ['addonAccount', {id: SP, action: 'signOut'}]]);
+ assert.deepEqual(sentOps(), [['addonAccount', {id: SP, action: 'signOut'}]]);
 });
 
 test('another add-on that signs in through the browser shows the link and code', () => {
@@ -233,7 +233,7 @@ test('an update shows Update as the main button, and Connect moves to the More m
  assert.deepEqual(menuItems(SP), ['disconnect', 'turnOff', 'uninstall']);
  // A sign-in in progress comes first, then the update.
  const signing = rowOf(show([spotify({update: true, account: {state: 'signingIn', url: 'https://accounts.spotify.com/x', code: 'A1'}})]), SP);
- assert.deepEqual(buttons(signing).map(b => b[0]), ['addonOpenSignIn', 'addonSignOut', 'addonMore']);
+ assert.deepEqual(buttons(signing).map(b => b[0]), ['addonSignOut', 'addonMore']);
  assert.deepEqual(menuItems(SP), ['update', 'turnOff', 'uninstall']);
 });
 
@@ -351,16 +351,20 @@ test('Play songs from lists only services that can play now, without rewriting t
  };
  const saved = () => JSON.parse(globalThis.localStorage.getItem('banana.ui.v1') || '{}').settings?.playFrom;
  show([soundcloud({state: 'available'}), spotify({state: 'available'})]);
- assert.deepEqual(listed(), {ids: ['local'], checked: 'local'}, 'nothing installed: only this computer');
+ // With only this computer left there is nothing to choose, so the whole card is gone.
+ assert.deepEqual(listed(), {ids: [], checked: undefined}, 'nothing installed: no picker');
+ assert.doesNotMatch(sectionHtml('accounts'), /Play songs from/);
  show([soundcloud({state: 'installing'}), spotify({state: 'off'})]);
- assert.deepEqual(listed().ids, ['local'], 'installing or off cannot play');
+ assert.deepEqual(listed().ids, [], 'installing or off cannot play');
  show([soundcloud(), spotify({account: {state: 'signedOut'}})]);
  assert.deepEqual(listed().ids, ['soundcloud', 'local'], 'SoundCloud has no account to sign in to; Spotify needs one');
  show([soundcloud(), spotify({account: {state: 'signedIn', display: 'a'}})]);
  assert.deepEqual(listed().ids, ['spotify', 'soundcloud', 'local']);
  assert.equal(listed().checked, 'spotify', 'the saved choice');
  show([soundcloud({state: 'failed', problem: 'stopped'}), spotify({account: {state: 'checking'}})]);
- assert.deepEqual(listed().ids, ['local'], 'a stopped add-on or one still checking its account cannot play');
+ assert.deepEqual(listed().ids, [], 'a stopped add-on or one still checking its account cannot play');
+ show([soundcloud(), spotify({state: 'available'})]);
+ assert.match(sectionHtml('accounts'), /Play songs from/, 'two choices: the card is back');
  assert.equal(saved(), undefined, 'nothing was saved by listing');
 });
 

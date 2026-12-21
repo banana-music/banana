@@ -156,6 +156,8 @@ function playFromHtml() {
  // choice is never rewritten for that; the check just sits on the first service left.
  const shown = PLAY_FROM.filter(id => (id !== 'apple' || appleOn()) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
  const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
+ // With one choice left (this computer) there is nothing to pick, so the card is not drawn.
+ if (shown.length < 2) return '';
  const cur = [saved, ...PLAY_FROM].find(id => shown.includes(id));
  const rows = shown.map(id => {
   const s = sources.find(x => x.id === id), on = id === cur;

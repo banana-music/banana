@@ -444,9 +444,10 @@ function signingInPart(addon, label) {
  const lines = [];
  let status;
  // Banana opens a sign-in window of its own for Spotify, and for an add-on that gives neither an address nor a code. The
- // row then says only that, with no address or code on show; Open link stays beside Cancel in case the window did not
- // open. Any other add-on signs in through the browser, so the address and code are shown.
- if (addon.source === 'spotify' || (!account.url && !account.code)) {
+ // row then says only that, with Cancel and no address, code or Open link (the host opens the system browser itself if the
+ // window fails). Any other add-on signs in through the browser, so the address, code and Open link are shown.
+ const inWindow = addon.source === 'spotify' || (!account.url && !account.code);
+ if (inWindow) {
   status = 'Finish in the ' + label + ' window.';
  } else {
   status = 'Finish in your browser.';
@@ -454,7 +455,7 @@ function signingInPart(addon, label) {
   if (account.code) lines.push('<div class="ld">Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>');
  }
  let main = '';
- if (account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
+ if (!inWindow && account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
  main += rowBtn('addonSignOut', 'Cancel', addon.id, {disabled: !hasOp('addonAccount')});
  return {status, lines, main};
 }

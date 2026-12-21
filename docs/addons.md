@@ -162,7 +162,7 @@ A sign-in happens in the user's own browser, so the add-on never sees their pass
 
 1. The user clicks Connect and Banana sends `signIn`.
 2. The add-on answers at once, without waiting for the user, with `signedIn: false` and `authUrl`, plus `userCode` if the service shows one.
-3. Settings shows where to finish. For Spotify, whose sign-in Banana opens in a window of its own, and for a sign-in that gives neither an address nor a code, the row says "Finish in the Spotify window." (or the service's name) and shows no address or code; it offers Cancel, and Open link only while there is an address, in case the window did not open. For any other add-on the row says "Finish in your browser." and shows the address and the code. The browser opens only when the user clicks Open link.
+3. Settings shows where to finish. For Spotify, whose sign-in Banana opens in a window of its own, and for a sign-in that gives neither an address nor a code, the row says "Finish in the Spotify window." (or the service's name) and shows no address or code; it offers only Cancel (the host opens the system browser itself if the window fails). For any other add-on the row says "Finish in your browser." and shows the address and the code. The browser opens only when the user clicks Open link.
 4. Banana asks `status` every 3 seconds. While the sign-in still waits, the add-on answers with `authUrl` again. When it worked, `signedIn: true`. An answer with neither means it failed.
 5. After 10 minutes, or when the user clicks Cancel, Banana sends `signOut`, which must also drop a waiting sign-in.
 
