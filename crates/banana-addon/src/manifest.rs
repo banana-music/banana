@@ -32,6 +32,8 @@ pub enum Capability {
     Play,
     /// Has a sign-in state Settings can show and change.
     Account,
+    /// Lists all of an artist's tracks, a page at a time (`artistTracks`). Only with `browse`.
+    BrowseTracks,
 }
 
 #[derive(Deserialize)]

@@ -7,7 +7,9 @@
 //! Signing in is a browser step the sandbox cannot take, so the add-on answers `signIn` at once with a link and
 //! usually a code, and Banana asks for `status` until the account answer says it is signed in or drops the link.
 
-use crate::browse::{AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS};
+use crate::browse::{
+    AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS, is_cursor,
+};
 use crate::manifest::Capability;
 use crate::track::{AddonTrack, MAX_DURATION_MS};
 use serde::{Deserialize, Serialize};
@@ -83,6 +85,15 @@ pub enum HostMessage {
         #[serde(rename = "ref")]
         target: String,
     },
+    /// One page of all an artist's tracks, newest first. Only for an add-on whose `hello` listed `browseTracks`.
+    /// `cursor` is absent for the first page, and otherwise the `next` of the page before.
+    ArtistTracks {
+        id: u32,
+        #[serde(rename = "ref")]
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
     Account {
         id: u32,
         action: AccountAction,
@@ -150,6 +161,13 @@ pub enum AddonMessage {
         id: u32,
         collection: AddonCollection,
         tracks: Vec<AddonTrack>,
+    },
+    /// A page of an artist's tracks. `next` is where the page after it starts, and absent after the last page.
+    ArtistTracks {
+        id: u32,
+        tracks: Vec<AddonTrack>,
+        #[serde(default)]
+        next: Option<String>,
     },
     Account {
         id: u32,
@@ -221,6 +239,9 @@ impl AddonMessage {
                 ..
             } => tracks.len() <= MAX_TRACKS && collections.len() <= MAX_COLLECTIONS,
             Self::Collection { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            Self::ArtistTracks { tracks, next, .. } => {
+                tracks.len() <= MAX_TRACKS && next.as_deref().is_none_or(is_cursor)
+            }
             Self::Account {
                 signed_in,
                 display,
@@ -260,6 +281,7 @@ impl AddonMessage {
             Self::Results { id, .. }
             | Self::Artist { id, .. }
             | Self::Collection { id, .. }
+            | Self::ArtistTracks { id, .. }
             | Self::Account { id, .. }
             | Self::Error { id, .. } => Some(*id),
         }

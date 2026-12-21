@@ -42,6 +42,13 @@ pub enum AddonRequest {
         source: String,
         target: String,
     },
+    /// Load one page of all an artist's tracks from an add-on with `browseTracks`. Answered by `providerArtistTracks`.
+    ArtistTracks {
+        query_id: u32,
+        source: String,
+        target: String,
+        cursor: Option<String>,
+    },
     /// Turn an add-on on or off.
     SetEnabled { id: String, enabled: bool },
     /// Install an official add-on, or update it to its newest release.
@@ -169,7 +176,8 @@ impl Router {
             let tracks = match message {
                 Outbound::ProviderSearchResults { tracks, .. }
                 | Outbound::ProviderArtist { tracks, .. }
-                | Outbound::ProviderCollection { tracks, .. } => tracks,
+                | Outbound::ProviderCollection { tracks, .. }
+                | Outbound::ProviderArtistTracks { tracks, .. } => tracks,
                 _ => continue,
             };
             for track in tracks {

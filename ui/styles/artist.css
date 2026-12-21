@@ -20,8 +20,9 @@
 .scart{display:contents}
 /* A SoundCloud artist's logo and facts, between the name and the buttons. */
 .artmeta{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 10px;max-width:100%;margin:-8px 0 20px;font-size:14px;color:var(--text2);text-align:center}
-.artmeta .sclogo{padding:0}
+.artmeta .sclogo,.chip-sc .sclogo{padding:0}
 .scall{margin-top:39px}
+.scall .scmore{margin-top:18px}
 .arthead .roundbtn.play{width:64px;height:64px}
 .arthead .roundbtn.play svg{width:24px;height:24px}
 .banner .roundbtn.play{width:56px;height:56px}

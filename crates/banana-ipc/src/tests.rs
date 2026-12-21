@@ -712,6 +712,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::ProviderSearch,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
+        OpName::ProviderArtistTracks,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3194,6 +3195,47 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         IpcError::Schema
     );
 
+    // A page of an artist's tracks: the first has no cursor, a later one hands back the cursor it was given.
+    let (_, message) = run(
+        "providerArtistTracks",
+        json!({"source": "soundcloud", "ref": " https://soundcloud.com/uploader "}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::ProviderArtistTracks { ref source, ref target, cursor: None }
+            if source == "soundcloud" && target == "https://soundcloud.com/uploader"
+    ));
+    let (_, message) = run(
+        "providerArtistTracks",
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": "o=1234&n=2"}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::ProviderArtistTracks { cursor: Some(ref cursor), .. } if cursor == "o=1234&n=2"
+    ));
+    for bad in [
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": ""}),
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": "a b"}),
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": "a".repeat(401)}),
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/<bad>"}),
+        json!({"source": "S", "ref": "https://soundcloud.com/uploader"}),
+    ] {
+        assert_eq!(
+            run("providerArtistTracks", bad).unwrap_err(),
+            IpcError::Bounds
+        );
+    }
+    assert_eq!(
+        run(
+            "providerArtistTracks",
+            json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "extra": 1})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
+
     let (_, message) = run(
         "setAddonEnabled",
         json!({"id": "soundcloud-web", "enabled": true}),
@@ -3291,6 +3333,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         OpName::ProviderSearch,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
+        OpName::ProviderArtistTracks,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3344,6 +3387,23 @@ fn addons_and_provider_results_have_stable_wire_names() {
         json!({"op": "providerBrowseArt",
             "payload": {"source": "soundcloud", "query_id": 5, "covers": [
                 {"index": 0, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
+    );
+    let tracks = |next: Option<&str>, failed: bool| Outbound::ProviderArtistTracks {
+        source: "soundcloud".into(),
+        query_id: 6,
+        tracks: Vec::new(),
+        next: next.map(str::to_owned),
+        failed,
+    };
+    assert_eq!(
+        serde_json::to_value(tracks(Some("o=9"), false)).unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "next": "o=9", "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(tracks(None, true)).unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "failed": true}})
     );
     assert_eq!(
         serde_json::to_value(Outbound::Addons {

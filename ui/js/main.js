@@ -1,5 +1,5 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
-import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, providerArtistState, providerCollectionState, requestProviderArtist, requestProviderCollection, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, providerCollectionState, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -219,7 +219,7 @@ document.addEventListener('click', e => {
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'scArtistRetry': if (id) { requestProviderArtist('soundcloud', id, true); if (route.name === 'scArtist') renderView({keepFocus: true}); } break;
-  case 'scArtistAll': { const e = providerArtistState('soundcloud', id); if (e) { e.all = !e.all; renderView({keepFocus: true}); } break; }
+  case 'scArtistSongs': if (id && requestProviderArtistTracks('soundcloud', id)) renderView({keepFocus: true}); break;
   case 'scCollectionRetry': if (id) { requestProviderCollection('soundcloud', id, true); if (route.name === 'scCollection') renderView({keepFocus: true}); } break;
   case 'scArtistMore': {
    const ref = scUserLink(id);

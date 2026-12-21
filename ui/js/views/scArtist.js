@@ -1,4 +1,4 @@
-import {canProviderBrowse, providerArtistState, requestProviderArtist} from '../addons.js';
+import {canBrowseTracks, canProviderBrowse, providerArtistState, requestProviderArtist, requestProviderArtistTracks} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
 import {scLogoStatic, scUserLink} from '../soundcloud.js';
@@ -11,12 +11,13 @@ import {heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.
 
 /* ---------- SoundCloud artist page ----------
    Laid out like the Apple Music artist page: a soft glow from the artist picture, the round avatar, the name and the play
-   button; then the latest release beside the top songs in two columns of big rows; then albums and playlists. SoundCloud's
-   own logo and the profile's facts sit on one quiet line under the name. No repeated "Uploaded by" and no visible "Open on
-   SoundCloud" link ("Open on SoundCloud" lives in the More / right-click context menu only). There is no Follow button:
-   following needs a connected SoundCloud account.
+   button; then the latest release beside the top songs in two columns of big rows; then albums and playlists, and last every
+   song the artist uploaded, newest first, a page at a time (a song need not be on any release, so this is the only place
+   that shows them all). SoundCloud's own logo and the profile's facts sit on one quiet line under the name. No repeated
+   "Uploaded by" and no visible "Open on SoundCloud" link ("Open on SoundCloud" lives in the More / right-click context menu
+   only). There is no Follow button: following needs a connected SoundCloud account.
    Pictures come from the host after the answer (`providerBrowseArt`). `data-scart` numbers each place for one, as the host
-   counts: 0 is the avatar, then the tracks, then the releases. */
+   counts: 0 is the avatar, then the tracks, then the releases. A page of the song list names its places `p<query>.<n>`. */
 
 export const SC_ARTIST_TOP_ROWS = 6;
 const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
@@ -63,6 +64,33 @@ const shelf = (title, list) => list.length
  ? '<section class="sec" aria-label="' + title + '"><div class="sechead"><h2>' + title + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + list.map(collectionCardHtml).join('') + '</div></section>'
  : '';
 
+/* The songs below the releases. An add-on that can list every track (`browseTracks`) fills it a page at a time, and the first page
+   is asked for as the page opens. One that cannot (an older release), or whose first page failed, shows the tracks its artist
+   answer held, which may be only some of them, and says so. */
+function songsHtml(entry, a, rows, ref) {
+ const feed = canBrowseTracks('soundcloud') ? entry.feed : null;
+ const feedRows = feed ? feed.pages.flatMap(page => page.tracks.map((track, i) => ({s: registerBrowseTrack(track, page.art[1 + i]), at: 'p' + page.answered + '.' + (1 + i)}))).filter(row => row.s) : [];
+ const retry = '<button class="linkbtn" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Try again</button>';
+ const section = (list, foot) => '<section class="sec scall" aria-label="Songs"><div class="sechead"><h2>Songs</h2></div>' + list + foot + '</section>';
+ if (feed && feedRows.length) {
+  let foot = '';
+  if (feed.state === 'loading') foot = '<p class="scmsg" role="status">Loading more songs...</p>';
+  else if (feed.state === 'failed') foot = '<p class="scmsg" role="status">Could not load more songs. ' + retry + '</p>';
+  else if (feed.next) {
+   const left = a.trackCount > feedRows.length ? '<p class="scmsg">Showing ' + feedRows.length + ' of ' + a.trackCount + ' tracks.</p>' : '';
+   foot = left + '<button class="btn ghost scmore" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Show more songs</button>';
+  }
+  return section(trackRowsHtml(feedRows, a.name), foot);
+ }
+ if (feed && feed.state === 'loading') return section('', '<p class="scmsg" role="status">Loading songs...</p>');
+ // A page can come back with no tracks and more after it: the list goes on from the button, as from any page.
+ if (feed && feed.state === 'ready' && feed.next) return section('', '<button class="btn ghost scmore" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Show more songs</button>');
+ if (rows.length <= SC_ARTIST_TOP_ROWS && !(feed && feed.state === 'failed')) return '';
+ const failed = feed && feed.state === 'failed' ? '<p class="scmsg" role="status">Could not load all songs. ' + retry + '</p>' : '';
+ const short = !failed && a.trackCount > rows.length ? '<p class="scmsg">Showing ' + rows.length + ' of ' + a.trackCount + ' tracks.</p>' : '';
+ return rows.length ? section(trackRowsHtml(rows, a.name), failed || short) : '';
+}
+
 /* The glow takes its colour from the avatar once the picture has been read, which is after the page was drawn. */
 export function tintScArtist(rawRef) {
  const ref = scUserLink(rawRef);
@@ -106,21 +134,17 @@ export function viewScArtist(rawRef) {
 
  if (!rows.length && !collections.length) return html + '<div class="empty"><p>No public tracks or releases found for this artist.</p></div>';
 
- // Top songs shows six big rows, like the Apple page; Show all swaps them for the whole list SoundCloud gave.
- const more = rows.length > SC_ARTIST_TOP_ROWS;
- const all = more && entry.all === true;
- const toggle = more ? '<button class="linkbtn" data-act="scArtistAll" data-id="' + esc(ref) + '" data-fk="sc-all" aria-expanded="' + all + '">' + (all ? 'Show less' : 'Show all') + '</button>' : '';
- const songsHead = title => '<div class="sechead"><h2>' + title + '</h2>' + toggle + '</div>';
- if (all) {
-  const short = a.trackCount > rows.length ? '<p class="scmsg">Showing ' + rows.length + ' of ' + a.trackCount + ' tracks.</p>' : '';
-  html += '<section class="sec scall" aria-label="Songs">' + songsHead('Songs') + trackRowsHtml(rows, a.name) + short + '</section>';
- } else if (rows.length || latest) {
+ // Top songs shows six big rows, like the Apple page. Every song is in the list below the releases.
+ if (rows.length || latest) {
   const songs = rows.length
-   ? '<section aria-label="Top songs">' + songsHead('Top songs') + '<div class="topsongs" role="list">' + rows.slice(0, SC_ARTIST_TOP_ROWS).map(topRowHtml).join('') + '</div></section>'
+   ? '<section aria-label="Top songs"><div class="sechead"><h2>Top songs</h2></div><div class="topsongs" role="list">' + rows.slice(0, SC_ARTIST_TOP_ROWS).map(topRowHtml).join('') + '</div></section>'
    : '';
   html += '<div class="artgrid' + (latest && songs ? '' : ' solo') + '">' + (latest ? latestHtml(latest) : '') + songs + '</div>';
  }
 
+ // The first page of the song list is asked for once, as the page opens; the button asks for each page after it.
+ if (!entry.feed) requestProviderArtistTracks('soundcloud', ref);
+
  // The playlist standing in as the latest release is not listed a second time.
- return html + shelf('Albums and EPs', releases) + shelf('Playlists', playlists.filter(c => c !== latest));
+ return html + shelf('Albums and EPs', releases) + shelf('Playlists', playlists.filter(c => c !== latest)) + songsHtml(entry, a, rows, ref);
 }

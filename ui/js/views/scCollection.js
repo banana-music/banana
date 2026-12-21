@@ -1,7 +1,7 @@
 import {canProviderBrowse, providerCollectionState, requestProviderCollection} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
-import {scLink, scSetLink, scUserLink} from '../soundcloud.js';
+import {scLink, scLogoStatic, scSetLink, scUserLink} from '../soundcloud.js';
 import {Lib, S} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
@@ -57,28 +57,32 @@ export function registerBrowseTrack(track, art) {
  return s;
 }
 
-/* The song rows of a release, and of an artist's whole list. `rows` holds each song and its place for a picture. */
-export function trackRowsHtml(rows, colArtist) {
+/* The song rows of a release, and of an artist's whole list. `rows` holds each song and its place for a picture.
+   `owner` is the artist whose page this is: a release lists every song's uploader (releases mix uploaders), while an artist's
+   own list names one only when it is someone else. The Album column shows only when some song has an album, which a
+   SoundCloud track seldom has. `first` is the number of the first row. */
+export function trackRowsHtml(rows, owner, first = 1) {
  if (!rows.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
- const head = '<div class="findRow findHead"><span>#</span><span>Title</span><span class="findAlbum">Album</span><span>Time</span></div>';
+ const album = rows.some(({s}) => s.albumName);
+ const head = '<div class="findRow findHead"><span>#</span><span>Title</span>' + (album ? '<span class="findAlbum">Album</span>' : '') + '<span>Time</span></div>';
  const body = rows.map(({s, at}, i) => {
   const playing = S.cur && S.cur.song === s.id;
   const heart = likeableSong(s) ? heartBtn(s.id) : '';
   const more = overflowBtn(s.title);
   const acts = heart + more;
-  const showArtist = s.artistName && s.artistName !== colArtist ? esc(s.artistName) : '';
+  const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? esc(s.artistName) : '';
   return '<div class="findRow' + (playing ? ' playing' : '') + '" data-song="' + esc(s.id) + '">' +
-   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '"><span>' + (i + 1) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
+   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
    '<div class="findTrack" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +
    '<div><button class="ellipsis" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
    (showArtist ? '<span class="findMeta">' + scMarkHtml(12) + '<span class="ellipsis">' + showArtist + '</span></span>' : '') +
    '</div></div>' +
-   '<span class="findAlbum ellipsis">' + esc(s.albumName) + '</span>' +
+   (album ? '<span class="findAlbum ellipsis">' + esc(s.albumName) + '</span>' : '') +
    '<span>' + esc(s.durationMs ? fmt(s.durationMs) : '') + '</span>' +
    (acts ? '<span class="findacts">' + acts + '</span>' : '') +
    '</div>';
  }).join('');
- return '<div class="findRows full">' + head + body + '</div>';
+ return '<div class="findRows full' + (album ? '' : ' noalbum') + '">' + head + body + '</div>';
 }
 
 export function viewScCollection(rawRef) {
@@ -112,8 +116,9 @@ export function viewScCollection(rawRef) {
   ? '<button class="byline" data-act="go" data-route="scArtist" data-id="' + esc(artistRef) + '" data-artist-name="' + esc(col.artist) + '" data-artist-ref="' + esc(artistRef) + '" data-artist-source="soundcloud">' + esc(col.artist) + '</button>'
   : '<div class="byline">' + esc(col.artist) + '</div>';
  const totalCount = col.trackCount || tracks.length;
+ // The source is the last chip, as on an Apple album or playlist page.
  const chips = [col.releaseYear || '', totalCount ? plural(totalCount, 'song', 'songs') : ''].filter(Boolean);
- const chipsHtml = chips.length ? '<div class="chips">' + chips.map(t => '<span class="chip">' + esc(t) + '</span>').join('') + '</div>' : '';
+ const chipsHtml = '<div class="chips">' + chips.map(t => '<span class="chip">' + esc(t) + '</span>').join('') + '<span class="chip chip-sc">' + scLogoStatic() + '</span></div>';
 
  const playBtn = tracks.length
   ? '<button class="btn primary" data-act="scBrowsePlay" data-link="' + esc(tracks[0].sc.link) + '">' + icon('play') + 'Play</button>'
@@ -123,12 +128,15 @@ export function viewScCollection(rawRef) {
   : '';
  const moreBtn = '<button class="roundbtn" data-act="scCollectionMore" data-id="' + esc(ref) + '" data-title="' + esc(col.title) + '"' + (artistRef ? ' data-artist-ref="' + esc(artistRef) + '"' : '') + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(col.title) + '">' + icon('more') + '</button>';
 
+ // An add-on sends at most 50 songs of a release. The length is of the songs shown, so it is left out when they are not all.
+ const partial = totalCount > tracks.length;
  const totalDur = tracks.reduce((sum, s) => sum + (s.durationMs || 0), 0);
- const foot = [col.releaseYear || '', totalCount ? plural(totalCount, 'song', 'songs') + (totalDur ? ', ' + fmtTotal(totalDur) : '') : ''].filter(Boolean).map(esc).join(' · ');
+ const foot = [col.releaseYear || '', totalCount ? plural(totalCount, 'song', 'songs') + (totalDur && !partial ? ', ' + fmtTotal(totalDur) : '') : ''].filter(Boolean).map(esc).join(' · ');
+ const shown = partial && tracks.length ? '<p class="scmsg">Showing ' + tracks.length + ' of ' + totalCount + ' songs.</p>' : '';
 
- return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + scMarkHtml(13) + ' ' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
+ return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  trackRowsHtml(rows, col.artist) +
+  trackRowsHtml(rows, null) + shown +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }
