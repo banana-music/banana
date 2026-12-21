@@ -743,6 +743,283 @@ fn a_copied_in_add_on_can_be_uninstalled_and_is_not_official() {
     assert!(harness.entries().is_empty());
 }
 
+impl Harness {
+    /// The executable hash recorded for the add-on as installed from a signed release, if any.
+    fn verified_hash(&self, id: &str) -> Option<String> {
+        self.store
+            .saved()?
+            .get("verified")?
+            .get(id)?
+            .get("executable")?
+            .as_str()
+            .map(str::to_owned)
+    }
+}
+
+#[test]
+fn an_install_records_the_signed_program_and_only_that_program_counts_as_official() {
+    let github = FakeGitHub::default();
+    Release::new("0.1.0", b"first program").publish(&github);
+    let mut harness = harness("verified", &github);
+    assert!(!harness.addons.is_verified(ID));
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.is_verified(ID));
+    assert_eq!(harness.verified_hash(ID), Some(hex(b"first program")));
+
+    // Turned off and on again, the same program is still the signed one.
+    harness.switch(ID, false);
+    assert!(
+        !harness.addons.is_verified(ID),
+        "a stopped add-on proves nothing"
+    );
+    harness.switch(ID, true);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.is_verified(ID));
+
+    // An update records its own program, and an update of an add-on that was off records it too.
+    Release::new("0.2.0", b"second program").publish(&github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.is_verified(ID));
+    assert_eq!(harness.verified_hash(ID), Some(hex(b"second program")));
+    harness.switch(ID, false);
+    Release::new("0.3.0", b"third program").publish(&github);
+    harness.installed(ID);
+    assert_eq!(harness.verified_hash(ID), Some(hex(b"third program")));
+    harness.switch(ID, true);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.is_verified(ID));
+}
+
+#[test]
+fn a_failed_or_refused_release_records_nothing() {
+    let github = FakeGitHub::default();
+    let release = Release::new("0.1.0", b"first program");
+    release.publish(&github);
+    // The program on offer is not the one the signed list names.
+    set(
+        &github,
+        &asset("v0.1.0", EXE),
+        Answer::Body(200, b"a different program".to_vec()),
+    );
+    let mut harness = harness("verified-refused", &github);
+    let out = harness.installed(ID);
+    assert_eq!(
+        state_of(&out, ID).map(|(state, _)| state),
+        Some(AddonState::Available)
+    );
+    assert_eq!(harness.verified_hash(ID), None);
+    assert!(!harness.addons.is_verified(ID));
+}
+
+#[test]
+fn files_changed_by_hand_after_an_install_never_count_as_official() {
+    let github = FakeGitHub::default();
+    Release::new("0.1.0", b"first program").publish(&github);
+    let mut harness = harness("verified-edited", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let saved = harness.store.read().unwrap().unwrap();
+    harness.addons.shutdown();
+
+    let mut again = Harness::new("verified-edited-2", &[(ID, "soundcloud", hello_only)]);
+    again.store.write_atomic(&saved).unwrap();
+    std::fs::write(again.folder(ID).join("bin/addon.exe"), b"edited by hand").unwrap();
+    let out = again.addons.start(again.now);
+    assert_eq!(state_of(&out, ID), Some((AddonState::Changed, None)));
+    // The user may still turn it on, as with any add-on. It runs, but not as the signed release.
+    again.switch(ID, true);
+    again.until(has_state(ID, AddonState::On));
+    assert!(!again.addons.is_verified(ID));
+}
+
+#[test]
+fn a_copied_in_folder_with_an_official_id_is_not_official() {
+    let mut harness = Harness::new("verified-copied", &[(ID, "soundcloud", hello_only)]);
+    let out = harness.addons.start(harness.now);
+    // Its id is in Banana's list, so the page lists it as an official add-on.
+    assert!(view_of(&out, ID).official);
+    harness.switch(ID, true);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(!harness.addons.is_verified(ID));
+    assert_eq!(harness.verified_hash(ID), None);
+    assert!(harness.pinned(ID).is_some());
+}
+
+#[test]
+fn uninstalling_forgets_the_release_record_so_a_copy_put_there_later_is_not_official() {
+    let github = FakeGitHub::default();
+    Release::new("0.1.0", b"the program").publish(&github);
+    let mut harness = harness("verified-uninstall", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.verified_hash(ID).is_some());
+
+    harness.uninstall(ID);
+    assert_eq!(harness.verified_hash(ID), None);
+    assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
+    assert!(!harness.addons.is_verified(ID));
+}
+
+#[test]
+fn only_the_hash_the_signed_list_names_for_the_executable_can_be_recorded() {
+    use super::super::install::{Failure, signed_executable};
+    let scratch = Scratch::new("signed-executable");
+    let file = scratch.0.join(EXE);
+    std::fs::write(&file, b"the program").unwrap();
+    let relative = std::path::Path::new("bin").join(EXE);
+    let index = |path: &std::path::Path, bytes: &[u8]| banana_addon::PackageIndex {
+        version: "0.1.0".into(),
+        files: vec![banana_addon::PackageFile {
+            asset: EXE.into(),
+            path: path.to_path_buf(),
+            size: bytes.len() as u64,
+            sha256: hex(bytes),
+        }],
+    };
+    // The record is the list's hash, found on disk. Windows does not tell `Bin` from `bin`.
+    let upper = std::path::Path::new("Bin").join(EXE);
+    assert_eq!(
+        signed_executable(&file, &upper, &index(&relative, b"the program")),
+        Ok(hex(b"the program"))
+    );
+    // A file that differs from the list, and an executable the list does not name, are refused.
+    assert_eq!(
+        signed_executable(&file, &relative, &index(&relative, b"other bytes")),
+        Err(Failure::Package)
+    );
+    assert_eq!(
+        signed_executable(
+            &file,
+            &relative,
+            &index(std::path::Path::new("other.exe"), b"the program")
+        ),
+        Err(Failure::Package)
+    );
+}
+
+#[test]
+fn files_changed_beside_the_program_after_an_install_stop_it_counting_as_official() {
+    let github = FakeGitHub::default();
+    Release::new("0.1.0", b"the program").publish(&github);
+    let mut harness = harness("launch-package", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let folder = harness.folder(ID);
+    let manifest = std::fs::read(folder.join("addon.json")).unwrap();
+    let library = folder.join("bin").join("version.dll");
+    let restart = |harness: &mut Harness| {
+        harness.switch(ID, false);
+        let out = harness.switch(ID, true);
+        if !has_state(ID, AddonState::On)(&out) {
+            harness.until(has_state(ID, AddonState::On));
+        }
+    };
+
+    // The program is untouched, so the add-on still runs; it only loses what is reserved for the release.
+    std::fs::write(&library, b"planted").unwrap();
+    restart(&mut harness);
+    assert!(!harness.addons.is_verified(ID));
+    assert!(view_of(&harness.addons.views(), ID).unverified);
+
+    std::fs::remove_file(&library).unwrap();
+    restart(&mut harness);
+    assert!(harness.addons.is_verified(ID));
+
+    // A listed file that is not the program counts too.
+    std::fs::write(
+        folder.join("addon.json"),
+        [manifest, b" ".to_vec()].concat(),
+    )
+    .unwrap();
+    restart(&mut harness);
+    assert!(!harness.addons.is_verified(ID));
+
+    // Reinstall puts the release back.
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.is_verified(ID));
+}
+
+/// An add-on as an earlier Banana left it: the release's files are installed and on, with no record.
+fn installed_before_the_record(tag: &str, github: &FakeGitHub) -> Harness {
+    Release::new("0.1.0", b"the program").publish(github);
+    let mut harness = harness(tag, github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.enabled.forget_verified(ID));
+    harness.switch(ID, false);
+    let out = harness.switch(ID, true);
+    let out = if has_state(ID, AddonState::On)(&out) {
+        out
+    } else {
+        harness.until(has_state(ID, AddonState::On))
+    };
+    assert!(view_of(&out, ID).unverified);
+    assert!(!harness.addons.is_verified(ID));
+    harness
+}
+
+fn exe_downloads(github: &FakeGitHub) -> usize {
+    let asked = github.asked.lock().unwrap();
+    asked.iter().filter(|url| url.ends_with(EXE)).count()
+}
+
+#[test]
+fn reinstall_verifies_a_current_install_without_downloading_it_again() {
+    let github = FakeGitHub::default();
+    let mut harness = installed_before_the_record("migrate", &github);
+    let downloads = exe_downloads(&github);
+    let launches = harness.spy.launches.load(Ordering::SeqCst);
+
+    harness.installed(ID);
+    let out = harness.addons.views();
+    assert_eq!(view_of(&out, ID).notice, Some("upToDate"));
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.is_verified(ID));
+    assert!(!view_of(&harness.addons.views(), ID).unverified);
+    assert_eq!(harness.verified_hash(ID), Some(hex(b"the program")));
+    assert_eq!(exe_downloads(&github), downloads);
+    // The running process started without the record, so it started again.
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), launches + 1);
+}
+
+#[test]
+fn reinstall_replaces_a_folder_holding_more_than_the_release_before_verifying_it() {
+    let github = FakeGitHub::default();
+    let mut harness = installed_before_the_record("migrate-extra", &github);
+    let extra = harness.folder(ID).join("bin").join("planted.dll");
+    std::fs::write(&extra, b"not part of the release").unwrap();
+    let downloads = exe_downloads(&github);
+
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(!extra.exists());
+    assert_eq!(exe_downloads(&github), downloads + 1);
+    assert!(harness.addons.is_verified(ID));
+}
+
+#[test]
+fn a_version_later_than_the_release_is_left_alone_and_gets_no_record() {
+    let github = FakeGitHub::default();
+    let mut harness = installed_before_the_record("migrate-later", &github);
+    std::fs::write(
+        harness.folder(ID).join("addon.json"),
+        serde_json::to_vec(&Release::new("0.2.0", b"").manifest).unwrap(),
+    )
+    .unwrap();
+
+    harness.installed(ID);
+    assert_eq!(
+        view_of(&harness.addons.views(), ID).notice,
+        Some("upToDate")
+    );
+    assert_eq!(harness.verified_hash(ID), None);
+    assert!(!harness.addons.is_verified(ID));
+    assert!(view_of(&harness.addons.views(), ID).unverified);
+}
+
 #[test]
 fn folders_left_by_an_interrupted_install_are_removed_at_start() {
     let mut harness = Harness::new("leftovers", &[("mine", "soundcloud", hello_only)]);
@@ -998,7 +1275,7 @@ fn installs_the_real_soundcloud_release() {
     let scratch = Scratch::new("real-release");
     let listed = banana_addon::official(ID).unwrap();
     let prepared = Installer::github().prepare(listed, &scratch.0).unwrap();
-    let super::super::install::Prepared::Staged(staged) = prepared else {
+    let super::super::install::Prepared::Staged { folder: staged, .. } = prepared else {
         panic!("a fresh folder cannot be up to date: {prepared:?}");
     };
     super::super::install::swap_in(&scratch.0, ID, &staged).unwrap();
@@ -1007,6 +1284,6 @@ fn installs_the_real_soundcloud_release() {
     assert!(found[0].manifest.is_ok());
     assert!(matches!(
         Installer::github().prepare(listed, &scratch.0),
-        Ok(super::super::install::Prepared::UpToDate)
+        Ok(super::super::install::Prepared::UpToDate { signed: Some(_) })
     ));
 }

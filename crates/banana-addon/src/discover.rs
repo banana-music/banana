@@ -1,18 +1,23 @@
 //! Finding add-ons: one folder per add-on under Banana's `addons` folder, each with an `addon.json`.
 
+use crate::catalog::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES, MAX_PATH_BYTES};
 use crate::manifest::{
     MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, ManifestError, is_addon_id, parse_manifest,
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// The most add-on folders read. Any more are listed as invalid.
 pub const MAX_ADDONS: usize = 16;
 pub const MAX_EXECUTABLE_BYTES: u64 = 64 * 1024 * 1024;
+/// The most files and folders a release can hold: every file a signed list may name, each at the end of the deepest
+/// path it may have (one-letter folders), none shared.
+const MAX_PACKAGE_ENTRIES: usize = MAX_PACKAGE_FILES * MAX_PATH_BYTES.div_ceil(2);
 
 /// Why an add-on cannot be used. Fixed codes; the page turns each into a fixed sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +118,81 @@ pub fn executable_path(folder: &Path, manifest: &Manifest) -> Result<PathBuf, Pr
     Ok(path)
 }
 
+/// One SHA-256 for a whole add-on package, from each file's path inside the folder and its hash. The signed file list
+/// and a folder on disk give the same digest only when they hold the same files with the same content. `None` for a path
+/// that is not plain names.
+pub fn package_digest<'a>(files: impl IntoIterator<Item = (&'a Path, &'a str)>) -> Option<String> {
+    let mut sorted = BTreeMap::new();
+    for (path, hash) in files {
+        let parts: Option<Vec<&str>> = path
+            .components()
+            .map(|part| match part {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect();
+        // Lowercase, since Windows does not tell `A` from `a`.
+        if sorted
+            .insert(parts?.join("/").to_ascii_lowercase(), hash)
+            .is_some()
+        {
+            return None;
+        }
+    }
+    let mut hasher = Sha256::new();
+    for (path, hash) in sorted {
+        // A NUL cannot be in a path, so no two lists write the same bytes.
+        hasher.update(path.as_bytes());
+        hasher.update([0]);
+        hasher.update(hash.as_bytes());
+        hasher.update([0]);
+    }
+    Some(hex(&hasher.finalize()))
+}
+
+/// [`package_digest`] of everything in `folder`, read now. `None` when it cannot be a release: it holds a link of any
+/// kind, or more or bigger files than a release may.
+pub fn folder_digest(folder: &Path) -> Option<String> {
+    if !fs::symlink_metadata(folder).ok()?.is_dir() {
+        return None;
+    }
+    let mut files = Vec::new();
+    let mut folders = vec![PathBuf::new()];
+    let (mut seen, mut bytes) = (0, 0u64);
+    while let Some(under) = folders.pop() {
+        for entry in fs::read_dir(folder.join(&under)).ok()? {
+            let entry = entry.ok()?;
+            let path = under.join(entry.file_name());
+            let kind = entry.file_type().ok()?;
+            seen += 1;
+            if seen > MAX_PACKAGE_ENTRIES {
+                return None;
+            }
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && files.len() < MAX_PACKAGE_FILES {
+                bytes = bytes.saturating_add(entry.metadata().ok()?.len());
+                if bytes > MAX_PACKAGE_BYTES {
+                    return None;
+                }
+                let hash = hash_file(&folder.join(&path)).ok()?;
+                files.push((path, hash));
+            } else {
+                return None;
+            }
+        }
+    }
+    package_digest(
+        files
+            .iter()
+            .map(|(path, hash)| (path.as_path(), hash.as_str())),
+    )
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The SHA-256 of a file, as lowercase hex. Reads at most [`MAX_EXECUTABLE_BYTES`].
 pub fn hash_file(path: &Path) -> std::io::Result<String> {
     let file = fs::File::open(path)?;
@@ -131,9 +211,5 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
     if total > MAX_EXECUTABLE_BYTES {
         return Err(std::io::Error::other("executable too big"));
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex(&hasher.finalize()))
 }

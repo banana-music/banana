@@ -14,7 +14,7 @@ const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'fai
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
- 'notPublished', 'downloadFailed', 'badSignature', 'badPackage'
+ 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account']);
@@ -42,7 +42,8 @@ const PROBLEM_TEXT = {
  notPublished: 'Not published yet.',
  downloadFailed: 'Download failed. Check your connection and try again.',
  badSignature: 'Download could not be verified. Nothing was installed.',
- badPackage: 'The download was incomplete or invalid. Nothing was installed.'
+ badPackage: 'The download was incomplete or invalid. Nothing was installed.',
+ sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.'
 };
 
 const NOTICE_TEXT = {
@@ -85,6 +86,8 @@ function cleanAccount(raw) {
   needsPremium: raw.needs === 'premium',
   url,
   code,
+  // True while the sign-in waits in a window of Banana's own, which has no address or code to show.
+  window: signingIn && raw.window === true,
   problem: Object.hasOwn(ACCOUNT_PROBLEM_TEXT, raw.problem) ? raw.problem : null
  };
 }
@@ -109,8 +112,9 @@ function cleanAddon(raw) {
  const official = typeof raw.official === 'boolean' ? raw.official : null;
  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
  const update = raw.update === true;
+ const unverified = raw.unverified === true;
  const account = state === 'on' ? cleanAccount(raw.account) : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, update, account};
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, update, unverified, account};
 }
 
 export function resetAddons() {
@@ -406,7 +410,8 @@ const ROW_PROBLEM = {
  downloadFailed: 'Couldn\'t download. Check your connection and try again.',
  badSignature: 'Couldn\'t verify the download. Nothing was installed.',
  badPackage: 'The download was incomplete. Nothing was installed.',
- newerSchema: 'Needs a newer version of Banana.'
+ newerSchema: 'Needs a newer version of Banana.',
+ sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.'
 };
 const FAILED_TEXT = {
  didNotStart: 'Didn\'t start.',
@@ -434,8 +439,9 @@ export function servicePlayable(source) {
 function moreItems(addon, extra = []) {
  const items = [...extra];
  // Reinstall puts back the signed release's files. It is the repair for an official add-on whose files changed or that
- // is off or stopped; an invalid one has it as its main button already.
- const repairable = addon.state === 'changed' || addon.state === 'off' || addon.state === 'failed';
+ // is off or stopped; an invalid one has it as its main button already. A working one gets it while Banana has no record
+ // that it came from a signed release (`unverified`), since that is how it gets one.
+ const repairable = addon.state === 'changed' || addon.state === 'off' || addon.state === 'failed' || addon.unverified === true;
  if (repairable && addon.official === true && hasOp('installAddon')) items.push({id: 'reinstall', label: 'Reinstall'});
  const switchOn = addon.state === 'on' || addon.state === 'starting' || addon.state === 'failed' || (addon.state === 'invalid' && addon.enabled === true);
  if (switchOn && hasOp('setAddonEnabled')) items.push({id: 'turnOff', label: 'Turn off'});
@@ -447,10 +453,11 @@ function signingInPart(addon, label) {
  const account = addon.account;
  const lines = [];
  let status;
- // Banana opens a sign-in window of its own for Spotify, and for an add-on that gives neither an address nor a code. The
+ // Banana opens a sign-in window of its own for Spotify, for an add-on whose account says so (`window`), and for one that
+ // gives neither an address nor a code. The
  // row then says only that, with Cancel and no address, code or Open link (the host opens the system browser itself if the
  // window fails). Any other add-on signs in through the browser, so the address, code and Open link are shown.
- const inWindow = addon.source === 'spotify' || (!account.url && !account.code);
+ const inWindow = addon.source === 'spotify' || account.window === true || (!account.url && !account.code);
  if (inWindow) {
   status = 'Finish in the ' + label + ' window.';
  } else {
@@ -488,8 +495,10 @@ function rowModel(addon, label) {
  const updateItem = update ? [{id: 'update', label: 'Update'}] : [];
  const mainUpdate = rowBtn('installAddon', 'Update', id);
  const canToggle = hasOp('setAddonEnabled');
- // A failed update of an add-on that still works is told on a line of its own; its row carries on as before.
- const installProblem = (state === 'on' || state === 'starting' || state === 'off') && addon.problem ? rowProblem(addon.problem) : '';
+ // A failed update or uninstall of an installed add-on is told on a line of its own; its row carries on as before. A
+ // failed or invalid row says its problem as the status instead.
+ const ownLine = state === 'on' || state === 'starting' || state === 'off' || state === 'changed';
+ const installProblem = ownLine && addon.problem ? rowProblem(addon.problem) : '';
  if (installProblem) model.lines.push('<div class="ld addonproblem" role="status">' + esc(installProblem) + '</div>');
  if (state === 'invalid') {
   model.status = rowProblem(addon.problem) || 'This add-on can\'t be loaded.';
