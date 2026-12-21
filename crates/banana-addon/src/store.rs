@@ -4,13 +4,13 @@
 //! changed since then is not started until the user turns it on again.
 
 use crate::catalog::{Official, official};
-use crate::discover::{Discovered, Problem, executable_path, hash_file};
+use crate::discover::{Discovered, Problem, executable_path, folder_digest, hash_file};
 use crate::manifest::{Capability, Kind};
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub const ENABLED_FILE: &str = "addons.json";
@@ -24,11 +24,21 @@ pub struct Enabled {
     /// is deleted. Turning one off keeps it here.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     sandboxed: BTreeSet<String>,
-    /// The SHA-256 of the executable of each add-on that Banana itself installed from a signed official release, as it
-    /// was when the signature, size, hash and manifest checks passed. Nothing else writes here, so a folder copied in
-    /// by hand never has an entry, even when it uses an official id. See [`Enabled::is_verified`].
+    /// What Banana itself installed of each add-on from a signed official release, recorded once the signature, size,
+    /// hash and manifest checks passed. Nothing else writes here, so a folder copied in by hand never has an entry, even
+    /// when it uses an official id. See [`Enabled::is_verified`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    verified: BTreeMap<String, String>,
+    verified: BTreeMap<String, Release>,
+}
+
+/// The record of one signed release as installed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// The SHA-256 of its executable, as the signed list names it.
+    pub executable: String,
+    /// The digest of the whole signed file list ([`crate::package_digest`]).
+    pub package: String,
 }
 
 fn is_hash(hash: &str) -> bool {
@@ -48,8 +58,12 @@ impl Enabled {
         let valid = parsed
             .enabled
             .iter()
-            .chain(&parsed.verified)
             .all(|(id, hash)| crate::manifest::is_addon_id(id) && is_hash(hash))
+            && parsed.verified.iter().all(|(id, release)| {
+                crate::manifest::is_addon_id(id)
+                    && is_hash(&release.executable)
+                    && is_hash(&release.package)
+            })
             && parsed
                 .sandboxed
                 .iter()
@@ -70,20 +84,21 @@ impl Enabled {
         self.sandboxed.insert(id.to_owned());
     }
 
-    /// Records that Banana installed an official release of `id` whose executable has `hash`, after every check on the
-    /// release passed. Called by the installer only, for official ids only.
-    pub fn mark_verified(&mut self, id: &str, hash: String) {
-        self.verified.insert(id.to_owned(), hash);
+    /// Records that Banana installed an official release of `id`, after every check on the release passed. Called by the
+    /// installer only, for official ids only.
+    pub fn mark_verified(&mut self, id: &str, release: Release) {
+        self.verified.insert(id.to_owned(), release);
     }
 
-    /// Whether `id` is on and pinned to exactly the executable that a signed official release delivered. A folder
-    /// copied in by hand, or files changed after an install, are not: the pin then differs from the recorded hash, or
-    /// there is no record. [`Enabled::check`] only starts an add-on whose executable matches its pin, so a running
-    /// add-on for which this holds is running the signed release's program.
-    pub fn is_verified(&self, id: &str) -> bool {
-        self.enabled
-            .get(id)
-            .is_some_and(|pin| self.verified.get(id) == Some(pin))
+    /// Whether `id` is on, pinned to the executable that a signed official release delivered, and `folder` holds
+    /// exactly that release's files right now. A folder copied in by hand has no record. A file changed, removed or
+    /// added after the install, such as a library beside the program that Windows would load with it, changes the
+    /// digest. Reads every file, so ask it before starting the add-on.
+    pub fn is_verified(&self, id: &str, folder: &Path) -> bool {
+        let (Some(pin), Some(release)) = (self.enabled.get(id), self.verified.get(id)) else {
+            return false;
+        };
+        *pin == release.executable && folder_digest(folder).as_ref() == Some(&release.package)
     }
 
     /// Forgets that `id` was installed from a release. Returns true when something changed.

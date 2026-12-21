@@ -6,9 +6,9 @@
 
 use banana_addon::{
     INDEX_ASSET, IndexError, MANIFEST_FILE, MAX_INDEX_BYTES, MAX_MANIFEST_BYTES, Official,
-    PackageFile, PackageIndex, SIGNATURE_ASSET, SIGNATURE_BYTES, SignatureCheck, asset_url,
-    executable_path, hash_file, is_download_url, is_later_version, is_signed, latest_release_url,
-    open_index, parse_manifest,
+    PackageFile, PackageIndex, Release as Record, SIGNATURE_ASSET, SIGNATURE_BYTES, SignatureCheck,
+    asset_url, executable_path, folder_digest, hash_file, is_download_url, is_later_version,
+    is_signed, latest_release_url, open_index, package_digest, parse_manifest,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -145,20 +145,20 @@ pub enum Prepared {
     /// The installed files are already those of the newest release, or a later version is installed.
     UpToDate {
         /// Set only when the folder holds exactly the newest release's files, all checked against the signed list just
-        /// now: the hash the list names for the executable. An install made before Banana kept [`Enabled::mark_verified`]
-        /// gets its record this way. None for a later version on disk, which nothing here vouches for.
+        /// now. An install made before Banana kept [`Enabled::mark_verified`] gets its record this way. None for a later
+        /// version on disk, which nothing here vouches for.
         ///
         /// [`Enabled::mark_verified`]: banana_addon::Enabled::mark_verified
-        signed: Option<String>,
+        signed: Option<Record>,
     },
     /// A checked add-on folder, ready for [`swap_in`].
     Staged {
         folder: PathBuf,
-        /// The hash the signed list names for its executable, which the staged file was found to have. It is what gets
-        /// recorded as [`Enabled::mark_verified`].
+        /// What the signed list names, which the staged files were found to be. It is what gets recorded as
+        /// [`Enabled::mark_verified`].
         ///
         /// [`Enabled::mark_verified`]: banana_addon::Enabled::mark_verified
-        executable: String,
+        release: Record,
     },
 }
 
@@ -311,9 +311,10 @@ impl Installer {
         if is_later_installed(&folder, listed.id, &index.version) {
             return Ok(Prepared::UpToDate { signed: None });
         }
-        if let Some(executable) = installed_release(&folder, listed, index) {
+        // A folder that is exactly the release needs no download. Anything less, such as one file more, is replaced.
+        if let Ok(release) = check_staged(&folder, listed, index) {
             return Ok(Prepared::UpToDate {
-                signed: Some(executable),
+                signed: Some(release),
             });
         }
         let urls: Vec<String> = index
@@ -332,9 +333,9 @@ impl Installer {
             .try_for_each(|(file, url)| self.file(url, file, &staging, deadline))
             .and_then(|()| check_staged(&staging, listed, index));
         match staged {
-            Ok(executable) => Ok(Prepared::Staged {
+            Ok(release) => Ok(Prepared::Staged {
                 folder: staging,
-                executable,
+                release,
             }),
             Err(failure) => {
                 let _ = fs::remove_dir_all(&staging);
@@ -498,42 +499,6 @@ fn is_later_installed(folder: &Path, id: &str, offered: &str) -> bool {
         .is_some_and(|installed| is_later_version(&installed.version, offered))
 }
 
-/// When `folder` is exactly the release in `index`, the executable's signed hash. That means every listed file is there
-/// with the listed content and nothing else is: a library put beside the program would be loaded with it. Anything less
-/// is replaced by a fresh download.
-fn installed_release(folder: &Path, listed: &Official, index: &PackageIndex) -> Option<String> {
-    let exact = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())
-        && holds_only(folder, Path::new(""), index)
-        && index.files.iter().all(|file| {
-            let path = folder.join(&file.path);
-            fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
-                && hash_file(&path).is_ok_and(|hash| hash == file.sha256)
-        });
-    exact
-        .then(|| check_staged(folder, listed, index).ok())
-        .flatten()
-}
-
-/// Whether every file under `folder\under` is one the release lists. A link of any kind is not.
-fn holds_only(folder: &Path, under: &Path, index: &PackageIndex) -> bool {
-    let Ok(mut entries) = fs::read_dir(folder.join(under)) else {
-        return false;
-    };
-    entries.all(|entry| {
-        let Ok(entry) = entry else {
-            return false;
-        };
-        let path = under.join(entry.file_name());
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => holds_only(folder, &path, index),
-            Ok(kind) if kind.is_file() => {
-                index.files.iter().any(|file| same_path(&file.path, &path))
-            }
-            _ => false,
-        }
-    })
-}
-
 /// Whether two relative paths name the same file, the way Windows compares them.
 fn same_path(one: &Path, other: &Path) -> bool {
     one.components().count() == other.components().count()
@@ -573,12 +538,13 @@ fn read_manifest(folder: &Path) -> Option<Vec<u8>> {
 
 /// The checks every add-on gets, plus: the manifest is the listed add-on, at the release's version, serving its source.
 /// The manifest's bytes match the signed list by now, so one this Banana cannot read was written for a newer Banana
-/// (`Failure::Newer`), not damaged on the way. Returns the executable's signed hash ([`signed_executable`]).
+/// (`Failure::Newer`), not damaged on the way. The folder must hold the listed files and nothing else. Returns the record
+/// of the release.
 fn check_staged(
     staging: &Path,
     listed: &Official,
     index: &PackageIndex,
-) -> Result<String, Failure> {
+) -> Result<Record, Failure> {
     let bytes = read_manifest(staging).ok_or(Failure::Package)?;
     // The id and version are read first and plainly, so a release that is some other add-on, or another version than
     // the list says, is never mistaken for one that only needs a newer Banana.
@@ -593,7 +559,22 @@ fn check_staged(
         return Err(Failure::Package);
     }
     let path = executable_path(staging, &manifest).map_err(|_| Failure::Package)?;
-    signed_executable(&path, &manifest.provider.executable, index)
+    let executable = signed_executable(&path, &manifest.provider.executable, index)?;
+    let package = package_digest(
+        index
+            .files
+            .iter()
+            .map(|file| (file.path.as_path(), file.sha256.as_str())),
+    )
+    .ok_or(Failure::Package)?;
+    // The same comparison every start makes ([`banana_addon::Enabled::is_verified`]).
+    if folder_digest(staging).as_ref() != Some(&package) {
+        return Err(Failure::Package);
+    }
+    Ok(Record {
+        executable,
+        package,
+    })
 }
 
 /// A folder name in the add-ons folder that nothing else is using.
