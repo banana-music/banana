@@ -7,7 +7,9 @@ use banana_core::ids::{StorefrontId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
-use banana_core::sound::{BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps};
+use banana_core::sound::{
+    AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps,
+};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
     Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, LockedSetting,
@@ -88,6 +90,10 @@ pub struct Router {
     clear_resume: bool,
     /// The sound lock and loudness source the page was last told about.
     sound_seen: (Option<SoundLock>, Loudness),
+    /// The audio levels the page was last told about.
+    levels_seen: Option<AudioLevels>,
+    /// The full screen player is open, so the page wants the audio levels.
+    watching_levels: bool,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -194,6 +200,8 @@ impl Router {
             resume_baseline: None,
             clear_resume: false,
             sound_seen: (None, Loudness::default()),
+            levels_seen: None,
+            watching_levels: false,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -553,6 +561,18 @@ impl Router {
         }
     }
 
+    /// The full screen player opened or closed. Opening starts afresh, so the first levels go out on the next tick;
+    /// closing tells the page that none follow.
+    fn watch_levels(&mut self, on: bool) -> Vec<Outbound> {
+        self.watching_levels = on;
+        self.levels_seen = None;
+        if on {
+            Vec::new()
+        } else {
+            vec![Outbound::AudioLevels(None)]
+        }
+    }
+
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
         // The choices only mean something for audio that passes through Banana's engine. They
         // are refused, not stored, while a streaming source plays or in the silent demo.
@@ -879,6 +899,7 @@ impl Router {
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
+            Inbound::WatchLevels { on } => return self.watch_levels(on),
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {
@@ -1006,6 +1027,19 @@ impl Router {
         if seen != self.sound_seen {
             self.sound_seen = seen;
             outbound.push(Outbound::Settings(self.settings_snapshot()));
+        }
+        // The full screen player moves with how loud a local song is, while it is open. Only Banana's own engine hears
+        // its audio.
+        let levels = match self.mode {
+            HostMode::Local if self.watching_levels => self
+                .local_engine
+                .as_deref()
+                .and_then(|engine| engine.levels()),
+            _ => None,
+        };
+        if levels != self.levels_seen {
+            self.levels_seen = levels;
+            outbound.push(Outbound::AudioLevels(levels));
         }
         outbound
     }

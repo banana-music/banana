@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound watchLevels addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -694,6 +694,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::SetSound,
         OpName::WindowTheme,
         OpName::WindowMode,
+        OpName::WatchLevels,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -1159,6 +1160,37 @@ fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
             )
             .unwrap_err(),
             IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn watch_levels_accepts_only_one_boolean_from_the_ui() {
+    let set = |sender, payload| input(&envelope(sender, "watchLevels", payload));
+    for on in [true, false] {
+        assert!(matches!(
+            decode(&set("ui", json!({"on": on})), Sender::Ui),
+            Ok((7, Inbound::WatchLevels { on: o })) if o == on
+        ));
+    }
+    for payload in [
+        json!({}),
+        json!({"on": 1}),
+        json!({"on": "true"}),
+        json!({"on": true, "extra": 1}),
+        json!([]),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert!(
+            decode(&set(name, json!({"on": true})), sender).is_err(),
+            "{name}"
         );
     }
 }

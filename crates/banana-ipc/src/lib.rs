@@ -72,6 +72,8 @@ pub enum OpName {
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
     WindowTheme,
     WindowMode,
+    /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
+    WatchLevels,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -162,6 +164,10 @@ pub enum Inbound {
     WindowMode {
         mini: bool,
         on_top: bool,
+    },
+    /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
+    WatchLevels {
+        on: bool,
     },
     AddFolder,
     RemoveFolder {
@@ -297,6 +303,7 @@ impl fmt::Debug for Inbound {
                 .field("mini", mini)
                 .field("on_top", on_top)
                 .finish(),
+            Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -523,6 +530,10 @@ pub enum Outbound {
     /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
     /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
     DiscordPreview(serde_json::Value),
+    /// How loud the local song playing now is, for the full screen player's motion. Sent when it changes, a few times a
+    /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
+    /// not hear).
+    AudioLevels(Option<banana_core::sound::AudioLevels>),
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -1370,6 +1381,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | SetSound
                 | WindowTheme
                 | WindowMode
+                | WatchLevels
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1509,6 +1521,12 @@ struct WindowThemePayload {
 struct WindowModePayload {
     mini: bool,
     on_top: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchLevelsPayload {
+    on: bool,
 }
 
 #[derive(Deserialize)]
@@ -1877,6 +1895,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WindowMode => {
             let WindowModePayload { mini, on_top } = parse(payload)?;
             Inbound::WindowMode { mini, on_top }
+        }
+        WatchLevels => {
+            let WatchLevelsPayload { on } = parse(payload)?;
+            Inbound::WatchLevels { on }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {
