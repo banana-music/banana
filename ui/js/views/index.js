@@ -1,6 +1,7 @@
 import {ensureAppleSearch} from '../apple.js';
 import {clearReg, ensureHome, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
+import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
@@ -90,6 +91,7 @@ export function renderView(opts = {}) {
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  afterGenreRender(v);
  restoreShelves(v);
+ syncArtistMotion(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  $$('img[data-tint-src]', v).forEach(watchCover);
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;

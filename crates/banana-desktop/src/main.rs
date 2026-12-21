@@ -241,6 +241,25 @@ mod desktop {
         response.body(body).expect("static UI response is valid")
     }
 
+    /// A motion clip, or a part of it. One that is not held gets the ordinary 404.
+    fn clip_response(clip: Option<art::ClipBody>) -> wry::http::Response<Cow<'static, [u8]>> {
+        let Some(clip) = clip else {
+            return ui_response(art::response_parts("GET", art::MEDIA_PREFIX, None));
+        };
+        let mut response = wry::http::Response::builder()
+            .status(clip.status)
+            .header("Content-Type", "video/mp4")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "no-store")
+            .header("Accept-Ranges", "bytes");
+        if let Some(range) = &clip.range {
+            response = response.header("Content-Range", range);
+        }
+        response
+            .body(Cow::Owned(clip.bytes))
+            .expect("clip response is valid")
+    }
+
     impl DesktopView {
         fn rebuild(&mut self, generation: u64) -> wry::Result<()> {
             self.generation.set(generation);
@@ -268,6 +287,17 @@ mod desktop {
                     move |_, request, responder| {
                         let uri = request.uri().to_string();
                         let method = request.method().as_str().to_owned();
+                        if let Some(key) = art::match_media_request(&method, &uri) {
+                            let range = request
+                                .headers()
+                                .get("Range")
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_owned);
+                            art_reader.submit_clip(key, range, move |clip| {
+                                responder.respond(clip_response(clip));
+                            });
+                            return;
+                        }
                         // The page and fonts answer inline. Only an artwork URL
                         // goes to the reader thread, so no file read runs here.
                         if art::match_art_request(&method, &uri).is_none() {

@@ -16,6 +16,7 @@ fn artist_page(
     ask_artist(router, request, "5765");
     router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
@@ -236,6 +237,7 @@ fn similar_artists_join_the_artists_the_page_may_open_and_are_capped_and_cleaned
     named.extend((0..30).map(|n| similar(&format!("{}", 900 + n))));
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
         request: 5,
         artist: cid("5765"),
         name: PlainText::sanitize("Band"),
@@ -307,6 +309,7 @@ fn the_latest_release_may_have_a_picture_when_it_is_not_one_of_the_albums() {
     ask_artist(&mut router, 5, "5765");
     router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
         request: 5,
         artist: cid("5765"),
         name: PlainText::sanitize("Band"),
@@ -330,6 +333,7 @@ fn similar_artists_are_forgotten_with_the_account() {
     ask_artist(&mut router, 5, "5765");
     router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
         request: 5,
         artist: cid("5765"),
         name: PlainText::sanitize("Band"),
@@ -536,6 +540,7 @@ fn an_artist_page_nobody_asked_for_changes_nothing() {
     let (mut router, _) = router();
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
@@ -558,6 +563,7 @@ fn an_artist_page_nobody_asked_for_changes_nothing() {
     assert_eq!(out.len(), 1);
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
@@ -600,6 +606,7 @@ fn a_page_in_flight_at_sign_out_is_dropped_and_cannot_refill_the_allowlist() {
     for request in [5, 6] {
         let out = router.apple_event(AppleEvent::ArtistPage {
             play_excluded: Vec::new(),
+            motion: false,
             latest: None,
             similar: Vec::new(),
             years: Vec::new(),
@@ -663,6 +670,7 @@ fn another_account_ends_the_waiting_artist_requests_too() {
     );
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
@@ -674,4 +682,73 @@ fn another_account_ends_the_waiting_artist_requests_too() {
     });
     assert!(out.is_empty(), "{out:?}");
     assert!(router.apple.artists.is_empty());
+}
+
+#[test]
+fn a_motion_header_is_asked_only_for_a_held_artist_and_only_the_latest_answer_passes() {
+    let (mut router, _) = router();
+    let ask = |router: &mut Router, id: u32, artist: Option<&str>, wide: bool| {
+        router.relay_with_id(
+            id,
+            Inbound::AppleArtistMotion {
+                artist: artist.map(cid),
+                wide,
+                still: false,
+            },
+        )
+    };
+    // An artist nobody named gets an empty answer, and whatever was held is dropped.
+    assert!(matches!(
+        ask(&mut router, 3, Some("5765"), true).as_slice(),
+        [Outbound::AppleArtistMotion {
+            request: 3,
+            still: None,
+            video: None
+        }]
+    ));
+    assert_eq!(
+        router.take_apple_requests(),
+        [AppleRequest::CancelArtistMotion]
+    );
+    artist_page(&mut router, 4, Vec::new(), Vec::new());
+    router.take_apple_requests();
+    assert!(ask(&mut router, 5, Some("5765"), true).is_empty());
+    assert_eq!(
+        router.take_apple_requests(),
+        [AppleRequest::ArtistMotion {
+            request: 5,
+            artist: cid("5765"),
+            wide: true,
+            still_only: false
+        }]
+    );
+    let still = "/art/0123456789abcdef0123456789abcdef.jpg".to_owned();
+    let video = "/media/0123456789abcdef0123456789abcdef.mp4".to_owned();
+    let answer = |router: &mut Router, request: u32, video: &str| {
+        router.apple_event(AppleEvent::ArtistMotion {
+            request,
+            still: Some(still.clone()),
+            video: Some(video.to_owned()),
+        })
+    };
+    assert!(
+        answer(&mut router, 3, &video).is_empty(),
+        "an older request"
+    );
+    assert!(answer(&mut router, 5, "https://example.com/a.mp4").is_empty());
+    assert!(matches!(
+        answer(&mut router, 5, &video).as_slice(),
+        [Outbound::AppleArtistMotion {
+            request: 5,
+            still: Some(a),
+            video: Some(b)
+        }] if *a == still && *b == video
+    ));
+    // Leaving the page drops the header and needs no answer.
+    assert!(ask(&mut router, 6, None, false).is_empty());
+    assert_eq!(
+        router.take_apple_requests(),
+        [AppleRequest::CancelArtistMotion]
+    );
+    assert!(answer(&mut router, 5, &video).is_empty());
 }

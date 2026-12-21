@@ -1106,3 +1106,105 @@ test('artist Play starts before catalog reads and only the current request appen
     delete window.banana.appleArtistPlay;
   }
 });
+
+// ---------- the motion header ----------
+let nextMotion = 900;
+window.banana.appleArtistMotion = payload => { env.calls.push(['appleArtistMotion', payload]); return ++nextMotion; };
+const STILL = '/art/dddddddddddddddddddddddddddddddd.jpg';
+const CLIP = '/media/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.mp4';
+const motion = (request, extra = {}) => onBridge({ op: 'appleArtistMotion', payload: { request, ...extra } });
+const motionCalls = () => env.take().filter(c => c[0] === 'appleArtistMotion').map(c => c[1]);
+
+/* Draws the view with a header and a slot the page's script can find, and a video element that records what it is told. */
+function withStage(width, fn) {
+  const view$ = env.el('#view');
+  const realQuery = view$.querySelector, realCreate = document.createElement;
+  const videos = [];
+  const slot = { children: [], appendChild(el) { this.children.push(el); } };
+  view$.querySelector = sel => (sel === '.arthead.motion' && view$.innerHTML.includes('class="arthead motion"')
+    ? { clientWidth: width, querySelector: inner => (inner === '.motionslot' ? slot : null) } : null);
+  document.createElement = tag => {
+    const el = { tag, log: [], src: '', play() { this.log.push('play'); }, pause() { this.log.push('pause'); }, load() { this.log.push('load'); }, remove() { this.log.push('remove'); }, removeAttribute(name) { this.log.push('unset ' + name); } };
+    if (tag === 'video') videos.push(el);
+    return el;
+  };
+  try { return fn({ videos, slot }); } finally { view$.querySelector = realQuery; document.createElement = realCreate; }
+}
+function openPage(extra) {
+  reset();
+  const { request } = open();
+  env.take();
+  withTimers(() => page(request, extra));
+}
+
+test('a page without a motion header asks for none and keeps its layout', () => withStage(1100, () => {
+  openPage({});
+  assert.deepEqual(motionCalls(), []);
+  assert.match(view(), /class="arthead"/);
+  assert.match(view(), /class="art avatar/);
+  assert.doesNotMatch(view(), /motionslot/);
+}));
+
+test('the motion header shows the still, then one looping video that survives redraws, and is let go on leaving', () => withStage(1100, ({ videos, slot }) => {
+  openPage({ motion: true });
+  assert.deepEqual(motionCalls(), [{ artist: '5765', wide: false, still: false }]);
+  assert.match(view(), /class="arthead motion"><div class="motionmedia" aria-hidden="true"><div class="motionslot"><\/div>/);
+  assert.doesNotMatch(view(), /class="art avatar/, 'the round picture gives way to the video');
+  assert.match(view(), /data-act="playCtx"[^]*data-act="follow"/);
+  assert.equal(videos.length, 0);
+
+  motion(nextMotion, { still: STILL });
+  assert.ok(view().includes('<img alt="" src="' + STILL + '">'));
+  assert.equal(videos.length, 0, 'no video before the clip is there');
+  motion(nextMotion, { still: STILL, video: CLIP });
+  assert.equal(videos.length, 1);
+  const [video] = videos;
+  assert.deepEqual([video.src, video.muted, video.loop, video.playsInline], [CLIP, true, true, true]);
+  assert.equal(video.log.at(-1), 'play');
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.equal(videos.length, 1, 'a redraw moves the same element back');
+  assert.equal(slot.children.at(-1), video);
+  assert.deepEqual(motionCalls(), [], 'and asks for nothing again');
+
+  withTimers(() => { go({ name: 'home' }); });
+  assert.deepEqual(motionCalls(), [{ wide: false, still: false }], 'leaving drops what the host holds');
+  assert.deepEqual(video.log.slice(-4), ['pause', 'unset src', 'load', 'remove']);
+  motion(nextMotion - 1, { still: STILL, video: CLIP });
+  assert.equal(videos.length, 1, 'a late answer changes nothing');
+}));
+
+test('a wide header asks for the large rendition', () => withStage(1500, () => {
+  openPage({ motion: true });
+  assert.deepEqual(motionCalls(), [{ artist: '5765', wide: true, still: false }]);
+}));
+
+test('with reduced motion only the still frame is asked for and no video is made', () => withStage(1100, ({ videos }) => {
+  env.classes.add('reduce-motion');
+  try {
+    openPage({ motion: true });
+    assert.deepEqual(motionCalls(), [{ artist: '5765', wide: false, still: true }]);
+    motion(nextMotion, { still: STILL, video: CLIP });
+    assert.ok(view().includes(STILL));
+    assert.equal(videos.length, 0);
+  } finally { env.classes.delete('reduce-motion'); }
+}));
+
+test('a header that cannot be had leaves the ordinary page', () => withStage(1100, ({ videos }) => {
+  openPage({ motion: true });
+  motionCalls();
+  motion(nextMotion);
+  assert.match(view(), /class="arthead"/);
+  assert.match(view(), /class="art avatar/);
+  assert.equal(videos.length, 0);
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.deepEqual(motionCalls(), [], 'and it is not asked for again while the page stays');
+}));
+
+test('only the app\'s own art and media paths are taken from a motion answer', () => {
+  assert.deepEqual(wire.cleanArtistMotion({ request: 3, still: STILL, video: CLIP }), { request: 3, still: STILL, video: CLIP });
+  for (const video of ['https://mvod.itunes.apple.com/a.mp4', CLIP + '?x', '/media/../x.mp4', STILL, BAD]) {
+    assert.equal(wire.cleanArtistMotion({ request: 3, video }).video, undefined, video);
+  }
+  assert.equal(wire.cleanArtistMotion({ request: -1 }), null);
+  assert.equal(wire.cleanArtistPage({ request: 1, artist: '1', name: 'X', motion: 'yes' }).motion, undefined);
+});

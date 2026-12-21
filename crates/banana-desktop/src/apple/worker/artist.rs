@@ -266,6 +266,7 @@ impl<P: HelperPort> Worker<P> {
             similar,
             years,
             play_excluded,
+            motion: self.remember_motion(&page),
         }));
         let pairs = artist_pairs(&page.songs);
         self.remember_artists(&pairs);

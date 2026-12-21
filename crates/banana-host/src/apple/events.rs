@@ -72,6 +72,7 @@ impl Router {
                 similar,
                 years,
                 play_excluded,
+                motion,
             } => {
                 // Only the answer to a live request: a late one (after a sign out) or one nobody asked for changes nothing.
                 let Some(asked) = self.take_artist_request(request) else {
@@ -134,6 +135,7 @@ impl Router {
                         similar,
                         years,
                         play_excluded,
+                        motion,
                     },
                     cap,
                 )
@@ -185,6 +187,25 @@ impl Router {
                     similar,
                     years,
                     play_excluded,
+                    motion,
+                }]
+            }
+            AppleEvent::ArtistMotion {
+                request,
+                still,
+                video,
+            } => {
+                // Only the header the page asked for last; the paths are the app's own routes.
+                if self.apple.artist_motion != Some(request)
+                    || !still.as_deref().is_none_or(is_art_path)
+                    || !video.as_deref().is_none_or(is_media_path)
+                {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleArtistMotion {
+                    request,
+                    still,
+                    video,
                 }]
             }
             AppleEvent::ArtistFailed { request, failure } => {

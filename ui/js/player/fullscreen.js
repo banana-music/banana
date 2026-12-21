@@ -19,6 +19,7 @@ import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upRowHtml, upScroll, up
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
 import {miniActive} from './mini.js';
+import {playMotion} from '../appleArtistMotion.js';
 
 /* ---------- Full-screen Now playing (backlog item 42) ----------
    One large, focused screen over the whole app: the big cover, the title and artist, the shared heart, the seek slider, the full
@@ -193,6 +194,7 @@ export function openFullscreen(opts = {}) {
  if (r.classList) { r.classList.remove('in'); r.classList.toggle('q-open', queueOpen); }
  clearSel();
  setInert(true);
+ playMotion();
  renderFullscreen();
  // Forcing a layout between hidden=false and .in lets the fade and rise run; reduced motion skips them in CSS.
  void r.offsetWidth;
@@ -211,6 +213,7 @@ export function closeFullscreen(opts = {}) {
  if (!r || !open) return false;
  cancelWithin(r);
  open = false;
+ playMotion();
  stopMotion();
  if (r.classList) r.classList.remove('in');
  clearSel();

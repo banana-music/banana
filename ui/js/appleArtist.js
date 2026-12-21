@@ -73,7 +73,7 @@ export function forgetArtistLinks() {
 export function requestAppleArtist(id) {
  if (!live || !appleConnected() || typeof id !== 'string' || !APPLE_ID.test(id)) return;
  retire(AA.cache.get(id));
- const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, similar: [], years: new Map(), art: undefined, banner: undefined, logo: undefined, timer: 0};
+ const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, similar: [], years: new Map(), art: undefined, banner: undefined, logo: undefined, motion: false, timer: 0};
  remember(entry);
  const rid = send(WIRE.in.artist, {[WIRE.field.artist]: id});
  if (!Number.isSafeInteger(rid)) return;
@@ -123,6 +123,7 @@ export function onAppleArtistPage(p) {
  entry.latest = a.latest;
  entry.similar = a.similar;
  entry.years = a.years;
+ entry.motion = a.motion === true;
  settle(entry, 'done');
 }
 export function onAppleArtistFailed(p) {

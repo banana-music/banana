@@ -196,6 +196,7 @@ fn waiting_artist_requests_are_capped_and_the_oldest_answer_is_dropped() {
     let page = |router: &mut Router, request: u32| {
         router.apple_event(AppleEvent::ArtistPage {
             play_excluded: Vec::new(),
+            motion: false,
             latest: None,
             similar: Vec::new(),
             years: Vec::new(),

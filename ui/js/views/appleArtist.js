@@ -1,6 +1,7 @@
 import {appleConnected, appleOn} from '../apple.js';
 import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
+import {AM, showsMotion} from '../appleArtistMotion.js';
 import {reg} from '../appleBrowse.js';
 import {ARTIST_LINES} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
@@ -79,11 +80,17 @@ function albumCardHtml(a, artist, key) {
  return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art, token: a.artToken}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>';
 }
 
+/* The motion header's picture: the still frame at once, and over it the place the video element is put (appleArtistMotion.js). */
+function motionMedia(e) {
+ const still = AM.artist === e.key && AM.still ? '<img alt="" src="' + esc(AM.still) + '">' : '';
+ return '<div class="motionmedia" aria-hidden="true">' + still + '<div class="motionslot"></div></div>';
+}
+
 /* The glow takes its colour from the artist's picture once the picture has been read, which is after the page was drawn: this
    paints it then, without drawing the page again. */
 export function tintAppleArtist(id) {
  const e = appleArtistOf(id);
- if (e && e.state === 'done') setTint(coverTint({cover: personCover(id), art: e.art}), 'glow');
+ if (e && e.state === 'done' && !showsMotion(e)) setTint(coverTint({cover: personCover(id), art: e.art}), 'glow');
 }
 
 export function viewAppleArtist(id) {
@@ -98,7 +105,9 @@ export function viewAppleArtist(id) {
   return head(ARTIST_LINES.title) + '<div class="empty"><p class="warn" role="status">' + esc(text) + '</p>' + retry + '</div>';
  }
  const src = {cover: personCover(id), art: e.art, token: e.artToken};
- setTint(coverTint(src), 'glow');
+ // With Apple's motion header the clip fills the header, so there is no glow, banner or round picture behind it.
+ const motion = showsMotion(e);
+ setTint(motion ? null : coverTint(src), 'glow');
  const ids = e.songs;
  const ctx = {key: 'appleArtist:' + id, ids, src: ids.length ? {kind: SOURCE_KIND, id, title: e.name} : null};
  ctx.playIds = e.playSongs || ids;
@@ -108,13 +117,14 @@ export function viewAppleArtist(id) {
  // Apple's editorial banner replaces the glow behind the header when supplied; the wordmark replaces the typed name
  // only inside a heading that still carries the name for assistive technology. A picture whose local path failed to
  // load falls back to the plain avatar and the visible artist name, never a placeholder in place of the name.
- const bannerOk = !!e.banner && !artBroken(e.banner);
+ const bannerOk = !motion && !!e.banner && !artBroken(e.banner);
  const logoOk = !!e.logo && !artBroken(e.logo);
  const banner = bannerOk ? artHtml({art: e.banner, token: e.bannerToken}, 'artistbanner') : '';
  const title = logoOk
   ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo, token: e.logoToken}) + '</span>'
   : esc(e.name);
- let html = '<div class="arthead' + (bannerOk ? ' hasbanner' : '') + '">' + banner + artHtml(src, 'avatar') + '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(id) + '</div>' + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
+ const top = motion ? motionMedia(e) : banner + artHtml(src, 'avatar');
+ let html = '<div class="arthead' + (motion ? ' motion' : '') + (bannerOk ? ' hasbanner' : '') + '">' + top + '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(id) + '</div>' + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';
