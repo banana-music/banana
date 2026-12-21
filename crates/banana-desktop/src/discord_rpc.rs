@@ -13,7 +13,7 @@ use banana_core::{
     discord::{CardLine, CardTime, DiscordCard, MemberName, OpenSongIn, SmallImage, WhenPaused},
     ids::{EntryId, TrackIdentity},
     queue::Origin,
-    session::QueueSnapshot,
+    session::{EntryView, QueueSnapshot},
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -232,10 +232,7 @@ pub(crate) fn presence_from_snapshot(
         .as_ref()
         .map(|a| a.as_str().trim().to_owned())
         .filter(|a| !a.is_empty());
-    let art_path = entry.art_url.as_deref().or(match &entry.entry.origin {
-        Origin::SoundCloud { thumbnail_url, .. } => thumbnail_url.as_deref(),
-        _ => None,
-    });
+    let art_path = art_path_of(entry);
     let link = open_song(
         card.open_song_in,
         &track.identity,
@@ -260,6 +257,109 @@ pub(crate) fn presence_from_snapshot(
             .and_then(address_of)
             .as_deref()
             .and_then(public_cover),
+    })
+}
+
+/// The picture Banana holds for an entry, under its own art path.
+fn art_path_of(entry: &EntryView) -> Option<&str> {
+    entry.art_url.as_deref().or(match &entry.entry.origin {
+        Origin::SoundCloud { thumbnail_url, .. } => thumbnail_url.as_deref(),
+        _ => None,
+    })
+}
+
+/// What Settings shows of the card: a song with the user's choices, where it is, and the art path of its cover, which the
+/// page may draw where Discord's web address may not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Preview {
+    track: PresenceTrack,
+    position_ms: u32,
+    art: Option<String>,
+}
+
+/// The preview of the current song, built by [`presence_from_snapshot`] like the card itself. A song the user hides from
+/// Discord while paused still has one: the page then says that nothing shows.
+pub(crate) fn preview_from_snapshot(
+    snapshot: &QueueSnapshot,
+    card: DiscordCard,
+    address_of: impl Fn(&str) -> Option<String>,
+    artist_picture_of: impl Fn(&TrackIdentity) -> Option<String>,
+) -> Option<Preview> {
+    let shown = DiscordCard {
+        when_paused: WhenPaused::Show,
+        ..card
+    };
+    let track = presence_from_snapshot(snapshot, shown, address_of, artist_picture_of)?;
+    let QueueSnapshot::Open {
+        current: Some(entry),
+        position_ms,
+        ..
+    } = snapshot
+    else {
+        return None;
+    };
+    Some(Preview {
+        track: PresenceTrack { card, ..track },
+        position_ms: *position_ms,
+        art: art_path_of(entry).map(str::to_owned),
+    })
+}
+
+impl Preview {
+    /// The last song, kept in the preview when nothing plays: no longer playing, and under the choices as they are now.
+    pub(crate) fn stopped(mut self, card: DiscordCard) -> Self {
+        self.track.card = card;
+        self.track.playing = false;
+        self.track.elapsed_ms = None;
+        self
+    }
+
+    /// Whether the page needs this preview after `shown`, sent `since_ms` ago: anything on the card changed, or the song
+    /// was moved. A playing song's position moving on with the clock is not a change, as on the card itself.
+    pub(crate) fn differs_from(&self, shown: &Preview, since_ms: u64) -> bool {
+        let still = |p: &Preview| PresenceTrack {
+            elapsed_ms: None,
+            ..p.track.clone()
+        };
+        if still(self) != still(shown) || self.art != shown.art {
+            return true;
+        }
+        let expected =
+            u64::from(shown.position_ms) + if shown.track.playing { since_ms } else { 0 };
+        expected.abs_diff(u64::from(self.position_ms)) > SEEK_DRIFT_MS
+    }
+}
+
+/// What the page draws for the Discord card in Settings: the activities [`activity_payload`] builds for Discord from the
+/// preview's song, as it would be playing and paused, so the preview cannot show other rules than the card. `paused` is
+/// null when a paused song is hidden. `advancing` says whether the song plays, so the page moves the time on; `art` is the
+/// cover's art path, which stands for the `cover` address; `logo` and `smallLogo` are the addresses of Banana's logos.
+pub(crate) fn preview_payload(preview: Option<&Preview>, now_unix_ms: u64) -> Value {
+    let Some(preview) = preview else {
+        return Value::Null;
+    };
+    let activity = |playing: bool| {
+        let track = PresenceTrack {
+            playing,
+            elapsed_ms: playing.then_some(preview.position_ms),
+            ..preview.track.clone()
+        };
+        activity_payload(Some(&track), 0, 0, now_unix_ms)["args"]["activity"].take()
+    };
+    let paused = if preview.track.card.when_paused == WhenPaused::Hide {
+        Value::Null
+    } else {
+        activity(false)
+    };
+    json!({
+        "playing": activity(true),
+        "paused": paused,
+        "advancing": preview.track.playing,
+        "now": now_unix_ms,
+        "art": preview.art,
+        "cover": preview.track.cover,
+        "logo": LOGO_URL,
+        "smallLogo": SMALL_LOGO_URL,
     })
 }
 
@@ -506,7 +606,7 @@ fn send_handshake(pipe: &mut (impl Read + Write), client_id: &str) -> io::Result
     read_reply(pipe, None).map(|_| ())
 }
 
-fn unix_now_ms() -> u64 {
+pub(crate) fn unix_now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -1193,6 +1293,79 @@ mod tests {
         let long = open(OpenSongIn::Spotify, &local, &"\u{1f34c}".repeat(200), "").expect("page");
         assert!(long.len() <= MAX_BUTTON_URL_BYTES && long.len() > MAX_BUTTON_URL_BYTES - 12);
         assert!(long.ends_with("%F0%9F%8D%8C"));
+    }
+
+    #[test]
+    fn the_settings_preview_is_the_card_discord_gets_playing_and_paused() {
+        let card = DiscordCard {
+            time: CardTime::Passed,
+            ..DiscordCard::default()
+        };
+        let snapshot = |playing| {
+            sample_snapshot(
+                "Song",
+                "Artist",
+                Some("Album"),
+                playing,
+                30_000,
+                Some(200_000),
+            )
+        };
+        let now = 1_000_000;
+        let preview = |playing, card| {
+            preview_from_snapshot(&snapshot(playing), card, no_art, |_| None).expect("a song")
+        };
+        let payload = preview_payload(Some(&preview(true, card)), now);
+        // Exactly what goes to Discord for the same song, playing and paused.
+        let sent = |playing| {
+            let track = presence_from_snapshot(&snapshot(playing), card, no_art, |_| None);
+            activity_payload(track.as_ref(), 1, 2, now)["args"]["activity"].clone()
+        };
+        assert_eq!(payload["playing"], sent(true));
+        assert_eq!(payload["paused"], sent(false));
+        assert_eq!(payload["advancing"], true);
+        assert_eq!(payload["logo"], LOGO_URL);
+        // A paused song still has a playing preview, with its place in the song.
+        let paused = preview_payload(Some(&preview(false, card)), now);
+        assert_eq!(paused["playing"], sent(true));
+        assert_eq!(paused["advancing"], false);
+        // Hidden while paused: Discord gets nothing, and the preview says so.
+        let hide = DiscordCard {
+            when_paused: WhenPaused::Hide,
+            ..card
+        };
+        assert!(presence_from_snapshot(&snapshot(false), hide, no_art, |_| None).is_none());
+        let hidden = preview_payload(Some(&preview(false, hide)), now);
+        assert!(hidden["paused"].is_null());
+        assert!(hidden["playing"].is_object());
+        assert!(preview_payload(None, now).is_null());
+    }
+
+    #[test]
+    fn the_preview_is_sent_again_only_for_a_change_or_a_jump() {
+        let preview = |playing, position, card| {
+            let snapshot =
+                sample_snapshot("Song", "Artist", None, playing, position, Some(200_000));
+            preview_from_snapshot(&snapshot, card, no_art, |_| None).expect("a song")
+        };
+        let card = DiscordCard::default();
+        let shown = preview(true, 10_000, card);
+        // Playing on with the clock is no change; a seek is.
+        assert!(!preview(true, 15_000, card).differs_from(&shown, 5_000));
+        assert!(preview(true, 60_000, card).differs_from(&shown, 5_000));
+        assert!(preview(false, 15_000, card).differs_from(&shown, 5_000));
+        let hide = DiscordCard {
+            when_paused: WhenPaused::Hide,
+            ..card
+        };
+        assert!(preview(true, 15_000, hide).differs_from(&shown, 5_000));
+        // A paused song stays where it is.
+        let paused = preview(false, 15_000, card);
+        assert!(!preview(false, 15_000, card).differs_from(&paused, 60_000));
+        // The last song, kept when nothing plays, stops.
+        let kept = shown.stopped(hide);
+        assert_eq!(preview_payload(Some(&kept), 0)["advancing"], false);
+        assert!(preview_payload(Some(&kept), 0)["paused"].is_null());
     }
 
     #[test]

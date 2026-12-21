@@ -9,6 +9,7 @@ import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
+import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
 import {onLinkError} from './soundcloud.js';
@@ -154,6 +155,7 @@ export function onBridge(m) {
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
+   case 'discordPreview': onDiscordPreview(m.payload); break;
    case 'addons': onAddons(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;

@@ -14,6 +14,7 @@ import {sources} from '../logic/searchSources.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
+import {integrationsHtml, resetDiscordPreview} from './integrations.js';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
@@ -169,24 +170,6 @@ function playFromHtml() {
  }).join('');
  return '<section class="sgroup" aria-labelledby="lbl-playFrom"><div class="scard playfrom"><div class="pfhead"><div class="lt" id="lbl-playFrom">Play songs from</div><div class="ld" id="dsc-playFrom">' + esc(PLAY_FROM_NOTE) + '</div></div><div role="radiogroup" class="pflist" aria-labelledby="lbl-playFrom" aria-describedby="dsc-playFrom">' + rows + '</div></div></section>';
 }
-const LINE_ORDERS = [['songArtistAlbum', 'Song, artist, album'], ['songAlbumArtist', 'Song, album, artist'], ['artistSongAlbum', 'Artist, song, album'], ['artistAlbumSong', 'Artist, album, song'], ['albumSongArtist', 'Album, song, artist'], ['albumArtistSong', 'Album, artist, song']];
-function discordRows() {
- const off = !valueOf('discord');
- // Apple Music is offered only where Banana has it, or when it is the saved choice.
- const apple = appleOn() || valueOf('discordOpenIn') === 'apple' ? [['apple', 'Apple Music']] : [];
- return [
-  sw('discord', 'Show what I am playing on Discord', 'Shares the current song when Discord is running.'),
-  sw('discordCover', 'Show album cover', 'Songs without a public cover show the Banana logo.', off),
-  seg('discordSmallImage', 'Small image', 'Shows the logo when there is no artist picture.', [['logo', 'Banana logo'], ['artist', 'Artist picture'], ['none', 'None']], off),
-  seg('discordTime', 'Time', '', [['bar', 'Time bar'], ['passed', 'Time passed'], ['off', 'Off']], off),
-  pick('discordOrder', 'Line order', '', LINE_ORDERS, off),
-  seg('discordName', 'Name in the member list', 'If that line is third on the card, Discord shows the first one.', [['song', 'Song'], ['artist', 'Artist'], ['banana', 'Banana']], off),
-  seg('discordPaused', 'When paused', '', [['show', 'Show as paused'], ['hide', 'Hide']], off),
-  sw('discordBananaButton', 'Listen on Banana button', 'Opens Banana on GitHub.', off),
-  sw('discordSongButton', 'Open Song button', 'Opens the public page of the song.', off),
-  seg('discordOpenIn', 'Open Song in', 'Match uses the service the song plays from. The others may open a search.', [['match', 'Match'], ...apple, ['soundcloud', 'SoundCloud'], ['spotify', 'Spotify']], off || !valueOf('discordSongButton'))
- ];
-}
 function appVersionLabel() {
  const version = document.documentElement.getAttribute?.('data-app-version');
  return version ? 'Banana ' + version : 'Browser preview';
@@ -267,7 +250,7 @@ export function sectionHtml(id) {
     row('scSheet', 'Keyboard shortcut sheet', 'Press ? to open the shortcut list.', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
    ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Control playback from the background.')]);
   }
-  case 'integrations': return group('Discord', discordRows()) + group('Last.fm', [sw('lastfm', 'Send what I play to Last.fm', '')]);
+  case 'integrations': return integrationsHtml();
   case 'system': return group('Window', [
    sw('openAtStartup', 'Open Banana when Windows starts', 'Launch when you sign in to Windows.'),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.')
@@ -355,7 +338,7 @@ export function renderSettings(focusTab) {
 }
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
-export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 export function refreshSettings() {
@@ -484,6 +467,6 @@ export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
 $('#settings').addEventListener('close', () => { bandEnd(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
+export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

@@ -1438,6 +1438,14 @@ fn settings_serialize_to_the_agreed_json() {
         serde_json::to_value(Outbound::SettingsSaveFailed).unwrap(),
         json!({"op": "settingsSaveFailed"})
     );
+    assert_eq!(
+        serde_json::to_value(Outbound::DiscordPreview(json!({"playing": {"type": 2}}))).unwrap(),
+        json!({"op": "discordPreview", "payload": {"playing": {"type": 2}}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::DiscordPreview(serde_json::Value::Null)).unwrap(),
+        json!({"op": "discordPreview", "payload": null})
+    );
 }
 
 #[test]

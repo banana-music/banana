@@ -520,6 +520,9 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
+    /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
+    DiscordPreview(serde_json::Value),
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
