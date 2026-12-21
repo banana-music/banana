@@ -4,7 +4,7 @@ import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRank
 import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
-import {Lib, albumTitle, artistName, artistSongs, song, store} from '../state.js';
+import {Lib, addonSong, albumTitle, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
 import {artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
@@ -12,8 +12,8 @@ import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {canProviderSearch, providerSearchPanel, resetProviderSearch, retryProviderSearch} from '../addons.js';
-import {addLink, looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
+import {activeSearchProviderSources, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scheduleProviderSearch} from '../addons.js';
+import {MESSAGES, SC, addLink, looksLikeSoundCloud, linkPanel, resetLink, scLogo} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
@@ -68,6 +68,53 @@ function recentHtml() {
    results nor local files reach the page with an ISRC today, so they merge on title, artist and length. A song with no
    known length never merges on title alone. */
 const lenOf = s => s && s.durationMs > 0 ? s.durationMs / 1000 : null;
+/* Registers a transient add-on search song in Lib.songs so standard search rows, top cards and playback helpers
+   can read its metadata without leaking into the local library. Stale entries are evicted when results change. */
+function providerSearchSong(providerSrc, track) {
+ if (providerSrc === 'soundcloud') {
+  const id = 'sc.search.' + track.link;
+  const s = Lib.songs.get(id) || {id, transient: true};
+  Object.assign(s, {
+   transient: true,
+   providerSearch: true,
+   providerSource: 'soundcloud',
+   title: track.title,
+   artistName: track.artist,
+   albumName: track.album || '',
+   durationMs: track.durationMs || 0,
+   identity: {soundCloud: track.link},
+   art: null,
+   sc: {link: track.link, sound: null}
+  });
+  Lib.songs.set(id, s);
+  return s;
+ }
+ // A song only the add-on can play keeps one page id per identity, so its row, its queue entry and the player share it.
+ if (track.identity?.addon) return Lib.songs.get(songFromMeta(track));
+ const id = 'provider.search.' + providerSrc + '.' + track.idKey;
+ const s = Lib.songs.get(id) || {id, transient: true};
+ Object.assign(s, {
+  transient: true,
+  providerSearch: true,
+  providerSource: providerSrc,
+  service: providerSrc,
+  serviceId: track.serviceId || null,
+  title: track.title,
+  artistName: track.artist,
+  albumName: track.album || '',
+  durationMs: track.durationMs || 0,
+  identity: track.identity || null,
+  art: null
+ });
+ Lib.songs.set(id, s);
+ return s;
+}
+
+function activeProviderSourcesFor(filter) {
+ if (filter === 'all') return activeSearchProviderSources();
+ return canProviderSearch(filter) ? [filter] : [];
+}
+
 function catalog(q) {
  const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
  if (L.term === q) for (const id of L.results || []) ids.add(id);
@@ -93,6 +140,30 @@ function catalog(q) {
  for (const a of Lib.artists.values()) artists.push({...a, srcs:['local'], pop:popularity.get('artist:'+a.id)||0, genres:[...(artistGenres.get(a.id) || [])]});
  for (const p of Lib.playlists.values()) playlists.push({...p, name:p.title, songs:p.songIds, total:p.songIds.length, genres:genresOf(p.songIds), src:'library', pop:6});
  const data = {songs, albums, artists, playlists};
+ const providerTerm = searchText(q);
+ const keepProviderIds = new Set();
+ if (providerTerm) {
+  for (const providerSrc of activeProviderSourcesFor(source)) {
+   const tracks = providerSearchTracks(providerSrc, providerTerm);
+   tracks.forEach((track, i) => {
+    const s = providerSearchSong(providerSrc, track);
+    keepProviderIds.add(s.id);
+    const pop = Math.max(0, 30 - 2 * i);
+    songs.push({
+     id: s.id,
+     title: s.title,
+     artist: s.artistName,
+     album: s.albumName,
+     time: s.durationMs ? fmt(s.durationMs) : '',
+     len: lenOf(s),
+     src: providerSrc,
+     pop,
+     providerMatch: true
+    });
+   });
+  }
+ }
+ evictProviderSearchSongs(null, keepProviderIds);
  const appleTerm = clipQuery(searchText(q));
  if (!allowsApple() || !viewOn('search')) return data;
  const localArtists = new Map(artists.map(x=>[normalize(x.name),x]));
@@ -184,7 +255,14 @@ function catalogStatus(q) {
 
 function picture(x) {
  if (Array.isArray(x.art)) return artHtml({cover:[({bust:'avatar',diag:'slope',sun:'sunset'})[x.art[0]] || x.art[0], ...x.art.slice(1)]});
- if (x.kind === 'song') return artHtml(songCover(x.id));
+ if (x.kind === 'song') {
+  const s = song(x.id);
+  if ((s?.providerSearch || addonSong(s)) && !s.art) {
+   const mark = logo(s.providerSource || s.service || 'soundcloud', 24);
+   if (mark) return '<span class="art scArtFallback" aria-hidden="true">' + mark + '</span>';
+  }
+  return artHtml(songCover(x.id));
+ }
  if (x.ref) return artHtml({art:x.art,token:x.artToken,cover:x.kind==='artist'?['avatar','#332B29','#AB7852','#63463C']:null});
  if (x.kind === 'artist') return artHtml(avatarSrc(x));
  if (x.kind !== 'playlist') return artHtml(x);
@@ -194,12 +272,17 @@ function picture(x) {
 function subtitle(x, top) {
  if (x.kind === 'artist') return top ? x.srcs.map(sourceName).join(', ') : 'Artist';
  if (x.kind === 'playlist') return [x.src === 'library' ? 'Your playlist' : x.owner ? 'By ' + x.owner : '', x.total != null ? plural(x.total,'song','songs') : 'Playlist'].filter(Boolean).join(' · ');
+ if (x.kind === 'song' && song(x.id)?.sc) return 'Uploaded by ' + x.artist;
  return [x.artist,x.year].filter(Boolean).join(' · ');
 }
 function action(x, play) {
  const local = x.localId && source==='local';
  const id = esc(local?x.localId:x.id), key = `data-fk="find-${x.kind}-${id}-${play}"`;
- if (x.kind === 'song') return `${key} data-act="playTop" data-ctx="search" data-id="${id}"`;
+ if (x.kind === 'song') {
+  const scUrl = song(x.id)?.sc?.link;
+  if (scUrl) return `${key} data-act="scSearchAdd" data-link="${esc(scUrl)}"`;
+  return `${key} data-act="playTop" data-ctx="search" data-id="${id}"`;
+ }
  if (x.ref && !local) {
   if (x.kind==='artist' && !play) return `${key} data-act="go" data-route="appleArtist" data-id="${esc(x.catalogId)}"`;
   return `${key} data-act="${play?'findPlay':'findOpen'}" data-ai="${reg(x)}"`;
@@ -260,12 +343,23 @@ function card(x, top = false) {
  const meta = '<span class="ellipsis">' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
+ const topScLink = topSong?.sc?.link || null;
+ const topScFeedback = topScLink && SC.link === topScLink && SC.state !== 'idle'
+  ? '<span class="findScMsg" role="status">' + esc(MESSAGES[SC.error || SC.state]) + '</span>'
+  : '';
+ const topScBar = topScLink
+  ? '<div class="findScBar">' + scLogo(topScLink, 'Open ' + rawName + ' on SoundCloud', '', true)
+   + '<a class="textlink findScLink" href="' + esc(topScLink) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a>'
+   + '<button class="btn ghost findScAdd" data-act="scSearchAdd" data-link="' + esc(topScLink) + '"' + (SC.state === 'adding' ? ' disabled' : '') + '>Add to queue</button>'
+   + topScFeedback + '</div>'
+  : '';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
- const canMore = x.kind === 'song' ? !!(topSong && !topSong.sc) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
- return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
+ const canMore = x.kind === 'song' ? !!(topSong && !topSong.sc && !topSong.providerSearch) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
+ return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}${topScLink ? ' scTop' : ''}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta}</span>
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
+ ${topScBar}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
@@ -276,11 +370,24 @@ function rows(list, full) {
  const head = full ? '<div class="findRow findHead"><span>#</span><span>Title</span><span class="findAlbum">Album</span><span>Time</span></div>' : '';
  return `<div class="findRows ${full?'full':''}">${head}` + list.map((x,i) => {
   const s = song(x.id);
-  const acts = (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc ? overflowBtn(x.title || s.title) : '');
-  return `<div class="findRow" data-song="${esc(x.id)}"${versionsAttr(x)}>
+  const scUrl = s?.sc?.link || null;
+  const scFeedback = scUrl && SC.link === scUrl && SC.state !== 'idle'
+   ? '<span class="findScMsg" role="status">' + esc(MESSAGES[SC.error || SC.state]) + '</span>'
+   : '';
+  const scMeta = scUrl
+   ? logos(x) + '<span class="ellipsis">Uploaded by ' + esc(x.artist) + '</span>'
+    + scLogo(scUrl, 'Open ' + x.title + ' on SoundCloud', '', true)
+    + '<a class="textlink findScLink" href="' + esc(scUrl) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a>'
+    + scFeedback
+   : logos(x) + '<span class="ellipsis">' + (s ? artistLinkHtml(s) : esc(x.artist)) + '</span>';
+  const scAddBtn = scUrl
+   ? '<button class="btn ghost findScAdd" data-act="scSearchAdd" data-link="' + esc(scUrl) + '"' + (SC.state === 'adding' ? ' disabled' : '') + '>Add to queue</button>'
+   : '';
+  const acts = scUrl ? scAddBtn : (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc && !s.providerSearch ? overflowBtn(x.title || s.title) : '');
+  return `<div class="findRow${scUrl ? ' scRow' : ''}" data-song="${esc(x.id)}"${versionsAttr(x)}>
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
-   <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? artistLinkHtml(s) : esc(x.artist)}</span></span></div></div>
+   <span class="findMeta">${scMeta}</span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
    ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';
@@ -321,9 +428,11 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  if (selected===tab && active!==selected) tab=active;
  // A song picked here plays on its own, followed by related songs: the other results are never queued.
  ctxs.set('search',{key:'search',ids:r.songs.map(x=>x.id),src:null,solo:true});
- const chips = tabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
- const suggestionList = parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
- const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml()}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;
+ const songsOnly = filter !== 'all' && canProviderSearch(filter);
+ const visibleTabs = songsOnly ? ['all', 'songs'] : tabs;
+ const chips = visibleTabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
+ const suggestionList = songsOnly || parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
+ const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${songsOnly ? '' : fieldHelpHtml()}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;
  const all = active === 'all';
  function section(t, items, title=cap(t)) {
   const list = all ? items.filter(x=>x!==top).slice(0,t==='songs'?4:cols) : items;
@@ -348,8 +457,16 @@ export function viewSearch(query) {
  scheduleCatalog(q);
  if (!q) return '<div class="find">' + recentHtml() + localGenreHtml() + appleGenreBrowseHtml('h2','search') + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
- if (source !== 'all' && canProviderSearch(source)) return providerSearchPanel(source, q);
- const status = allowsApple() ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
+ const providerTerm = searchText(q);
+ const providerSources = activeProviderSourcesFor(source);
+ if (providerTerm) {
+  for (const src of providerSources) scheduleProviderSearch(src, providerTerm);
+ }
+ const appleStatus = allowsApple() ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
+ const providerStatus = providerTerm
+  ? providerSources.map(src => providerSearchStatusHtml(src, providerTerm, source === src)).filter(Boolean).join('')
+  : '';
+ const status = [appleStatus, providerStatus].filter(Boolean).join('');
  return resultsHtml(q,catalog(q),searchCols(),source,tab,status);
 }
 
@@ -464,7 +581,7 @@ export function searchAction(act,b) {
    break;
   }
   case 'findTab': selectTab(b.dataset.tab); break;
-  case 'providerSearchRetry': retryProviderSearch(); break;
+  case 'providerSearchRetry': retryProviderSearch(b?.dataset?.source || ''); break;
   case 'scSearchAdd': if (b?.dataset?.link) addLink(b.dataset.link); break;
   case 'findSource':
    if (b.getAttribute('aria-expanded') === 'true') { closeMenu(true); break; }

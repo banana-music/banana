@@ -11,7 +11,7 @@ import {cleanZoom} from './shellZoom.js';
 export const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
 export function loadLibrary(data) {
  // SoundCloud and Apple Music queue items are not part of any library: they stay while the queue holds them.
- const sc = [...Lib.songs.values()].filter(s => s.sc || s.apple || addonSong(s));
+ const sc = [...Lib.songs.values()].filter(s => (s.sc || s.apple || addonSong(s)) && !s.providerSearch);
  Lib.data = data; Lib.songs.clear(); for (const s of sc) Lib.songs.set(s.id, s); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
  for (const a of data.artists || []) Lib.artists.set(a.id, a);
  for (const a of data.albums || []) Lib.albums.set(a.id, a);

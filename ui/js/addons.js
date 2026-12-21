@@ -1,12 +1,11 @@
 import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
-import {MESSAGES, SC, scLink, scLogo} from './soundcloud.js';
-import {songFromMeta} from './state.js';
+import {scLink} from './soundcloud.js';
+import {Lib} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
-import {overflowBtn} from './views/shared.js';
 
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
@@ -52,7 +51,7 @@ const ACCOUNT_PROBLEM_TEXT = {
 };
 
 export const ADDONS = {list: []};
-const searchState = {source: '', term: '', request: null, tracks: [], state: '', timer: 0};
+const providerSearches = new Map();
 let pendingUninstall = null;
 let installingFocusId = null;
 let postUninstallFocusId = null;
@@ -198,6 +197,13 @@ export function onAddons(payload) {
  for (const addon of ADDONS.list) {
   if (addon.notice) addonNotices.set(addon.id, addon.notice);
  }
+ for (const src of [...providerSearches.keys()]) {
+  if (!canProviderSearch(src)) {
+   clearProviderEntry(providerSearches.get(src));
+   providerSearches.delete(src);
+   evictProviderSearchSongs(src);
+  }
+ }
  const trackedInstallId = installingFocusId
   || (activeAddon && ADDONS.list.some(a => a.id === activeAddon && a.state === 'installing') ? activeAddon : null);
  refreshSettingsSafe();
@@ -243,6 +249,17 @@ export function searchAddonFor(source) {
 }
 
 export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source);
+
+export function activeSearchProviderSources() {
+ if (!hasOp('providerSearch')) return [];
+ const out = [];
+ for (const a of ADDONS.list) {
+  if (a.state === 'on' && a.source && !OFFICIAL_SOURCES.has(a.source) && a.capabilities.includes('search') && !out.includes(a.source)) {
+   out.push(a.source);
+  }
+ }
+ return out;
+}
 
 export function addonStateText(addon) {
  if (!addon) return '';
@@ -431,93 +448,125 @@ export function addonsGroupHtml() {
  return '<section class="sgroup" aria-label="Add-ons"><h3>Add-ons</h3><div class="scard">' + rows.join('') + '</div></section>';
 }
 
+export function evictProviderSearchSongs(source = null, keepIds = null) {
+ for (const [id, s] of Lib.songs) {
+  if (!s || !s.providerSearch) continue;
+  if (source && s.providerSource !== source) continue;
+  if (keepIds && keepIds.has(id)) continue;
+  Lib.songs.delete(id);
+ }
+}
+
+function clearProviderEntry(entry) {
+ if (entry && entry.timer) clearTimeout(entry.timer);
+}
+
 export function resetProviderSearch() {
- clearTimeout(searchState.timer);
- Object.assign(searchState, {source: '', term: '', request: null, tracks: [], state: '', timer: 0});
+ for (const entry of providerSearches.values()) clearProviderEntry(entry);
+ providerSearches.clear();
+ evictProviderSearchSongs();
 }
 
 function startProviderSearch(source, term) {
- resetProviderSearch();
- searchState.source = source;
- searchState.term = term;
- searchState.state = 'loading';
- searchState.timer = setTimeout(() => {
-  searchState.request = send('providerSearch', {source, query: term});
-  if (searchState.request === null) {
-   searchState.state = 'failed';
+ clearProviderEntry(providerSearches.get(source));
+ evictProviderSearchSongs(source);
+ const entry = {source, term, request: null, tracks: [], state: 'loading', timer: 0};
+ providerSearches.set(source, entry);
+ entry.timer = setTimeout(() => {
+  if (providerSearches.get(source) !== entry) return;
+  entry.request = send('providerSearch', {source, query: term});
+  if (entry.request === null) {
+   entry.state = 'failed';
    if (route.name === 'search') renderView({keepFocus: true});
    return;
   }
-  searchState.timer = setTimeout(() => {
-   searchState.request = null;
-   searchState.state = 'failed';
+  entry.timer = setTimeout(() => {
+   if (providerSearches.get(source) !== entry) return;
+   entry.request = null;
+   entry.state = 'failed';
    if (route.name === 'search') renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }, SEARCH_DEBOUNCE_MS);
 }
 
-export function retryProviderSearch() {
- if (!searchState.source || !searchState.term || !canProviderSearch(searchState.source)) return;
- startProviderSearch(searchState.source, searchState.term);
- if (route.name === 'search') renderView({keepFocus: true});
+export function scheduleProviderSearch(source, raw) {
+ if (!canProviderSearch(source)) return;
+ const term = String(raw || '').trim();
+ if (!term || new TextEncoder().encode(term).length > MAX_QUERY_BYTES) return;
+ const cur = providerSearches.get(source);
+ if (cur && cur.term === term) return;
+ startProviderSearch(source, term);
+}
+
+export function retryProviderSearch(source) {
+ const targets = source ? [source] : [...providerSearches.keys()];
+ let retried = false;
+ for (const src of targets) {
+  const entry = providerSearches.get(src);
+  if (!entry || !entry.term || !canProviderSearch(src)) continue;
+  if (!source && entry.state !== 'failed') continue;
+  startProviderSearch(src, entry.term);
+  retried = true;
+ }
+ if (retried && route.name === 'search') renderView({keepFocus: true});
 }
 
 export function onProviderSearchResults(payload) {
  if (!payload || typeof payload !== 'object') return;
- if (searchState.request === null || payload.source !== searchState.source || payload.query_id !== searchState.request) return;
- clearTimeout(searchState.timer);
- searchState.timer = 0;
- searchState.request = null;
- searchState.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
- searchState.state = payload.failed === true ? 'failed' : 'done';
+ const entry = providerSearches.get(payload.source);
+ if (!entry || entry.request === null || payload.query_id !== entry.request) return;
+ clearTimeout(entry.timer);
+ entry.timer = 0;
+ entry.request = null;
+ evictProviderSearchSongs(payload.source);
+ entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+ entry.state = payload.failed === true ? 'failed' : 'done';
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
-export function providerSearchPanel(source, raw) {
+export function providerSearchTracks(source, raw) {
+ const term = String(raw || '').trim();
+ const entry = providerSearches.get(source);
+ if (!entry || entry.term !== term || entry.state !== 'done') return [];
+ if (source === 'soundcloud') {
+  return entry.tracks.flatMap(track => {
+   const link = scLink(track?.identity?.soundCloud);
+   const title = typeof track?.title === 'string' ? track.title.trim() : '';
+   const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
+   if (!link || !title || !artist) return [];
+   const album = typeof track.album === 'string' ? track.album.trim() : '';
+   const rawMs = +(track.durationMs ?? track.duration_ms);
+   const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
+   return [{link, title, artist, album, durationMs}];
+  });
+ }
+ return entry.tracks.flatMap((track, index) => {
+  const title = typeof track?.title === 'string' ? track.title.trim() : '';
+  if (!title) return [];
+  const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
+  const album = typeof track?.album === 'string' ? track.album.trim() : '';
+  const rawMs = +(track.durationMs ?? track.duration_ms);
+  const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
+  const identity = track?.identity && typeof track.identity === 'object' && !Array.isArray(track.identity) ? track.identity : null;
+  const rawServiceId = identity && typeof identity[source] === 'string' ? identity[source].trim() : '';
+  const idKey = rawServiceId || String(index);
+  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs}];
+ });
+}
+
+export function providerSearchStatusHtml(source, raw, singleSource = false) {
  if (!canProviderSearch(source)) return '';
  const term = String(raw || '').trim();
+ if (!term) return '';
  const label = sourceInfo(source).label || source;
- const heading = '<h1>' + esc(label) + ' results for ' + esc(term) + '</h1>';
  if (new TextEncoder().encode(term).length > MAX_QUERY_BYTES) {
-  resetProviderSearch();
-  return '<div class="find">' + heading + '<p>Shorten your search and try again.</p></div>';
+  return singleSource ? '<p class="scmsg" role="status">Shorten your search and try again.</p>' : '';
  }
- if (source !== searchState.source || term !== searchState.term) {
-  startProviderSearch(source, term);
+ const entry = providerSearches.get(source);
+ if (!entry || entry.term !== term) return '';
+ if (entry.state === 'loading') return '<p class="scmsg" role="status">Searching ' + esc(label) + '...</p>';
+ if (entry.state === 'failed') {
+  return '<p class="scmsg" role="status">Could not reach ' + esc(label) + '. <button data-act="providerSearchRetry" data-source="' + esc(source) + '">Try again</button></p>';
  }
- let body;
- if (searchState.state === 'loading') {
-  body = '<p role="status">Searching ' + esc(label) + '...</p>';
- } else if (searchState.state === 'failed') {
-  body = '<p role="status">Could not reach ' + esc(label) + '. <button class="btn ghost" data-act="providerSearchRetry">Try again</button></p>';
- } else if (source === 'soundcloud') {
-  const pending = SC.state === 'adding';
-  const rows = searchState.tracks.flatMap(track => {
-   const link = scLink(track?.identity?.soundCloud);
-   if (!link || typeof track.title !== 'string' || !track.title.trim() || typeof track.artist !== 'string' || !track.artist.trim()) return [];
-   const feedback = SC.link === link && SC.state !== 'idle'
-    ? '<p role="status">' + esc(MESSAGES[SC.error || SC.state]) + '</p>'
-    : '';
-   return '<div class="srow"><div><strong>' + esc(track.title) + '</strong><p>Uploaded by ' + esc(track.artist)
-    + '</p>' + scLogo(link, 'Open ' + track.title + ' on SoundCloud', '', true) + ' '
-    + '<a class="textlink" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a>'
-    + feedback + '</div><button class="btn ghost" data-act="scSearchAdd" data-link="' + esc(link) + '"'
-    + (pending ? ' disabled' : '') + '>Add to queue</button></div>';
-  });
-  body = rows.length ? rows.join('') : '<p>No SoundCloud tracks found.</p>';
- } else {
-  const plays = !!searchAddonFor(source)?.capabilities.includes('play');
-  const rows = searchState.tracks.flatMap(track => {
-   if (!track || typeof track.title !== 'string' || !track.title.trim() || typeof track.artist !== 'string' || !track.artist.trim()) return [];
-   const text = '<div><strong>' + esc(track.title) + '</strong><p>' + esc(track.artist) + '</p></div>';
-   const named = track.identity?.addon;
-   if (!plays || named?.source !== source || typeof named.id !== 'string') return '<div class="srow">' + text + '</div>';
-   const id = songFromMeta(track);
-   return '<div class="srow" data-song="' + esc(id) + '">' + text + '<div class="addonacts">'
-    + '<button class="btn ghost" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(track.title) + '">Play</button>'
-    + overflowBtn(track.title) + '</div></div>';
-  });
-  body = rows.length ? rows.join('') : '<p>No ' + esc(label) + ' tracks found.</p>';
- }
- return '<div class="find">' + heading + body + '</div>';
+ return '';
 }
