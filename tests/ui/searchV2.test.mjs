@@ -156,7 +156,7 @@ test('Play songs from is saved with the page settings, falls back to Apple Music
  assert.equal(store.settings.playFrom, 'apple', 'a saved value Banana does not know reads as Apple Music');
  const html = sectionHtml('accounts');
  assert.match(html, /<div class="lt" id="lbl-playFrom">Play songs from<\/div>/);
- assert.match(html, /When a song is on more than one service, Banana plays it from this one\. If the song isn&#39;t on it, Banana goes down this list\./);
+ assert.match(html, /Preferred service when a song is on more than one\./);
  // Apple Music is not on in this test, so it is not offered, and the check sits on the next service down the list.
  assert.deepEqual([...html.matchAll(/data-set="playFrom" data-val="([^"]+)"/g)].map(m => m[1]), ['spotify', 'soundcloud', 'local']);
  assert.match(html, /data-val="spotify" aria-checked="true" tabindex="0"/);

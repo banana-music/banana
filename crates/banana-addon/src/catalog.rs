@@ -27,14 +27,14 @@ pub const CATALOG: &[Official] = &[
         repo: "banana-music/banana-soundcloud",
         name: "SoundCloud (unofficial)",
         source: "soundcloud",
-        disclaimer: "Using this code to connect to SoundCloud's API is probably forbidden by them. Use at your own risk.",
+        disclaimer: "Unofficial. Use at your own risk.",
     },
     Official {
         id: "spotify-librespot",
         repo: "banana-music/banana-spotify",
         name: "Spotify (unofficial)",
         source: "spotify",
-        disclaimer: "Using this code to connect to Spotify is probably forbidden by them and can get your account limited or banned. Needs Spotify Premium. Use at your own risk.",
+        disclaimer: "Unofficial. Needs Spotify Premium. Your account could be limited or banned.",
     },
 ];
 
