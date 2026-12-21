@@ -7,7 +7,10 @@ use crate::discover::{Discovered, Problem, executable_path, hash_file};
 use crate::manifest::{Capability, Kind};
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 pub const ENABLED_FILE: &str = "addons.json";
 pub const MAX_ENABLED_BYTES: usize = 8 * 1024;
@@ -16,6 +19,10 @@ pub const MAX_ENABLED_BYTES: usize = 8 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct Enabled {
     enabled: BTreeMap<String, String>,
+    /// Add-ons that were ever turned on, so they may have an AppContainer profile and data to remove once their folder
+    /// is deleted. Turning one off keeps it here.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    sandboxed: BTreeSet<String>,
 }
 
 impl Enabled {
@@ -31,7 +38,10 @@ impl Enabled {
                 && hash
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        });
+        }) && parsed
+            .sandboxed
+            .iter()
+            .all(|id| crate::manifest::is_addon_id(id));
         if valid { parsed } else { Self::default() }
     }
 
@@ -45,6 +55,7 @@ impl Enabled {
 
     pub fn turn_on(&mut self, id: &str, hash: String) {
         self.enabled.insert(id.to_owned(), hash);
+        self.sandboxed.insert(id.to_owned());
     }
 
     /// Returns true when something changed.
@@ -52,14 +63,37 @@ impl Enabled {
         self.enabled.remove(id).is_some()
     }
 
-    /// Drops the entries of add-ons that are no longer installed. Returns true when something changed.
-    pub fn retain_installed(&mut self, installed: &[Discovered]) -> bool {
+    /// Forgets every add-on for which `deleted` holds: its pin, and that it had a sandbox. Returns the ids that had a
+    /// sandbox, whose AppContainer profile the caller removes. Anything removed at all means the file must be saved.
+    pub fn remove_deleted(&mut self, deleted: impl Fn(&str) -> bool) -> Removed {
         let before = self.enabled.len();
-        self.enabled
-            .retain(|id, _| installed.iter().any(|found| &found.id == id));
-        before != self.enabled.len()
+        self.enabled.retain(|id, _| !deleted(id));
+        let sandboxes: Vec<String> = self
+            .sandboxed
+            .iter()
+            .filter(|id| deleted(id))
+            .cloned()
+            .collect();
+        for id in &sandboxes {
+            self.sandboxed.remove(id);
+        }
+        Removed {
+            changed: before != self.enabled.len() || !sandboxes.is_empty(),
+            sandboxes,
+        }
     }
+}
 
+/// What [`Enabled::remove_deleted`] removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// The saved file changed.
+    pub changed: bool,
+    /// Add-ons whose AppContainer profile should go too.
+    pub sandboxes: Vec<String>,
+}
+
+impl Enabled {
     /// Whether `found` may start now: turned on, valid, and its executable is the one the user agreed to.
     pub fn check(&self, found: &Discovered) -> Check {
         let manifest = match &found.manifest {

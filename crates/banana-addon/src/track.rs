@@ -61,10 +61,8 @@ pub fn to_track_meta(source: &str, track: &AddonTrack) -> Option<TrackMeta> {
     }
     let title = text(&track.title)?;
     let artist = text(&track.artist)?;
-    let album = match track.album.as_deref() {
-        Some(album) => Some(text(album)?),
-        None => None,
-    };
+    // The album is optional, so a blank or oversized one is left out instead of costing the whole track.
+    let album = track.album.as_deref().and_then(text);
     let duration_ms = track
         .duration_ms
         .filter(|ms| (1..=MAX_DURATION_MS).contains(ms));

@@ -18,7 +18,8 @@ use banana_host::AddonRequest;
 use banana_ipc::Outbound;
 use banana_store::{FileBackend, PrefsBackend};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -37,6 +38,8 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 /// The folder under Banana's data folder that holds one folder per add-on.
 pub const ADDONS_DIR: &str = "addons";
+/// The most timed-out requests remembered per add-on. An answer to an older one counts as a protocol break.
+pub const MAX_LATE: usize = 64;
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
@@ -68,6 +71,8 @@ impl std::fmt::Debug for Launched {
 /// Starts add-on processes. The executable was checked and its hash matched the pinned one just before.
 pub trait Launcher: Send {
     fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched>;
+    /// Removes the sandbox (and the data in it) of add-on `id`, whose folder was deleted. Best effort.
+    fn remove_sandbox(&mut self, id: &str);
 }
 
 /// Something an add-on's reader thread saw.
@@ -153,6 +158,9 @@ struct Running {
     hello_by: Option<Instant>,
     next_id: u32,
     pending: BTreeMap<u32, Pending>,
+    /// Requests that timed out, at most [`MAX_LATE`]: one late answer to each is ignored. Any other answer to an id
+    /// that is not pending (a second answer, or one to an id never sent) breaks the protocol.
+    late: BTreeSet<u32>,
     /// The newest search that did not fit in the requests out at once: page query id and query.
     waiting: Option<(u32, String)>,
 }
@@ -218,11 +226,7 @@ impl Addons {
             Ok(Some(bytes)) => Enabled::parse(&bytes),
             _ => Enabled::default(),
         };
-        self.refresh();
-        let mut out = Vec::new();
-        if self.enabled.retain_installed(&self.found) {
-            out.extend(self.save());
-        }
+        let mut out = self.refresh();
         self.start_ready(now);
         out.extend(self.views());
         out
@@ -238,8 +242,9 @@ impl Addons {
             } => self.search(query_id, &source, query, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Refresh => {
-                self.refresh();
-                self.views()
+                let mut out = self.refresh();
+                out.extend(self.views());
+                out
             }
         }
     }
@@ -291,13 +296,7 @@ impl Addons {
             } => self.answer(&id, request, Some(&tracks), now),
             AddonMessage::Error { id: request, .. } => self.answer(&id, request, None, now),
             // Banana never asks about an account yet, so any such answer is to a question it did not ask.
-            AddonMessage::Account { id: request, .. } => {
-                if request >= running.next_id || running.pending.contains_key(&request) {
-                    self.stop_failed(&id, STOPPED, now)
-                } else {
-                    Vec::new()
-                }
-            }
+            AddonMessage::Account { .. } => self.stop_failed(&id, STOPPED, now),
         }
     }
 
@@ -331,6 +330,10 @@ impl Addons {
             for request in late {
                 if let Some(pending) = running.pending.remove(&request) {
                     out.push(failed_search(&running.source, pending.query_id));
+                    running.late.insert(request);
+                    if running.late.len() > MAX_LATE {
+                        running.late.pop_first();
+                    }
                 }
             }
             out.extend(Self::send_waiting(running, now));
@@ -364,7 +367,9 @@ impl Addons {
         }
     }
 
-    fn refresh(&mut self) {
+    /// Reads the add-on folders again. An add-on whose folder is gone is stopped and forgotten, and its sandbox with the
+    /// data in it is removed. Returns a save failure, if any.
+    fn refresh(&mut self) -> Vec<Outbound> {
         let found = discover(&self.dir);
         let gone: Vec<String> = self
             .slots
@@ -374,11 +379,27 @@ impl Addons {
             .collect();
         for id in gone {
             if let Some(mut slot) = self.slots.remove(&id)
-                && let Some(running) = slot.running.take()
+                && let Some(mut running) = slot.running.take()
             {
-                retire(running);
+                // Ended at once, not retired: its sandbox may be removed next.
+                running.process.kill();
             }
         }
+        // Only a folder that is really gone counts, not one past the limit or one that failed to read.
+        let dir = self.dir.clone();
+        let deleted = |id: &str| {
+            !found.iter().any(|f| f.id == id)
+                && matches!(fs::symlink_metadata(dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        };
+        let removed = self.enabled.remove_deleted(deleted);
+        for id in &removed.sandboxes {
+            self.launcher.remove_sandbox(id);
+        }
+        let out = if removed.changed {
+            self.save()
+        } else {
+            Vec::new()
+        };
         for one in &found {
             let pinned = self.enabled.pinned(&one.id).is_some();
             let slot = self.slots.entry(one.id.clone()).or_default();
@@ -398,6 +419,7 @@ impl Addons {
             }
         }
         self.found = found;
+        out
     }
 
     fn save(&mut self) -> Vec<Outbound> {
@@ -456,16 +478,22 @@ impl Addons {
             let waiting = slot.state.problem == Some(SOURCE_TAKEN);
             let fresh = matches!(slot.state.state, None | Some(AddonState::Off));
             if slot.running.is_none() && (fresh || waiting) {
-                self.try_start(&id, now);
+                self.try_start(&id, None, now);
             }
         }
     }
 
-    fn try_start(&mut self, id: &str, now: Instant) {
+    /// Starts add-on `id` if it may start. `verified` is its executable when the caller just hashed it and pinned that
+    /// hash, so it is not hashed a second time.
+    fn try_start(&mut self, id: &str, verified: Option<PathBuf>, now: Instant) {
         let Some(found) = self.found.iter().find(|one| one.id == id) else {
             return;
         };
-        let state = match self.enabled.check(found) {
+        let check = match verified {
+            Some(exe) => Check::Ready(exe),
+            None => self.enabled.check(found),
+        };
+        let state = match check {
             Check::Invalid(problem) => SlotState {
                 state: Some(AddonState::Invalid),
                 problem: Some(problem.code()),
@@ -556,6 +584,7 @@ impl Addons {
             hello_by: Some(now + HELLO_TIMEOUT),
             next_id: 1,
             pending: BTreeMap::new(),
+            late: BTreeSet::new(),
             waiting: None,
         })
     }
@@ -577,36 +606,39 @@ impl Addons {
     }
 
     fn set_enabled(&mut self, id: &str, on: bool, now: Instant) -> Vec<Outbound> {
-        self.refresh();
+        let mut out = self.refresh();
         let Some(found) = self.found.iter().find(|one| one.id == id).cloned() else {
-            return self.views();
+            out.extend(self.views());
+            return out;
         };
-        let mut out = Vec::new();
         if on {
-            if self
+            let running = self
                 .slots
                 .get(id)
-                .is_some_and(|slot| slot.running.is_some())
-            {
-                return self.views();
-            }
+                .is_some_and(|slot| slot.running.is_some());
             let Ok(manifest) = &found.manifest else {
-                return self.views();
+                out.extend(self.views());
+                return out;
             };
-            let hash = executable_path(&found.folder, manifest)
+            if running {
+                out.extend(self.views());
+                return out;
+            }
+            let hashed = executable_path(&found.folder, manifest)
                 .ok()
-                .and_then(|exe| hash_file(&exe).ok());
-            let Some(hash) = hash else {
+                .and_then(|exe| hash_file(&exe).ok().map(|hash| (exe, hash)));
+            let Some((exe, hash)) = hashed else {
                 self.slots.entry(id.to_owned()).or_default().state = SlotState {
                     state: Some(AddonState::Invalid),
                     problem: Some(banana_addon::Problem::Executable.code()),
                 };
-                return self.views();
+                out.extend(self.views());
+                return out;
             };
             self.enabled.turn_on(id, hash);
             out.extend(self.save());
             self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
-            self.try_start(id, now);
+            self.try_start(id, Some(exe), now);
         } else {
             if self.enabled.turn_off(id) {
                 out.extend(self.save());
@@ -697,28 +729,61 @@ impl Addons {
             return Vec::new();
         };
         let Some(pending) = running.pending.remove(&request) else {
-            // An id Banana never used breaks the protocol; one that already timed out is just late.
-            if request >= running.next_id || request == 0 {
-                return self.stop_failed(id, STOPPED, now);
+            // The first answer to a request that timed out is just late. Anything else (a second answer, or an id Banana
+            // never sent) breaks the protocol.
+            if running.late.remove(&request) {
+                return Vec::new();
             }
-            return Vec::new();
+            return self.stop_failed(id, STOPPED, now);
         };
         let source = running.source.clone();
         let mut out = vec![match tracks {
-            Some(tracks) => Outbound::ProviderSearchResults {
-                tracks: tracks
+            Some(tracks) => fit_results(
+                source.clone(),
+                pending.query_id,
+                tracks
                     .iter()
                     .filter_map(|track| to_track_meta(&source, track))
                     .collect(),
-                source,
-                query_id: pending.query_id,
-                failed: false,
-            },
+            ),
             None => failed_search(&source, pending.query_id),
         }];
         out.extend(Self::send_waiting(running, now));
         out
     }
+}
+
+/// A successful `providerSearchResults`, with tracks left out from the end until the page message fits in
+/// [`banana_ipc::MAX_FRAME_BYTES`]. Fifty tracks with every text field at its longest are about twice that, and a
+/// message that does not fit would never reach the page.
+fn fit_results(
+    source: String,
+    query_id: u32,
+    tracks: Vec<banana_core::track::TrackMeta>,
+) -> Outbound {
+    let message = |tracks: Vec<banana_core::track::TrackMeta>| Outbound::ProviderSearchResults {
+        source: source.clone(),
+        query_id,
+        tracks,
+        failed: false,
+    };
+    let fits = |count: usize| banana_ipc::encode(&message(tracks[..count].to_vec())).is_ok();
+    if fits(tracks.len()) {
+        return message(tracks);
+    }
+    // The most tracks that fit: `low` always fits (no tracks always does), `high` never does.
+    let (mut low, mut high) = (0, tracks.len());
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let mut tracks = tracks;
+    tracks.truncate(low);
+    message(tracks)
 }
 
 impl Drop for Addons {

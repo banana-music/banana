@@ -27,5 +27,7 @@ pub use protocol::{
     MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_TO_ADDON, MAX_TRACKS, PROTOCOL,
     encode_frame, write_message,
 };
-pub use store::{AddonState, AddonView, Check, ENABLED_FILE, Enabled, MAX_ENABLED_BYTES, view};
+pub use store::{
+    AddonState, AddonView, Check, ENABLED_FILE, Enabled, MAX_ENABLED_BYTES, Removed, view,
+};
 pub use track::{AddonTrack, to_track_meta};

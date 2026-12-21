@@ -62,10 +62,41 @@ fn liar(message: &Value) -> Vec<Value> {
     }
 }
 
+/// Fifty tracks with title, artist and album at the longest the checks allow.
+fn longest(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({"id": format!("sc-{n}"), "title": "t".repeat(512), "artist": "a".repeat(512),
+                     "album": "b".repeat(512), "durationMs": 200_000,
+                     "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")})
+                })
+                .collect();
+            vec![json!({"type": "results", "id": message["id"], "tracks": tracks})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Answers every search twice.
+fn twice(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => {
+            let answer = json!({"type": "results", "id": message["id"], "tracks": []});
+            vec![answer.clone(), answer]
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[derive(Default)]
 struct Spy {
     launches: AtomicUsize,
     live: AtomicUsize,
+    removed: Mutex<Vec<String>>,
 }
 
 struct FakeLauncher {
@@ -153,6 +184,10 @@ impl Launcher for FakeLauncher {
                 counted: true,
             }),
         })
+    }
+
+    fn remove_sandbox(&mut self, id: &str) {
+        self.spy.removed.lock().unwrap().push(id.to_owned());
     }
 }
 
@@ -380,6 +415,137 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         &tracks[0].identity,
         TrackIdentity::SoundCloud(link) if link.as_str() == "https://soundcloud.com/uploader/night-drive"
     ));
+}
+
+#[test]
+fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_page_can_take_it() {
+    let mut harness = Harness::new("longest", &[("longest", "soundcloud", longest)]);
+    harness.addons.start(harness.now);
+    harness.switch("longest", true);
+    harness.until(has_state("longest", AddonState::On));
+    assert!(harness.search(3, "q").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    let message = out
+        .iter()
+        .find(|message| matches!(message, Outbound::ProviderSearchResults { .. }))
+        .unwrap();
+    let Outbound::ProviderSearchResults {
+        tracks,
+        failed: false,
+        query_id: 3,
+        ..
+    } = message
+    else {
+        panic!("expected results, got {message:?}");
+    };
+    // Some, not all: the whole answer is too large for one page message.
+    assert!(
+        (1..banana_addon::MAX_TRACKS).contains(&tracks.len()),
+        "{}",
+        tracks.len()
+    );
+    assert!(tracks.iter().all(|track| track.album.is_some()));
+    // The first ones, in order.
+    for (n, track) in tracks.iter().enumerate() {
+        assert!(matches!(
+            &track.identity,
+            TrackIdentity::SoundCloud(link) if link.as_str() == format!("https://soundcloud.com/uploader/song-{n:02}")
+        ));
+    }
+    let script = banana_ipc::to_ui_script(message).unwrap().unwrap();
+    assert!(script.len() > banana_ipc::MAX_FRAME_BYTES / 2);
+    // One more track would not have fit.
+    let mut more = tracks.clone();
+    more.push(tracks[0].clone());
+    assert_eq!(
+        banana_ipc::encode(&Outbound::ProviderSearchResults {
+            source: "soundcloud".into(),
+            query_id: 3,
+            tracks: more,
+            failed: false,
+        })
+        .unwrap_err(),
+        banana_ipc::IpcError::TooLarge
+    );
+}
+
+#[test]
+fn a_second_answer_to_one_request_stops_the_add_on() {
+    let mut harness = Harness::new("twice", &[("twice", "soundcloud", twice)]);
+    harness.addons.start(harness.now);
+    harness.switch("twice", true);
+    harness.until(has_state("twice", AddonState::On));
+    assert!(harness.search(1, "q").is_empty());
+    let out = harness.until(has_state("twice", AddonState::Failed));
+    assert_eq!(results(&out), [(1, false, 0)]);
+    assert_eq!(
+        state_of(&out, "twice"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn one_late_answer_to_a_timed_out_request_is_ignored_and_a_second_one_stops_the_add_on() {
+    let mut harness = Harness::new("late", &[("late", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("late", true);
+    harness.until(has_state("late", AddonState::On));
+    assert!(harness.search(1, "q").is_empty());
+    let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
+    assert_eq!(results(&out), [(1, true, 0)]);
+
+    let run = harness.addons.slots["late"].running.as_ref().unwrap().run;
+    let answer = || AddonEvent {
+        id: "late".into(),
+        run,
+        kind: EventKind::Message(Box::new(AddonMessage::Results {
+            id: 1,
+            tracks: Vec::new(),
+        })),
+    };
+    assert!(harness.addons.event(answer(), harness.now).is_empty());
+    let out = harness.addons.event(answer(), harness.now);
+    assert_eq!(
+        state_of(&out, "late"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+}
+
+#[test]
+fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_off() {
+    let mut harness = Harness::new(
+        "uninstall",
+        &[
+            ("running", "soundcloud", hello_only),
+            ("was-on", "spotify", hello_only),
+            ("never-on", "deezer", hello_only),
+        ],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("running", true);
+    harness.until(has_state("running", AddonState::On));
+    harness.switch("was-on", true);
+    harness.until(has_state("was-on", AddonState::On));
+    harness.switch("was-on", false);
+
+    for id in ["running", "was-on", "never-on"] {
+        std::fs::remove_dir_all(harness.folder(id)).unwrap();
+    }
+    let out = harness.request(AddonRequest::Refresh);
+    // The list was shown before, so the now empty one is sent.
+    assert_eq!(list(&out).map(<[AddonView]>::len), Some(0));
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["running", "was-on"]);
+    // "was-on" was retired on its own thread when it was turned off; "running" was ended right away.
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while harness.spy.live.load(Ordering::SeqCst) != 0 {
+        assert!(Instant::now() < give_up, "an add-on still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
+    // Nothing left to remove the next time.
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(harness.spy.removed.lock().unwrap().len(), 2);
 }
 
 #[test]

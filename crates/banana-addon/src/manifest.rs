@@ -107,12 +107,15 @@ pub fn is_source(source: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// Text of 1 to `max_chars` characters that is still not blank once control characters are removed.
 fn text(value: &str, max_chars: usize) -> Option<PlainText> {
     let value = value.trim();
     let count = value.chars().count();
-    (1..=max_chars)
-        .contains(&count)
-        .then(|| PlainText::sanitize(value))
+    if !(1..=max_chars).contains(&count) {
+        return None;
+    }
+    let clean = PlainText::sanitize(value);
+    (!clean.as_str().is_empty()).then_some(clean)
 }
 
 fn executable(value: &str) -> Option<PathBuf> {

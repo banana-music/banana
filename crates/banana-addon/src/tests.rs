@@ -79,6 +79,10 @@ fn every_manifest_field_is_checked() {
         ("/id", json!("other-id")),
         ("/name", json!("")),
         ("/name", json!("x".repeat(61))),
+        // Only control characters: blank once cleaned.
+        ("/name", json!("\u{1}\u{7}\u{1b}")),
+        ("/disclaimer", json!("\u{0}\u{85}")),
+        ("/description", json!("\u{9f}")),
         ("/version", json!("1 0")),
         ("/kind", json!("theme")),
         ("/kind", json!("plugin")),
@@ -196,10 +200,28 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
     assert!(enabled.turn_off("soundcloud-web"));
     assert_eq!(enabled.check(&found), Check::Off);
 
-    // Uninstalled add-ons drop out of the file.
+    // Uninstalled add-ons drop out of the file, with their sandbox, even when they were turned off first.
     enabled.turn_on("gone", "0".repeat(64));
-    assert!(enabled.retain_installed(&[found]));
+    enabled.turn_on("off-then-gone", "0".repeat(64));
+    assert!(enabled.turn_off("off-then-gone"));
+    assert!(
+        String::from_utf8(enabled.to_bytes())
+            .unwrap()
+            .contains("off-then-gone")
+    );
+    assert_eq!(Enabled::parse(&enabled.to_bytes()), enabled);
+    let removed = enabled.remove_deleted(|id| id != "soundcloud-web");
+    assert!(removed.changed);
+    assert_eq!(removed.sandboxes, ["gone", "off-then-gone"]);
     assert_eq!(enabled.pinned("gone"), None);
+    assert_eq!(
+        enabled.remove_deleted(|id| id != "soundcloud-web"),
+        Removed::default()
+    );
+    assert_eq!(
+        Enabled::parse(br#"{"enabled":{},"sandboxed":["Not An Id"]}"#),
+        Enabled::default()
+    );
 }
 
 #[test]
@@ -368,4 +390,18 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
     );
     // No identity yet for sources Banana cannot play.
     assert_eq!(to_track_meta("spotify", &good), None);
+
+    // The album is optional: a blank, control-only or oversized one is left out and the track stays.
+    let album = |value: &str| {
+        let raw = json!({
+            "id": "soundcloud:tracks:123", "title": "Song", "artist": "Uploader", "album": value,
+            "permalink": "https://soundcloud.com/uploader/song-one"
+        });
+        to_track_meta("soundcloud", &track(raw))
+            .map(|meta| meta.album.map(|a| a.as_str().to_owned()))
+    };
+    assert_eq!(album("Night Drives"), Some(Some("Night Drives".to_owned())));
+    for blank in ["", "   ", "\u{1}\u{2}", &"x".repeat(513)] {
+        assert_eq!(album(blank), Some(None), "{blank:?}");
+    }
 }
