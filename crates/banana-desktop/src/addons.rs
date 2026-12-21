@@ -28,7 +28,7 @@ use banana_core::track::PlainText;
 use banana_host::AddonRequest;
 use banana_ipc::{BrowseProblem, CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
-use covers::Covers;
+use covers::{Covers, Wanted};
 use install::{Failure, Installer, Prepared};
 use listed::Listed;
 use std::{
@@ -258,6 +258,8 @@ enum Request {
     Artist(u32),
     /// An album or playlist page request, with the page's query id.
     Collection(u32),
+    /// A page of an artist's tracks, with the page's query id.
+    ArtistTracks(u32),
     /// An account request. Its answer counts only while `epoch` is still the account's.
     Account { action: AccountAction, epoch: u32 },
 }
@@ -355,7 +357,10 @@ impl Running {
             .filter(|pending| {
                 matches!(
                     pending.request,
-                    Request::Search(_) | Request::Artist(_) | Request::Collection(_)
+                    Request::Search(_)
+                        | Request::Artist(_)
+                        | Request::Collection(_)
+                        | Request::ArtistTracks(_)
                 )
             })
             .count()
@@ -497,6 +502,17 @@ fn failed_artist(source: &str, query_id: u32, problem: Option<BrowseProblem>) ->
         collections: Vec::new(),
         failed: true,
         problem,
+    }
+}
+
+fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderArtistTracks {
+        source: source.to_owned(),
+        query_id,
+        tracks: Vec::new(),
+        next: None,
+        partial: false,
+        failed: true,
     }
 }
 
@@ -681,6 +697,7 @@ impl Addons {
                 | AddonRequest::SearchCatalog { .. }
                 | AddonRequest::Artist { .. }
                 | AddonRequest::Collection { .. }
+                | AddonRequest::ArtistTracks { .. }
         ) {
             self.up_to_date.clear();
         }
@@ -705,6 +722,12 @@ impl Addons {
                 source,
                 target,
             } => self.collection(query_id, &source, target, now),
+            AddonRequest::ArtistTracks {
+                query_id,
+                source,
+                target,
+                cursor,
+            } => self.artist_tracks(query_id, &source, target, cursor, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
@@ -924,6 +947,21 @@ impl Addons {
                 },
                 now,
             ),
+            AddonMessage::ArtistTracks {
+                id: request,
+                tracks,
+                next,
+                incomplete,
+            } => self.answer(
+                &id,
+                request,
+                Reply::ArtistTracks {
+                    tracks: &tracks,
+                    next,
+                    incomplete,
+                },
+                now,
+            ),
             AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
             AddonMessage::Error {
                 id: request, code, ..
@@ -1001,6 +1039,9 @@ impl Addons {
                     Request::Collection(query_id) => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_collection(&running.source, query_id, why));
+                    }
+                    Request::ArtistTracks(query_id) => {
+                        out.push(failed_artist_tracks(&running.source, query_id));
                     }
                     Request::Account { action, epoch } => {
                         if let Some(account) = &mut running.account
@@ -1740,6 +1781,40 @@ impl Addons {
         }
     }
 
+    /// One page of an artist's tracks, from an add-on that listed `browseTracks` in its hello. An add-on that did not has
+    /// nothing to ask: the page sees the request fail, and keeps the tracks its artist answer held.
+    fn artist_tracks(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        target: String,
+        cursor: Option<String>,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Browse)
+                    && running.capabilities.contains(&Capability::BrowseTracks)
+            })
+        }) else {
+            return vec![failed_artist_tracks(source, query_id)];
+        };
+        let Some(target) = browse_ref(source, BrowseKind::Artist, &target) else {
+            return vec![failed_artist_tracks(source, query_id)];
+        };
+        if running.searches_out() >= MAX_IN_FLIGHT {
+            return vec![failed_artist_tracks(source, query_id)];
+        }
+        let message = |id| HostMessage::ArtistTracks { id, target, cursor };
+        if running.send(Request::ArtistTracks(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_artist_tracks(source, query_id)]
+        }
+    }
+
     fn send_search(
         running: &mut Running,
         query_id: u32,
@@ -1863,28 +1938,28 @@ impl Addons {
                 },
             ) => {
                 let picture = artist.avatar_url.clone();
-                if let Some(artist) = to_artist_view(&source, artist) {
+                if let Some(view) = to_artist_view(&source, artist) {
                     if let Some(picture) = picture.clone() {
                         if self.artist_pictures.len() >= MAX_ARTIST_PICTURES {
                             self.artist_pictures.clear();
                         }
-                        self.artist_pictures
-                            .insert(artist.permalink.clone(), picture);
+                        self.artist_pictures.insert(view.permalink.clone(), picture);
                     }
                     let tracks = listed::from_addon(&source, tracks, plays);
+                    // A release without a picture of its own shows the artist's.
                     let (collections, artworks): (Vec<_>, Vec<_>) = collections
                         .iter()
                         .filter_map(|item| {
                             Some((
                                 to_collection_summary_view(&source, item)?,
-                                item.artwork_url.clone(),
+                                item.artwork_url.clone().or_else(|| picture.clone()),
                             ))
                         })
                         .unzip();
-                    let page = fit_artist(source.clone(), query_id, artist, &tracks, collections);
+                    let page = fit_artist(source.clone(), query_id, view, &tracks, collections);
                     let wanted = listed::page_pictures(&page, picture, &tracks, artworks);
                     out.push(page);
-                    out.extend(page_covers(
+                    out.extend(browse_covers(
                         self.covers.as_ref(),
                         &source,
                         query_id,
@@ -1899,14 +1974,42 @@ impl Addons {
                 let problem = running.browse_problem(code);
                 out.push(failed_artist(&source, query_id, problem));
             }
+            (
+                Request::ArtistTracks(query_id),
+                Reply::ArtistTracks {
+                    tracks,
+                    next,
+                    incomplete,
+                },
+            ) => {
+                let tracks = listed::from_addon(&source, tracks, plays);
+                let (songs, _) = listed::for_page(&tracks);
+                let message = fit_artist_tracks(source.clone(), query_id, songs, next, incomplete);
+                // The same numbering as an artist page without its own picture: index 0 is left unused, the tracks follow.
+                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
+                out.push(message);
+                out.extend(browse_covers(
+                    self.covers.as_ref(),
+                    &source,
+                    query_id,
+                    &wanted,
+                    &self.sink,
+                ));
+            }
+            (Request::ArtistTracks(query_id), Reply::Error(_)) => {
+                out.push(failed_artist_tracks(&source, query_id));
+            }
             (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
-                let picture = collection.artwork_url.clone();
-                if let Some(collection) = to_collection_view(&source, collection) {
+                if let Some(view) = to_collection_view(&source, collection) {
                     let tracks = listed::from_addon(&source, tracks, plays);
-                    let page = fit_collection(source.clone(), query_id, collection, &tracks);
+                    let picture = collection
+                        .artwork_url
+                        .clone()
+                        .or_else(|| tracks.iter().find_map(|one| one.picture.clone()));
+                    let page = fit_collection(source.clone(), query_id, view, &tracks);
                     let wanted = listed::page_pictures(&page, picture, &tracks, Vec::new());
                     out.push(page);
-                    out.extend(page_covers(
+                    out.extend(browse_covers(
                         self.covers.as_ref(),
                         &source,
                         query_id,
@@ -1956,6 +2059,17 @@ impl Addons {
     }
 }
 
+/// Gets the pictures of an artist or release page.
+fn browse_covers(
+    covers: Option<&Covers>,
+    source: &str,
+    query_id: u32,
+    wanted: &[Wanted],
+    sink: &EventSink,
+) -> Option<Outbound> {
+    covers?.start_browse(source, query_id, wanted, sink)
+}
+
 /// What an add-on sent back for a request.
 enum Reply<'a> {
     Tracks(&'a [banana_addon::AddonTrack]),
@@ -1972,6 +2086,11 @@ enum Reply<'a> {
         collection: &'a AddonCollection,
         tracks: &'a [banana_addon::AddonTrack],
     },
+    ArtistTracks {
+        tracks: &'a [banana_addon::AddonTrack],
+        next: Option<String>,
+        incomplete: bool,
+    },
     Account {
         signed_in: bool,
         display: Option<&'a str>,
@@ -1979,18 +2098,6 @@ enum Reply<'a> {
         link: Option<(String, Option<String>)>,
     },
     Error(ErrorCode),
-}
-
-/// Gets the pictures of an artist or album page. SoundCloud's pages show placeholders.
-fn page_covers(
-    covers: Option<&Covers>,
-    source: &str,
-    query_id: u32,
-    wanted: &[covers::Wanted],
-    sink: &EventSink,
-) -> Option<Outbound> {
-    let covers = covers.filter(|_| source != "soundcloud")?;
-    covers.start_browse(source, query_id, wanted, sink)
 }
 
 /// A successful `providerSearchResults`, with tracks left out from the end until the page message fits in
@@ -2101,6 +2208,49 @@ fn fit_artist(
     }
 }
 
+/// A page of an artist's tracks, with tracks left out from the end until the page message fits. The cursor is kept only
+/// when no track was left out, because the page after it would start past the ones that were never sent.
+fn fit_artist_tracks(
+    source: String,
+    query_id: u32,
+    mut tracks: Vec<banana_core::track::TrackMeta>,
+    next: Option<String>,
+    incomplete: bool,
+) -> Outbound {
+    let make = |tracks: Vec<banana_core::track::TrackMeta>, next: Option<String>, partial: bool| {
+        Outbound::ProviderArtistTracks {
+            source: source.clone(),
+            query_id,
+            tracks,
+            next,
+            partial,
+            failed: false,
+        }
+    };
+    let fits = |count: usize, next: Option<String>| {
+        banana_ipc::encode(&make(tracks[..count].to_vec(), next, true)).is_ok()
+    };
+    if fits(tracks.len(), next.clone()) {
+        return make(tracks, next, incomplete);
+    }
+    let (mut low, mut high) = (0, tracks.len());
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if fits(middle, None) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    tracks.truncate(low);
+    let out = make(tracks, None, true);
+    if banana_ipc::encode(&out).is_ok() {
+        out
+    } else {
+        failed_artist_tracks(&source, query_id)
+    }
+}
+
 fn fit_collection(
     source: String,
     query_id: u32,
@@ -2160,6 +2310,7 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_collection(&source, query_id, why))
             }
+            Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
             Request::Account { .. } => None,
         })
         .collect();

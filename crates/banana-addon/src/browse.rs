@@ -2,7 +2,7 @@
 //!
 //! Nothing an add-on sends reaches the page until checked and cleaned here: text is sanitized with [`PlainText`],
 //! every known source has its own rule for ids and permalinks (see [`browse_ref`]), and raw remote artwork URLs are not
-//! passed to the page.
+//! passed to the page: the host downloads those pictures and names them by its own local paths (`providerBrowseArt`).
 
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,8 @@ const MAX_TEXT_BYTES: usize = 512;
 const MAX_DESCRIPTION_BYTES: usize = 1000;
 const MAX_PERMALINK_BYTES: usize = 512;
 pub const MAX_REF_BYTES: usize = 500;
+/// The longest cursor for the next page of an artist's tracks, in bytes.
+pub const MAX_CURSOR_BYTES: usize = 400;
 pub const MAX_COLLECTIONS: usize = 50;
 /// The most credited artists one track or collection may name.
 pub const MAX_CREDITS: usize = 20;
@@ -189,6 +191,16 @@ pub struct ProviderCollectionView {
     pub track_count: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<ProviderCredit>,
+}
+
+/// Whether `value` may stand for where the next page of an artist's tracks starts: a word of the add-on's own that the page
+/// hands back unchanged (`artistTracks`). Printable ASCII without quotes or angle brackets, so it can travel in any
+/// message.
+pub fn is_cursor(value: &str) -> bool {
+    (1..=MAX_CURSOR_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"' | b'\''))
 }
 
 /// Whether `value` is a syntactically valid browse reference (permalink or provider id) from the page.

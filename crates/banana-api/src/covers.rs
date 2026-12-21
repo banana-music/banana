@@ -16,6 +16,14 @@ pub fn cover_url(source: &str, listed: &str) -> Option<String> {
     }
 }
 
+/// [`cover_url`] for a picture that is drawn large. An add-on for Spotify names the size it wants itself.
+pub fn large_cover_url(source: &str, listed: &str) -> Option<String> {
+    match source {
+        "soundcloud" => soundcloud::large_cover_url(listed),
+        _ => cover_url(source, listed),
+    }
+}
+
 /// Spotify's pictures are `https://i.scdn.co/image/<40 hex digits>`. The id also names the size, so there is no other form.
 fn spotify_image(listed: &str) -> Option<String> {
     let id = listed.strip_prefix("https://i.scdn.co/image/")?;
@@ -57,6 +65,11 @@ mod tests {
         assert_eq!(
             cover_url("soundcloud", "https://i1.sndcdn.com/artworks-a-large.jpg").as_deref(),
             Some("https://i1.sndcdn.com/artworks-a-t300x300.jpg")
+        );
+        assert_eq!(large_cover_url("spotify", IMAGE).as_deref(), Some(IMAGE));
+        assert_eq!(
+            large_cover_url("soundcloud", "https://i1.sndcdn.com/avatars-a-large.jpg").as_deref(),
+            Some("https://i1.sndcdn.com/avatars-a-t500x500.jpg")
         );
         assert_eq!(cover_url("soundcloud", IMAGE), None);
         assert_eq!(cover_url("other", IMAGE), None);

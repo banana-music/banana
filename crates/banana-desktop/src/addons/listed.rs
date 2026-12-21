@@ -34,8 +34,9 @@ pub(super) fn for_page(tracks: &[Listed]) -> (Vec<TrackMeta>, Vec<Vec<ProviderCr
         .unzip()
 }
 
-/// The pictures of an artist or album page, numbered as `providerBrowseArt` counts: the page's own picture, then each
-/// track's, then each release's. They are counted over what `page` holds, which a long answer may have been cut to.
+/// The pictures of an artist or release page, numbered as `providerBrowseArt` counts: the page's own picture, then each
+/// track's, then each release's. The page's own and the releases are drawn large. They are counted over what `page`
+/// holds, which a long answer may have been cut to.
 pub(super) fn page_pictures(
     page: &Outbound,
     own: Option<String>,
@@ -54,17 +55,20 @@ pub(super) fn page_pictures(
             tracks,
             ..
         } => (tracks.len(), 0),
+        Outbound::ProviderArtistTracks { tracks, .. } => (tracks.len(), 0),
         _ => return Vec::new(),
     };
     let tracks = tracks.iter().take(track_count);
-    std::iter::once(own)
-        .chain(tracks.map(|one| one.picture.clone()))
-        .chain(releases.into_iter().take(release_count))
+    let releases = releases.into_iter().take(release_count);
+    std::iter::once((own, true))
+        .chain(tracks.map(|one| (one.picture.clone(), false)))
+        .chain(releases.map(|address| (address, true)))
         .zip(0..)
-        .filter_map(|(address, index)| {
+        .filter_map(|((address, large), index)| {
             Some(Wanted {
                 index,
                 address: address?,
+                large,
             })
         })
         .collect()

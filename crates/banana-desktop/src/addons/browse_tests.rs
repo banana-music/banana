@@ -224,14 +224,10 @@ fn a_failed_page_says_why() {
     assert_eq!(problem(&out), Some(BrowseProblem::Off));
 }
 
-/// SoundCloud's pages stay as they were: no pictures, no credits and no page references of another form refused.
+/// The new fields are left out where there is nothing to say, so SoundCloud's pages read as they did before.
 #[test]
-fn soundcloud_pages_get_no_pictures() {
+fn a_soundcloud_page_message_has_no_new_fields() {
     let mut harness = Harness::new("sc-same", &[("sc", "soundcloud", hello_browse)]);
-    harness.addons.covers = Some(Covers::with_fetch(
-        Arc::default(),
-        Arc::new(|url| panic!("asked for {url}")),
-    ));
     harness.addons.start(harness.now);
     harness.switch("sc", true);
     harness.until(has_state("sc", AddonState::On));
@@ -241,7 +237,6 @@ fn soundcloud_pages_get_no_pictures() {
         target: "https://soundcloud.com/uploader".into(),
     });
     let out = harness.until(|out| out.iter().any(is_page));
-    assert_eq!(out.len(), 1, "{out:?}");
     let sent = serde_json::to_value(&out[0]).unwrap();
     assert_eq!(
         sent["payload"]
