@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs';
 import { installEnv } from './env.mjs';
 
 const env = installEnv();
+const shellEvents = new EventTarget();
+globalThis.document.addEventListener = shellEvents.addEventListener.bind(shellEvents);
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
 // A live bridge (the recording one from env.mjs): every operation the page sends is recorded in env.calls.
 const bridge = globalThis.window.banana;
@@ -370,6 +372,23 @@ test('the mini player tells the shell its mode and the pin, leaves with Esc or t
  mini.enterMini(); env.take();
  assert.equal(mini.exitMini(), true);
  assert.deepEqual(env.take(), [['windowMode', { mini: false, onTop: false }]]);
+});
+
+test('native window changes update the mini view without sending a second window request', () => {
+ playing(0);
+ mini.enterMini();
+ env.take();
+ shellEvents.dispatchEvent(new Event('banana:close-mini'));
+ assert.equal(mini.miniActive(), false);
+ assert.equal(miniEl.hidden, true);
+ assert.deepEqual(env.take(), []);
+
+ shellEvents.dispatchEvent(new Event('banana:open-mini'));
+ assert.equal(mini.miniActive(), true);
+ assert.equal(miniEl.hidden, false);
+ assert.equal(S.playing, true);
+ assert.deepEqual(env.take(), []);
+ shellEvents.dispatchEvent(new Event('banana:close-mini'));
 });
 
 test('the mini player and full screen exclude each other; without the desktop shell the pin says so and is off', () => {

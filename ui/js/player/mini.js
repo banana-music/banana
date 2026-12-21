@@ -11,10 +11,8 @@ import {ctrlsHtml, progHtml, syncTransport} from './transport.js';
 
 /* ---------- Mini player (backlog item 42) ----------
    A compact player: the cover, the title and artist, the shared heart, the seek slider and the transport, and a pin that keeps the
-   window above every other window. It is the same page in the same window, drawn small: entering it hides the app (css:
-   html.mini-mode), asks the desktop shell to shrink the window and, with the pin on, put it on top (the local `windowMode` op,
-   crates/banana-desktop), and leaving it asks the shell for the old size, place and state back. Nothing about playback moves: the
-   controls are the play bar's own (transport.js, player/sliders.js), so the music never stops or restarts.
+   window above other windows. The desktop shell moves the same page into its mini window and back via windowMode.
+   The controls reuse the play bar's transport and sliders, so switching windows leaves playback running.
    Without the desktop shell (the page in a browser, an older host with no windowMode op) the layout still works at any size and
    the pin says it needs the desktop app. The pin is remembered (store.miniOnTop, on by default); the mode itself is not: Banana
    always starts in the full window. Esc or the expand button leaves it. */
@@ -64,7 +62,7 @@ export function renderMini() {
 /* Tells the shell the window mode. A shell without the op ignores it (host.send returns at once). */
 function tellShell(mini) { send('windowMode', {mini, onTop: mini && miniPinned()}); }
 
-export function enterMini() {
+export function enterMini(notifyShell = true) {
  const r = $('#mini');
  if (!r || active) return false;
  if (fsOpen()) closeFullscreen({restoreFocus: false});
@@ -76,18 +74,18 @@ export function enterMini() {
  r.hidden = false;
  document.documentElement.classList.add('mini-mode');
  renderMini();
- tellShell(true);
+ if (notifyShell) tellShell(true);
  const play = typeof r.querySelector === 'function' ? r.querySelector('[data-ctl="play"]') : null;
  if (play && typeof play.focus === 'function') play.focus({preventScroll: true});
  return true;
 }
-export function exitMini() {
+export function exitMini(notifyShell = true) {
  const r = $('#mini');
  if (!r || !active) return false;
  active = false;
  document.documentElement.classList.remove('mini-mode');
  r.hidden = true; r.innerHTML = '';
- tellShell(false);
+ if (notifyShell) tellShell(false);
  const back = trigger; trigger = null;
  const target = back && typeof back.focus === 'function' && document.body && document.body.contains(back) ? back : $('#playBtn');
  if (target && typeof target.focus === 'function') target.focus({preventScroll: true});
@@ -104,3 +102,7 @@ export function miniKeys(e) {
  if (e.key === 'Escape') { e.preventDefault(); exitMini(); return true; }
  return false;
 }
+
+// A native close returns to the main window. The shell also restores the page's view if a move fails.
+document.addEventListener('banana:close-mini', () => exitMini(false));
+document.addEventListener('banana:open-mini', () => enterMini(false));
