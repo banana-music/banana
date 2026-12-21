@@ -6,9 +6,14 @@ installEnv();
 const {
  ADDONS,
  addonRowsHtml,
+ canProviderBrowse,
  canProviderSearch,
  onAddons,
  onProviderSearchResults,
+ providerArtistState,
+ providerCollectionState,
+ requestProviderArtist,
+ requestProviderCollection,
  resetAddons,
  resetProviderSearch
 } = await import('../../ui/js/addons.js');
@@ -492,6 +497,100 @@ test('Transient provider search songs are evicted on replacement, reset, and lib
   selectSource('all');
   resetAddons();
  }
+});
+
+test('Provider browse receiver handles providerArtist and providerCollection via onBridge', async () => {
+ resetAddons();
+ const sent = [];
+ let nextId = 400;
+ try {
+  await withBridge({
+   providerArtist: payload => { sent.push(['artist', payload]); return ++nextId; },
+   providerCollection: payload => { sent.push(['collection', payload]); return ++nextId; }
+  }, () => {
+   onAddons({
+    addons: [{
+     id: 'soundcloud-web',
+     name: 'SoundCloud (unofficial)',
+     version: '0.1.2',
+     kind: 'provider',
+     source: 'soundcloud',
+     capabilities: ['search', 'resolve', 'browse'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }]
+   });
+
+   assert.equal(canProviderBrowse('soundcloud'), true);
+   assert.equal(canProviderBrowse('apple'), false);
+
+   const artistEntry = requestProviderArtist('soundcloud', 'https://soundcloud.com/uploader');
+   assert.equal(artistEntry.state, 'loading');
+   const artistId = nextId;
+   assert.deepEqual(sent[0], ['artist', {source: 'soundcloud', ref: 'https://soundcloud.com/uploader'}]);
+
+   // Stale query_id is ignored.
+   onBridge({
+    op: 'providerArtist',
+    payload: {
+     source: 'soundcloud',
+     query_id: 999,
+     artist: {id: 'soundcloud:users:1', name: 'Wrong', permalink: 'https://soundcloud.com/wrong'},
+     tracks: [],
+     collections: [],
+     failed: false
+    }
+   });
+   assert.equal(providerArtistState('soundcloud', 'https://soundcloud.com/uploader').state, 'loading');
+
+   onBridge({
+    op: 'providerArtist',
+    payload: {
+     source: 'soundcloud',
+     query_id: artistId,
+     artist: {id: 'soundcloud:users:42', name: 'Uploader', permalink: 'https://soundcloud.com/uploader'},
+     tracks: [{identity: {soundCloud: 'https://soundcloud.com/uploader/song'}, title: 'Song', artist: 'Uploader'}],
+     collections: [{id: 'soundcloud:playlists:7', title: 'EP', kind: 'ep', artist: 'Uploader', permalink: 'https://soundcloud.com/uploader/sets/ep'}],
+     failed: false
+    }
+   });
+   const artistDone = providerArtistState('soundcloud', 'https://soundcloud.com/uploader');
+   assert.equal(artistDone.state, 'done');
+   assert.equal(artistDone.artist.name, 'Uploader');
+   assert.equal(artistDone.tracks.length, 1);
+   assert.equal(artistDone.collections.length, 1);
+
+   const colEntry = requestProviderCollection('soundcloud', 'https://soundcloud.com/uploader/sets/ep');
+   assert.equal(colEntry.state, 'loading');
+   const colId = nextId;
+   onBridge({
+    op: 'providerCollection',
+    payload: {
+     source: 'soundcloud',
+     query_id: colId,
+     collection: {id: 'soundcloud:playlists:7', title: 'EP', kind: 'ep', artist: 'Uploader', permalink: 'https://soundcloud.com/uploader/sets/ep'},
+     tracks: [{identity: {soundCloud: 'https://soundcloud.com/uploader/song'}, title: 'Song', artist: 'Uploader'}],
+     failed: false
+    }
+   });
+   const colDone = providerCollectionState('soundcloud', 'https://soundcloud.com/uploader/sets/ep');
+   assert.equal(colDone.state, 'done');
+   assert.equal(colDone.collection.title, 'EP');
+   assert.equal(colDone.tracks.length, 1);
+
+   const retryCol = requestProviderCollection('soundcloud', 'https://soundcloud.com/uploader/sets/missing');
+   assert.equal(retryCol.state, 'loading');
+   onBridge({
+    op: 'providerCollection',
+    payload: {source: 'soundcloud', query_id: nextId, tracks: [], failed: true}
+   });
+   assert.equal(providerCollectionState('soundcloud', 'https://soundcloud.com/uploader/sets/missing').state, 'failed');
+  });
+ } finally {
+  resetAddons();
+ }
+ assert.equal(providerArtistState('soundcloud', 'https://soundcloud.com/uploader'), null);
+ assert.equal(providerCollectionState('soundcloud', 'https://soundcloud.com/uploader/sets/ep'), null);
 });
 
 test('Add-on songs play and queue from the standard results, and take the length the add-on reports while playing', async () => {
