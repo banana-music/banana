@@ -175,8 +175,8 @@ test('a SoundCloud song menu plays, queues and opens through the host paths', ()
   reset();
   const s = scSong();
   const items = songMenuItems(s.id);
-  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud']);
-  for (const hidden of ['like', 'lib', 'radio', 'album', 'artist']) assert.equal(items.some(x => x && x.id === hidden), false, hidden);
+  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud']);
+  for (const hidden of ['lib', 'radio', 'album', 'artist']) assert.equal(items.some(x => x && x.id === hidden), false, hidden);
   assert.equal(items.some(x => x && String(x.id).startsWith('pl:')), false, 'never a local playlist');
 
   assert.equal(runSongPick(s.id, 'play'), true);

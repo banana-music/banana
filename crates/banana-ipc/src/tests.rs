@@ -710,6 +710,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtDemand,
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3280,6 +3282,8 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
 
     for op in [
         OpName::ProviderSearch,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3304,6 +3308,20 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    let covers = Outbound::ProviderSearchArt {
+        source: "soundcloud".into(),
+        query_id: 4,
+        covers: vec![crate::ProviderCover {
+            index: 2,
+            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&covers).unwrap(),
+        json!({"op": "providerSearchArt",
+            "payload": {"source": "soundcloud", "query_id": 4, "covers": [
+                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
     );
     assert_eq!(
         serde_json::to_value(Outbound::Addons { addons: Vec::new() }).unwrap(),

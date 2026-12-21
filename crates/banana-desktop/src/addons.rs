@@ -13,10 +13,12 @@
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
 use banana_addon::{
-    AccountAction, AccountNeed, AccountState, AccountView, AddonMessage, AddonState, CATALOG,
-    Capability, Check, Discovered, ENABLED_FILE, Enabled, FrameReader, HostMessage, MAX_IN_FLIGHT,
-    PROTOCOL, PlaybackState, catalog_view, discover, executable_path, hash_file, official,
-    to_track_meta, view, write_message,
+    AccountAction, AccountNeed, AccountState, AccountView, AddonArtist, AddonCollection,
+    AddonCollectionSummary, AddonMessage, AddonState, CATALOG, Capability, Check, Discovered,
+    ENABLED_FILE, Enabled, FrameReader, HostMessage, MAX_IN_FLIGHT, PROTOCOL, PlaybackState,
+    ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView, catalog_view,
+    discover, executable_path, hash_file, official, to_artist_view, to_collection_summary_view,
+    to_collection_view, to_track_meta, view, write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -26,6 +28,7 @@ use banana_core::track::PlainText;
 use banana_host::AddonRequest;
 use banana_ipc::Outbound;
 use banana_store::{FileBackend, PrefsBackend};
+use covers::Covers;
 use install::{Failure, Installer, Prepared};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -37,6 +40,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod covers;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
@@ -113,6 +117,8 @@ enum EventKind {
     Ended,
     /// The install thread is done with this id.
     Installed(Result<Prepared, Failure>),
+    /// A cover of a search result is here.
+    Cover(covers::Arrived),
 }
 
 /// The way an add-on's reader thread reaches the core thread. False when the core thread is gone.
@@ -131,6 +137,8 @@ pub struct Addons {
     banana: String,
     /// Without one (tests of the rest) an install fails at once.
     installer: Option<Installer>,
+    /// Without them results keep their placeholders.
+    covers: Option<Covers>,
     /// Official add-ons waiting to be installed. The first one is being fetched.
     installing: VecDeque<String>,
     /// Why the last install of an add-on failed, until it is tried or switched again.
@@ -218,6 +226,10 @@ struct Pending {
 enum Request {
     /// A search, with the page's query id.
     Search(u32),
+    /// An artist page request, with the page's query id.
+    Artist(u32),
+    /// An album or playlist page request, with the page's query id.
+    Collection(u32),
     /// An account request. Its answer counts only while `epoch` is still the account's.
     Account { action: AccountAction, epoch: u32 },
 }
@@ -311,7 +323,12 @@ impl Running {
     fn searches_out(&self) -> usize {
         self.pending
             .values()
-            .filter(|pending| matches!(pending.request, Request::Search(_)))
+            .filter(|pending| {
+                matches!(
+                    pending.request,
+                    Request::Search(_) | Request::Artist(_) | Request::Collection(_)
+                )
+            })
             .count()
     }
 
@@ -391,6 +408,27 @@ fn failed_search(source: &str, query_id: u32) -> Outbound {
     }
 }
 
+fn failed_artist(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderArtist {
+        source: source.to_owned(),
+        query_id,
+        artist: None,
+        tracks: Vec::new(),
+        collections: Vec::new(),
+        failed: true,
+    }
+}
+
+fn failed_collection(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderCollection {
+        source: source.to_owned(),
+        query_id,
+        collection: None,
+        tracks: Vec::new(),
+        failed: true,
+    }
+}
+
 impl Addons {
     /// The supervisor over `data_dir\addons`, with the choices in `data_dir\addons.json`. Reads nothing yet, and fetches
     /// nothing until the user asks for an install.
@@ -413,6 +451,12 @@ impl Addons {
         self
     }
 
+    /// Where the covers of search results come from.
+    pub fn with_covers(mut self, covers: Covers) -> Self {
+        self.covers = Some(covers);
+        self
+    }
+
     pub fn with_store(
         dir: PathBuf,
         store: Box<dyn PrefsBackend + Send>,
@@ -430,6 +474,7 @@ impl Addons {
             next_run: 0,
             banana: env!("CARGO_PKG_VERSION").to_owned(),
             installer: None,
+            covers: None,
             installing: VecDeque::new(),
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
@@ -460,7 +505,12 @@ impl Addons {
     /// One page request the router queued.
     pub fn request(&mut self, request: AddonRequest, now: Instant) -> Vec<Outbound> {
         // A notice answers one request about add-ons; the next one clears it.
-        if !matches!(request, AddonRequest::Search { .. }) {
+        if !matches!(
+            request,
+            AddonRequest::Search { .. }
+                | AddonRequest::Artist { .. }
+                | AddonRequest::Collection { .. }
+        ) {
             self.up_to_date.clear();
         }
         match request {
@@ -469,6 +519,16 @@ impl Addons {
                 source,
                 query,
             } => self.search(query_id, &source, query, now),
+            AddonRequest::Artist {
+                query_id,
+                source,
+                target,
+            } => self.artist(query_id, &source, target, now),
+            AddonRequest::Collection {
+                query_id,
+                source,
+                target,
+            } => self.collection(query_id, &source, target, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
@@ -523,6 +583,13 @@ impl Addons {
         if let EventKind::Installed(result) = kind {
             return self.installed(&id, result, now);
         }
+        if let EventKind::Cover(arrived) = kind {
+            let covers = self.covers.as_ref();
+            return covers
+                .and_then(|covers| covers.arrived(arrived))
+                .into_iter()
+                .collect();
+        }
         let Some(running) = self
             .slots
             .get_mut(&id)
@@ -542,7 +609,7 @@ impl Addons {
                 return self.stop_failed(&id, problem, now);
             }
             // Handled above.
-            EventKind::Installed(_) => return Vec::new(),
+            EventKind::Installed(_) | EventKind::Cover(_) => return Vec::new(),
         };
         match message {
             AddonMessage::Hello {
@@ -571,6 +638,34 @@ impl Addons {
                 id: request,
                 tracks,
             } => self.answer(&id, request, Reply::Tracks(&tracks), now),
+            AddonMessage::Artist {
+                id: request,
+                artist,
+                tracks,
+                collections,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Artist {
+                    artist: &artist,
+                    tracks: &tracks,
+                    collections: &collections,
+                },
+                now,
+            ),
+            AddonMessage::Collection {
+                id: request,
+                collection,
+                tracks,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Collection {
+                    collection: &collection,
+                    tracks: &tracks,
+                },
+                now,
+            ),
             AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
             AddonMessage::Error { id: request, .. } => self.answer(&id, request, Reply::Error, now),
             AddonMessage::Playback {
@@ -635,6 +730,12 @@ impl Addons {
                 match pending.request {
                     Request::Search(query_id) => {
                         out.push(failed_search(&running.source, query_id));
+                    }
+                    Request::Artist(query_id) => {
+                        out.push(failed_artist(&running.source, query_id));
+                    }
+                    Request::Collection(query_id) => {
+                        out.push(failed_collection(&running.source, query_id));
                     }
                     Request::Account { action, epoch } => {
                         if let Some(account) = &mut running.account
@@ -1166,6 +1267,12 @@ impl Addons {
         query: String,
         now: Instant,
     ) -> Vec<Outbound> {
+        // Only SoundCloud results have covers, and a search of all sources asks every add-on.
+        if source == "soundcloud"
+            && let Some(covers) = &self.covers
+        {
+            covers.expect(query_id);
+        }
         let Some(running) = self.slots.values_mut().find_map(|slot| {
             slot.running.as_mut().filter(|running| {
                 running.source == source
@@ -1184,6 +1291,60 @@ impl Addons {
             .map(|(old, _)| failed_search(source, old))
             .into_iter()
             .collect()
+    }
+
+    fn artist(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        target: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Browse)
+            })
+        }) else {
+            return vec![failed_artist(source, query_id)];
+        };
+        if running.searches_out() >= MAX_IN_FLIGHT {
+            return vec![failed_artist(source, query_id)];
+        }
+        let message = |id| HostMessage::Artist { id, target };
+        if running.send(Request::Artist(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_artist(source, query_id)]
+        }
+    }
+
+    fn collection(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        target: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Browse)
+            })
+        }) else {
+            return vec![failed_collection(source, query_id)];
+        };
+        if running.searches_out() >= MAX_IN_FLIGHT {
+            return vec![failed_collection(source, query_id)];
+        }
+        let message = |id| HostMessage::Collection { id, target };
+        if running.send(Request::Collection(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_collection(source, query_id)]
+        }
     }
 
     fn send_search(
@@ -1229,17 +1390,80 @@ impl Addons {
         let mut out = Vec::new();
         match (asked, reply) {
             (Request::Search(query_id), Reply::Tracks(tracks)) => {
-                out.push(fit_results(
-                    source.clone(),
-                    query_id,
-                    tracks
-                        .iter()
-                        .filter_map(|track| to_track_meta(&source, track, plays))
-                        .collect(),
-                ));
+                let (tracks, pictures): (Vec<_>, Vec<_>) = tracks
+                    .iter()
+                    .filter_map(|track| {
+                        Some((
+                            to_track_meta(&source, track, plays)?,
+                            track.artwork_url.clone(),
+                        ))
+                    })
+                    .unzip();
+                let results = fit_results(source.clone(), query_id, tracks);
+                let shown = match &results {
+                    Outbound::ProviderSearchResults { tracks, .. } => tracks.len(),
+                    _ => 0,
+                };
+                out.push(results);
+                // SoundCloud's picture hosts are the only ones Banana knows for an add-on source.
+                if source == "soundcloud"
+                    && let Some(covers) = &self.covers
+                {
+                    let wanted: Vec<(u32, String)> = (0..)
+                        .zip(pictures)
+                        .take(shown)
+                        .filter_map(|(index, picture)| Some((index, picture?)))
+                        .collect();
+                    out.extend(covers.start(&source, query_id, &wanted, &self.sink));
+                }
             }
             (Request::Search(query_id), Reply::Error) => {
                 out.push(failed_search(&source, query_id));
+            }
+            (
+                Request::Artist(query_id),
+                Reply::Artist {
+                    artist,
+                    tracks,
+                    collections,
+                },
+            ) => {
+                if let Some(artist) = to_artist_view(&source, artist) {
+                    let tracks = tracks
+                        .iter()
+                        .filter_map(|track| to_track_meta(&source, track, plays))
+                        .collect();
+                    let collections = collections
+                        .iter()
+                        .filter_map(|item| to_collection_summary_view(&source, item))
+                        .collect();
+                    out.push(fit_artist(
+                        source.clone(),
+                        query_id,
+                        artist,
+                        tracks,
+                        collections,
+                    ));
+                } else {
+                    out.push(failed_artist(&source, query_id));
+                }
+            }
+            (Request::Artist(query_id), Reply::Error) => {
+                out.push(failed_artist(&source, query_id));
+            }
+            (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
+                if let Some(collection) = to_collection_view(&source, collection) {
+                    let tracks = tracks
+                        .iter()
+                        .filter_map(|track| to_track_meta(&source, track, plays))
+                        .collect();
+                    out.push(fit_collection(source.clone(), query_id, collection, tracks));
+                } else {
+                    out.push(failed_collection(&source, query_id));
+                }
+            }
+            (Request::Collection(query_id), Reply::Error) => {
+                out.push(failed_collection(&source, query_id));
             }
             (
                 Request::Account { action, epoch },
@@ -1278,6 +1502,15 @@ impl Addons {
 /// What an add-on sent back for a request.
 enum Reply<'a> {
     Tracks(&'a [banana_addon::AddonTrack]),
+    Artist {
+        artist: &'a AddonArtist,
+        tracks: &'a [banana_addon::AddonTrack],
+        collections: &'a [AddonCollectionSummary],
+    },
+    Collection {
+        collection: &'a AddonCollection,
+        tracks: &'a [banana_addon::AddonTrack],
+    },
     Account {
         signed_in: bool,
         display: Option<&'a str>,
@@ -1320,6 +1553,79 @@ fn fit_results(
     message(tracks)
 }
 
+fn fit_artist(
+    source: String,
+    query_id: u32,
+    artist: ProviderArtistView,
+    mut tracks: Vec<banana_core::track::TrackMeta>,
+    mut collections: Vec<ProviderCollectionSummaryView>,
+) -> Outbound {
+    let make = |tracks: Vec<banana_core::track::TrackMeta>,
+                collections: Vec<ProviderCollectionSummaryView>| {
+        Outbound::ProviderArtist {
+            source: source.clone(),
+            query_id,
+            artist: Some(artist.clone()),
+            tracks,
+            collections,
+            failed: false,
+        }
+    };
+    if banana_ipc::encode(&make(tracks.clone(), collections.clone())).is_ok() {
+        return make(tracks, collections);
+    }
+    while !collections.is_empty()
+        && banana_ipc::encode(&make(tracks.clone(), collections.clone())).is_err()
+    {
+        collections.pop();
+    }
+    while !tracks.is_empty()
+        && banana_ipc::encode(&make(tracks.clone(), collections.clone())).is_err()
+    {
+        tracks.pop();
+    }
+    let out = make(tracks, collections);
+    if banana_ipc::encode(&out).is_ok() {
+        out
+    } else {
+        failed_artist(&source, query_id)
+    }
+}
+
+fn fit_collection(
+    source: String,
+    query_id: u32,
+    collection: ProviderCollectionView,
+    mut tracks: Vec<banana_core::track::TrackMeta>,
+) -> Outbound {
+    let make = |tracks: Vec<banana_core::track::TrackMeta>| Outbound::ProviderCollection {
+        source: source.clone(),
+        query_id,
+        collection: Some(collection.clone()),
+        tracks,
+        failed: false,
+    };
+    if banana_ipc::encode(&make(tracks.clone())).is_ok() {
+        return make(tracks);
+    }
+    let (mut low, mut high) = (0, tracks.len());
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if banana_ipc::encode(&make(tracks[..middle].to_vec())).is_ok() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    tracks.truncate(low);
+    let out = make(tracks);
+    if banana_ipc::encode(&out).is_ok() {
+        out
+    } else {
+        failed_collection(&source, query_id)
+    }
+}
+
 impl Drop for Addons {
     fn drop(&mut self) {
         self.shutdown();
@@ -1333,6 +1639,8 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
         .into_values()
         .filter_map(|pending| match pending.request {
             Request::Search(query_id) => Some(failed_search(&source, query_id)),
+            Request::Artist(query_id) => Some(failed_artist(&source, query_id)),
+            Request::Collection(query_id) => Some(failed_collection(&source, query_id)),
             Request::Account { .. } => None,
         })
         .collect();

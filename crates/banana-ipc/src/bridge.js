@@ -12,7 +12,7 @@
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
         "requestSettings", "setSetting", "setSound", "windowTheme", "windowMode", "addFolder", "removeFolder", "rescan", "clearArtCache",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleMix", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
-        "providerSearch", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn"
+        "providerSearch", "providerArtist", "providerCollection", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn"
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",

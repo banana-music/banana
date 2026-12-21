@@ -26,6 +26,8 @@ pub enum Capability {
     Search,
     /// Turns a pasted link of its source into tracks.
     Resolve,
+    /// Serves artist and album/playlist browse pages for `source`.
+    Browse,
     /// Plays its own tracks (wired with the first add-on that needs it).
     Play,
     /// Has a sign-in state Settings can show and change.
