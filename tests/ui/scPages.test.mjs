@@ -8,8 +8,9 @@ const {songMenuItems} = await import('../../ui/js/actions.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {routeValid, setRoute} = await import('../../ui/js/router.js');
 const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
-const {onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
+const {MESSAGES, SC, onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
+const {toastTimer} = await import('../../ui/js/ui/toast.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
@@ -266,9 +267,56 @@ test('A single-track Play now during an in-progress collection batch runs next a
     {id: 12, track: {identity: {soundCloud: links[1]}}}
    ]);
    assert.deepEqual(queued[3], {permalink: links[2], placement: 'end'});
+   onLinkQueued([
+    {id: 11, track: {identity: {soundCloud: solo}}},
+    {id: 10, track: {identity: {soundCloud: links[0]}}},
+    {id: 12, track: {identity: {soundCloud: links[1]}}},
+    {id: 13, track: {identity: {soundCloud: links[2]}}}
+   ]);
    assert.equal(queued.length, 4);
   });
  } finally {
+  clearTimeout(SC.timer);
+  SC.state = 'idle';
+  resetLink();
+  resetAddons();
+ }
+});
+
+test('Queueing a second large collection while the batch cap would overflow refuses cleanly with feedback', async () => {
+ resetAddons();
+ resetLink();
+ const queued = [];
+ const toastEl = globalThis.document.querySelector('#toast');
+ toastEl.innerHTML = '';
+ toastEl.hidden = true;
+ try {
+  await withBridge({
+   addSoundCloudLink: payload => { queued.push(payload); return queued.length; }
+  }, () => {
+   const first = Array.from({length: 50}, (_, i) => `https://soundcloud.com/uploader/first-${i + 1}`);
+   const second = Array.from({length: 50}, (_, i) => `https://soundcloud.com/uploader/second-${i + 1}`);
+
+   assert.equal(queueLinks(first), true);
+   assert.equal(queued.length, 1);
+   assert.equal(SC.batch.length, 49);
+
+   // Second 50-track collection does not fit in the remaining 1 slot: refuse cleanly instead of dropping 49 tracks.
+   assert.equal(queueLinks(second), false);
+   assert.equal(SC.batch.length, 49);
+   assert.equal(SC.batch[48], first[49]);
+   assert.equal(toastEl.hidden, false);
+   assert.match(toastEl.innerHTML, new RegExp(MESSAGES.busy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+   // A single-track collection still fits in the remaining 1 slot without error.
+   assert.equal(queueLinks(['https://soundcloud.com/uploader/one-more']), true);
+   assert.equal(SC.batch.length, 50);
+   assert.equal(SC.batch[49], 'https://soundcloud.com/uploader/one-more');
+  });
+ } finally {
+  clearTimeout(toastTimer);
+  clearTimeout(SC.timer);
+  SC.state = 'idle';
   resetLink();
   resetAddons();
  }
