@@ -1,10 +1,11 @@
 import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
-import {scLink} from './soundcloud.js';
+import {artPath, scLink} from './logic/clean.js';
 import {Lib} from './state.js';
-import {$, esc} from './ui/dom.js';
-import {renderView} from './views/index.js';
+import {artArrived, artHtml, songCover} from './ui/art.js';
+import {$, $$, esc} from './ui/dom.js';
+import {renderView, watchCover} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
@@ -14,10 +15,11 @@ const PROBLEMS = new Set([
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'play', 'account']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account']);
 const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
 const MAX_QUERY_BYTES = 120;
+const MAX_REF_BYTES = 500;
 const SEARCH_DEBOUNCE_MS = 250;
 const SEARCH_TIMEOUT_MS = 15000;
 const SAFE_HTTPS = /^https:\/\/[^\s<>"]{1,192}$/;
@@ -52,6 +54,8 @@ const ACCOUNT_PROBLEM_TEXT = {
 
 export const ADDONS = {list: []};
 const providerSearches = new Map();
+const providerArtists = new Map();
+const providerCollections = new Map();
 let pendingUninstall = null;
 let installingFocusId = null;
 let postUninstallFocusId = null;
@@ -112,6 +116,7 @@ export function resetAddons() {
  postUninstallFocusId = null;
  addonNotices.clear();
  resetProviderSearch();
+ resetProviderBrowse();
 }
 
 export function clearUninstallConfirm() {
@@ -204,6 +209,18 @@ export function onAddons(payload) {
    evictProviderSearchSongs(src);
   }
  }
+ for (const [key, entry] of [...providerArtists.entries()]) {
+  if (!canProviderBrowse(entry.source)) {
+   clearProviderEntry(entry);
+   providerArtists.delete(key);
+  }
+ }
+ for (const [key, entry] of [...providerCollections.entries()]) {
+  if (!canProviderBrowse(entry.source)) {
+   clearProviderEntry(entry);
+   providerCollections.delete(key);
+  }
+ }
  const trackedInstallId = installingFocusId
   || (activeAddon && ADDONS.list.some(a => a.id === activeAddon && a.state === 'installing') ? activeAddon : null);
  refreshSettingsSafe();
@@ -249,6 +266,13 @@ export function searchAddonFor(source) {
 }
 
 export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source);
+
+export function browseAddonFor(source) {
+ if (typeof source !== 'string' || !source || OFFICIAL_SOURCES.has(source)) return null;
+ return ADDONS.list.find(a => a.state === 'on' && a.source === source && a.capabilities.includes('browse')) || null;
+}
+
+export const canProviderBrowse = source => hasOp('providerArtist') && hasOp('providerCollection') && !!browseAddonFor(source);
 
 export function activeSearchProviderSources() {
  if (!hasOp('providerSearch')) return [];
@@ -518,10 +542,39 @@ export function onProviderSearchResults(payload) {
  clearTimeout(entry.timer);
  entry.timer = 0;
  entry.request = null;
+ entry.answered = payload.query_id;
+ entry.art = [];
  evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (route.name === 'search') renderView({keepFocus: true});
+}
+
+/* The page's id of a SoundCloud search result. */
+export const scSearchId = link => 'sc.search.' + link;
+
+/* Covers of the results shown, as the host gets them. Only the picture of a row or card changes, so the pointer, the focus
+   and a drag stay as they are. A song that is not drawn now takes its cover from the entry when it is. */
+export function onProviderSearchArt(payload) {
+ if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
+ const entry = providerSearches.get(payload.source);
+ if (!entry || entry.state !== 'done' || payload.query_id !== entry.answered) return;
+ for (const cover of payload.covers.slice(0, MAX_RESULTS)) {
+  const path = artPath(cover?.art_url), track = entry.tracks[cover?.index];
+  if (!path || !track) continue;
+  entry.art[cover.index] = path;
+  artArrived(path);
+  const id = scSearchId(track.identity?.soundCloud), s = Lib.songs.get(id);
+  if (!s) continue;
+  s.art = path;
+  for (const el of $$('#view .findRow, #view .findTop')) {
+   if (el.dataset?.song !== id) continue;
+   const art = el.querySelector?.('.art');
+   if (!art) continue;
+   art.outerHTML = artHtml(songCover(id));
+   watchCover(el.querySelector('.art img'));
+  }
+ }
 }
 
 export function providerSearchTracks(source, raw) {
@@ -529,7 +582,7 @@ export function providerSearchTracks(source, raw) {
  const entry = providerSearches.get(source);
  if (!entry || entry.term !== term || entry.state !== 'done') return [];
  if (source === 'soundcloud') {
-  return entry.tracks.flatMap(track => {
+  return entry.tracks.flatMap((track, index) => {
    const link = scLink(track?.identity?.soundCloud);
    const title = typeof track?.title === 'string' ? track.title.trim() : '';
    const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
@@ -537,7 +590,7 @@ export function providerSearchTracks(source, raw) {
    const album = typeof track.album === 'string' ? track.album.trim() : '';
    const rawMs = +(track.durationMs ?? track.duration_ms);
    const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
-   return [{link, title, artist, album, durationMs}];
+   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null}];
   });
  }
  return entry.tracks.flatMap((track, index) => {
@@ -569,4 +622,122 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
   return '<p class="scmsg" role="status">Could not reach ' + esc(label) + '. <button data-act="providerSearchRetry" data-source="' + esc(source) + '">Try again</button></p>';
  }
  return '';
+}
+
+function browseKey(source, ref) {
+ return String(source || '') + '\0' + String(ref || '').trim();
+}
+
+export function resetProviderBrowse() {
+ for (const entry of providerArtists.values()) clearProviderEntry(entry);
+ for (const entry of providerCollections.values()) clearProviderEntry(entry);
+ providerArtists.clear();
+ providerCollections.clear();
+}
+
+export function providerArtistState(source, ref) {
+ return providerArtists.get(browseKey(source, ref)) || null;
+}
+
+export function providerCollectionState(source, ref) {
+ return providerCollections.get(browseKey(source, ref)) || null;
+}
+
+export function requestProviderArtist(source, rawRef, force = false) {
+ const ref = String(rawRef || '').trim();
+ if (!canProviderBrowse(source) || !ref || new TextEncoder().encode(ref).length > MAX_REF_BYTES) return null;
+ const key = browseKey(source, ref);
+ const existing = providerArtists.get(key);
+ if (!force && existing && (existing.state === 'loading' || existing.state === 'done')) return existing;
+ clearProviderEntry(existing);
+ const request = send('providerArtist', {source, ref});
+ const entry = {
+  source,
+  ref,
+  request,
+  state: request === null ? 'failed' : 'loading',
+  artist: null,
+  tracks: [],
+  collections: [],
+  timer: 0
+ };
+ providerArtists.set(key, entry);
+ if (request !== null) {
+  entry.timer = setTimeout(() => {
+   if (providerArtists.get(key) !== entry || entry.request !== request) return;
+   entry.request = null;
+   entry.state = 'failed';
+  }, SEARCH_TIMEOUT_MS);
+ }
+ return entry;
+}
+
+export function requestProviderCollection(source, rawRef, force = false) {
+ const ref = String(rawRef || '').trim();
+ if (!canProviderBrowse(source) || !ref || new TextEncoder().encode(ref).length > MAX_REF_BYTES) return null;
+ const key = browseKey(source, ref);
+ const existing = providerCollections.get(key);
+ if (!force && existing && (existing.state === 'loading' || existing.state === 'done')) return existing;
+ clearProviderEntry(existing);
+ const request = send('providerCollection', {source, ref});
+ const entry = {
+  source,
+  ref,
+  request,
+  state: request === null ? 'failed' : 'loading',
+  collection: null,
+  tracks: [],
+  timer: 0
+ };
+ providerCollections.set(key, entry);
+ if (request !== null) {
+  entry.timer = setTimeout(() => {
+   if (providerCollections.get(key) !== entry || entry.request !== request) return;
+   entry.request = null;
+   entry.state = 'failed';
+  }, SEARCH_TIMEOUT_MS);
+ }
+ return entry;
+}
+
+export function onProviderArtist(payload) {
+ if (!payload || typeof payload !== 'object') return;
+ const entry = [...providerArtists.values()].find(
+  e => e.source === payload.source && e.request !== null && e.request === payload.query_id
+ );
+ if (!entry) return;
+ clearProviderEntry(entry);
+ entry.timer = 0;
+ entry.request = null;
+ if (payload.failed === true || !payload.artist || typeof payload.artist !== 'object') {
+  entry.artist = null;
+  entry.tracks = [];
+  entry.collections = [];
+  entry.state = 'failed';
+ } else {
+  entry.artist = payload.artist;
+  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+  entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
+  entry.state = 'done';
+ }
+}
+
+export function onProviderCollection(payload) {
+ if (!payload || typeof payload !== 'object') return;
+ const entry = [...providerCollections.values()].find(
+  e => e.source === payload.source && e.request !== null && e.request === payload.query_id
+ );
+ if (!entry) return;
+ clearProviderEntry(entry);
+ entry.timer = 0;
+ entry.request = null;
+ if (payload.failed === true || !payload.collection || typeof payload.collection !== 'object') {
+  entry.collection = null;
+  entry.tracks = [];
+  entry.state = 'failed';
+ } else {
+  entry.collection = payload.collection;
+  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+  entry.state = 'done';
+ }
 }

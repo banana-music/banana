@@ -5,7 +5,7 @@ import {LIBRARY_LINES as L} from '../logic/appleText.js';
 import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {providerLikedIds} from '../providers.js';
-import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, song, store, totalMs} from '../state.js';
+import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleFavoritesActionButtons, appleFavoritesBody, appleFavoritesMeta, appleLibraryBody, appleLibraryMeta, appleSections, activeLibSection, favoritesInfo, likedFilterHtml, sectionTabsHtml, sourceTabsHtml} from './appleLibrary.js';
@@ -19,7 +19,7 @@ export function libraryIds() {
    account's liked ids, exactly as before; a live account's Apple Music Favorites come from the browse feed instead. */
 export function localLikedIds() {
  ensureAppleLikeSongs();
- return [...new Set([...store.likes, ...appleLikedIds(), ...providerLikedIds()])].filter(id => song(id)).reverse();
+ return [...new Set([...store.likes, ...appleLikedIds(), ...scLikedIds(), ...providerLikedIds()])].filter(id => song(id)).reverse();
 }
 
 /* Apple Music is a source on Library and Liked songs only while an account is connected or signing in is the one thing

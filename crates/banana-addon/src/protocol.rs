@@ -12,6 +12,7 @@
 //! add-on answers that frame with an `account` answer. Older peers never see the new field or frame: the add-on checks
 //! Banana's version in `hello` before it offers the window flow, and Banana uses it only when an add-on asks for it.
 
+use crate::browse::{AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS};
 use crate::manifest::Capability;
 use crate::track::{AddonTrack, MAX_DURATION_MS};
 use serde::{Deserialize, Serialize, Serializer};
@@ -145,6 +146,16 @@ pub enum HostMessage {
         id: u32,
         url: String,
     },
+    Artist {
+        id: u32,
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Collection {
+        id: u32,
+        #[serde(rename = "ref")]
+        target: String,
+    },
     Account {
         id: u32,
         action: AccountAction,
@@ -207,6 +218,17 @@ pub enum AddonMessage {
     },
     Results {
         id: u32,
+        tracks: Vec<AddonTrack>,
+    },
+    Artist {
+        id: u32,
+        artist: AddonArtist,
+        tracks: Vec<AddonTrack>,
+        collections: Vec<AddonCollectionSummary>,
+    },
+    Collection {
+        id: u32,
+        collection: AddonCollection,
         tracks: Vec<AddonTrack>,
     },
     Account {
@@ -277,6 +299,12 @@ impl AddonMessage {
         let bounded = match &message {
             Self::Hello { name, .. } => name.as_ref().is_none_or(|name| name.chars().count() <= 60),
             Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            Self::Artist {
+                tracks,
+                collections,
+                ..
+            } => tracks.len() <= MAX_TRACKS && collections.len() <= MAX_COLLECTIONS,
+            Self::Collection { tracks, .. } => tracks.len() <= MAX_TRACKS,
             Self::Account {
                 signed_in,
                 display,
@@ -316,9 +344,11 @@ impl AddonMessage {
     pub fn answers(&self) -> Option<u32> {
         match self {
             Self::Hello { .. } | Self::Playback { .. } => None,
-            Self::Results { id, .. } | Self::Account { id, .. } | Self::Error { id, .. } => {
-                Some(*id)
-            }
+            Self::Results { id, .. }
+            | Self::Artist { id, .. }
+            | Self::Collection { id, .. }
+            | Self::Account { id, .. }
+            | Self::Error { id, .. } => Some(*id),
         }
     }
 }

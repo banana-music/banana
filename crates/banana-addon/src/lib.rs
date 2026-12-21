@@ -7,6 +7,7 @@
 //! It never starts a process. `banana-desktop` does that, inside an AppContainer from `banana-win32`. The page never
 //! sees an add-on's own data: only [`AddonView`] and tracks built and cleaned here. See `docs/addons.md`.
 
+mod browse;
 mod catalog;
 mod discover;
 mod manifest;
@@ -19,6 +20,12 @@ mod catalog_tests;
 #[cfg(test)]
 mod tests;
 
+pub use browse::{
+    AddonArtist, AddonCollection, AddonCollectionSummary, CollectionKind, MAX_COLLECTIONS,
+    MAX_REF_BYTES, ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView,
+    canonical_soundcloud_set, canonical_soundcloud_user, is_browse_ref, to_artist_view,
+    to_collection_summary_view, to_collection_view,
+};
 pub use catalog::{
     CATALOG, INDEX_ASSET, IndexError, MAX_INDEX_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILE_BYTES,
     MAX_PACKAGE_FILES, Official, PUBLIC_KEY, PackageFile, PackageIndex, SIGNATURE_ASSET,

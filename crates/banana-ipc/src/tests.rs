@@ -1,5 +1,6 @@
 use super::*;
 use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_core::session::SoundCloudPlacement;
 use serde_json::json;
 
 #[test]
@@ -709,6 +710,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtDemand,
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -1421,9 +1424,33 @@ fn soundcloud_link_accepts_only_ui_with_a_public_permalink() {
     let good = json!({"permalink": "https://www.soundcloud.com/artist/sets/playlist/"});
     assert!(matches!(
         decode(&request("ui", good.clone()), Sender::Ui),
-        Ok((_, Inbound::AddSoundCloudLink(link)))
+        Ok((_, Inbound::AddSoundCloudLink(link, SoundCloudPlacement::Next)))
             if link.as_str() == "https://soundcloud.com/artist/sets/playlist"
     ));
+    // Where the track goes is the page's choice; anything but next, end or now is refused.
+    for (name, placement) in [
+        ("next", SoundCloudPlacement::Next),
+        ("end", SoundCloudPlacement::End),
+        ("now", SoundCloudPlacement::Now),
+    ] {
+        let payload =
+            json!({"permalink": "https://soundcloud.com/artist/track", "placement": name});
+        assert!(matches!(
+            decode(&request("ui", payload), Sender::Ui),
+            Ok((_, Inbound::AddSoundCloudLink(_, got))) if got == placement
+        ));
+    }
+    assert_eq!(
+        decode(
+            &request(
+                "ui",
+                json!({"permalink": "https://soundcloud.com/artist/track", "placement": "front"})
+            ),
+            Sender::Ui
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
     assert_eq!(
         decode(&request("shell", good), Sender::Shell).unwrap_err(),
         IpcError::NotAllowed
@@ -3255,6 +3282,8 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
 
     for op in [
         OpName::ProviderSearch,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3279,6 +3308,20 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    let covers = Outbound::ProviderSearchArt {
+        source: "soundcloud".into(),
+        query_id: 4,
+        covers: vec![crate::ProviderCover {
+            index: 2,
+            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&covers).unwrap(),
+        json!({"op": "providerSearchArt",
+            "payload": {"source": "soundcloud", "query_id": 4, "covers": [
+                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
     );
     assert_eq!(
         serde_json::to_value(Outbound::Addons { addons: Vec::new() }).unwrap(),

@@ -31,7 +31,7 @@ mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
-        addons::{Addons, SignInWindowCommand, launch::SandboxLauncher},
+        addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
@@ -660,6 +660,7 @@ mod desktop {
         // SoundCloud artwork lives in memory only and shares the one art route
         // with the library's cached files.
         let soundcloud_art = Arc::new(MemoryArt::default());
+        let addon_art = Arc::clone(&soundcloud_art);
         let core_proxy = proxy.clone();
         let (core, worker) = CoreHandle::spawn_desktop(
             MODE,
@@ -775,6 +776,7 @@ mod desktop {
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
         let mut addons = Some(Box::new(
             Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
+                .with_covers(Covers::new(addon_art))
                 .with_sessions(Box::new(CredentialSessions::new(&app_dir))),
         ));
         let status = event_loop.run_return(|event, target, control_flow| {
