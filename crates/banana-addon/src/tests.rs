@@ -339,13 +339,12 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
     assert_eq!(meta.duration_ms, Some(215_000));
 
     let changed = |pointer: &str, value: serde_json::Value| {
-        let mut raw = serde_json::to_value(&json!({
+        let mut raw = json!({
             "id": "soundcloud:tracks:123",
             "title": "Song",
             "artist": "Uploader",
             "permalink": "https://soundcloud.com/uploader/song-one"
-        }))
-        .unwrap();
+        });
         *raw.pointer_mut(pointer).unwrap() = value;
         track(raw)
     };

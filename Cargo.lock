@@ -210,6 +210,7 @@ dependencies = [
 name = "banana-desktop"
 version = "0.0.0"
 dependencies = [
+ "banana-addon",
  "banana-api",
  "banana-apple",
  "banana-audio",
@@ -252,6 +253,7 @@ dependencies = [
 name = "banana-ipc"
 version = "0.0.0"
 dependencies = [
+ "banana-addon",
  "banana-core",
  "banana-playback",
  "serde",
