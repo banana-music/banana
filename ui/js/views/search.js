@@ -100,7 +100,12 @@ function providerSearchSong(providerSrc, track) {
   return s;
  }
  // A song only the add-on can play keeps one page id per identity, so its row, its queue entry and the player share it.
- if (track.identity?.addon) return Lib.songs.get(songFromMeta(track));
+ if (track.identity?.addon) {
+  const s = Lib.songs.get(songFromMeta(track));
+  if (track.credits?.length) s.addonArtists = track.credits;
+  if (track.art) s.art = track.art;
+  return s;
+ }
  const id = 'provider.search.' + providerSrc + '.' + track.idKey;
  const s = Lib.songs.get(id) || {id, transient: true};
  Object.assign(s, {
@@ -437,7 +442,7 @@ export function artistPage(src, s, canBrowse = canProviderBrowse) {
 
 function artistButton(src, page, body, cls) {
  const name = esc(page.name), id = esc(page.id);
- const menu = src === 'soundcloud' ? ` data-artist-name="${name}" data-artist-ref="${id}" data-artist-source="soundcloud"` : '';
+ const menu = src === 'soundcloud' ? ` data-artist-name="${name}" data-artist-ref="${id}" data-artist-source="soundcloud"` : src === 'spotify' ? ` data-artist-name="${name}"` : '';
  const service = src === 'local' ? 'This PC' : sourceName(src);
  return `<button class="${cls}" data-act="go" data-route="${page.route}" data-id="${id}"${menu} aria-label="${name}, ${esc(service)} artist page">${body}</button>`;
 }

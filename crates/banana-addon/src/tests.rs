@@ -589,12 +589,30 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
     // No identity yet for sources Banana cannot play.
     assert_eq!(to_track_meta("spotify", &good, false), None);
     // With an add-on that plays it, the track keeps its source and id; the add-on's link is not needed.
-    let played = to_track_meta("spotify", &good, true).unwrap();
+    let of_spotify = |id: &str| track(json!({"id": id, "title": "Song", "artist": "Band"}));
+    let song = of_spotify("spotify:track:2TpxZ7JUBn3uw46aR7qd6V");
+    let played = to_track_meta("spotify", &song, true).unwrap();
     assert_eq!(
         serde_json::to_value(&played.identity).unwrap(),
-        json!({"addon": {"source": "spotify", "id": "soundcloud:tracks:123"}})
+        json!({"addon": {"source": "spotify", "id": "spotify:track:2TpxZ7JUBn3uw46aR7qd6V"}})
     );
+    assert_eq!(to_track_meta("spotify", &song, false), None);
     assert_eq!(to_track_meta("local", &good, true), None);
+    for bad in [
+        "soundcloud:tracks:123",
+        "spotify:track:abc",
+        "spotify:track:2TpxZ7JUBn3uw46aR7qd6",
+        "spotify:track:2TpxZ7JUBn3uw46aR7qd6VV",
+        "spotify:track:2TpxZ7JUBn3uw46aR7qd6-",
+        "spotify:album:2TpxZ7JUBn3uw46aR7qd6V",
+        "2TpxZ7JUBn3uw46aR7qd6V",
+    ] {
+        assert_eq!(
+            to_track_meta("spotify", &of_spotify(bad), true),
+            None,
+            "{bad}"
+        );
+    }
 
     // The album is optional: a blank, control-only or oversized one is left out and the track stays.
     let album = |value: &str| {
@@ -885,4 +903,150 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
         canonical_soundcloud_set("https://soundcloud.com/uploader/track"),
         None
     );
+}
+
+const ARTIST: &str = "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF";
+const ALBUM: &str = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy";
+
+#[test]
+fn a_spotify_page_is_asked_for_by_its_own_kind_of_id_only() {
+    use BrowseKind::{Artist, Collection};
+    assert_eq!(
+        browse_ref("spotify", Artist, ARTIST).as_deref(),
+        Some(ARTIST)
+    );
+    assert_eq!(
+        browse_ref("spotify", Collection, ALBUM).as_deref(),
+        Some(ALBUM)
+    );
+    assert_eq!(browse_ref("spotify", Artist, ALBUM), None);
+    assert_eq!(browse_ref("spotify", Collection, ARTIST), None);
+    for bad in [
+        "",
+        "0OdUWJ0sBjDrqHygGUXeCF",
+        "spotify:artist:",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXeC",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXeCFF",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXe/F",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXe\u{e9}",
+        "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF",
+        "https://soundcloud.com/uploader",
+    ] {
+        assert_eq!(browse_ref("spotify", Artist, bad), None, "{bad}");
+    }
+    // SoundCloud keeps the check it had, whatever kind of page is asked for.
+    for same in [
+        "https://soundcloud.com/uploader",
+        "https://soundcloud.com/uploader/sets/night-ep",
+        "soundcloud:users:42",
+        ARTIST,
+    ] {
+        for kind in [Artist, Collection] {
+            assert_eq!(browse_ref("soundcloud", kind, same).as_deref(), Some(same));
+        }
+    }
+    assert_eq!(browse_ref("soundcloud", Artist, "https://a.test/<b>"), None);
+}
+
+#[test]
+fn spotify_views_need_an_id_and_the_public_page_of_that_id() {
+    let artist = |id: &str, permalink: &str| {
+        let raw = json!({"id": id, "name": "Band", "permalink": permalink,
+            "avatarUrl": "https://i.scdn.co/image/ab6761610000e5eb0000000000000000000000aa"});
+        to_artist_view("spotify", &serde_json::from_value(raw).unwrap())
+    };
+    let page = "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF";
+    let view = artist(ARTIST, page).unwrap();
+    assert_eq!((view.id.as_str(), view.permalink.as_str()), (ARTIST, page));
+    assert!(!serde_json::to_string(&view).unwrap().contains("scdn.co"));
+    for (id, permalink) in [
+        (ALBUM, page),
+        ("0OdUWJ0sBjDrqHygGUXeCF", page),
+        (
+            ARTIST,
+            "https://open.spotify.com/artist/1vCWHaC5f2uS3yhpwWbIA6",
+        ),
+        (
+            ARTIST,
+            "https://open.spotify.com/album/0OdUWJ0sBjDrqHygGUXeCF",
+        ),
+        (ARTIST, "https://evil.test/artist/0OdUWJ0sBjDrqHygGUXeCF"),
+        (
+            ARTIST,
+            "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF?si=1",
+        ),
+    ] {
+        assert_eq!(artist(id, permalink), None, "{id} {permalink}");
+    }
+
+    let album = |changes: serde_json::Value| {
+        let mut raw = json!({"id": ALBUM, "title": "First", "kind": "album", "artist": "Band, Guest",
+            "permalink": "https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy",
+            "artistPermalink": page, "releaseYear": "2024", "releaseDate": "2024-02-29",
+            "artists": [{"id": ARTIST, "name": "Band"}]});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        to_collection_view("spotify", &serde_json::from_value(raw).unwrap())
+    };
+    let view = album(json!({})).unwrap();
+    assert_eq!(view.artist_permalink.as_deref(), Some(page));
+    assert_eq!(view.release_date.as_deref(), Some("2024-02-29"));
+    assert_eq!(view.artists.len(), 1);
+    assert_eq!(album(json!({"id": ARTIST})), None);
+    assert_eq!(
+        album(json!({"permalink": "https://open.spotify.com/album/x"})),
+        None
+    );
+    // The artist's link belongs to the first credited artist, so without a credit there is none.
+    assert_eq!(
+        album(json!({"artists": []})).unwrap().artist_permalink,
+        None
+    );
+    for (date, kept) in [
+        ("2024", true),
+        ("2024-12", true),
+        ("2023-02-28", true),
+        ("2023-02-29", false),
+        ("1900-02-29", false),
+        ("2024-13-01", false),
+        ("2024-04-31", false),
+        ("2024-1-1", false),
+        ("2024-01-01-01", false),
+        ("2024-01-01T00:00", false),
+        ("", false),
+    ] {
+        let view = album(json!({"releaseDate": date})).unwrap();
+        assert_eq!(view.release_date.is_some(), kept, "{date}");
+        assert_eq!(view.release_year.as_deref(), Some("2024"));
+    }
+}
+
+#[test]
+fn credits_name_artist_pages_of_their_source_and_are_bounded() {
+    let credit = |id: &str, name: &str| AddonCredit {
+        id: id.into(),
+        name: name.into(),
+    };
+    let listed = [
+        credit(ARTIST, " Band "),
+        credit(ALBUM, "Not an artist"),
+        credit("spotify:artist:1vCWHaC5f2uS3yhpwWbIA6", "  "),
+        credit("spotify:artist:1vCWHaC5f2uS3yhpwWbIA6", "Guest"),
+    ];
+    let names: Vec<_> = to_credits("spotify", &listed)
+        .into_iter()
+        .map(|credit| credit.name.as_str().to_owned())
+        .collect();
+    assert_eq!(names, ["Band", "Guest"]);
+    assert!(to_credits("soundcloud", &listed).is_empty());
+
+    let results = |count: usize| {
+        let artists = vec![json!({"id": ARTIST, "name": "Band"}); count];
+        let body = json!({"type": "results", "id": 1, "tracks": [
+            {"id": "spotify:track:2TpxZ7JUBn3uw46aR7qd6V", "title": "Song", "artist": "Band", "artists": artists}]});
+        AddonMessage::decode(&serde_json::to_vec(&body).unwrap())
+    };
+    assert!(results(MAX_CREDITS).is_ok());
+    assert_eq!(results(MAX_CREDITS + 1), Err(FrameError::Malformed));
 }

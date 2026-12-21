@@ -31,8 +31,8 @@ use crate::{
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
     discord_rpc::{
-        DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot, preview_payload,
-        unix_now_ms,
+        ArtistPicture, DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot,
+        preview_payload, unix_now_ms,
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
@@ -76,6 +76,7 @@ struct DiscordPreview {
     kept: Option<Preview>,
     current: Option<Preview>,
     shown: Option<(Option<Preview>, Instant)>,
+    picture: ArtistPicture,
 }
 
 impl DiscordPreview {
@@ -131,6 +132,11 @@ pub enum CoreMsg {
     SoundCloudListing(Listing),
     /// A listed playlist, settled song by song on its worker.
     SoundCloudPlaylist(Box<ResolvedPlaylist>),
+    /// The artist picture for the Discord preview was downloaded, or could not be.
+    PreviewPicture {
+        address: String,
+        path: Option<String>,
+    },
     SoundCloudReport(PlayerReport),
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
@@ -599,6 +605,17 @@ fn resolve_soundcloud_playlist(
     })
 }
 
+/// A SoundCloud artist picture for the Discord preview in Settings, with the same hosts, checks and size limit as
+/// covers. `url` passed [`soundcloud::cover_url`].
+fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
+    let picture = soundcloud::artwork(&HttpOEmbed::new(), url).ok()?;
+    let kind = match picture.kind {
+        ArtworkKind::Jpeg => ArtKind::Jpeg,
+        ArtworkKind::Png => ArtKind::Png,
+    };
+    Some((kind, picture.bytes))
+}
+
 /// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
 /// both are quiet. False when the sink is gone.
 fn pump_addons(
@@ -909,6 +926,9 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::PreviewPicture { address, path }) => {
+                preview.picture.arrived(&address, path);
+            }
             Ok(CoreMsg::SoundCloudReport(report)) => {
                 if !deliver(&mut sink, router.report_soundcloud(report)) {
                     break;
@@ -936,6 +956,9 @@ fn run(
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
+            Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
+                preview.picture.arrived(&address, path);
+            }
             Ok(CoreMsg::Apple(event)) => {
                 let messages = router.apple_event(event);
                 drain_log(&mut router);
@@ -1053,6 +1076,33 @@ fn run(
                                 .clone()
                                 .unwrap_or_else(|| Preview::sample(card)),
                         );
+                        // The page draws only Banana's own pictures, so the artist's is downloaded off this thread: a
+                        // SoundCloud one here, an Apple one by the Apple side.
+                        if let Some(current) = &mut preview.current
+                            && let Some((art, tx)) = &soundcloud
+                        {
+                            let held = |path: &str| art.holds(path);
+                            if let Some(address) =
+                                preview.picture.wanted(current.artist_address(), held)
+                            {
+                                if let Some(url) = soundcloud::cover_url(&address) {
+                                    let (art, tx) = (Arc::clone(art), tx.clone());
+                                    // A thread that cannot start leaves the drawn figure.
+                                    let _ = thread::Builder::new()
+                                        .name("banana-preview-art".into())
+                                        .spawn(move || {
+                                            let path = fetch_soundcloud_picture(&url).map(
+                                                |(kind, bytes)| art.insert(&address, kind, bytes),
+                                            );
+                                            let _ =
+                                                tx.send(CoreMsg::PreviewPicture { address, path });
+                                        });
+                                } else if let Some(side) = apple.as_mut() {
+                                    side.send(vec![AppleRequest::PreviewPicture { address }]);
+                                }
+                            }
+                            preview.picture.attach(current);
+                        }
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }

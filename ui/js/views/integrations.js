@@ -1,4 +1,5 @@
 import {appleOn} from '../apple.js';
+import {artPath} from '../logic/clean.js';
 import {artHtml} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
@@ -11,7 +12,7 @@ import {isLocked, lockOf, refreshSettings, settingsTab, valueOf} from './setting
 
 const DISCORD_LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#FFFFFF" d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.4 18.4 0 0 0-5.6 0L8.6 3a19.7 19.7 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 18.1A19.9 19.9 0 0 0 6.2 21l1.2-2a12.9 12.9 0 0 1-1.9-.9l.5-.4a14.2 14.2 0 0 0 12.1 0l.5.4c-.6.4-1.2.7-1.9.9l1.2 2a19.8 19.8 0 0 0 6-3c.5-5.2-.9-9.7-3.6-13.6zM8 15.3c-1.2 0-2.2-1.1-2.2-2.4S6.8 10.5 8 10.5s2.2 1.1 2.2 2.4-1 2.4-2.2 2.4zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4z"/></svg>';
 const LASTFM_LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><text x="12" y="16" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">fm</text></svg>';
-// No artist picture can be drawn in the page (only Discord loads it from the web): a plain figure stands in for it.
+// The page draws only Banana's own pictures: this figure stands in until the host holds the artist's, and if it cannot.
 const ARTIST_PICTURE = '<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="#C9A98A"/><circle cx="50" cy="40" r="18" fill="#6B4A3A"/><path d="M18 100a32 32 0 0 1 64 0z" fill="#6B4A3A"/></svg>';
 
 export const LINE_ORDERS = [['songArtistAlbum', 'Song, artist, album'], ['songAlbumArtist', 'Song, album, artist'], ['artistSongAlbum', 'Artist, song, album'], ['artistAlbumSong', 'Artist, album, song'], ['albumSongArtist', 'Album, song, artist'], ['albumArtistSong', 'Album, artist, song']];
@@ -53,7 +54,7 @@ export function cleanDiscordPreview(p) {
  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
  const playing = cleanActivity(p.playing);
  if (!playing || !time(p.now)) return null;
- return {playing, paused: cleanActivity(p.paused), advancing: p.advancing === true, now: p.now, art: text(p.art, 512) || null, cover: text(p.cover, 512), logo: text(p.logo, 512), smallLogo: text(p.smallLogo, 512), sample: p.sample === true};
+ return {playing, paused: cleanActivity(p.paused), advancing: p.advancing === true, now: p.now, art: text(p.art, 512) || null, artistArt: artPath(p.artistArt) || null, cover: text(p.cover, 512), logo: text(p.logo, 512), smallLogo: text(p.smallLogo, 512), sample: p.sample === true};
 }
 export function onDiscordPreview(p) {
  preview = cleanDiscordPreview(p);
@@ -77,12 +78,12 @@ function timeParts(a) {
  const total = Math.max(1, a.end - a.start);
  return {elapsed: Math.min(elapsed, total), total};
 }
-function cardHtml(a, paused) {
+function cardHtml(a) {
  const lines = [a.details, a.state, a.third].filter(Boolean);
  const cover = a.large && a.large !== preview.logo ? artHtml({art: preview.art}, 'dccover', {tint: false}) : '<span class="dccover dclogo">' + MARK_SMALL + '</span>';
  const badge = a.small === preview.smallLogo
-  ? '<span class="dcsmall dcwave">' + MARK_SMALL.replace('bn-np--s', 'bn-np--s' + (paused ? ' is-still' : ' is-playing')) + '</span>'
-  : a.small ? '<span class="dcsmall dcartist">' + ARTIST_PICTURE + '</span>' : '';
+  ? '<span class="dcsmall dcwave">' + MARK_SMALL + '</span>'
+  : a.small ? '<span class="dcsmall dcartist">' + ARTIST_PICTURE + (preview.artistArt ? '<img alt="" src="' + preview.artistArt + '">' : '') + '</span>' : '';
  const t = timeParts(a);
  const elapsedLine = t && t.total === undefined ? '<div class="dcline dcelapsed"><span class="dcnow">' + mmss(t.elapsed) + '</span> elapsed</div>' : '';
  // An SVG bar: the page's rules allow no style attribute in generated markup.
@@ -98,7 +99,7 @@ function memberLine(a) {
 }
 function previewHtml() {
  const paused = mode === 'paused', a = paused ? preview.paused : preview.playing;
- const card = a ? cardHtml(a, paused) : '<div class="dchidden">Nothing shows while paused</div>';
+ const card = a ? cardHtml(a) : '<div class="dchidden">Nothing shows while paused</div>';
  const member = '<div class="dcmember"><span class="dcavatar" aria-hidden="true"></span><span class="dcwho"><span class="dcname">you</span><span class="dcstatus">' + esc(memberLine(a)) + '</span></span></div>';
  const states = [['playing', 'Playing'], ['paused', 'Paused']];
  const switcher = '<div class="igmode"><div class="seg" role="radiogroup" aria-label="Preview state">' + states.map(([v, t]) => '<button role="radio" data-act="discordPreview" data-val="' + v + '" aria-checked="' + (mode === v) + '" tabindex="' + (mode === v ? 0 : -1) + '">' + t + '</button>').join('') + '</div></div>';

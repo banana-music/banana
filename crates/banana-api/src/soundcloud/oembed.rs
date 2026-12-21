@@ -119,6 +119,13 @@ impl ArtworkFetcher for HttpOEmbed {
         if thumbnail_url(url.as_str()).is_none() {
             return Err(ApiError::Decode);
         }
+        self.download(url)
+    }
+}
+
+impl HttpOEmbed {
+    /// One picture of at most [`MAX_ARTWORK_BYTES`]. The caller has checked the host.
+    pub(crate) fn download(&self, url: &Url) -> Result<Vec<u8>, ApiError> {
         let response = self
             .0
             .get(url.as_str())
@@ -151,7 +158,11 @@ pub fn artwork(fetcher: &impl ArtworkFetcher, thumbnail: &str) -> Result<Artwork
     let url = thumbnail_url(thumbnail)
         .and_then(|valid| Url::parse(&valid).ok())
         .ok_or(ApiError::Decode)?;
-    let bytes = fetcher.fetch_artwork(&url)?;
+    typed_artwork(fetcher.fetch_artwork(&url)?)
+}
+
+/// Downloaded bytes as an image, by their signature.
+pub(crate) fn typed_artwork(bytes: Vec<u8>) -> Result<Artwork, ApiError> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_ARTWORK_BYTES {
         return Err(ApiError::Decode);
     }
