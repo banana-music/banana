@@ -39,6 +39,7 @@ pub enum OpName {
     PlayNext,
     PlayNextRun,
     AddToEnd,
+    InsertBefore,
     AppendArtistTrack,
     AddSoundCloudLink,
     PlayNow,
@@ -1391,6 +1392,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | PlayNext
                 | PlayNextRun
                 | AddToEnd
+                | InsertBefore
                 | AppendArtistTrack
                 | AddSoundCloudLink
                 | PlayNow
@@ -2044,7 +2046,18 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
     {
         return Err(IpcError::Schema);
     }
-    if let Some(track) = payload.get("track").and_then(Value::as_object) {
+    for track in payload
+        .get("track")
+        .into_iter()
+        .chain(
+            payload
+                .get("tracks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(Value::as_object)
+    {
         if track.keys().any(|key| {
             !matches!(
                 key.as_str(),
