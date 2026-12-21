@@ -317,7 +317,7 @@ export function addonsGroupHtml() {
   const noticeLine = noticeText ? '<div class="ld addonnotice" role="status">' + esc(noticeText) + '</div>' : '';
   const disclaimer = addon.disclaimer ? '<div class="ld addondisc">' + esc(addon.disclaimer) + '</div>' : '';
   const homepage = addon.homepage
-   ? '<div class="ld addonhome">' + esc(addon.homepage) + '</div>'
+   ? '<div class="ld addonhome"><a class="textlink" href="' + esc(addon.homepage) + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc('Source code for ' + addon.name) + '">Source</a></div>'
    : '';
   let controls;
   if (addon.state === 'available' || addon.state === 'installing') {
