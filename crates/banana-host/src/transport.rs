@@ -90,6 +90,8 @@ pub(super) fn write_message(
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchArt { .. }
+        | Outbound::ProviderArtist { .. }
+        | Outbound::ProviderCollection { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;
