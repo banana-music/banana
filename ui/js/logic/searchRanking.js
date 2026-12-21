@@ -208,6 +208,8 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
       }
       if (whole) base = Math.max(base, R.contains);
       score = tiered(base, full);
+    } else if (s.providerMatch && !hasTags) {
+      score = 1;
     }
     return { ...s, kind: 'song', score };
   }).filter((s) => s.score > 0);
