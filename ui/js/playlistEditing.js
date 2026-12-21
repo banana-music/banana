@@ -1,3 +1,4 @@
+import {setPlaylistGenre} from './logic/playlistGenres.js';
 import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
 import {sortStateOf} from './logic/listTools.js';
 import {fallbackCover} from './logic/color.js';
@@ -159,6 +160,9 @@ export function deletePlaylistRecord(id) {
   const i = store.playlists.findIndex(x => x && x.id === id);
   if (i < 0) return null;
   const [gone] = store.playlists.splice(i, 1);
+  const genreKey = 'local:' + id;
+  const genre = store.playlistGenres.get(genreKey);
+  store.playlistGenres.delete(genreKey);
   const foldersBefore = folders().map(f => ({...f}));
   pruneFolders();
   save();
@@ -167,6 +171,7 @@ export function deletePlaylistRecord(id) {
   if (route.name === 'playlist' && route.id === id) go({name: 'home'}, {replace: true});
   toast('Deleted ' + gone.title, () => {
     store.playlists.splice(i, 0, gone);
+    if (genre) setPlaylistGenre(store.playlistGenres, genreKey, genre);
     // Deleting the playlist can prune its now-empty folder; Undo must bring that folder back too.
     const current = folders();
     for (const [at, f] of foldersBefore.entries()) {

@@ -44,6 +44,7 @@ fn browse_page_is_bounded_before_it_reaches_the_page() {
             .collect(),
     }));
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 70,
         generation: 1,
         scope: 20,
@@ -137,6 +138,7 @@ fn a_trimmed_browse_page_clears_its_cursor_so_load_more_cannot_skip_rows_or_loop
     for attempt in 0..2u32 {
         let id = 72 + attempt;
         let out = router.apple_event(AppleEvent::BrowsePage {
+            playlist_genre_key: None,
             id,
             generation: 1,
             scope: 22 + u64::from(attempt),
@@ -170,6 +172,7 @@ fn a_trimmed_browse_page_clears_its_cursor_so_load_more_cannot_skip_rows_or_loop
 
     // A page that fits keeps its cursor, so normal Load more still reaches the worker's next page.
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 78,
         generation: 1,
         scope: 25,
@@ -235,6 +238,7 @@ fn nested_recommendation_shelves_with_quote_heavy_text_stay_inside_one_encoded_f
         "the unbounded nested page would not fit one frame"
     );
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 71,
         generation: 1,
         scope: 21,

@@ -647,6 +647,12 @@ pub enum Outbound {
         #[serde(skip_serializing_if = "Option::is_none")]
         total: Option<u32>,
     },
+    /// Optional private metadata sent immediately before the library playlist page for this request.
+    ApplePlaylistGenreKey {
+        id: u32,
+        generation: u64,
+        key: String,
+    },
     /// An `appleBrowse` that produced no page, with one of the closed [`AppleBrowseFailure`] codes.
     AppleBrowseFailed {
         id: u32,
@@ -1066,6 +1072,8 @@ pub enum AppleRowAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseSongRow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre_names: Vec<banana_core::track::PlainText>,
     pub occurrence_key: String,
     pub position: u32,
     pub track: banana_core::track::TrackMeta,

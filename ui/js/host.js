@@ -16,6 +16,7 @@ import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
+import {onApplePlaylistGenreKey} from './browse/responses.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
 import {onArtBindings, onArtPage, onArtState} from './ui/artRegistry.js';
@@ -194,6 +195,7 @@ export function onBridge(m) {
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;
    case WIRE.out.browseState: onAppleBrowseState(m.payload); break;
+   case WIRE.out.playlistGenreKey: onApplePlaylistGenreKey(m.payload); break;
    case WIRE.out.browsePage: onAppleBrowsePage(m.payload); break;
    case WIRE.out.browseFailed: onAppleBrowseFailed(m.payload); break;
    case WIRE.out.browseMeta: onAppleBrowseMeta(m.payload); break;

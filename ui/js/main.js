@@ -9,6 +9,7 @@ import {AB, browseAct, browseRowPlay, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
 import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
+import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
@@ -161,6 +162,7 @@ document.addEventListener('click', e => {
   case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
   case 'plCoverAuto': autoPlaylistCoverInEditor(); break;
   case 'plToggleFolder': togglePlaylistFolder(b.dataset.folderId); break;
+  case 'playlistGenre': openPlaylistGenre(b); break;
   case 'plSearch': PLS.open = !PLS.open; if (!PLS.open) PLS.filter = ''; renderPlSearch(); renderPlaylists(); if (PLS.open) $('#plq').focus(); break;
   case 'plSearchClose': PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); break;
   case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, playlistMenuItems(), {align: 'side', onPick: v => { if (applyPlaylistMenuChoice(v) && route.name === 'home') renderView({keepFocus: true}); }}); break;

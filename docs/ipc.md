@@ -51,6 +51,16 @@ Lists sent to the page are capped as well. Library data arrives in pages, and th
 
 The add-on operations (`providerSearch`, `setAddonEnabled`, `installAddon`, `uninstallAddon`, `addonAccount`, `openAddonSignIn`, `checkAddonUpdates`) and messages (`addons`, `providerSearchResults`, `providerSearchArt`) take their limits from `crates/banana-addon`: a 120-byte query, a checked source name and add-on id, and at most 50 tracks per answer. Each entry of `addons` carries `enabled`, and may carry `update: true`, a `problem` or a `notice` code from a fixed list. The `addons` message carries `can_check_updates: true` only in a debug build, which alone answers `checkAddonUpdates`. The router only queues the operations for the add-on supervisor. See [addons.md](addons.md).
 
+## Playlist genres
+
+A library playlist track row in `appleBrowsePage` may include `genreNames` with up to eight Apple genre names, each at most 96 bytes. A local library song may carry the same field with its one file tag. Empty lists are omitted. Pages without these fields still load normally.
+
+For a successful Apple library playlist read, the host may send `applePlaylistGenreKey {id, generation, key}` just before `appleBrowsePage`. The page accepts it only for the pending playlist request in the current Apple generation. The key is 64 lowercase hex characters. Windows Credential Manager holds the per-install HMAC secret. The key message contains no Apple playlist ID, name, or browse reference.
+
+The page keeps up to 512 playlist genre choices in Banana's local settings. Each Apple choice stores only its opaque key and genre. Sign-out clears the browse data and leaves the choices on disk. Apple gives a playlist a new library ID if it is removed and added again. That new library entry has no saved genre.
+
+An older page ignores the key message. With an older host, the Apple playlist page still opens and omits the editable chip.
+
 ## Adding a command
 
 A command from the page touches these places, in this order:

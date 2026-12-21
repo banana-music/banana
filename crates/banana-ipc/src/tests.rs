@@ -2153,6 +2153,7 @@ fn search_contract_fixture_matches_the_wire_types() {
     };
     let song = |position: u32, id: &str, title: &str, artist: &str, album: &str, ms: u32| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            genre_names: Vec::new(),
             occurrence_key: format!("w2-9-{position}"),
             position,
             track: TrackMeta {
@@ -2585,6 +2586,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
         collection: collection.clone(),
         items: vec![
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: "w3-7-0".into(),
                 position: 0,
                 track: track.clone(),
@@ -2592,6 +2594,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 art_key: AppleBrowseArtKey::new("b7-0"),
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: "w3-7-1".into(),
                 position: 1,
                 track: track.clone(),
@@ -2805,6 +2808,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
     let rows: Vec<AppleBrowseItem> = (0..MAX_APPLE_BROWSE_ROWS)
         .map(|n| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: format!("w3-7-{n}"),
                 position: n as u32,
                 track: TrackMeta {

@@ -683,6 +683,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
     ids.iter()
         .map(|id| AppleSong {
             isrc: None,
+            genre_names: Vec::new(),
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
@@ -909,6 +910,7 @@ fn pages(out: &[WorkerOut]) -> Vec<PageEvent> {
                 items,
                 next_cursor,
                 total: _,
+                playlist_genre_key: _,
             } => Some((
                 *id,
                 *generation,

@@ -35,6 +35,7 @@ mod wave5_local {
             .map(|i| {
                 let id = song_id(i);
                 LibSong {
+                    genre_names: Vec::new(),
                     id: id.as_str().into(),
                     title: PlainText::sanitize(title),
                     artist_id: ARTIST.into(),
