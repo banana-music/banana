@@ -905,6 +905,46 @@ fn account_of<'a>(out: &'a [Outbound], id: &str) -> Option<&'a AccountView> {
         .as_ref()
 }
 
+/// An add-on whose manifest allows `account` but whose `hello` leaves it out, as the official SoundCloud add-on does unless
+/// Banana offers its sign-in window.
+#[test]
+fn a_running_add_on_shows_its_hello_capabilities_not_the_manifest_ones() {
+    let mut harness = Harness::new(
+        "hello-caps",
+        &[("soundcloud-web", "soundcloud", hello_search)],
+    );
+    let out = harness.addons.start(harness.now);
+    // Off, the page gets the manifest's list, and no account.
+    let view = list(&out)
+        .unwrap()
+        .iter()
+        .find(|v| v.id == "soundcloud-web")
+        .unwrap();
+    assert!(view.capabilities.contains(&Capability::Account));
+    assert!(view.account.is_none());
+
+    harness.switch("soundcloud-web", true);
+    let out = harness.until(has_state("soundcloud-web", AddonState::On));
+    let view = list(&out)
+        .unwrap()
+        .iter()
+        .find(|v| v.id == "soundcloud-web")
+        .unwrap();
+    // On, it gets what the add-on said. Without `account` there is no account to wait for.
+    assert_eq!(view.capabilities, [Capability::Search]);
+    assert!(view.account.is_none());
+
+    // Turned off again, the manifest's list is back and the account stays out.
+    let out = harness.switch("soundcloud-web", false);
+    let view = list(&out)
+        .unwrap()
+        .iter()
+        .find(|v| v.id == "soundcloud-web")
+        .unwrap();
+    assert!(view.capabilities.contains(&Capability::Account));
+    assert!(view.account.is_none());
+}
+
 fn has_account(state: AccountState) -> impl FnMut(&[Outbound]) -> bool {
     move |out| account_of(out, "soundcloud-web").is_some_and(|account| account.state == state)
 }

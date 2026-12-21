@@ -34,7 +34,7 @@ pub const CATALOG: &[Official] = &[
         repo: "banana-music/banana-spotify",
         name: "Spotify (unofficial)",
         source: "spotify",
-        disclaimer: "Unofficial. Needs Premium. Your account could be banned.",
+        disclaimer: "Unofficial. Needs Premium.",
     },
 ];
 
@@ -60,7 +60,7 @@ pub const MAX_PACKAGE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ASSET_NAME_BYTES: usize = 100;
 const MAX_TAG_BYTES: usize = 40;
-const MAX_PATH_BYTES: usize = 200;
+pub(crate) const MAX_PATH_BYTES: usize = 200;
 
 /// Where GitHub serves a release asset from, directly or after a redirect.
 const DOWNLOAD_HOSTS: [&str; 3] = [
