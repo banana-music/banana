@@ -1,4 +1,4 @@
-//! Covers of add-on search results.
+//! Covers of add-on search results, artist pages and release pages.
 //!
 //! An add-on names a picture by address, and that address is never fetched as it comes: `banana_api` accepts SoundCloud's
 //! own picture hosts only, and the page gets the local `/art/` path the picture is held at. The results go out first and
@@ -24,6 +24,8 @@ use std::{
 const THREADS: usize = 4;
 /// The largest cover a result may have. A 300 px one is about 30 KB.
 const MAX_COVER_BYTES: usize = 256 * 1024;
+/// The largest 500 px picture of an artist or release page.
+const MAX_LARGE_BYTES: usize = 512 * 1024;
 /// After this many downloads without a connection the rest of the search keeps its placeholders.
 const MAX_OFFLINE: usize = THREADS;
 
@@ -31,6 +33,26 @@ const MAX_OFFLINE: usize = THREADS;
 const NO_SEARCH: u64 = u64::MAX;
 
 type Fetch = Arc<dyn Fn(&str) -> Result<Artwork, ApiError> + Send + Sync>;
+
+/// The page a set of covers is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    /// Search results: only the newest search gets covers.
+    Search,
+    /// An artist or release page. The page keeps each one it loaded, so its pictures are never dropped for a newer one.
+    Browse,
+}
+
+/// One picture of an artist or release page to get.
+#[derive(Debug)]
+pub struct Wanted {
+    /// Its place on the page, as `providerBrowseArt` counts.
+    pub index: u32,
+    /// The address the add-on gave.
+    pub address: String,
+    /// The page draws it large.
+    pub large: bool,
+}
 
 /// Downloads the covers of the newest search and drops what is left of an older one.
 pub struct Covers {
@@ -50,6 +72,7 @@ impl std::fmt::Debug for Covers {
 /// One cover that arrived.
 #[derive(Debug)]
 pub struct Arrived {
+    page: Page,
     source: String,
     query_id: u32,
     cover: ProviderCover,
@@ -84,22 +107,50 @@ impl Covers {
         wanted: &[(u32, String)],
         sink: &EventSink,
     ) -> Option<Outbound> {
-        let search = u64::from(query_id);
-        if self.newest.load(Ordering::SeqCst) != search {
+        if self.newest.load(Ordering::SeqCst) != u64::from(query_id) {
             return None;
         }
+        let wanted = wanted.iter().filter_map(|(index, address)| {
+            Some((*index, soundcloud::cover_url(address)?, MAX_COVER_BYTES))
+        });
+        self.get(Page::Search, source, query_id, wanted, sink)
+    }
+
+    /// [`Covers::start`] for an artist or release page.
+    pub fn start_browse(
+        &self,
+        source: &str,
+        query_id: u32,
+        wanted: &[Wanted],
+        sink: &EventSink,
+    ) -> Option<Outbound> {
+        let wanted = wanted.iter().filter_map(|one| {
+            Some(if one.large {
+                let url = soundcloud::large_cover_url(&one.address)?;
+                (one.index, url, MAX_LARGE_BYTES)
+            } else {
+                let url = soundcloud::cover_url(&one.address)?;
+                (one.index, url, MAX_COVER_BYTES)
+            })
+        });
+        self.get(Page::Browse, source, query_id, wanted, sink)
+    }
+
+    fn get(
+        &self,
+        page: Page,
+        source: &str,
+        query_id: u32,
+        wanted: impl Iterator<Item = (u32, String, usize)>,
+        sink: &EventSink,
+    ) -> Option<Outbound> {
+        let search = u64::from(query_id);
         let mut held = Vec::new();
         let mut missing = VecDeque::new();
-        for (index, address) in wanted {
-            let Some(url) = soundcloud::cover_url(address) else {
-                continue;
-            };
+        for (index, url, max) in wanted {
             match self.art.find_source(&url) {
-                Some(art_url) => held.push(ProviderCover {
-                    index: *index,
-                    art_url,
-                }),
-                None => missing.push_back((*index, url)),
+                Some(art_url) => held.push(ProviderCover { index, art_url }),
+                None => missing.push_back((index, url, max)),
             }
         }
         let threads = missing.len().min(THREADS);
@@ -114,18 +165,18 @@ impl Covers {
             let _ = thread::Builder::new()
                 .name("banana-addon-art".into())
                 .spawn(move || {
-                    while newest.load(Ordering::SeqCst) == search
+                    while (page == Page::Browse || newest.load(Ordering::SeqCst) == search)
                         && offline.load(Ordering::SeqCst) < MAX_OFFLINE
                     {
                         let next = missing
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .pop_front();
-                        let Some((index, url)) = next else {
+                        let Some((index, url, max)) = next else {
                             return;
                         };
                         let picture = match fetch(&url) {
-                            Ok(picture) if picture.bytes.len() <= MAX_COVER_BYTES => picture,
+                            Ok(picture) if picture.bytes.len() <= max => picture,
                             Err(ApiError::Offline) => {
                                 offline.fetch_add(1, Ordering::SeqCst);
                                 continue;
@@ -141,6 +192,7 @@ impl Covers {
                             id: String::new(),
                             run: 0,
                             kind: EventKind::Cover(Arrived {
+                                page,
                                 source: source.clone(),
                                 query_id,
                                 cover: ProviderCover { index, art_url },
@@ -152,26 +204,40 @@ impl Covers {
                     }
                 });
         }
-        message(source, query_id, held)
+        message(page, source, query_id, held)
     }
 
     /// The page message for a cover that arrived, unless the user has searched for something else since.
     pub fn arrived(&self, arrived: Arrived) -> Option<Outbound> {
         let Arrived {
+            page,
             source,
             query_id,
             cover,
         } = arrived;
-        (self.newest.load(Ordering::SeqCst) == u64::from(query_id))
-            .then(|| message(&source, query_id, vec![cover]))
+        (page == Page::Browse || self.newest.load(Ordering::SeqCst) == u64::from(query_id))
+            .then(|| message(page, &source, query_id, vec![cover]))
             .flatten()
     }
 }
 
-fn message(source: &str, query_id: u32, covers: Vec<ProviderCover>) -> Option<Outbound> {
-    (!covers.is_empty()).then(|| Outbound::ProviderSearchArt {
-        source: source.to_owned(),
-        query_id,
-        covers,
+fn message(
+    page: Page,
+    source: &str,
+    query_id: u32,
+    covers: Vec<ProviderCover>,
+) -> Option<Outbound> {
+    let source = source.to_owned();
+    (!covers.is_empty()).then_some(match page {
+        Page::Search => Outbound::ProviderSearchArt {
+            source,
+            query_id,
+            covers,
+        },
+        Page::Browse => Outbound::ProviderBrowseArt {
+            source,
+            query_id,
+            covers,
+        },
     })
 }

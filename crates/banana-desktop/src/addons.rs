@@ -28,7 +28,7 @@ use banana_core::track::PlainText;
 use banana_host::AddonRequest;
 use banana_ipc::Outbound;
 use banana_store::{FileBackend, PrefsBackend};
-use covers::Covers;
+use covers::{Covers, Wanted};
 use install::{Failure, Installer, Prepared};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -1626,21 +1626,50 @@ impl Addons {
                     collections,
                 },
             ) => {
-                if let Some(artist) = to_artist_view(&source, artist) {
-                    let tracks = tracks
+                if let Some(view) = to_artist_view(&source, artist) {
+                    let (tracks, track_art): (Vec<_>, Vec<_>) = tracks
                         .iter()
-                        .filter_map(|track| to_track_meta(&source, track, plays))
-                        .collect();
-                    let collections = collections
+                        .filter_map(|track| {
+                            Some((
+                                to_track_meta(&source, track, plays)?,
+                                track.artwork_url.clone(),
+                            ))
+                        })
+                        .unzip();
+                    // A release without a picture of its own shows the artist's.
+                    let (collections, collection_art): (Vec<_>, Vec<_>) = collections
                         .iter()
-                        .filter_map(|item| to_collection_summary_view(&source, item))
-                        .collect();
-                    out.push(fit_artist(
-                        source.clone(),
+                        .filter_map(|item| {
+                            Some((
+                                to_collection_summary_view(&source, item)?,
+                                item.artwork_url
+                                    .clone()
+                                    .or_else(|| artist.avatar_url.clone()),
+                            ))
+                        })
+                        .unzip();
+                    let message = fit_artist(source.clone(), query_id, view, tracks, collections);
+                    // The pictures are counted over what the page was sent, which a long answer may have been cut to.
+                    let wanted = match &message {
+                        Outbound::ProviderArtist {
+                            artist: Some(_),
+                            tracks,
+                            collections,
+                            ..
+                        } => browse_art(
+                            artist.avatar_url.clone(),
+                            track_art.into_iter().take(tracks.len()),
+                            collection_art.into_iter().take(collections.len()),
+                        ),
+                        _ => Vec::new(),
+                    };
+                    out.push(message);
+                    out.extend(browse_covers(
+                        self.covers.as_ref(),
+                        &source,
                         query_id,
-                        artist,
-                        tracks,
-                        collections,
+                        &wanted,
+                        &self.sink,
                     ));
                 } else {
                     out.push(failed_artist(&source, query_id));
@@ -1650,12 +1679,40 @@ impl Addons {
                 out.push(failed_artist(&source, query_id));
             }
             (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
-                if let Some(collection) = to_collection_view(&source, collection) {
-                    let tracks = tracks
+                if let Some(view) = to_collection_view(&source, collection) {
+                    let (tracks, track_art): (Vec<_>, Vec<_>) = tracks
                         .iter()
-                        .filter_map(|track| to_track_meta(&source, track, plays))
-                        .collect();
-                    out.push(fit_collection(source.clone(), query_id, collection, tracks));
+                        .filter_map(|track| {
+                            Some((
+                                to_track_meta(&source, track, plays)?,
+                                track.artwork_url.clone(),
+                            ))
+                        })
+                        .unzip();
+                    let message = fit_collection(source.clone(), query_id, view, tracks);
+                    let wanted = match &message {
+                        Outbound::ProviderCollection {
+                            collection: Some(_),
+                            tracks,
+                            ..
+                        } => browse_art(
+                            collection
+                                .artwork_url
+                                .clone()
+                                .or_else(|| track_art.iter().flatten().next().cloned()),
+                            track_art.into_iter().take(tracks.len()),
+                            std::iter::empty(),
+                        ),
+                        _ => Vec::new(),
+                    };
+                    out.push(message);
+                    out.extend(browse_covers(
+                        self.covers.as_ref(),
+                        &source,
+                        query_id,
+                        &wanted,
+                        &self.sink,
+                    ));
                 } else {
                     out.push(failed_collection(&source, query_id));
                 }
@@ -1695,6 +1752,40 @@ impl Addons {
         }
         out
     }
+}
+
+/// Gets the pictures of an artist or release page. SoundCloud's picture hosts are the only ones Banana knows for an
+/// add-on source.
+fn browse_covers(
+    covers: Option<&Covers>,
+    source: &str,
+    query_id: u32,
+    wanted: &[Wanted],
+    sink: &EventSink,
+) -> Option<Outbound> {
+    let covers = covers.filter(|_| source == "soundcloud")?;
+    covers.start_browse(source, query_id, wanted, sink)
+}
+
+/// The pictures of an artist or release page, numbered as `providerBrowseArt` counts: the page's own picture, then each
+/// track's, then each release's. The page's own and the releases are drawn large.
+fn browse_art(
+    head: Option<String>,
+    tracks: impl ExactSizeIterator<Item = Option<String>>,
+    collections: impl Iterator<Item = Option<String>>,
+) -> Vec<Wanted> {
+    std::iter::once((head, true))
+        .chain(tracks.map(|address| (address, false)))
+        .chain(collections.map(|address| (address, true)))
+        .enumerate()
+        .filter_map(|(index, (address, large))| {
+            Some(Wanted {
+                index: u32::try_from(index).ok()?,
+                address: address?,
+                large,
+            })
+        })
+        .collect()
 }
 
 /// What an add-on sent back for a request.

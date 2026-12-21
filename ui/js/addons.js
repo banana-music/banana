@@ -869,6 +869,8 @@ export function onProviderArtist(payload) {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
+  entry.answered = payload.query_id;
+  entry.art = [];
   entry.state = 'done';
  }
  if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
@@ -890,7 +892,34 @@ export function onProviderCollection(payload) {
  } else {
   entry.collection = payload.collection;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+  entry.answered = payload.query_id;
+  entry.art = [];
   entry.state = 'done';
  }
  if (route.name === 'scCollection' && route.id === entry.ref) renderView({keepFocus: true});
+}
+
+/* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
+   then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
+export function onProviderBrowseArt(payload) {
+ if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
+ const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;
+ const artist = [...providerArtists.values()].find(holds);
+ const entry = artist || [...providerCollections.values()].find(holds);
+ if (!entry) return;
+ const shown = route.name === (artist ? 'scArtist' : 'scCollection') && route.id === entry.ref;
+ for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS)) {
+  const path = artPath(cover?.art_url), index = cover?.index;
+  if (!path || !Number.isInteger(index) || index < 0) continue;
+  entry.art[index] = path;
+  artArrived(path);
+  const link = scLink(entry.tracks[index - 1]?.identity?.soundCloud);
+  const song = link && Lib.songs.get('sc.browse.' + link);
+  if (song) song.art = path;
+  if (!shown) continue;
+  for (const art of $$('#view [data-scart="' + index + '"] > .art')) {
+   art.innerHTML = '<img alt="" src="' + esc(path) + '" data-tint-src>';
+   watchCover(art.querySelector('img'));
+  }
+ }
 }

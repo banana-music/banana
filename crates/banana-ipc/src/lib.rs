@@ -533,6 +533,14 @@ pub enum Outbound {
         query_id: u32,
         covers: Vec<ProviderCover>,
     },
+    /// Pictures of a `providerArtist` or `providerCollection` sent before, as they arrive. A cover's `index` names what it
+    /// is for: 0 is the page's own picture (the avatar, or the release's cover), then come the `tracks` in order, then an
+    /// artist's `collections` in order.
+    ProviderBrowseArt {
+        source: String,
+        query_id: u32,
+        covers: Vec<ProviderCover>,
+    },
     /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded.
     ProviderArtist {
         source: String,

@@ -8,23 +8,33 @@ import {esc} from '../ui/dom.js';
 import {MARK_SMALL, SERVICE_PATHS, icon} from '../ui/icons.js';
 import {heartBtn, likeableSong, overflowBtn, setTint} from './shared.js';
 
+/* The header cover: SoundCloud's picture once the host has sent it. */
+const coverSource = (entry, ref) => ({cover: fallbackCover(entry.collection.id || ref), art: entry.art?.[0]});
+
+export function tintScCollection(rawRef) {
+ const ref = scSetLink(rawRef);
+ const entry = ref && providerCollectionState('soundcloud', ref);
+ if (entry && entry.state === 'done' && entry.collection) setTint(coverTint(coverSource(entry, ref)));
+}
+
 /* ---------- SoundCloud album and playlist page ----------
    Reuses the album page header (.colhead) and standard song rows (.findRows.full). Shows the uploader/artist once with
    a link to their SoundCloud artist page, SoundCloud mark, no repeated "Uploaded by", and no visible "Open on
    SoundCloud" link ("Open on SoundCloud" lives in right-click and More menus only). */
 
 function scMarkHtml(size = 13) {
- return '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" fill="currentColor" aria-hidden="true"><path d="' + SERVICE_PATHS.soundcloud + '"/></svg></span>';
+ return '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" fill="currentColor" aria-hidden="true">' + SERVICE_PATHS.soundcloud + '</svg></span>';
 }
 
-function kindLabel(kind) {
+export function kindLabel(kind) {
  if (kind === 'album') return 'Album';
  if (kind === 'ep') return 'EP';
  if (kind === 'single') return 'Single';
  return 'Playlist';
 }
 
-function registerBrowseTrack(track) {
+/* The page's song for a track of an artist or release page, with its picture once the host has sent it. */
+export function registerBrowseTrack(track, art) {
  const link = scLink(track?.identity?.soundCloud);
  const title = typeof track?.title === 'string' ? track.title.trim() : '';
  const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
@@ -40,17 +50,18 @@ function registerBrowseTrack(track) {
   albumName: typeof track.album === 'string' ? track.album.trim() : '',
   durationMs: Number.isFinite(+(track.durationMs ?? track.duration_ms)) ? Math.max(0, Math.round(+(track.durationMs ?? track.duration_ms))) : 0,
   identity: {soundCloud: link},
-  art: s.art || null,
+  art: art || s.art || null,
   sc: {link, sound: null}
  });
  Lib.songs.set(id, s);
  return s;
 }
 
-function trackRowsHtml(tracks, colArtist) {
- if (!tracks.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
+/* The song rows of a release, and of an artist's whole list. `rows` holds each song and its place for a picture. */
+export function trackRowsHtml(rows, colArtist) {
+ if (!rows.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
  const head = '<div class="findRow findHead"><span>#</span><span>Title</span><span class="findAlbum">Album</span><span>Time</span></div>';
- const body = tracks.map((s, i) => {
+ const body = rows.map(({s, at}, i) => {
   const playing = S.cur && S.cur.song === s.id;
   const heart = likeableSong(s) ? heartBtn(s.id) : '';
   const more = overflowBtn(s.title);
@@ -58,7 +69,7 @@ function trackRowsHtml(tracks, colArtist) {
   const showArtist = s.artistName && s.artistName !== colArtist ? esc(s.artistName) : '';
   return '<div class="findRow' + (playing ? ' playing' : '') + '" data-song="' + esc(s.id) + '">' +
    '<button class="findNum" aria-label="Play ' + esc(s.title) + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '"><span>' + (i + 1) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
-   '<div class="findTrack">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +
+   '<div class="findTrack" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +
    '<div><button class="ellipsis" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
    (showArtist ? '<span class="findMeta">' + scMarkHtml(12) + '<span class="ellipsis">' + showArtist + '</span></span>' : '') +
    '</div></div>' +
@@ -91,8 +102,9 @@ export function viewScCollection(rawRef) {
  }
 
  const col = entry.collection;
- const tracks = (entry.tracks || []).map(registerBrowseTrack).filter(Boolean);
- const cover = {cover: fallbackCover(col.id || ref)};
+ const rows = (entry.tracks || []).map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i]), at: 1 + i})).filter(row => row.s);
+ const tracks = rows.map(row => row.s);
+ const cover = coverSource(entry, ref);
  setTint(coverTint(cover));
 
  const artistRef = scUserLink(col.artistPermalink);
@@ -114,9 +126,9 @@ export function viewScCollection(rawRef) {
  const totalDur = tracks.reduce((sum, s) => sum + (s.durationMs || 0), 0);
  const foot = [col.releaseYear || '', totalCount ? plural(totalCount, 'song', 'songs') + (totalDur ? ', ' + fmtTotal(totalDur) : '') : ''].filter(Boolean).map(esc).join(' · ');
 
- return '<div class="colhead">' + artHtml(cover, 'cover') + '<div class="info"><div class="kind">' + scMarkHtml(13) + ' ' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
+ return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + scMarkHtml(13) + ' ' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  trackRowsHtml(tracks, col.artist) +
+  trackRowsHtml(rows, col.artist) +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }

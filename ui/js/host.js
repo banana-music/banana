@@ -10,7 +10,7 @@ import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
-import {onAddons, onProviderArtist, onProviderCollection, onProviderSearchArt, onProviderSearchResults} from './addons.js';
+import {onAddons, onProviderArtist, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchResults} from './addons.js';
 import {onLinkError} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
@@ -158,6 +158,7 @@ export function onBridge(m) {
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
    case 'providerArtist': onProviderArtist(m.payload); break;
+   case 'providerBrowseArt': onProviderBrowseArt(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',

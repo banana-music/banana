@@ -1,7 +1,8 @@
 //! Add-on artist and album/playlist (collection) browse types and validation.
 //!
 //! Nothing an add-on sends reaches the page until checked and cleaned here: text is sanitized with [`PlainText`],
-//! SoundCloud user and set permalinks are canonicalized, and raw remote artwork URLs are not passed to the page.
+//! SoundCloud user and set permalinks are canonicalized, and raw remote artwork URLs are not passed to the page: the
+//! host downloads those pictures and names them by its own local paths (`providerBrowseArt`).
 
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};

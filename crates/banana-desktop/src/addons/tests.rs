@@ -1170,6 +1170,104 @@ fn with_covers(message: &Value) -> Vec<Value> {
     }
 }
 
+fn with_browse_art(message: &Value) -> Vec<Value> {
+    let art = |name: &str| format!("https://i1.sndcdn.com/{name}-large.jpg");
+    let track = |n: u32, cover: Option<String>| {
+        json!({"id": format!("sc-{n}"), "title": format!("Song {n}"), "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/song-{n}"), "artworkUrl": cover})
+    };
+    let release = |n: u32, cover: Option<String>| {
+        json!({"id": format!("set-{n}"), "title": format!("Set {n}"), "kind": "playlist", "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/sets/set-{n}"), "artworkUrl": cover})
+    };
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse"]})]
+        }
+        Some("artist") => vec![json!({"type": "artist", "id": message["id"],
+            "artist": {"id": "soundcloud:users:1", "name": "Uploader",
+                       "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar")},
+            "tracks": [track(0, Some(art("first"))), track(1, None), track(2, Some(art("third")))],
+            "collections": [release(0, Some(art("set"))), release(1, None)]})],
+        Some("collection") => vec![json!({"type": "collection", "id": message["id"],
+            "collection": {"id": "set-0", "title": "Set 0", "kind": "playlist", "artist": "Uploader",
+                           "permalink": "https://soundcloud.com/uploader/sets/set-0"},
+            "tracks": [track(0, None), track(1, Some(art("second")))]})],
+        _ => Vec::new(),
+    }
+}
+
+/// The pictures told to an artist or release page for `query`, by their place on it.
+fn browse_covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderBrowseArt {
+                query_id, covers, ..
+            } if *query_id == query => Some(covers),
+            _ => None,
+        })
+        .flatten()
+        .map(|cover| (cover.index, cover.art_url.clone()))
+        .collect()
+}
+
+#[test]
+fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large() {
+    let mut harness = Harness::new("browse-art", &[("covers", "soundcloud", with_browse_art)]);
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+
+    harness.request(AddonRequest::Artist {
+        query_id: 7,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    // The avatar, two of the three tracks, the release with a picture, and the avatar again for the one without.
+    let out = harness.until(|out| browse_covers_of(out, 7).len() == 5);
+    let held = browse_covers_of(&out, 7);
+    assert_eq!(held.keys().copied().collect::<Vec<_>>(), [0, 1, 3, 4, 5]);
+    assert_eq!(held[&0], held[&5], "one picture, downloaded once");
+    let mut urls = asked.lock().unwrap().clone();
+    urls.sort();
+    urls.dedup();
+    assert_eq!(
+        urls,
+        [
+            "https://i1.sndcdn.com/avatar-t500x500.jpg",
+            "https://i1.sndcdn.com/first-t300x300.jpg",
+            "https://i1.sndcdn.com/set-t500x500.jpg",
+            "https://i1.sndcdn.com/third-t300x300.jpg",
+        ]
+    );
+
+    // A search typed meanwhile takes nothing from a page's pictures, and a release page falls back to a track's.
+    harness.search(8, "q");
+    harness.request(AddonRequest::Collection {
+        query_id: 9,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/set-0".into(),
+    });
+    let out = harness.until(|out| browse_covers_of(out, 9).len() == 2);
+    assert_eq!(
+        browse_covers_of(&out, 9)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [0, 2]
+    );
+}
+
 /// The covers told to the page for `query`, by place in the results.
 fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
     out.iter()

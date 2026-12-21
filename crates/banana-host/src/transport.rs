@@ -90,6 +90,7 @@ pub(super) fn write_message(
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchArt { .. }
+        | Outbound::ProviderBrowseArt { .. }
         | Outbound::ProviderArtist { .. }
         | Outbound::ProviderCollection { .. }
         | Outbound::Error { .. } => UI,
