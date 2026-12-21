@@ -193,8 +193,11 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
   const containsQuery = allowContains(qNorm) ? qNorm : '';
   const hasContains = text => !!containsQuery && normalize(text).includes(containsQuery);
   const coverOf = fields => wordsCovered(queryWords, fields, significant);
+  // SoundCloud's own artists, albums and playlists (`scOnly`) land after everything else, so they follow the cards that
+  // are already there instead of pushing them along. The top result is picked from all of them by score alone.
   const ranked = (list) => list.filter((x) => x.score > 0)
-    .sort((a, b) => (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
+    .sort((a, b) => (a.scOnly ? 1 : 0) - (b.scOnly ? 1 : 0)
+      || (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
   const localExact = (name, src) => src === 'local' && normalize(name) === qNorm;
   // The query names an artist when its whole free text equals one of a song's credited names.
   const freeNorm = queryWords.join(' ');

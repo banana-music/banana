@@ -226,6 +226,8 @@ struct Running {
     late: BTreeSet<u32>,
     /// The newest search that did not fit in the requests out at once: page query id and query.
     waiting: Option<(u32, String)>,
+    /// The same for the newest request for artists, albums and playlists, which has a place of its own.
+    waiting_catalog: Option<(u32, String)>,
     /// Set once an add-on with an account answered `hello`.
     account: Option<Account>,
     /// Ids of recent plays: what an add-on still says about an old one is ignored.
@@ -244,6 +246,8 @@ struct Pending {
 enum Request {
     /// A search, with the page's query id.
     Search(u32),
+    /// A request for the artists, albums and playlists of a search, with the page's query id.
+    Catalog(u32),
     /// An artist page request, with the page's query id.
     Artist(u32),
     /// An album or playlist page request, with the page's query id.
@@ -338,6 +342,7 @@ impl Running {
         self.hello_by.is_none()
     }
 
+    /// A request for a catalog is left out: it has a place of its own, so it never takes one from a search or a page.
     fn searches_out(&self) -> usize {
         self.pending
             .values()
@@ -358,6 +363,15 @@ impl Running {
                 .pending
                 .values()
                 .any(|pending| matches!(pending.request, Request::Search(_)))
+    }
+
+    /// Whether a request for artists, albums and playlists may go out now. As with searches, one is out at a time and
+    /// the newest waits. Searches do not count, so neither ever holds up the other.
+    fn can_ask_catalog(&self) -> bool {
+        !self
+            .pending
+            .values()
+            .any(|pending| matches!(pending.request, Request::Catalog(_)))
     }
 
     fn take_id(&mut self) -> u32 {
@@ -432,6 +446,14 @@ fn failed_search(source: &str, query_id: u32) -> Outbound {
         source: source.to_owned(),
         query_id,
         tracks: Vec::new(),
+        failed: true,
+    }
+}
+
+fn failed_catalog(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderSearchCatalog {
+        source: source.to_owned(),
+        query_id,
         artists: Vec::new(),
         collections: Vec::new(),
         failed: true,
@@ -613,6 +635,7 @@ impl Addons {
         if !matches!(
             request,
             AddonRequest::Search { .. }
+                | AddonRequest::SearchCatalog { .. }
                 | AddonRequest::Artist { .. }
                 | AddonRequest::Collection { .. }
         ) {
@@ -624,6 +647,11 @@ impl Addons {
                 source,
                 query,
             } => self.search(query_id, &source, query, now),
+            AddonRequest::SearchCatalog {
+                query_id,
+                source,
+                query,
+            } => self.search_catalog(query_id, &source, query, now),
             AddonRequest::Artist {
                 query_id,
                 source,
@@ -811,13 +839,15 @@ impl Addons {
             AddonMessage::Results {
                 id: request,
                 tracks,
+            } => self.answer(&id, request, Reply::Tracks(&tracks), now),
+            AddonMessage::Catalog {
+                id: request,
                 artists,
                 collections,
             } => self.answer(
                 &id,
                 request,
-                Reply::Results {
-                    tracks: &tracks,
+                Reply::Catalog {
                     artists: &artists,
                     collections: &collections,
                 },
@@ -916,6 +946,9 @@ impl Addons {
                     Request::Search(query_id) => {
                         out.push(failed_search(&running.source, query_id));
                     }
+                    Request::Catalog(query_id) => {
+                        out.push(failed_catalog(&running.source, query_id));
+                    }
                     Request::Artist(query_id) => {
                         out.push(failed_artist(&running.source, query_id));
                     }
@@ -936,6 +969,7 @@ impl Addons {
                 }
             }
             out.extend(Self::send_waiting(running, now));
+            out.extend(Self::send_waiting_catalog(running, now));
             let asking = running.asking_account();
             if let Some(account) = &mut running.account
                 && let Some(wait) = account.wait
@@ -1452,6 +1486,7 @@ impl Addons {
             pending: BTreeMap::new(),
             late: BTreeSet::new(),
             waiting: None,
+            waiting_catalog: None,
             account: None,
             plays: BTreeSet::new(),
             events: (now, 0),
@@ -1563,6 +1598,37 @@ impl Addons {
             .collect()
     }
 
+    fn search_catalog(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        query: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        if source == "soundcloud"
+            && let Some(covers) = &self.covers
+        {
+            covers.expect_catalog(query_id);
+        }
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::CatalogSearch)
+            })
+        }) else {
+            return vec![failed_catalog(source, query_id)];
+        };
+        // As in `search`: this one waits its turn, and replaces (fails) an older one that was waiting.
+        let replaced = running.waiting_catalog.replace((query_id, query));
+        let mut out: Vec<_> = replaced
+            .map(|(old, _)| failed_catalog(source, old))
+            .into_iter()
+            .collect();
+        out.extend(Self::send_waiting_catalog(running, now));
+        out
+    }
+
     fn artist(
         &mut self,
         query_id: u32,
@@ -1641,6 +1707,16 @@ impl Addons {
         }
     }
 
+    fn send_waiting_catalog(running: &mut Running, now: Instant) -> Option<Outbound> {
+        if !running.can_ask_catalog() {
+            return None;
+        }
+        let (query_id, query) = running.waiting_catalog.take()?;
+        let message = |id| HostMessage::CatalogSearch { id, query };
+        (!running.send(Request::Catalog(query_id), message, now))
+            .then(|| failed_catalog(&running.source, query_id))
+    }
+
     /// An answer to request `request`.
     fn answer(&mut self, id: &str, request: u32, reply: Reply, now: Instant) -> Vec<Outbound> {
         let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
@@ -1658,27 +1734,8 @@ impl Addons {
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
         let mut out = Vec::new();
-        let catalog_search = running.capabilities.contains(&Capability::CatalogSearch);
         match (asked, reply) {
-            // Artists and collections in a search answer are only for an add-on that said in `hello` it sends them.
-            (
-                Request::Search(_),
-                Reply::Results {
-                    artists,
-                    collections,
-                    ..
-                },
-            ) if !catalog_search && (!artists.is_empty() || !collections.is_empty()) => {
-                return self.stop_failed(id, STOPPED, now);
-            }
-            (
-                Request::Search(query_id),
-                Reply::Results {
-                    tracks,
-                    artists,
-                    collections,
-                },
-            ) => {
+            (Request::Search(query_id), Reply::Tracks(tracks)) => {
                 let (tracks, pictures): (Vec<_>, Vec<_>) = tracks
                     .iter()
                     .filter_map(|track| {
@@ -1688,7 +1745,31 @@ impl Addons {
                         ))
                     })
                     .unzip();
-                let (artists, artist_pictures): (Vec<_>, Vec<_>) = artists
+                let results = fit_results(source.clone(), query_id, tracks);
+                let shown = match &results {
+                    Outbound::ProviderSearchResults { tracks, .. } => tracks.len(),
+                    _ => 0,
+                };
+                out.push(results);
+                // SoundCloud's picture hosts are the only ones Banana knows for an add-on source.
+                if source == "soundcloud"
+                    && let Some(covers) = &self.covers
+                {
+                    let wanted = wanted_covers(None, pictures, shown);
+                    out.extend(covers.start(&source, query_id, &wanted, &self.sink));
+                }
+            }
+            (Request::Search(query_id), Reply::Error) => {
+                out.push(failed_search(&source, query_id));
+            }
+            (
+                Request::Catalog(query_id),
+                Reply::Catalog {
+                    artists,
+                    collections,
+                },
+            ) => {
+                let (artists, avatars): (Vec<_>, Vec<_>) = artists
                     .iter()
                     .filter_map(|artist| {
                         let mut view = to_artist_view(&source, artist)?;
@@ -1698,7 +1779,7 @@ impl Addons {
                         Some((view, artist.avatar_url.clone()))
                     })
                     .unzip();
-                let (collections, collection_pictures): (Vec<_>, Vec<_>) = collections
+                let (collections, artworks): (Vec<_>, Vec<_>) = collections
                     .iter()
                     .filter_map(|item| {
                         Some((
@@ -1707,39 +1788,26 @@ impl Addons {
                         ))
                     })
                     .unzip();
-                let results = fit_results(source.clone(), query_id, tracks, artists, collections);
+                let results = fit_catalog(&source, query_id, artists, collections);
                 let shown = match &results {
-                    Outbound::ProviderSearchResults {
-                        tracks,
+                    Outbound::ProviderSearchCatalog {
                         artists,
                         collections,
                         ..
-                    } => [tracks.len(), artists.len(), collections.len()],
-                    _ => [0; 3],
+                    } => (artists.len(), collections.len()),
+                    _ => (0, 0),
                 };
                 out.push(results);
-                // SoundCloud's picture hosts are the only ones Banana knows for an add-on source.
                 if source == "soundcloud"
                     && let Some(covers) = &self.covers
                 {
-                    let mut wanted = Vec::new();
-                    for (of, pictures, shown) in [
-                        (None, pictures, shown[0]),
-                        (Some(CoverOf::Artist), artist_pictures, shown[1]),
-                        (Some(CoverOf::Collection), collection_pictures, shown[2]),
-                    ] {
-                        wanted.extend(
-                            (0..)
-                                .zip(pictures)
-                                .take(shown)
-                                .filter_map(|(index, picture)| Some((of, index, picture?))),
-                        );
-                    }
+                    let mut wanted = wanted_covers(Some(CoverOf::Artist), avatars, shown.0);
+                    wanted.extend(wanted_covers(Some(CoverOf::Collection), artworks, shown.1));
                     out.extend(covers.start(&source, query_id, &wanted, &self.sink));
                 }
             }
-            (Request::Search(query_id), Reply::Error) => {
-                out.push(failed_search(&source, query_id));
+            (Request::Catalog(query_id), Reply::Error) => {
+                out.push(failed_catalog(&source, query_id));
             }
             (
                 Request::Artist(query_id),
@@ -1813,6 +1881,7 @@ impl Addons {
         }
         running.pending.remove(&request);
         out.extend(Self::send_waiting(running, now));
+        out.extend(Self::send_waiting_catalog(running, now));
         if before != running.account.as_ref().map(|account| account.view.clone()) {
             out.extend(self.views());
         }
@@ -1822,8 +1891,8 @@ impl Addons {
 
 /// What an add-on sent back for a request.
 enum Reply<'a> {
-    Results {
-        tracks: &'a [banana_addon::AddonTrack],
+    Tracks(&'a [banana_addon::AddonTrack]),
+    Catalog {
         artists: &'a [AddonArtist],
         collections: &'a [AddonCollectionSummary],
     },
@@ -1848,38 +1917,15 @@ enum Reply<'a> {
 /// A successful `providerSearchResults`, with tracks left out from the end until the page message fits in
 /// [`banana_ipc::MAX_FRAME_BYTES`]. Fifty tracks with every text field at its longest are about twice that, and a
 /// message that does not fit would never reach the page.
-/// Artists and collections (at most 10 each, with no description) always fit beside some tracks; should they not, the
-/// collections and then the artists go too.
 fn fit_results(
     source: String,
     query_id: u32,
     tracks: Vec<banana_core::track::TrackMeta>,
-    mut artists: Vec<ProviderArtistView>,
-    mut collections: Vec<ProviderCollectionSummaryView>,
 ) -> Outbound {
-    let only = |artists: &[ProviderArtistView], collections: &[ProviderCollectionSummaryView]| {
-        banana_ipc::encode(&Outbound::ProviderSearchResults {
-            source: source.clone(),
-            query_id,
-            tracks: Vec::new(),
-            artists: artists.to_vec(),
-            collections: collections.to_vec(),
-            failed: false,
-        })
-        .is_ok()
-    };
-    while !collections.is_empty() && !only(&artists, &collections) {
-        collections.pop();
-    }
-    while !artists.is_empty() && !only(&artists, &collections) {
-        artists.pop();
-    }
     let message = |tracks: Vec<banana_core::track::TrackMeta>| Outbound::ProviderSearchResults {
         source: source.clone(),
         query_id,
         tracks,
-        artists: artists.clone(),
-        collections: collections.clone(),
         failed: false,
     };
     let fits = |count: usize| banana_ipc::encode(&message(tracks[..count].to_vec())).is_ok();
@@ -1899,6 +1945,43 @@ fn fit_results(
     let mut tracks = tracks;
     tracks.truncate(low);
     message(tracks)
+}
+
+/// The pictures of the first `shown` results of one list, by place.
+fn wanted_covers(
+    of: Option<CoverOf>,
+    pictures: Vec<Option<String>>,
+    shown: usize,
+) -> Vec<(Option<CoverOf>, u32, String)> {
+    (0..)
+        .zip(pictures)
+        .take(shown)
+        .filter_map(|(index, picture)| Some((of, index, picture?)))
+        .collect()
+}
+
+/// A successful `providerSearchCatalog`. Ten of each fit in one page message; should very long text ever make them too
+/// large, collections and then artists are left out from the end.
+fn fit_catalog(
+    source: &str,
+    query_id: u32,
+    mut artists: Vec<ProviderArtistView>,
+    mut collections: Vec<ProviderCollectionSummaryView>,
+) -> Outbound {
+    loop {
+        let message = Outbound::ProviderSearchCatalog {
+            source: source.to_owned(),
+            query_id,
+            artists: artists.clone(),
+            collections: collections.clone(),
+            failed: false,
+        };
+        if banana_ipc::encode(&message).is_ok()
+            || (collections.pop().is_none() && artists.pop().is_none())
+        {
+            return message;
+        }
+    }
 }
 
 fn fit_artist(
@@ -1987,6 +2070,7 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
         .into_values()
         .filter_map(|pending| match pending.request {
             Request::Search(query_id) => Some(failed_search(&source, query_id)),
+            Request::Catalog(query_id) => Some(failed_catalog(&source, query_id)),
             Request::Artist(query_id) => Some(failed_artist(&source, query_id)),
             Request::Collection(query_id) => Some(failed_collection(&source, query_id)),
             Request::Account { .. } => None,
@@ -1997,6 +2081,12 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
             .waiting
             .take()
             .map(|(query_id, _)| failed_search(&source, query_id)),
+    );
+    out.extend(
+        running
+            .waiting_catalog
+            .take()
+            .map(|(query_id, _)| failed_catalog(&source, query_id)),
     );
     out
 }

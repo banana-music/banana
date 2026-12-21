@@ -88,6 +88,7 @@ pub enum OpName {
     AppleArtDemand,
     AppleArtMiss,
     ProviderSearch,
+    ProviderSearchCatalog,
     ProviderArtist,
     ProviderCollection,
     SetAddonEnabled,
@@ -209,6 +210,12 @@ pub enum Inbound {
     AppleArtMiss(AppleArtMiss),
     /// A search of one source (such as `soundcloud`) that an add-on serves. Answered by `providerSearchResults`.
     ProviderSearch {
+        source: String,
+        query: String,
+    },
+    /// The artists, albums and playlists of a search, from an add-on with `catalogSearch`. Answered by
+    /// `providerSearchCatalog`. A request of its own, so the tracks never wait for it.
+    ProviderSearchCatalog {
         source: String,
         query: String,
     },
@@ -335,6 +342,11 @@ impl fmt::Debug for Inbound {
             Self::AppleArtMiss(_) => f.write_str("AppleArtMiss"),
             Self::ProviderSearch { source, query } => f
                 .debug_struct("ProviderSearch")
+                .field("source", source)
+                .field("query_len", &query.len())
+                .finish(),
+            Self::ProviderSearchCatalog { source, query } => f
+                .debug_struct("ProviderSearchCatalog")
                 .field("source", source)
                 .field("query_len", &query.len())
                 .finish(),
@@ -521,19 +533,23 @@ pub enum Outbound {
         can_check_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
-    /// `artists` and `collections` come only from an add-on with `catalogSearch`, and are left out when empty.
     ProviderSearchResults {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        failed: bool,
+    },
+    /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
+    /// empty.
+    ProviderSearchCatalog {
+        source: String,
+        query_id: u32,
         artists: Vec<banana_addon::ProviderArtistView>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
     },
-    /// Covers of a `providerSearchResults` sent before, as they arrive. Each names its result by its place in `tracks`,
-    /// or in `artists` or `collections` when it says so in `of`.
+    /// Covers of a `providerSearchResults` or `providerSearchCatalog` sent before, as they arrive. Each names its result
+    /// by its place in `tracks`, or in `artists` or `collections` when it says so in `of`.
     ProviderSearchArt {
         source: String,
         query_id: u32,
@@ -847,12 +863,12 @@ pub struct ProviderCover {
     pub index: u32,
     /// A local art route path (`/art/<32 hex>.jpg|png`), never a remote address.
     pub art_url: String,
-    /// Left out for a track's cover, so the message stays as it was for tracks.
+    /// Left out for a track's cover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub of: Option<CoverOf>,
 }
 
-/// Which list of a `providerSearchResults` a cover belongs to, when not `tracks`.
+/// Which list of a `providerSearchCatalog` a cover belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CoverOf {
@@ -1364,6 +1380,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtDemand
                 | AppleArtMiss
                 | ProviderSearch
+                | ProviderSearchCatalog
                 | ProviderArtist
                 | ProviderCollection
                 | SetAddonEnabled
@@ -1643,7 +1660,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             miss.validate()?;
             Inbound::AppleArtMiss(miss)
         }
-        ProviderSearch => {
+        ProviderSearch | ProviderSearchCatalog => {
             let ProviderSearchPayload { source, query } = parse(payload)?;
             if !banana_addon::is_source(&source) {
                 return Err(IpcError::Bounds);
@@ -1652,9 +1669,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             if query.is_empty() || query.len() > banana_addon::MAX_QUERY_BYTES {
                 return Err(IpcError::Bounds);
             }
-            Inbound::ProviderSearch {
-                source,
-                query: query.to_owned(),
+            let query = query.to_owned();
+            if op == ProviderSearch {
+                Inbound::ProviderSearch { source, query }
+            } else {
+                Inbound::ProviderSearchCatalog { source, query }
             }
         }
         ProviderArtist | ProviderCollection => {

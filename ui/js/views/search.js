@@ -12,7 +12,7 @@ import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchArtists, providerSearchCollections, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
+import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
 import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
@@ -204,28 +204,31 @@ function catalog(q) {
  return withProviderCards(data, providerTerm);
 }
 
-/* SoundCloud artists, albums and playlists from an add-on with `catalogSearch`. They are ranked by the same rules as every
+/* SoundCloud artists, albums and playlists from an add-on with `catalogSearch`. They are scored by the same rules as every
    other card. The first SoundCloud profile whose name is exactly that of an Apple Music or local artist in the results
    joins it: the card names both services and opens the Apple Music or local page. Every other profile is its own card,
    told apart by its address, since SoundCloud has many profiles with one name. Its card, and an album's or playlist's,
    opens Banana's SoundCloud page for it, so those cards show only while the add-on can serve that page (`browse`). The
-   add-on's order stands in for popularity, as Apple's shelf order does. */
+   add-on's order stands in for popularity, as Apple's shelf order does.
+   They land after the songs, so the page keeps still for them: their cards follow the others in each section (see `scOnly`
+   in searchRanking.js), a joined artist keeps its place, and `songsStay` keeps the top song in the Songs list too, so no
+   song row moves when an artist takes over as the top result. */
 function withProviderCards(data, providerTerm) {
  if (!providerTerm || !activeProviderSourcesFor(source).includes('soundcloud')) return data;
- const pages = canProviderBrowse('soundcloud');
+ const pages = canProviderBrowse('soundcloud'), found = providerSearchCatalog('soundcloud', providerTerm);
+ data.songsStay = pages && canCatalogSearch('soundcloud');
  const byName = new Map();
  for (const a of data.artists) {
   const key = normalize(a.name);
   if (key && !byName.has(key)) byName.set(key, a);
  }
  const profiles = new Set();
- providerSearchArtists('soundcloud', providerTerm).forEach((a, i) => {
+ found.artists.forEach((a, i) => {
   if (profiles.has(a.permalink)) return;
   profiles.add(a.permalink);
   const pop = Math.max(0, 30 - 2 * i), joined = byName.get(normalize(a.name));
   if (joined && !joined.srcs.includes('soundcloud')) {
    joined.srcs = [...joined.srcs, 'soundcloud'];
-   joined.pop = Math.max(joined.pop || 0, pop);
    return;
   }
   if (!pages) return;
@@ -233,7 +236,7 @@ function withProviderCards(data, providerTerm) {
    scRef: a.permalink, art: a.art || null, genres: []});
  });
  if (!pages) return data;
- providerSearchCollections('soundcloud', providerTerm).forEach((c, i) => {
+ found.collections.forEach((c, i) => {
   const pop = Math.max(0, 30 - 2 * i);
   const base = {id: 'sc:collection:' + c.permalink, src: 'soundcloud', pop, scOnly: true, scRef: c.permalink, art: c.art || null};
   if (c.kind === 'playlist') data.playlists.push({...base, name: c.title, owner: c.artist, total: c.total, songs: [], genre: ''});
@@ -481,17 +484,23 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml(songsOnly ? PROVIDER_FIELDS : null)}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;
  const all = active === 'all';
  function section(t, items, title=cap(t)) {
-  const list = all ? items.filter(x=>x!==top).slice(0,t==='songs'?4:cols) : items;
+  const list = all ? items.filter(x=>x!==top || (t==='songs' && data.songsStay)).slice(0,t==='songs'?4:cols) : items;
   if (!list.length) return '';
   const show = all ? `<button data-act="findTab" data-tab="${t}">Show all</button>` : '';
   const heading = all || t==='playlists' ? `<div class="findHeading"><h2>${title}</h2>${show}</div>` : '';
   return '<section>'+heading+(t==='songs' ? rows(list,!all) : `<div class="findGrid" data-cols="${cols}">${list.map(x=>card(x)).join('')}</div>`)+'</section>';
  }
+ // Artists, playlists, albums. A section that only SoundCloud's late cards fill goes last, so it appears below the others
+ // instead of pushing them down.
+ function cardSections() {
+  const late = ([, items]) => items.every(x => x===top || x.scOnly) ? 1 : 0;
+  return [['artists',r.artists], ['playlists',[...r.yours,...r.others]], ['albums',r.albums]].sort((a, b) => late(a) - late(b));
+ }
  let body;
  if (r.lyricsUnavailable) body = '<div class="findEmpty findLyricsUnavailable"><h2>Lyrics search isn\'t available yet</h2><p>No lyrics source is connected, so Banana can\'t search lyric text. Remove the <b>lyrics:</b> filter to search titles, artists, albums and genres.</p></div>';
  else if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'}</div>`;
  else if (all) body = `<div class="findPair"><section><div class="findHeading"><h2>Top result</h2></div>${card(top,true)}</section>${section('songs',r.songs)}</div>`
-  + section('artists',r.artists) + section('playlists',[...r.yours,...r.others]) + section('albums',r.albums);
+  + cardSections().map(([t, items]) => section(t, items)).join('');
  else body = active==='playlists' ? section(active,r.yours,'Your playlists')+section(active,r.others,'From your services') : section(active,r[active]);
  return '<div class="find">'+header+body+(top?status:'')+'</div>';
 }

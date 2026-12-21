@@ -284,15 +284,16 @@ test('covers of SoundCloud results arrive after them and only from the host art 
  resetAddons();
 });
 
-test('SoundCloud artists, albums and playlists from catalogSearch join the search cards by the same ranking', async () => {
+test('SoundCloud artists, albums and playlists from catalogSearch land after the songs and join the search cards', async () => {
  resetAddons();
  const prevLib = Lib.data;
  loadLibrary({artists: [], albums: [], songs: [], playlists: []});
- const sent = [];
- let nextId = 600;
+ const asked = [];
+ let nextId = 600, songsId = 0, foundId = 0;
  const addon = capabilities => ({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities, disclaimer: 'x', state: 'on'}]});
- const answer = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, failed: false,
-  tracks: [{identity: {soundCloud: 'https://soundcloud.com/muggus/inoqx-hit-it'}, title: 'inoqx - HIT IT', artist: 'muggus', durationMs: 146000}],
+ const songs = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false,
+  tracks: [1, 2, 3, 4, 5].map(n => ({identity: {soundCloud: 'https://soundcloud.com/muggus/inoqx-hit-it-' + n}, title: 'inoqx - HIT IT ' + n, artist: 'muggus', durationMs: 146000 + 10000 * n}))}});
+ const found = () => onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: foundId, failed: false,
   artists: [
    {id: 'soundcloud:users:7', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx', followersCount: 1200},
    {id: 'soundcloud:users:8', name: 'Elsewhere', permalink: 'https://evil.example/inoqx'},
@@ -309,7 +310,8 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
  try {
   const browsed = [];
   await withBridge({
-   providerSearch: payload => { sent.push(payload.query); return ++nextId; },
+   providerSearch: payload => { asked.push('songs ' + payload.query); return songsId = ++nextId; },
+   providerSearchCatalog: payload => { asked.push('found ' + payload.query); return foundId = ++nextId; },
    providerArtist: payload => { browsed.push(['artist', payload.ref]); return 900 + browsed.length; },
    providerCollection: payload => { browsed.push(['collection', payload.ref]); return 900 + browsed.length; }
   }, async () => {
@@ -318,8 +320,17 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
    setRoute({name: 'search', q: 'inoqx'});
    viewSearch('inoqx');
    await new Promise(resolve => setTimeout(resolve, 300));
-   answer();
+   assert.deepEqual(asked, ['songs inoqx', 'found inoqx'], 'both go out at once, the songs first');
+   songs();
+   // The songs are up while the artists are still on their way, and no message says that more is coming.
+   const early = viewSearch('inoqx');
+   assert.match(early, /findTop song/);
+   assert.doesNotMatch(early, /data-sc-ref|data-tab="artists"|Searching SoundCloud/);
+   const rowsOf = page => [...page.matchAll(/class="findRow"[^>]* data-song="([^"]+)"/g)].map(m => m[1]);
+   assert.equal(rowsOf(early).length, 4);
+   found();
    const html = viewSearch('inoqx');
+   assert.deepEqual(rowsOf(html), rowsOf(early), 'no song row moves when an artist becomes the top result');
    // The artist named exactly like the query is the top result, and opens Banana's SoundCloud artist page.
    const top = html.slice(html.indexOf('class="findCard findTop'), html.indexOf('</section>', html.indexOf('findTop')));
    assert.match(top, /findTop artist" data-accent="[^"]*" data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/);
@@ -346,7 +357,7 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
    assert.deepEqual(browsed, [['artist', 'https://soundcloud.com/inoqx'], ['collection', 'https://soundcloud.com/inoqx/sets/lost-files']]);
    // A picture for the artist replaces the mark on its card, and comes back with the next render.
    const art = '/art/' + 'c'.repeat(32) + '.jpg';
-   onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: nextId, covers: [{index: 0, art_url: art, of: 'artist'}, {index: 9, art_url: art, of: 'artist'}, {index: 0, art_url: art, of: 'nothing'}]}});
+   onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: foundId, covers: [{index: 0, art_url: art, of: 'artist'}, {index: 9, art_url: art, of: 'artist'}, {index: 0, art_url: art, of: 'nothing'}]}});
    const drawn = viewSearch('inoqx');
    assert.ok(drawn.slice(drawn.indexOf('findTop'), drawn.indexOf('</section>', drawn.indexOf('findTop'))).includes('src="' + art + '"'));
 
@@ -357,6 +368,7 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
    resetProviderSearch();
    viewSearch('inoqx');
    const all = viewSearch('inoqx');
+   assert.deepEqual(asked, ['songs inoqx', 'found inoqx'], 'the kept answer brings its artists back too');
    assert.match(all, /aria-label="On this computer, SoundCloud"/);
    assert.doesNotMatch(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/);
    assert.match(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx-sc"/);
@@ -366,20 +378,103 @@ test('SoundCloud artists, albums and playlists from catalogSearch join the searc
    setRoute({name: 'search', q: 'inoqx b'});
    viewSearch('inoqx b');
    await new Promise(resolve => setTimeout(resolve, 300));
-   answer();
+   songs();
+   found();
    const noPages = viewSearch('inoqx b');
    assert.doesNotMatch(noPages, /data-sc-ref|data-route="scArtist"|data-route="scCollection"/);
    assert.match(noPages, /aria-label="On this computer, SoundCloud"/);
 
-   // An add-on that did not say catalogSearch gets no cards from such fields.
+   // An add-on that did not say catalogSearch is only asked for songs.
    onAddons(addon(['search']));
    selectSource('soundcloud');
    setRoute({name: 'search', q: 'inoqx again'});
    viewSearch('inoqx again');
    await new Promise(resolve => setTimeout(resolve, 300));
-   answer();
+   assert.equal(asked.at(-1), 'songs inoqx again');
+   songs();
+   found();
    const plain = viewSearch('inoqx again');
    assert.doesNotMatch(plain, /data-sc-ref|data-tab="artists"/);
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+  if (prevLib) loadLibrary(prevLib);
+ }
+});
+
+test('artists that land late push nothing down, and only what is missing is asked for again', async () => {
+ resetAddons();
+ const prevLib = Lib.data;
+ loadLibrary({artists: [{id: 'ar1', name: 'late drive', avatar: ['#2A2620', '#3A352C', '#4A4438']}],
+  albums: [{id: 'al1', title: 'Late Drive Live', artistId: 'ar1', cover: ['sunset', '#2A2620', '#3A352C', '#4A4438'], songIds: []}], songs: [], playlists: []});
+ const asked = [], scArtist = n => ({id: 'soundcloud:users:' + n, name: 'late drive ' + n, permalink: 'https://soundcloud.com/late-' + n});
+ let nextId = 700, songsId = 0, foundId = 0;
+ const songs = tracks => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks}});
+ const found = (payload, id = foundId) => onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: id, artists: [], collections: [], failed: false, ...payload}});
+ const track = [{identity: {soundCloud: 'https://soundcloud.com/uploader/late-drive'}, title: 'Late Drive', artist: 'uploader', durationMs: 1000}];
+ const typed = async (q, wait = 300) => { setRoute({name: 'search', q}); resetProviderSearch(); viewSearch(q); if (wait) await new Promise(resolve => setTimeout(resolve, wait)); };
+ try {
+  await withBridge({
+   providerSearch: payload => { asked.push('songs ' + payload.query); return songsId = ++nextId; },
+   providerSearchCatalog: payload => { asked.push('found ' + payload.query); return foundId = ++nextId; },
+   providerArtist: () => ++nextId,
+   providerCollection: () => ++nextId
+  }, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
+   selectSource('all');
+   await typed('late drive');
+   songs(track);
+   const suggested = page => page.match(/<div class="findSuggestBar".*?<\/div>/)?.[0];
+   const early = viewSearch('late drive');
+   found({artists: [scArtist(1), scArtist(2)], collections: [{id: 'soundcloud:playlists:3', title: 'Late Drive', kind: 'album', artist: 'x', permalink: 'https://soundcloud.com/x/sets/late-drive'}]});
+   const full = viewSearch('late drive');
+   // The one card in the Albums row is still the library's, though SoundCloud's album has the exact name, and the new
+   // Artists section comes after it instead of pushing it down.
+   const mine = full.indexOf('Late Drive Live</strong>');
+   assert.ok(mine > 0 && mine < full.indexOf('data-sc-ref="https://soundcloud.com/late-1"'));
+   assert.doesNotMatch(full, /sets\/late-drive"/);
+   searchAction('findTab', {dataset: {tab: 'albums'}});
+   const albums = viewSearch('late drive');
+   assert.ok(albums.indexOf('Late Drive Live</strong>') < albums.indexOf('data-sc-ref="https://soundcloud.com/x/sets/late-drive"'));
+   searchAction('findTab', {dataset: {tab: 'all'}});
+   assert.equal(suggested(full), suggested(early), 'the suggestions above the results stay the same');
+
+   // Typed past before the artists landed: the late answer is dropped, and going back shows the songs at once and asks
+   // only for the artists.
+   await typed('late driv');
+   songs(track);
+   const old = foundId;
+   await typed('late dri');
+   found({artists: [scArtist(1)]}, old);
+   asked.length = 0;
+   await typed('late driv', 0);
+   assert.match(viewSearch('late driv'), /late-drive/);
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(asked, ['found late driv']);
+   found({artists: [scArtist(3)]});
+   assert.match(viewSearch('late driv'), /data-sc-ref="https:\/\/soundcloud\.com\/late-3"/);
+
+   // Artists that failed leave the songs alone, with no error.
+   await typed('late d');
+   songs(track);
+   const before = viewSearch('late d');
+   found({failed: true});
+   assert.equal(viewSearch('late d'), before);
+   assert.doesNotMatch(before, /Could not reach/);
+
+   // With no songs, "No results" waits until the artists have answered too. Artists can also land first.
+   selectSource('soundcloud');
+   await typed('zzqq');
+   songs([]);
+   assert.match(viewSearch('zzqq'), /Searching SoundCloud/);
+   assert.doesNotMatch(viewSearch('zzqq'), /No results/);
+   found({});
+   assert.match(viewSearch('zzqq'), /No results/);
+   await typed('late');
+   found({artists: [scArtist(4)]});
+   assert.match(viewSearch('late'), /data-sc-ref="https:\/\/soundcloud\.com\/late-4"[^]*Searching SoundCloud/);
   });
  } finally {
   setRoute({name: 'home'});

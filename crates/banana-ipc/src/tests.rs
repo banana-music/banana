@@ -710,6 +710,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtDemand,
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
+        OpName::ProviderSearchCatalog,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::SetAddonEnabled,
@@ -3183,8 +3184,24 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         json!({"source": "soundcloud", "query": "   "}),
         json!({"source": "soundcloud", "query": "a".repeat(121)}),
     ] {
-        assert_eq!(run("providerSearch", bad).unwrap_err(), IpcError::Bounds);
+        assert_eq!(
+            run("providerSearch", bad.clone()).unwrap_err(),
+            IpcError::Bounds
+        );
+        assert_eq!(
+            run("providerSearchCatalog", bad).unwrap_err(),
+            IpcError::Bounds
+        );
     }
+    let (_, message) = run(
+        "providerSearchCatalog",
+        json!({"source": "soundcloud", "query": " inoqx "}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::ProviderSearchCatalog { ref source, ref query } if source == "soundcloud" && query == "inoqx"
+    ));
     assert_eq!(
         run(
             "providerSearch",
@@ -3289,6 +3306,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
 
     for op in [
         OpName::ProviderSearch,
+        OpName::ProviderSearchCatalog,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::SetAddonEnabled,
@@ -3310,11 +3328,8 @@ fn addons_and_provider_results_have_stable_wire_names() {
         source: "soundcloud".into(),
         query_id: 4,
         tracks: Vec::new(),
-        artists: Vec::new(),
-        collections: Vec::new(),
         failed: true,
     };
-    // Empty artist and collection lists are left out, so a tracks-only answer is the same message as before.
     assert_eq!(
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
@@ -3335,17 +3350,16 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .unwrap(),
     )
     .unwrap();
-    let rich = Outbound::ProviderSearchResults {
+    let catalog = Outbound::ProviderSearchCatalog {
         source: "soundcloud".into(),
         query_id: 5,
-        tracks: Vec::new(),
         artists: vec![artist],
         collections: vec![collection],
         failed: false,
     };
     assert_eq!(
-        serde_json::to_value(&rich).unwrap(),
-        json!({"op": "providerSearchResults", "payload": {"source": "soundcloud", "query_id": 5, "tracks": [],
+        serde_json::to_value(&catalog).unwrap(),
+        json!({"op": "providerSearchCatalog", "payload": {"source": "soundcloud", "query_id": 5,
             "artists": [{"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
                 "followersCount": 12, "verified": true}],
             "collections": [{"id": "soundcloud:playlists:9", "title": "LOST FILES", "kind": "album",

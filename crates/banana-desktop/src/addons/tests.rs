@@ -429,7 +429,6 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         query_id,
         tracks,
         failed,
-        ..
     }) = out.first()
     else {
         panic!("expected results, got {out:?}");
@@ -446,7 +445,7 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
     ));
 }
 
-/// Lets add-on `id` list `catalogSearch` in its `hello`, as a manifest of a release that sends artists would.
+/// Lets add-on `id` list `catalogSearch` in its `hello`, as the manifest of a release that finds artists would.
 fn allow_catalog_search(harness: &Harness, id: &str) {
     let path = harness.folder(id).join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -454,17 +453,61 @@ fn allow_catalog_search(harness: &Harness, id: &str) {
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 }
 
-/// A search answer with tracks, artists (one with a page address that is not a SoundCloud profile) and an album.
-fn catalog_answer(message: &Value) -> Vec<Value> {
-    match message["type"].as_str() {
-        Some("hello") => {
-            vec![
-                json!({"type": "hello", "protocol": 1, "capabilities": ["search", "catalogSearch"]}),
-            ]
-        }
-        Some("search") => vec![json!({"type": "results", "id": message["id"],
+/// A running add-on `id` with `catalogSearch`.
+fn catalog_harness(id: &'static str, behavior: Behavior) -> Harness {
+    let mut harness = Harness::new(id, &[(id, "soundcloud", behavior)]);
+    allow_catalog_search(&harness, id);
+    harness.addons.start(harness.now);
+    harness.switch(id, true);
+    harness.until(has_state(id, AddonState::On));
+    harness
+}
+
+fn ask_catalog(harness: &mut Harness, query_id: u32, query: &str) -> Vec<Outbound> {
+    harness.request(AddonRequest::SearchCatalog {
+        query_id,
+        source: "soundcloud".into(),
+        query: query.into(),
+    })
+}
+
+/// The answers to catalog requests: query id, failed, and how many artists and collections.
+fn catalogs(out: &[Outbound]) -> Vec<(u32, bool, usize, usize)> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderSearchCatalog {
+                query_id,
+                failed,
+                artists,
+                collections,
+                ..
+            } => Some((*query_id, *failed, artists.len(), collections.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hello_catalog() -> Value {
+    json!({"type": "hello", "protocol": 1, "capabilities": ["search", "catalogSearch"]})
+}
+
+fn one_track(message: &Value) -> Value {
+    json!({"type": "results", "id": message["id"],
         "tracks": [{"id": "sc-1", "title": "HIT IT", "artist": "inoqx",
-            "permalink": "https://soundcloud.com/inoqx/hit-it", "durationMs": 146000}],
+            "permalink": "https://soundcloud.com/inoqx/hit-it", "durationMs": 146000,
+            "artworkUrl": "https://i1.sndcdn.com/artworks-song-large.jpg"}]})
+}
+
+/// Answers searches with a track, and catalog requests with three artists (one with a page address that is not a
+/// SoundCloud profile) and an album.
+fn finds_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => vec![one_track(message)],
+        Some("catalogSearch") if message["query"] == "broken" => {
+            vec![json!({"type": "error", "id": message["id"], "code": "offline"})]
+        }
+        Some("catalogSearch") => vec![json!({"type": "catalog", "id": message["id"],
         "artists": [
             {"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
              "avatarUrl": "https://i1.sndcdn.com/avatars-abc-large.jpg", "description": "Long profile text",
@@ -474,42 +517,51 @@ fn catalog_answer(message: &Value) -> Vec<Value> {
         ],
         "collections": [
             {"id": "soundcloud:playlists:3", "title": "LOST FILES", "kind": "album", "artist": "inoqx",
-             "permalink": "https://soundcloud.com/inoqx/sets/lost-files", "releaseYear": "2025", "trackCount": 8}
+             "permalink": "https://soundcloud.com/inoqx/sets/lost-files", "releaseYear": "2025", "trackCount": 8,
+             "artworkUrl": "https://i1.sndcdn.com/artworks-lost-large.jpg"}
         ]})],
         _ => Vec::new(),
     }
 }
 
-/// Sends an artist without having said `catalogSearch`.
-fn uninvited_artists(message: &Value) -> Vec<Value> {
+/// Answers every search, and never a catalog request.
+fn slow_catalog(message: &Value) -> Vec<Value> {
     match message["type"].as_str() {
-        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
-        Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [],
-            "artists": [{"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx"}]})],
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => vec![one_track(message)],
+        _ => Vec::new(),
+    }
+}
+
+/// Answers a search for the tracks with artists.
+fn crossed_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => {
+            vec![json!({"type": "catalog", "id": message["id"], "artists": [], "collections": []})]
+        }
         _ => Vec::new(),
     }
 }
 
 #[test]
-fn a_catalog_search_answer_brings_checked_artists_and_collections_to_the_page() {
-    let mut harness = Harness::new("catalog", &[("catalog", "soundcloud", catalog_answer)]);
-    allow_catalog_search(&harness, "catalog");
-    harness.addons.start(harness.now);
-    harness.switch("catalog", true);
-    harness.until(has_state("catalog", AddonState::On));
-    assert!(harness.search(9, "inoqx").is_empty());
-    let out = harness.until(|out| !results(out).is_empty());
-    let Some(Outbound::ProviderSearchResults {
-        tracks,
+fn a_catalog_request_brings_checked_artists_and_collections_and_their_covers_to_the_page() {
+    let mut harness = catalog_harness("catalog", finds_catalog);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    assert!(ask_catalog(&mut harness, 9, "inoqx").is_empty());
+    let out = harness.until(|out| all_covers(out, 9).len() == 2);
+    let Some(Outbound::ProviderSearchCatalog {
         artists,
         collections,
         failed: false,
         ..
     }) = out.first()
     else {
-        panic!("expected results, got {out:?}");
+        panic!("expected a catalog, got {out:?}");
     };
-    assert_eq!(tracks.len(), 1);
     // The artist whose page is not a SoundCloud profile is left out; the others keep their order.
     let names: Vec<_> = artists.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["inoqx", "inoqx archive"]);
@@ -528,27 +580,69 @@ fn a_catalog_search_answer_brings_checked_artists_and_collections_to_the_page() 
         collections[0].permalink,
         "https://soundcloud.com/inoqx/sets/lost-files"
     );
-    // The page never sees a picture's remote address.
+    // Each cover names its list, and the page never sees a picture's remote address.
+    let mut places: Vec<_> = all_covers(&out, 9)
+        .iter()
+        .map(|cover| (cover.of == Some(CoverOf::Artist), cover.index))
+        .collect();
+    places.sort_unstable();
+    assert_eq!(places, [(false, 0), (true, 0)]);
     let page = serde_json::to_string(&out).unwrap();
     assert!(!page.contains("sndcdn"), "{page}");
+
+    // An error answer fails that request alone.
+    assert!(ask_catalog(&mut harness, 10, "broken").is_empty());
+    let out = harness.until(|out| !catalogs(out).is_empty());
+    assert_eq!(catalogs(&out), [(10, true, 0, 0)]);
+    assert!(harness.search(11, "broken").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(11, false, 1)]);
 }
 
 #[test]
-fn artists_from_an_add_on_that_did_not_say_catalog_search_stop_it() {
-    let mut harness = Harness::new(
-        "uninvited",
-        &[("uninvited", "soundcloud", uninvited_artists)],
-    );
-    harness.addons.start(harness.now);
-    harness.switch("uninvited", true);
-    harness.until(has_state("uninvited", AddonState::On));
-    assert!(harness.search(4, "inoqx").is_empty());
-    let out = harness.until(has_state("uninvited", AddonState::Failed));
+fn searches_never_wait_for_a_catalog_request_and_only_the_newest_one_waits_its_turn() {
+    let mut harness = catalog_harness("slowcat", slow_catalog);
+    assert!(ask_catalog(&mut harness, 1, "ino").is_empty());
+    // The add-on never answers the catalog request, and search after search is still sent and answered at once.
+    for query_id in [2, 3, 4, 5, 6] {
+        assert!(harness.search(query_id, "inoqx").is_empty());
+        let out = harness.until(|out| !results(out).is_empty());
+        assert_eq!(results(&out), [(query_id, false, 1)]);
+        assert!(catalogs(&out).is_empty());
+    }
+    // Typing on: one is out, the newest waits, and the one it replaces is answered as failed.
+    assert!(ask_catalog(&mut harness, 7, "inoq").is_empty());
     assert_eq!(
-        state_of(&out, "uninvited"),
-        Some((AddonState::Failed, Some("stopped")))
+        catalogs(&ask_catalog(&mut harness, 8, "inoqx")),
+        [(7, true, 0, 0)]
     );
-    assert_eq!(results(&out), [(4, true, 0)]);
+    let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
+    assert_eq!(catalogs(&out), [(1, true, 0, 0)]);
+    // The waiting one then went out and is still open when the add-on is turned off.
+    assert_eq!(
+        catalogs(&harness.switch("slowcat", false)),
+        [(8, true, 0, 0)]
+    );
+}
+
+#[test]
+fn an_add_on_without_catalog_search_is_never_asked_and_a_crossed_answer_stops_one_with_it() {
+    let mut harness = Harness::new("plain", &[("plain", "soundcloud", hello_search)]);
+    harness.addons.start(harness.now);
+    harness.switch("plain", true);
+    harness.until(has_state("plain", AddonState::On));
+    assert_eq!(
+        catalogs(&ask_catalog(&mut harness, 1, "q")),
+        [(1, true, 0, 0)]
+    );
+    assert!(harness.search(2, "q").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(2, false, 1)]);
+
+    let mut harness = catalog_harness("crosscat", crossed_catalog);
+    assert!(harness.search(3, "q").is_empty());
+    let out = harness.until(has_state("crosscat", AddonState::Failed));
+    assert_eq!(results(&out), [(3, true, 0)]);
 }
 
 #[test]
@@ -596,8 +690,6 @@ fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_pag
             source: "soundcloud".into(),
             query_id: 3,
             tracks: more,
-            artists: Vec::new(),
-            collections: Vec::new(),
             failed: false,
         })
         .unwrap_err(),
@@ -638,8 +730,6 @@ fn one_late_answer_to_a_timed_out_request_is_ignored_and_a_second_one_stops_the_
         kind: EventKind::Message(Box::new(AddonMessage::Results {
             id: 1,
             tracks: Vec::new(),
-            artists: Vec::new(),
-            collections: Vec::new(),
         })),
     };
     assert!(harness.addons.event(answer(), harness.now).is_empty());
@@ -1353,8 +1443,8 @@ fn with_covers(message: &Value) -> Vec<Value> {
     }
 }
 
-/// The covers told to the page for `query`, by place in the results.
-fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+/// The covers told to the page for `query`, as they came.
+fn all_covers(out: &[Outbound], query: u32) -> Vec<&banana_ipc::ProviderCover> {
     out.iter()
         .filter_map(|message| match message {
             Outbound::ProviderSearchArt {
@@ -1363,6 +1453,13 @@ fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
             _ => None,
         })
         .flatten()
+        .collect()
+}
+
+/// The same by place in the results.
+fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    all_covers(out, query)
+        .into_iter()
         .map(|cover| (cover.index, cover.art_url.clone()))
         .collect()
 }
@@ -1489,6 +1586,54 @@ fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
     let out = covers.arrived(arrived);
     assert_eq!(covers_of(out.as_slice(), 2).len(), 1);
     assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn a_catalog_request_does_not_drop_the_covers_of_the_songs_nor_a_search_those_of_the_artists() {
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let covers = Covers::with_fetch(
+        Arc::default(),
+        Arc::new(move |url| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    );
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    let sink: EventSink = Arc::new(move |event| tell.lock().unwrap().send(event).is_ok());
+    let wanted = |of: Option<CoverOf>, name: &str| {
+        vec![(
+            of,
+            0,
+            format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
+        )]
+    };
+    covers.expect(1);
+    covers.expect_catalog(2);
+    covers.start("soundcloud", 1, &wanted(None, "song"), &sink);
+    covers.start(
+        "soundcloud",
+        2,
+        &wanted(Some(CoverOf::Artist), "artist"),
+        &sink,
+    );
+    drop(go);
+    let mut seen: Vec<_> = (0..2)
+        .map(|_| {
+            let event = told.recv_timeout(Duration::from_secs(5)).expect("a cover");
+            let EventKind::Cover(arrived) = event.kind else {
+                panic!("not a cover");
+            };
+            let out = covers.arrived(arrived);
+            (
+                all_covers(out.as_slice(), 1).len(),
+                all_covers(out.as_slice(), 2).len(),
+            )
+        })
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(0, 1), (1, 0)]);
 }
 
 #[test]

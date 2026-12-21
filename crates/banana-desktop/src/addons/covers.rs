@@ -39,6 +39,8 @@ pub struct Covers {
     /// The search the user asked for last. Replies can come in another order, so covers belong to this one and never to
     /// the reply that came last.
     newest: Arc<AtomicU64>,
+    /// The same for the newest request for artists, albums and playlists, which has an id of its own.
+    newest_catalog: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for Covers {
@@ -67,6 +69,7 @@ impl Covers {
             art,
             fetch,
             newest: Arc::new(AtomicU64::new(NO_SEARCH)),
+            newest_catalog: Arc::new(AtomicU64::new(NO_SEARCH)),
         }
     }
 
@@ -75,9 +78,14 @@ impl Covers {
         self.newest.store(query_id.into(), Ordering::SeqCst);
     }
 
+    /// The same as [`Self::expect`] for a request for artists, albums and playlists. The tracks' covers go on.
+    pub fn expect_catalog(&self, query_id: u32) {
+        self.newest_catalog.store(query_id.into(), Ordering::SeqCst);
+    }
+
     /// Answers with the covers already held, and downloads the others. `wanted` names a result by its list (`None` for
-    /// tracks) and place, with the picture address its add-on gave. Tracks come first, so they get their covers first. A
-    /// late answer to an older search gets none and leaves the newer one alone.
+    /// tracks) and place, with the picture address its add-on gave. All of one call are tracks, or none is. A late
+    /// answer to an older search gets none and leaves the newer one alone.
     pub fn start(
         &self,
         source: &str,
@@ -86,7 +94,11 @@ impl Covers {
         sink: &EventSink,
     ) -> Option<Outbound> {
         let search = u64::from(query_id);
-        if self.newest.load(Ordering::SeqCst) != search {
+        let newest = match wanted.first() {
+            Some((Some(_), ..)) => &self.newest_catalog,
+            _ => &self.newest,
+        };
+        if newest.load(Ordering::SeqCst) != search {
             return None;
         }
         let mut held = Vec::new();
@@ -110,7 +122,7 @@ impl Covers {
         for _ in 0..threads {
             let (missing, offline) = (Arc::clone(&missing), Arc::clone(&offline));
             let (art, fetch) = (Arc::clone(&self.art), Arc::clone(&self.fetch));
-            let (newest, sink) = (Arc::clone(&self.newest), Arc::clone(sink));
+            let (newest, sink) = (Arc::clone(newest), Arc::clone(sink));
             let source = source.to_owned();
             // A thread that cannot start leaves its share to the others, or the placeholders in place.
             let _ = thread::Builder::new()
@@ -164,7 +176,11 @@ impl Covers {
             query_id,
             cover,
         } = arrived;
-        (self.newest.load(Ordering::SeqCst) == u64::from(query_id))
+        let newest = match cover.of {
+            Some(_) => &self.newest_catalog,
+            None => &self.newest,
+        };
+        (newest.load(Ordering::SeqCst) == u64::from(query_id))
             .then(|| message(&source, query_id, vec![cover]))
             .flatten()
     }
