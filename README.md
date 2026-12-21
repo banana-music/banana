@@ -66,3 +66,5 @@ npm test
 ## License
 
 [Apache-2.0](LICENSE)
+
+See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md).

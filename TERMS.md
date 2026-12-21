@@ -1,0 +1,53 @@
+# Banana Terms of Service
+
+Last updated: December 21, 2026
+
+Banana is a free, open-source Windows music player. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana.
+
+## What Banana is
+
+Banana is early software under active development. Some features are unfinished, may change, may stop working or may be switched off. Banana is provided free of charge. Banana itself has no paid tier.
+
+Banana's code is licensed under the Apache License, Version 2.0, in the [LICENSE](LICENSE) file. That license governs your rights to use, copy, modify and share the code. These terms cover your use of the app and do not limit any rights the license gives you. If these terms conflict with the Apache-2.0 license about the code, the license wins.
+
+## Your accounts and other services
+
+Some features connect to music services or other tools. You need your own accounts and subscriptions where a service requires them. Your use of those services is governed by their own terms and privacy policies, not these terms. You are responsible for any fees, account limits or restrictions they set.
+
+Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
+
+## Your files and content
+
+You are responsible for the music files and other content you use with Banana, and for having the right to use them. Banana only reads your music files. It does not give you any rights to music, cover art or other content you did not already have.
+
+You agree not to use Banana to break the law or to interfere with a service or another person's use of a service.
+
+## Add-ons
+
+Add-ons are optional. Banana can list and install two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
+
+You can also copy other add-ons into Banana's add-ons folder. Banana does not install or vouch for those add-ons. Only use add-ons you trust. Add-ons may stop working if a service changes its rules or technology, and your use of an add-on and its service must follow that service's terms.
+
+## No affiliation
+
+Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud or Discord. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
+
+## No warranty
+
+Banana is provided "as is" and "as available", without warranties of any kind, whether express or implied. This includes implied warranties of merchantability, fitness for a particular purpose and non-infringement. The Apache-2.0 license also disclaims warranties. To the extent the law allows, the people who make Banana do not promise that it will be error free, uninterrupted, secure or suitable for your needs.
+
+## Limitation of liability
+
+To the extent permitted by law, the contributors and maintainers of Banana are not liable for any damages, including direct, indirect, special, incidental or consequential damages, arising from your use of or inability to use Banana or any add-on. This follows the limitation of liability in the Apache-2.0 license.
+
+Nothing in these terms limits liability that cannot be limited by applicable law, or limits your rights under that law.
+
+## Changes to Banana and these terms
+
+Banana is early software, so the app and these terms may change. An updated version of these terms will be posted in this repository with a new date at the top. Changes are also visible in the repository's public commit history. If you keep using Banana after a change, the updated terms apply to your continued use.
+
+## Contact
+
+Use the Banana GitHub Issues page: [https://github.com/banana-music/banana/issues](https://github.com/banana-music/banana/issues)
+
+Issues are public. Do not post private information, account details or sensitive personal data there.
