@@ -25,8 +25,8 @@ export const coverArt = s => artHtml(songCover(s.id));
    high-resolution form laid over it. Other songs draw exactly as before. */
 export const bigCoverArt = (s, cls = '', shown = true) => s && s.apple ? bigArtHtml(songCover(s.id), cls, shown) : artHtml(songCover(s.id), cls);
 
-function coverOpen(s, big = false) {
- const art = big ? bigCoverArt(s) : coverArt(s);
+function sideAlbumCover(s) {
+ const art = bigCoverArt(s);
  return s.albumId
   ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + art + '</button>'
   : art;
@@ -34,12 +34,12 @@ function coverOpen(s, big = false) {
 
 /* The small 56px cover in the player bar with its up arrow (shown on hover or keyboard focus). */
 export function barCoverHtml(s) {
- return '<div class="barcover">' + coverOpen(s) + '<button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover" title="Show bigger cover">' + icon('up', 2.4) + '</button></div>';
+ return '<div class="barcover"><button class="open" data-act="openFS" aria-label="Open full screen Now playing">' + coverArt(s) + '</button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover" title="Show bigger cover">' + icon('up', 2.4) + '</button></div>';
 }
 
 /* The big cover at the bottom of the sidebar: the cover opens the song's album, the down arrow brings it back. */
 export function sideCoverHtml(s) {
- return coverOpen(s, true) + '<button class="coverarrow down" data-act="hideCover" aria-label="Hide bigger cover" title="Hide bigger cover">' + icon('down', 2.4) + '</button>';
+ return sideAlbumCover(s) + '<button class="coverarrow down" data-act="hideCover" aria-label="Hide bigger cover" title="Hide bigger cover">' + icon('down', 2.4) + '</button>';
 }
 
 /* Hide the sidebar cover while there is no current song. Keep the saved choice for the next song. */

@@ -39,7 +39,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 
 | Crate | What lives there |
 |---|---|
-| `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `apple/` the Apple side (off) |
+| `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `apple/` the Apple side (off) |
 | `banana-host` | `Router`: decodes page messages, owns the session, returns outbound messages. No I/O. `local.rs` library queries, `apple.rs` + `apple/` the Apple route, `queue_art.rs` queue covers |
 | `banana-ipc` | The message format with the page. `bridge.js` is the script injected into the page, `lib.rs` inbound and outbound types and size limits |
 | `banana-core` | Session, queue, history, shuffle, undo, player commands and reports, sound settings. `ids.rs`, `track.rs`, `account.rs`, `secret.rs` are frozen contracts |
@@ -51,7 +51,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `banana-auth` | Developer and user token separation, credential store |
 | `banana-store` | Preferences, resume state, in-memory search index |
 | `banana-os` | Media control, single instance and tray contracts, redacted diagnostics |
-| `banana-win32` | The only crate with `unsafe`: message box, single-instance guard and activation, process spawning in a job object, Credential Manager, folder watch, WASAPI exclusive mode, taskbar, start at sign in, window chrome and work area |
+| `banana-win32` | The only crate with `unsafe`: message box, single-instance guard and activation, process spawning in a job object, Credential Manager, folder watch, WASAPI exclusive mode, taskbar, start at sign in, window chrome, work area and the WebView2 process failure hook |
 
 ### UI (`ui/js`)
 
