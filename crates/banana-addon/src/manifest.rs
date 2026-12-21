@@ -32,6 +32,10 @@ pub enum Capability {
     Play,
     /// Has a sign-in state Settings can show and change.
     Account,
+    /// Finds artists and albums/playlists for a query too, asked for with a request of its own so that they never hold
+    /// up the tracks. Needs `search`. A Banana that does not know it refuses the manifest, and its update check never
+    /// offers such an add-on.
+    CatalogSearch,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +181,12 @@ pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, Manif
     };
     let provider = raw.provider.ok_or(bad)?;
     if !is_source(&provider.source) || provider.capabilities.is_empty() {
+        return Err(bad);
+    }
+    // Artists and albums only ever add to the tracks of a search.
+    if provider.capabilities.contains(&Capability::CatalogSearch)
+        && !provider.capabilities.contains(&Capability::Search)
+    {
         return Err(bad);
     }
     let mut capabilities = provider.capabilities;
