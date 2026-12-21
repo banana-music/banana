@@ -25,7 +25,7 @@ const {
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {likeableSong, playlistableSong, songMenuItems} = await import('../../ui/js/actions.js');
-const {metaOf} = await import('../../ui/js/state.js');
+const {curSong, metaOf} = await import('../../ui/js/state.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {H, Lib, loadLibrary} = await import('../../ui/js/state.js');
 const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
@@ -1087,7 +1087,7 @@ test('Transient provider search songs are evicted on replacement, reset, and lib
  }
 });
 
-test('Add-on songs play and queue from the standard results', async () => {
+test('Add-on songs play and queue from the standard results, and take the length the add-on reports while playing', async () => {
  resetAddons();
  loadLibrary({artists: [], albums: [], songs: [], playlists: []});
  setRoute({name: 'search', q: 'night'});
@@ -1111,8 +1111,14 @@ test('Add-on songs play and queue from the standard results', async () => {
    assert.equal(likeableSong(id), false);
    assert.equal(playlistableSong(id), false);
    assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['play', 'next', 'queue', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+
+   assert.equal(Lib.songs.get(id).durationMs, 0);
+   onBridge({op: 'snapshot', payload: {state: 'open', playing: true, current: {entry: {id: 'e1', track: {...track, durationMs: 181000}}}}});
+   assert.equal(curSong().id, id);
+   assert.equal(curSong().durationMs, 181000);
   });
  } finally {
+  onBridge({op: 'snapshot', payload: {state: 'open'}});
   selectSource('all');
   resetAddons();
  }

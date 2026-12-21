@@ -46,6 +46,11 @@ export function songFromMeta(tr) {
  Lib.songs.set(id, s); Lib.byIdent.set(k, id);
  return id;
 }
+/* An add-on may give a song's length only once it plays, and the queue's copy is the newer one. */
+export function noteDuration(id, tr) {
+ const s = Lib.songs.get(id), ms = +field(tr || {}, 'durationMs', 'duration_ms') || 0;
+ if (addonSong(s) && ms > 0) s.durationMs = ms;
+}
 export function metaOf(id) {
  // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
  const s = song(id); if (!s || s.sc) return null;
