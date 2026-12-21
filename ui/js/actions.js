@@ -5,7 +5,7 @@ import {go, route} from './router.js';
 import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
-import {appleCredits} from './ui/links.js';
+import {appleCredits, spotifyCredits} from './ui/links.js';
 import {movePlaylistTrack, removePlaylistTrack} from './playlistEditing.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
@@ -73,7 +73,7 @@ export function songMenuItems(id, opts = {}) {
   }
   const nav = [];
   if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
-  if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+  if (s.artistId || (apple && appleCredits(s).length > 0) || spotifyCredits(s).length > 0) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
   if (nav.length) items.push('-', ...nav);
  }
  const edit = opts.playlistEdit;
@@ -135,7 +135,8 @@ export function runSongPick(id, pick, opts = {}) {
   else if (s.sc && canProviderBrowse('soundcloud')) {
    const ref = scArtistFromTrack(scLink(s.sc.link));
    if (ref) go({name: 'scArtist', id: ref});
-  } else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
+  } else if (addonSong(s)) { const credits = spotifyCredits(s); if (credits.length) go({name: 'spotifyArtist', id: credits[0].id}); }
+  else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
   return true;
  }
  if (pick.startsWith('pl:')) {

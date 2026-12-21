@@ -9,7 +9,7 @@ import {reasonText} from '../logic/availability.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
-import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
+import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {scCredit} from '../soundcloud.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {autoplayNotice} from '../radio.js';
@@ -141,7 +141,7 @@ const part = name => { const r = root(); return r && typeof r.querySelector === 
 const BEHIND = '#app > .side, #app > .main, #app > .np, #app > .bar, #app > .rz-handle, #selbar';
 function setInert(on) { for (const el of $$(BEHIND)) { if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert'); } }
 
-const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? albumTitle(s) : '', s && s.art && !s.apple ? artKey(s.art) : '', s && s.apple ? appleCreditKey(s) : '', s && s.sc ? [s.sc.sound, s.artistName] : 0, S.cur && S.cur.key, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext]);
+const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? albumTitle(s) : '', s && s.art && !s.apple ? artKey(s.art) : '', s && s.apple ? appleCreditKey(s) : spotifyCreditKey(s), s && s.sc ? [s.sc.sound, s.artistName] : 0, S.cur && S.cur.key, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext]);
 
 /* Redraws what changed. Called by onPlayerChange with every player change; cheap and silent while closed. */
 export function renderFullscreen() {
