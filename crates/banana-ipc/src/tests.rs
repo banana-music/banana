@@ -748,24 +748,18 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
 #[test]
 fn playlist_genre_operations_accept_only_exact_ui_payloads() {
     let key = format!("apple:{}", "a".repeat(64));
-    assert_eq!(
+    assert!(matches!(
         input(&envelope("ui", "requestPlaylistGenre", json!({"key": key}))),
-        Ok((7, Inbound::RequestPlaylistGenre(key.clone())))
-    );
-    assert_eq!(
+        Ok((7, Inbound::RequestPlaylistGenre(saved_key))) if saved_key == key
+    ));
+    assert!(matches!(
         input(&envelope(
             "ui",
             "setPlaylistGenre",
             json!({"key": key, "genre": null})
         )),
-        Ok((
-            7,
-            Inbound::SetPlaylistGenre {
-                key: key.clone(),
-                genre: None
-            }
-        ))
-    );
+        Ok((7, Inbound::SetPlaylistGenre { key: saved_key, genre: None })) if saved_key == key
+    ));
     assert!(input(&envelope("ui", "setPlaylistGenre", json!({"key": key}))).is_err());
     assert!(
         input(&envelope(
