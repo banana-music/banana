@@ -93,6 +93,7 @@ pub enum OpName {
     UninstallAddon,
     AddonAccount,
     OpenAddonSignIn,
+    CheckAddonUpdates,
     // Player
     PlayerReport,
     Authorized,
@@ -228,6 +229,8 @@ pub enum Inbound {
     OpenAddonSignIn {
         id: String,
     },
+    /// Debug builds only: look for newer releases of the installed official add-ons now.
+    CheckAddonUpdates,
 }
 
 impl fmt::Debug for Inbound {
@@ -337,6 +340,7 @@ impl fmt::Debug for Inbound {
             Self::OpenAddonSignIn { id } => {
                 f.debug_struct("OpenAddonSignIn").field("id", id).finish()
             }
+            Self::CheckAddonUpdates => f.write_str("CheckAddonUpdates"),
         }
     }
 }
@@ -487,6 +491,9 @@ pub enum Outbound {
     /// nothing new.
     Addons {
         addons: Vec<banana_addon::AddonView>,
+        /// True only in a debug build, which shows a manual "Check for update" button.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        can_check_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
     ProviderSearchResults {
@@ -1284,6 +1291,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | UninstallAddon
                 | AddonAccount
                 | OpenAddonSignIn
+                | CheckAddonUpdates
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -1593,6 +1601,14 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 return Err(IpcError::Bounds);
             }
             Inbound::OpenAddonSignIn { id }
+        }
+        CheckAddonUpdates => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            Inbound::CheckAddonUpdates
         }
         AppleSignOut | AppleRetry => {
             match payload {

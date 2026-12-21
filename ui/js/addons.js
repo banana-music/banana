@@ -4,6 +4,8 @@ import {route} from './router.js';
 import {scLink} from './soundcloud.js';
 import {Lib} from './state.js';
 import {$, esc} from './ui/dom.js';
+import {icon} from './ui/icons.js';
+import {closeMenu, openMenu} from './ui/menu.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 
@@ -22,7 +24,7 @@ const SEARCH_DEBOUNCE_MS = 250;
 const SEARCH_TIMEOUT_MS = 15000;
 const SAFE_HTTPS = /^https:\/\/[^\s<>"]{1,192}$/;
 const ACCOUNT_STATES = new Set(['checking', 'signedOut', 'signingIn', 'signedIn']);
-const ACCOUNT_ACTS = ['addonOpenSignIn', 'addonSignIn', 'addonSignOut'];
+const ACCOUNT_ACTS = ['addonOpenSignIn', 'addonSignIn', 'addonSignOut', 'turnOnAddon', 'installAddon', 'addonMore'];
 // The same rule as the host's: HTTPS, a plain host name and URL characters only, at most 500 long.
 const SIGN_IN_URL = /^https:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+([/?#][A-Za-z0-9\-._~:/?#=&%+]*)?$/;
 const USER_CODE = /^[A-Za-z0-9 -]{1,32}$/;
@@ -50,7 +52,8 @@ const ACCOUNT_PROBLEM_TEXT = {
  signOutFailed: 'Sign-out did not work. Try again.'
 };
 
-export const ADDONS = {list: []};
+// `canCheck` is true only when the host is a debug build, which has the manual update button.
+export const ADDONS = {list: [], canCheck: false};
 const providerSearches = new Map();
 let pendingUninstall = null;
 let installingFocusId = null;
@@ -101,12 +104,14 @@ function cleanAddon(raw) {
  const notice = NOTICES.has(raw.notice) ? raw.notice : null;
  const official = typeof raw.official === 'boolean' ? raw.official : null;
  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
+ const update = raw.update === true;
  const account = state === 'on' ? cleanAccount(raw.account) : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, account};
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, update, account};
 }
 
 export function resetAddons() {
  ADDONS.list = [];
+ ADDONS.canCheck = false;
  pendingUninstall = null;
  installingFocusId = null;
  postUninstallFocusId = null;
@@ -175,9 +180,11 @@ function focusMovedElsewhere(active, id) {
 }
 
 function restoreAddonFocus(id) {
- return focusAddonAction('installAddon', id)
-  || focusAddonAction('uninstallAddon', id)
-  || focusAddonAction('toggleAddon', id)
+ return focusAddonAction('addonSignIn', id)
+  || focusAddonAction('addonSignOut', id)
+  || focusAddonAction('turnOnAddon', id)
+  || focusAddonAction('installAddon', id)
+  || focusAddonAction('addonMore', id)
   || focusAddonRow(id);
 }
 
@@ -186,11 +193,11 @@ export function onAddons(payload) {
  const clearedId = pendingUninstall;
  const uninstalledId = postUninstallFocusId;
  const active = typeof document !== 'undefined' ? document.activeElement : null;
- const activeAddon = active && typeof active.closest === 'function' && active.closest('#settings .sbody') && active.dataset?.addon
-  ? active.dataset.addon
-  : null;
- const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset.act) ? active.dataset.act : null;
+ const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
+ const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
+ const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+ ADDONS.canCheck = payload.can_check_updates === true;
  pendingUninstall = null;
  postUninstallFocusId = null;
  addonNotices.clear();
@@ -231,10 +238,10 @@ export function onAddons(payload) {
    }
   }
  } else if (clearedId && !focusMovedElsewhere(active, clearedId)) {
-  focusAddonAction('uninstallAddon', clearedId);
- } else if (activeAccountAct && !eqDragging()) {
-  // A sign-in step replaces its buttons, so focus moves to the one that took their place.
-  if (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon))) {
+  focusAddonAction('addonMore', clearedId) || focusAddonRow(clearedId);
+ } else if (activeAddon && !eqDragging()) {
+  // A step replaces the row's buttons, so focus moves to the one that took their place.
+  if (!activeAccountAct || (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon)))) {
    focusAddonRow(activeAddon);
   }
  }
@@ -259,24 +266,6 @@ export function activeSearchProviderSources() {
   }
  }
  return out;
-}
-
-export function addonStateText(addon) {
- if (!addon) return '';
- if (addon.state === 'installing') return 'Installing...';
- if (addon.state === 'available') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'Not installed';
- if (addon.state === 'changed') return 'This add-on changed since you turned it on. Turn it on again to use the new version.';
- if (addon.state === 'invalid') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'This add-on could not be loaded.';
- if (addon.state === 'failed') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'This add-on stopped unexpectedly. Turn it off and on again to restart it.';
- if (addon.state === 'starting') return 'Starting...';
- if (addon.state === 'on') return 'On';
- return 'Off';
-}
-
-export function isAddonSwitchOn(addon) {
- if (!addon) return false;
- if (addon.state === 'invalid') return addon.enabled === true;
- return addon.state === 'on' || addon.state === 'starting' || addon.state === 'failed';
 }
 
 export function toggleAddon(id, enabled) {
@@ -347,7 +336,7 @@ export function cancelUninstallAddon() {
  const id = pendingUninstall;
  pendingUninstall = null;
  refreshSettingsSafe();
- focusAddonAction('uninstallAddon', id);
+ focusAddonAction('addonMore', id) || focusAddonRow(id);
  return true;
 }
 
@@ -377,75 +366,214 @@ function sourceInfo(sourceId) {
  return {label: sourceId, html: '<span class="addonsrc"><span>' + esc(sourceId) + '</span></span>'};
 }
 
-function accountHtml(addon) {
- const account = addon.account;
- if (!account) return '';
- const canAct = hasOp('addonAccount');
- const button = (act, label) => '<button class="btn ghost" data-act="' + act + '" data-addon="' + esc(addon.id) + '">' + label + '</button>';
- const problem = account.problem ? '<div role="status">' + esc(ACCOUNT_PROBLEM_TEXT[account.problem]) + '</div>' : '';
- let text;
- let buttons = '';
- if (account.state === 'checking') {
-  text = '<div>Checking your account...</div>';
- } else if (account.state === 'signedIn') {
-  text = '<div>' + (account.display ? 'Signed in as ' + esc(account.display) : 'Signed in') + '</div>';
-  if (canAct) buttons = button('addonSignOut', 'Sign out');
- } else if (account.state === 'signingIn') {
-  text = '<div role="status">Finish signing in in your browser.</div>'
-   + (account.url ? '<div class="addonurl">' + esc(account.url) + '</div>' : '')
-   + (account.code ? '<div>Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>' : '');
-  if (account.url && hasOp('openAddonSignIn')) buttons = button('addonOpenSignIn', 'Open link');
-  if (canAct) buttons += button('addonSignOut', 'Cancel');
- } else {
-  text = '<div>Not signed in.' + (account.needsPremium ? ' A Premium account is needed.' : '') + '</div>';
-  if (canAct) buttons = button('addonSignIn', 'Sign in');
- }
- return '<div class="ld addonacct">' + text + problem + (buttons ? '<div class="addonacctacts">' + buttons + '</div>' : '') + '</div>';
+/* ---------- Accounts rows ----------
+   Spotify and SoundCloud each get one row in Settings > Accounts that follows their add-on: one short status line, and one
+   main button in the same place for whatever comes next (Install, Connect, Update, Turn on...). Everything else sits in a
+   small More menu. A hand-copied add-on gets a plain row of its own, marked "Not from Banana". */
+const ROW_SOURCES = ['spotify', 'soundcloud'];
+const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
+const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
+const RISK_FALLBACK = {
+ spotify: 'Unofficial. Needs Spotify Premium. Your account could be limited or banned.',
+ soundcloud: 'Unofficial. Use at your own risk.'
+};
+const ROW_PROBLEM = {
+ notPublished: 'Not available yet.',
+ downloadFailed: 'Couldn\'t download. Check your connection and try again.',
+ badSignature: 'Couldn\'t verify the download. Nothing was installed.',
+ badPackage: 'The download was incomplete. Nothing was installed.',
+ newerSchema: 'Needs a newer version of Banana.'
+};
+const FAILED_TEXT = {
+ didNotStart: 'Didn\'t start.',
+ stopped: 'Stopped unexpectedly.',
+ sourceTaken: 'Another add-on already serves this service.',
+ tooMany: 'Banana already loaded the most add-ons it can.'
+};
+const rowProblem = code => (code && (ROW_PROBLEM[code] || PROBLEM_TEXT[code])) || '';
+const rowBtn = (act, label, id, opts = {}) => '<button class="btn ghost acctbtn" data-act="' + act + '" data-addon="' + esc(id) + '"' + (opts.disabled ? ' disabled' : '') + (opts.busy ? ' aria-busy="true"' : '') + '>' + esc(label) + '</button>';
+
+export function serviceAddon(source) {
+ return ADDONS.list.find(a => a.official === true && a.source === source) || null;
 }
 
-export function addonsGroupHtml() {
- if (!hasAddons()) return '';
+// What the More menu holds for an add-on, as the page sees it now.
+function moreItems(addon, extra = []) {
+ const items = [...extra];
+ const switchOn = addon.state === 'on' || addon.state === 'starting' || addon.state === 'failed' || (addon.state === 'invalid' && addon.enabled === true);
+ if (switchOn && hasOp('setAddonEnabled')) items.push({id: 'turnOff', label: 'Turn off'});
+ if (addon.state !== 'available' && addon.state !== 'installing' && hasOp('uninstallAddon')) items.push({id: 'uninstall', label: 'Uninstall'});
+ return items;
+}
+
+function signingInPart(addon, label) {
+ const account = addon.account;
+ const lines = [];
+ let status;
+ if (!account.url && !account.code) {
+  status = 'Finish signing in in the ' + label + ' window.';
+ } else {
+  // Banana opens Spotify's own sign-in window for it; every other add-on signs in through the browser.
+  status = addon.source === 'spotify' ? 'Finish signing in in the Spotify window.' : 'Finish signing in in your browser.';
+  if (account.url) lines.push('<div class="ld addonurl" title="' + esc(account.url) + '">' + esc(account.url) + '</div>');
+  if (account.code) lines.push('<div class="ld">Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>');
+ }
+ let main = '';
+ if (account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
+ main += rowBtn('addonSignOut', 'Cancel', addon.id, {disabled: !hasOp('addonAccount')});
+ return {status, lines, main};
+}
+
+function rowModel(addon, label) {
+ const id = addon ? addon.id : OFFICIAL_ID[label.toLowerCase()];
+ const state = addon ? addon.state : 'available';
+ const canInstall = hasOp('installAddon') && !!addon && addon.official === true;
+ const update = !!addon && addon.update === true && addon.official === true && canInstall;
+ const model = {status: '', lines: [], main: '', menu: []};
+ if (!addon || state === 'available') {
+  model.status = rowProblem(addon?.problem) || 'Not installed';
+  model.main = rowBtn('installAddon', 'Install', id, {disabled: !canInstall});
+  return model;
+ }
+ if (state === 'installing') {
+  model.status = 'Downloading and checking the add-on.';
+  model.main = rowBtn('installAddon', 'Installing...', id, {disabled: true, busy: true});
+  return model;
+ }
+ if (pendingUninstall === addon.id) {
+  model.status = 'Remove ' + label + ' and its saved data?';
+  model.main = rowBtn('cancelUninstallAddon', 'Keep', id) + rowBtn('confirmUninstallAddon', 'Remove', id);
+  return model;
+ }
+ const updateItem = update ? [{id: 'update', label: 'Update'}] : [];
+ const mainUpdate = rowBtn('installAddon', 'Update', id);
  const canToggle = hasOp('setAddonEnabled');
- const canInstall = hasOp('installAddon');
- const canUninstall = hasOp('uninstallAddon');
- const rows = ADDONS.list.map(addon => {
-  const src = sourceInfo(addon.source);
-  const manualTag = addon.official === false ? ' <span class="addonver">Not from Banana</span>' : '';
-  const title = esc(addon.name)
-   + (addon.version ? ' <span class="addonver">' + esc(addon.version) + '</span>' : '')
-   + (src.html ? ' ' + src.html : '')
-   + manualTag;
-  const desc = addon.description ? '<div class="ld">' + esc(addon.description) + '</div>' : '';
-  const stateLine = '<div class="ld addonstate">' + esc(addonStateText(addon)) + '</div>';
-  const noticeText = addonNoticeText(addon);
-  const noticeLine = noticeText ? '<div class="ld addonnotice" role="status">' + esc(noticeText) + '</div>' : '';
-  const disclaimer = addon.disclaimer ? '<div class="ld addondisc">' + esc(addon.disclaimer) + '</div>' : '';
-  const homepage = addon.homepage
-   ? '<div class="ld addonhome">' + esc(addon.homepage) + '</div>'
-   : '';
-  let controls;
-  if (addon.state === 'available' || addon.state === 'installing') {
-   const busy = addon.state === 'installing';
-   controls = canInstall
-    ? '<div class="addonacts"><button class="btn ghost" data-act="installAddon" data-addon="' + esc(addon.id) + '"' + (busy ? ' disabled aria-busy="true"' : '') + '>' + (busy ? 'Installing...' : 'Install') + '</button></div>'
-    : '';
-  } else {
-   const checked = isAddonSwitchOn(addon);
-   const disabled = (addon.state === 'invalid' && !checked) || !canToggle;
-   const switchBtn = '<button class="switch" role="switch" data-act="toggleAddon" data-addon="' + esc(addon.id) + '" aria-checked="' + checked + '" aria-label="' + esc('Enable ' + addon.name) + '"' + (disabled ? ' disabled' : '') + '></button>';
-   const updateBtn = canInstall && addon.official === true && pendingUninstall !== addon.id
-    ? '<button class="btn ghost" data-act="installAddon" data-addon="' + esc(addon.id) + '">Check for update</button>'
-    : '';
-   const uninstallBtn = !canUninstall
-    ? ''
-    : pendingUninstall === addon.id
-     ? '<button class="btn ghost" data-act="cancelUninstallAddon" data-addon="' + esc(addon.id) + '">Keep</button><button class="btn ghost" data-act="confirmUninstallAddon" data-addon="' + esc(addon.id) + '" title="Deletes this add-on and its saved data">Confirm uninstall</button>'
-     : '<button class="btn ghost" data-act="uninstallAddon" data-addon="' + esc(addon.id) + '" title="Removes this add-on and its saved data">Uninstall</button>';
-   controls = '<div class="addonacts">' + updateBtn + uninstallBtn + switchBtn + '</div>';
-  }
-  return '<div class="srow addonrow" data-addon-row="' + esc(addon.id) + '" tabindex="-1"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + accountHtml(addon) + noticeLine + disclaimer + homepage + '</div>' + controls + '</div>';
- });
- return '<section class="sgroup" aria-label="Add-ons"><h3>Add-ons</h3><div class="scard">' + rows.join('') + '</div></section>';
+ // A failed update of an add-on that still works is told on a line of its own; its row carries on as before.
+ const installProblem = (state === 'on' || state === 'starting' || state === 'off') && addon.problem ? rowProblem(addon.problem) : '';
+ if (installProblem) model.lines.push('<div class="ld addonproblem" role="status">' + esc(installProblem) + '</div>');
+ if (state === 'invalid') {
+  model.status = rowProblem(addon.problem) || 'This add-on can\'t be loaded.';
+  if (addon.official === true && canInstall) model.main = rowBtn('installAddon', 'Reinstall', id);
+  model.menu = moreItems(addon);
+  return model;
+ }
+ if (state === 'failed') {
+  model.status = FAILED_TEXT[addon.problem] || rowProblem(addon.problem) || 'Stopped unexpectedly.';
+  model.main = rowBtn('turnOnAddon', 'Restart', id, {disabled: !canToggle});
+  model.menu = moreItems(addon, updateItem);
+  return model;
+ }
+ if (state === 'off' || state === 'changed') {
+  model.status = state === 'changed' ? 'Changed since you turned it on.' : 'Off';
+  model.main = rowBtn('turnOnAddon', 'Turn on', id, {disabled: !canToggle});
+  model.menu = moreItems(addon, updateItem);
+  return model;
+ }
+ if (state === 'starting') {
+  model.status = 'Starting...';
+  model.main = rowBtn('turnOnAddon', 'Starting...', id, {disabled: true, busy: true});
+  model.menu = moreItems(addon, updateItem);
+  return model;
+ }
+ // On.
+ const account = addon.account;
+ if (account?.state === 'signingIn') {
+  const part = signingInPart(addon, label);
+  model.status = part.status;
+  model.lines.unshift(...part.lines);
+  model.main = part.main;
+  model.menu = moreItems(addon, updateItem);
+  return model;
+ }
+ let accountMain = '';
+ let accountItem = null;
+ const canAct = hasOp('addonAccount');
+ if (!account) {
+  model.status = addon.capabilities.includes('account') ? 'Checking your account...' : 'Installed';
+ } else if (account.state === 'checking') {
+  model.status = 'Checking your account...';
+ } else if (account.state === 'signedIn') {
+  model.status = account.display ? 'Connected as ' + account.display : 'Connected';
+  accountMain = canAct ? rowBtn('addonSignOut', 'Disconnect', id) : '';
+  accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
+ } else {
+  model.status = account.problem ? ACCOUNT_PROBLEM_TEXT[account.problem] : 'Not connected';
+  accountMain = rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct});
+  accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
+ }
+ if (update) {
+  model.status += ' \u00b7 Update available';
+  model.main = mainUpdate;
+  model.menu = moreItems(addon, accountItem ? [accountItem] : []);
+ } else {
+  model.main = accountMain;
+  model.menu = moreItems(addon);
+ }
+ return model;
+}
+
+function rowHtml(addon, label, manual = false) {
+ const model = rowModel(addon, label);
+ const id = addon ? addon.id : OFFICIAL_ID[label.toLowerCase()];
+ const risk = (addon && addon.disclaimer) || (manual ? '' : RISK_FALLBACK[label.toLowerCase()]) || '';
+ const noticeText = addon ? addonNoticeText(addon) : '';
+ const tag = manual ? ' <span class="addonver">Not from Banana</span>' : '';
+ const more = model.menu.length
+  ? '<button class="btn ghost addonmore" data-act="addonMore" data-addon="' + esc(id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc('More for ' + label) + '">' + icon('more', 2).replace('<svg', '<svg width="18" height="18"') + '</button>'
+  : '';
+ return '<div class="srow acctrow addonrow" data-addon-row="' + esc(id) + '" tabindex="-1"><div class="l"><div class="lt">' + esc(label) + tag + '</div>'
+  + '<div class="ld addonstate" role="status">' + esc(model.status) + '</div>'
+  + model.lines.join('')
+  + (noticeText ? '<div class="ld addonnotice" role="status">' + esc(noticeText) + '</div>' : '')
+  + (risk ? '<div class="ld addondisc">' + esc(risk) + '</div>' : '')
+  + '</div><div class="addonacts">' + model.main + more + '</div></div>';
+}
+
+function checkRowHtml() {
+ return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div><div class="ld">Banana checks when it opens. This button is only in test builds.</div></div>'
+  + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update</button></div></div>';
+}
+
+// The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the test-build button.
+export function addonRowsHtml() {
+ const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]));
+ for (const addon of ADDONS.list) {
+  if (addon.official === false) rows.push(rowHtml(addon, addon.name, true));
+ }
+ if (ADDONS.canCheck && hasOp('checkAddonUpdates')) rows.push(checkRowHtml());
+ return rows.join('');
+}
+
+// Debug builds only: the host tells the page, and answers only then.
+export function checkAddonUpdates() {
+ if (!ADDONS.canCheck || !hasOp('checkAddonUpdates')) return false;
+ installingFocusId = null;
+ postUninstallFocusId = null;
+ addonNotices.clear();
+ send('checkAddonUpdates');
+ return true;
+}
+
+export function openAddonMore(btn, id) {
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!btn || !addon) return false;
+ if (btn.getAttribute('aria-expanded') === 'true') { closeMenu(true); return true; }
+ const label = addon.official === true && SERVICE_LABEL[addon.source] ? SERVICE_LABEL[addon.source] : addon.name;
+ const items = rowModel(addon, label).menu;
+ if (!items.length) return false;
+ openMenu(btn, items, {align: 'right', onPick: (item, trusted) => pickAddonMore(id, item, trusted)});
+ return true;
+}
+
+export function pickAddonMore(id, item, trusted) {
+ switch (item) {
+  case 'turnOff': return toggleAddon(id, false);
+  case 'update': return installAddon(id);
+  case 'connect': return addonSignIn(id, trusted === true);
+  case 'disconnect': return addonSignOut(id);
+  case 'uninstall': return requestUninstallAddon(id);
+  default: return false;
+ }
 }
 
 export function evictProviderSearchSongs(source = null, keepIds = null) {

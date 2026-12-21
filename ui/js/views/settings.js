@@ -1,4 +1,4 @@
-import {addonsGroupHtml, clearAddonNotices, clearUninstallConfirm} from '../addons.js';
+import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm} from '../addons.js';
 import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
@@ -13,7 +13,7 @@ import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store
 import {sources} from '../logic/searchSources.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
-import {closeMenu} from '../ui/menu.js';
+import {closeMenu, seatMenu} from '../ui/menu.js';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
@@ -136,7 +136,9 @@ function accountRowsHtml() {
    rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
   }
  }
- for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Coming later.', 'accountConnect', 'Connect', !providerHost));
+ // With add-ons, Spotify and SoundCloud follow their add-on: Install, then Connect. Without them they wait for a later update.
+ if (hasOp('installAddon')) rows.push(addonRowsHtml());
+ else for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Coming later.', 'accountConnect', 'Connect', !providerHost));
  return rows.join('');
 }
 function crossfadeLengthRow() {
@@ -182,7 +184,7 @@ export function sectionHtml(id) {
  switch (id) {
   case 'accounts': return group('Music services', [accountRowsHtml()]) + playFromHtml() + group('Playlists', [
    seg('syncPlaylists', 'Sync playlists', '', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
-  ]) + addonsGroupHtml();
+  ]);
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks.'),
    sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
@@ -315,8 +317,12 @@ export function renderSettings(focusTab) {
  const d = $('#settings');
  const title = SECTIONS.find(s => s[0] === settingsTab)[1];
  const scroll = d.querySelector('.sbody') ? d.querySelector('.sbody').scrollTop : 0;
+ // A menu opened over Settings lives inside the dialog; the redraw below would delete it.
+ const menu = $('#menu'), seated = !!menu && typeof d.contains === 'function' && d.contains(menu) && typeof d.removeChild === 'function';
+ if (seated) d.removeChild(menu);
  d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Settings are auto-saved.</div></div>' +
   '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
+ if (seated) seatMenu(menu);
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
  $$('#settings input[type=range]:not(.eqrange)').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
  if (focusTab) $('#tab-' + settingsTab).focus();

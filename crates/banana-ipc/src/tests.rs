@@ -714,6 +714,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::UninstallAddon,
         OpName::AddonAccount,
         OpName::OpenAddonSignIn,
+        OpName::CheckAddonUpdates,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -3252,6 +3253,12 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         .unwrap_err(),
         IpcError::Schema
     );
+    let (_, message) = run("checkAddonUpdates", json!({})).unwrap();
+    assert!(matches!(message, Inbound::CheckAddonUpdates));
+    assert_eq!(
+        run("checkAddonUpdates", json!({"id": "a"})).unwrap_err(),
+        IpcError::Schema
+    );
 
     for op in [
         OpName::ProviderSearch,
@@ -3260,6 +3267,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         OpName::UninstallAddon,
         OpName::AddonAccount,
         OpName::OpenAddonSignIn,
+        OpName::CheckAddonUpdates,
     ] {
         assert!(allowed(Sender::Ui, op));
         assert!(!allowed(Sender::Player, op));
@@ -3281,7 +3289,19 @@ fn addons_and_provider_results_have_stable_wire_names() {
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
     );
     assert_eq!(
-        serde_json::to_value(Outbound::Addons { addons: Vec::new() }).unwrap(),
+        serde_json::to_value(Outbound::Addons {
+            addons: Vec::new(),
+            can_check_updates: false,
+        })
+        .unwrap(),
         json!({"op": "addons", "payload": {"addons": []}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::Addons {
+            addons: Vec::new(),
+            can_check_updates: true,
+        })
+        .unwrap(),
+        json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})
     );
 }

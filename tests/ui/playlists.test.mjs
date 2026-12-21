@@ -740,12 +740,14 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  assert.match(section('accounts'), /data-act="accountConnect" data-service="apple">Connect/);
  assert.equal(applyProviderAction('apple', 'connect'), true);
  assert.ok(section('accounts').includes('Connected as alex ' + DOT + ' 4 playlists'));
- // Production without a provider host gates unfinished service actions honestly.
+ // Production without a provider host or add-ons gates unfinished service actions honestly.
  resetProviderState();
  const bridge = globalThis.window.banana;
  bridge.providerAction = undefined;
+ bridge.installAddon = undefined;
  const prod = section('accounts');
  delete bridge.providerAction;
+ delete bridge.installAddon;
  assert.match(prod, /Not connected\. Coming later\./);
  assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 2);
  resetProviderState(); loadLibrary(DEMO);
