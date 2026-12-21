@@ -5,6 +5,7 @@ import {installEnv} from './env.mjs';
 installEnv();
 const {
  ADDONS,
+ addonNoticeText,
  addonStateText,
  addonsGroupHtml,
  canProviderSearch,
@@ -474,6 +475,126 @@ test('Opening or switching to Accounts calls requestSettings even when H.setting
   dlg.open = wasOpen;
   dlg.innerHTML = prevHtml;
   H.settings = savedSettings;
+  resetAddons();
+ }
+});
+
+test('Installed official add-ons show Check for update, render upToDate notice, clear it on actions/close, and stay unchanged when notice is absent', async () => {
+ resetAddons();
+ const installs = [];
+ await withBridge({
+  installAddon: payload => { installs.push(payload); return 1; },
+  setAddonEnabled: () => 2,
+  uninstallAddon: () => 3
+ }, () => {
+  // Absent notice field (older host): no notice element rendered.
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {id: 'soundcloud-web', name: 'SoundCloud (unofficial)', version: '0.1.0', source: 'soundcloud', disclaimer: 'Use at your own risk.', official: true, state: 'on'},
+     {id: 'manual-drop', name: 'Manual Addon', version: '1.0.0', source: 'soundcloud', disclaimer: 'Manual.', official: false, state: 'off'}
+    ]
+   }
+  });
+  const baseHtml = sectionHtml('accounts');
+  assert.doesNotMatch(baseHtml, /addonnotice/);
+  assert.match(baseHtml, /data-act="installAddon" data-addon="soundcloud-web">Check for update<\/button>/);
+  assert.doesNotMatch(baseHtml, /data-act="installAddon" data-addon="manual-drop"/);
+
+  // Clicking Check for update sends the existing installAddon op.
+  assert.equal(installAddon('soundcloud-web'), true);
+  assert.deepEqual(installs, [{id: 'soundcloud-web'}]);
+
+  // Host responds with notice: "upToDate": calm inline message shown.
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {id: 'soundcloud-web', name: 'SoundCloud (unofficial)', version: '0.1.0', source: 'soundcloud', disclaimer: 'Use at your own risk.', official: true, state: 'on', notice: 'upToDate'}
+    ]
+   }
+  });
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  const noticeHtml = sectionHtml('accounts');
+  assert.match(noticeHtml, /<div class="ld addonnotice" role="status">Already up to date\.<\/div>/);
+
+  // Next request clears the notice.
+  assert.equal(installAddon('soundcloud-web'), true);
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+  assert.doesNotMatch(sectionHtml('accounts'), /addonnotice/);
+
+  // Switching Settings tabs clears the notice.
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'}]});
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  setSettingsTab('accounts');
+  setSettingsTab('playback');
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+
+  // Closing Settings clears the notice.
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'}]});
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  closeSettings();
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+
+  // Switching add-ons (toggling another add-on) clears the notice.
+  onAddons({
+   addons: [
+    {id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'},
+    {id: 'spotify-librespot', name: 'Spotify', official: true, state: 'off', disclaimer: 'Risk.'}
+   ]
+  });
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  assert.equal(toggleAddon('spotify-librespot', true), true);
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+ });
+
+ // Check for update stays hidden when host lacks installAddon op.
+ await withBridge({installAddon: undefined, setAddonEnabled: () => 1}, () => {
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.'}]});
+  assert.doesNotMatch(sectionHtml('accounts'), /Check for update/);
+ });
+ resetAddons();
+});
+
+test('Keyboard focus moves to the add-on row while installing and returns to Check for update / Keep when idle', async () => {
+ resetAddons();
+ const prevDocQs = globalThis.document.querySelector;
+ const focused = [];
+ try {
+  await withBridge({
+   installAddon: () => 1,
+   uninstallAddon: () => 2,
+   setAddonEnabled: () => 3
+  }, () => {
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]
+   });
+   assert.match(sectionHtml('accounts'), /data-addon-row="soundcloud-web" tabindex="-1"/);
+
+   globalThis.document.querySelector = sel => {
+    if (sel.includes('data-addon-row="soundcloud-web"')) return {focus: () => focused.push('row')};
+    if (sel.includes('data-act="installAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('install')};
+    if (sel.includes('data-act="cancelUninstallAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('keep')};
+    return prevDocQs.call(globalThis.document, sel);
+   };
+
+   // Trigger Check for update -> host reports installing -> focus lands on row.
+   assert.equal(installAddon('soundcloud-web'), true);
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'installing', disclaimer: 'Risk.'}]
+   });
+   // Host returns to idle with upToDate -> focus returns to Check for update button.
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', notice: 'upToDate', disclaimer: 'Risk.'}]
+   });
+   // Arming uninstall right after moves focus to Keep.
+   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+
+   assert.deepEqual(focused, ['row', 'install', 'keep']);
+  });
+ } finally {
+  globalThis.document.querySelector = prevDocQs;
   resetAddons();
  }
 });
