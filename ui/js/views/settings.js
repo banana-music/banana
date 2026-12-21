@@ -323,7 +323,7 @@ export function renderSettings(focusTab) {
 }
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
-export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; if ((settingsTab === 'audio' || (settingsTab === 'accounts' && !H.settings)) && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { clearUninstallConfirm(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 export function refreshSettings() {
@@ -446,6 +446,6 @@ export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
 $('#settings').addEventListener('close', () => { bandEnd(); clearUninstallConfirm(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { if (t !== settingsTab) clearUninstallConfirm(); settingsTab = t; if (t === 'audio' && hasOp('requestSettings')) send('requestSettings'); }
+export function setSettingsTab(t) { if (t !== settingsTab) clearUninstallConfirm(); settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

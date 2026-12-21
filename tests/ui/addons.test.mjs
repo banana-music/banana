@@ -22,7 +22,7 @@ const {
 const {onBridge} = await import('../../ui/js/host.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {H} = await import('../../ui/js/state.js');
-const {bandEnd, bandInput, eqDragging, sectionHtml} = await import('../../ui/js/views/settings.js');
+const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
 const {selectSource, viewSearch} = await import('../../ui/js/views/search.js');
 
 async function withBridge(overrides, fn) {
@@ -432,4 +432,48 @@ test('Install and Uninstall buttons stay hidden when host lacks those ops, and o
  dlg.innerHTML = prevHtml;
  H.settings = savedSettings;
  resetAddons();
+});
+
+test('Opening or switching to Accounts calls requestSettings even when H.settings is loaded, and uninstall confirm moves focus', async () => {
+ resetAddons();
+ const savedSettings = H.settings;
+ const dlg = globalThis.document.querySelector('#settings');
+ const wasOpen = dlg.open;
+ const prevHtml = dlg.innerHTML;
+ const prevDocQs = globalThis.document.querySelector;
+ const requests = [];
+ const focused = [];
+ try {
+  await withBridge({
+   requestSettings: () => { requests.push('requestSettings'); return 1; },
+   uninstallAddon: () => 2
+  }, () => {
+   H.settings = {mode: 'local', keepInTray: true, mediaKeys: true, folders: []};
+   dlg.open = false;
+   openSettingsAt('accounts');
+   assert.equal(requests.length, 1);
+   closeSettings();
+   setSettingsTab('playback');
+   assert.equal(requests.length, 1);
+   setSettingsTab('accounts');
+   assert.equal(requests.length, 2);
+
+   // Focus moves to Keep when arming uninstall and back to Uninstall when cancelling.
+   onAddons({addons: [{id: 'manual-drop', name: 'Manual', state: 'off', disclaimer: 'Test.'}]});
+   globalThis.document.querySelector = sel => {
+    if (sel.includes('cancelUninstallAddon')) return {disabled: false, focus: () => focused.push('keep')};
+    if (sel.includes('data-act="uninstallAddon"')) return {disabled: false, focus: () => focused.push('uninstall')};
+    return prevDocQs.call(globalThis.document, sel);
+   };
+   assert.equal(requestUninstallAddon('manual-drop'), true);
+   assert.equal(cancelUninstallAddon(), true);
+   assert.deepEqual(focused, ['keep', 'uninstall']);
+  });
+ } finally {
+  globalThis.document.querySelector = prevDocQs;
+  dlg.open = wasOpen;
+  dlg.innerHTML = prevHtml;
+  H.settings = savedSettings;
+  resetAddons();
+ }
 });

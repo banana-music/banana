@@ -91,11 +91,20 @@ function refreshSettingsSafe() {
  }
 }
 
+function focusAddonAction(act, id) {
+ if (typeof id !== 'string' || !id) return;
+ const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/["\\]/g, '\\$&');
+ const el = $('#settings .sbody [data-act="' + act + '"][data-addon="' + escId + '"]');
+ if (el && !el.disabled && typeof el.focus === 'function') el.focus({preventScroll: true});
+}
+
 export function onAddons(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.addons)) return;
+ const clearedId = pendingUninstall;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  pendingUninstall = null;
  refreshSettingsSafe();
+ if (clearedId) focusAddonAction('uninstallAddon', clearedId);
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
@@ -149,13 +158,16 @@ export function requestUninstallAddon(id) {
  if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
  pendingUninstall = addon.id;
  refreshSettingsSafe();
+ focusAddonAction('cancelUninstallAddon', addon.id);
  return true;
 }
 
 export function cancelUninstallAddon() {
  if (pendingUninstall === null) return false;
+ const id = pendingUninstall;
  pendingUninstall = null;
  refreshSettingsSafe();
+ focusAddonAction('uninstallAddon', id);
  return true;
 }
 
@@ -165,16 +177,13 @@ export function confirmUninstallAddon(id) {
  pendingUninstall = null;
  if (!addon || addon.state === 'available' || addon.state === 'installing') {
   refreshSettingsSafe();
+  focusAddonAction('uninstallAddon', id);
   return false;
  }
  send('uninstallAddon', {id: addon.id});
  refreshSettingsSafe();
+ focusAddonAction('uninstallAddon', id);
  return true;
-}
-
-export function uninstallAddon(id) {
- if (pendingUninstall !== id) return requestUninstallAddon(id) ? false : false;
- return confirmUninstallAddon(id);
 }
 
 function sourceInfo(sourceId) {
