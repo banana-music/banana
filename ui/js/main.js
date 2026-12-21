@@ -1,5 +1,5 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
-import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, providerCollectionState, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -34,8 +34,8 @@ import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openSc
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
-import {playPage} from './scPlay.js';
-import {addLink, cancelRun, looksLikeSoundCloud, playLink, queueLinks, scLink, scUserLink} from './soundcloud.js';
+import {playPage, queuePage} from './scPlay.js';
+import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
@@ -235,14 +235,7 @@ document.addEventListener('click', e => {
   case 'scCollectionMore': openScCollectionContextMenu(b, id, b.dataset.artistRef || ''); break;
   case 'scBrowsePlay': if (b.dataset.link) { cancelRun(); playLink(b.dataset.link); } break;
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
-  case 'scBrowseQueue': {
-   const col = providerCollectionState('soundcloud', id);
-   // The songs the page holds: the ones of the answer, then the pages of the song list that have come, each song once.
-   const held = [...(col?.tracks || []), ...(col?.feed?.pages || []).flatMap(page => page.tracks || [])];
-   const links = [...new Set(held.map(t => scLink(t?.identity?.soundCloud)).filter(Boolean))];
-   if (links.length) queueLinks(links);
-   break;
-  }
+  case 'scBrowseQueue': queuePage(id); break;
   case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
   case 'librarySettings': openSettingsAt('library'); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }

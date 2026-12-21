@@ -1,7 +1,7 @@
 import {canBrowseTracks, feedHasMore, providerArtistState, providerCollectionState, providerFeedState, requestProviderArtistTracks} from './addons.js';
 import {scLink} from './logic/clean.js';
 import {filterListItems, listQueryOf} from './logic/listTools.js';
-import {playRun} from './soundcloud.js';
+import {playRun, queueRun} from './soundcloud.js';
 import {SC_ARTIST_TOP_ROWS} from './views/scArtist.js';
 import {songFilterText} from './views/scCollection.js';
 
@@ -75,6 +75,10 @@ function pagedRunSource({ref, query, entryOf, ownerOf, pagedOf, headOf}) {
  };
 }
 
+/* Add to queue on a release takes what the page lists, the same songs Play would. */
+export function queuePage(ref) {
+ if (ref) queueRun(collectionRunSource(ref, listQueryOf('scCollection:' + ref)));
+}
 /* Play and Shuffle play what the page lists: with words in its filter box that is the songs that match them, as of the moment
    the button was pressed. */
 export function playPage(kind, ref, shuffle) {
