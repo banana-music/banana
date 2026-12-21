@@ -25,6 +25,7 @@ cdp-test = []
 apple-dev = []
 
 [dependencies]
+banana-addon.workspace = true
 banana-apple = { path = "../banana-apple" }
 banana-core.workspace = true
 banana-audio.workspace = true

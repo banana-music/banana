@@ -24,6 +24,7 @@ use std::{
 };
 
 use crate::{
+    addons::{AddonEvent, Addons, EventSink},
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
     discord_rpc::{DiscordPresence, presence_from_snapshot},
@@ -95,6 +96,11 @@ pub enum CoreMsg {
     Apple(AppleEvent),
     /// A line for the local log from the Apple worker. It never reaches the page.
     AppleLog(String),
+    /// The add-on supervisor, handed over once the main window's page has loaded. The core thread then reads the
+    /// add-ons, starts the ones that are on, and routes the page's add-on requests to it.
+    Addons(Box<Addons>),
+    /// From an add-on's reader thread.
+    Addon(AddonEvent),
     Stop,
 }
 
@@ -257,6 +263,12 @@ impl CoreHandle {
 
     pub fn shutdown(&self) -> io::Result<()> {
         self.send(CoreMsg::Stop)
+    }
+
+    /// The way an add-on's reader thread hands its events to this core thread.
+    pub fn addon_sink(&self) -> EventSink {
+        let tx = self.tx.clone();
+        Arc::new(move |event| tx.send(CoreMsg::Addon(event)).is_ok())
     }
 
     fn shell_frame(&self, frame: Result<Vec<u8>, IpcError>) -> io::Result<()> {
@@ -677,6 +689,8 @@ fn run(
         None
     };
     let mut last_discord_on = false;
+    // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
+    let mut addons: Option<Box<Addons>> = None;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -757,6 +771,21 @@ fn run(
                 }
             }
             Ok(CoreMsg::AppleLog(line)) => log_line(&line),
+            Ok(CoreMsg::Addons(mut supervisor)) => {
+                router.enable_addons();
+                let messages = supervisor.start(Instant::now());
+                addons = Some(supervisor);
+                if !deliver(&mut sink, messages) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::Addon(event)) => {
+                if let Some(supervisor) = addons.as_mut()
+                    && !deliver(&mut sink, supervisor.event(event, Instant::now()))
+                {
+                    break;
+                }
+            }
             Ok(CoreMsg::Scan(event)) => {
                 if let Some(runtime) = library.as_mut()
                     && !on_scan_event(event, &mut router, runtime, &mut sink)
@@ -782,7 +811,10 @@ fn run(
                 .as_millis()
                 .try_into()
                 .unwrap_or(u64::MAX);
-            let messages = router.tick(now_ms);
+            let mut messages = router.tick(now_ms);
+            if let Some(supervisor) = addons.as_mut() {
+                messages.extend(supervisor.tick(now));
+            }
             drain_log(&mut router);
             on_tick(now_ms);
             if let Some(presence) = &discord {
@@ -817,6 +849,18 @@ fn run(
             break;
         }
         router.sync_queue_art();
+        let requests = router.take_addon_requests();
+        if let Some(supervisor) = addons.as_mut()
+            && !requests.is_empty()
+        {
+            let messages: Vec<Outbound> = requests
+                .into_iter()
+                .flat_map(|request| supervisor.request(request, now))
+                .collect();
+            if !deliver(&mut sink, messages) {
+                break;
+            }
+        }
         let requests = router.take_apple_requests();
         if let Some(side) = apple.as_mut()
             && !requests.is_empty()

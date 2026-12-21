@@ -1,0 +1,805 @@
+//! The add-on supervisor. It lives on the core thread and owns every add-on process: which ones are on, starting and
+//! stopping them, the handshake, request ids and timeouts, and turning their answers into page messages.
+//!
+//! Each running add-on has three small threads: one writes Banana's frames to its standard input, one reads its frames
+//! from standard output and hands them to the core thread as [`AddonEvent`]s, and one reads and throws away its standard
+//! error so a chatty add-on never blocks. Nothing an add-on sends reaches the page or the log as is: answers become
+//! `providerSearchResults` with tracks checked by `banana_addon::to_track_meta`, and a broken add-on is just stopped.
+//!
+//! The processes themselves come from a [`Launcher`]: on Windows the AppContainer one in [`launch`], in tests a fake.
+//! See `docs/addons.md`.
+
+use banana_addon::{
+    AddonMessage, AddonState, Capability, Check, Discovered, ENABLED_FILE, Enabled, FrameReader,
+    HostMessage, MAX_IN_FLIGHT, PROTOCOL, discover, executable_path, hash_file, to_track_meta,
+    view, write_message,
+};
+use banana_host::AddonRequest;
+use banana_ipc::Outbound;
+use banana_store::{FileBackend, PrefsBackend};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(windows)]
+pub mod launch;
+
+/// An add-on must answer `hello` within this time after it starts.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// A request without an answer in this time fails.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// After `shutdown`, the longest Banana waits before it ends the process.
+pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+/// The folder under Banana's data folder that holds one folder per add-on.
+pub const ADDONS_DIR: &str = "addons";
+
+/// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
+const DID_NOT_START: &str = "didNotStart";
+const STOPPED: &str = "stopped";
+const SOURCE_TAKEN: &str = "sourceTaken";
+
+/// A started add-on process, as the supervisor needs it.
+pub trait AddonProcess: Send {
+    /// True once the process has ended.
+    fn exited(&mut self) -> bool;
+    /// Ends the process now. Doing it twice is harmless.
+    fn kill(&mut self);
+}
+
+/// A started add-on: its process and Banana's ends of its three pipes.
+pub struct Launched {
+    pub stdin: Box<dyn Write + Send>,
+    pub stdout: Box<dyn Read + Send>,
+    pub stderr: Box<dyn Read + Send>,
+    pub process: Box<dyn AddonProcess>,
+}
+
+impl std::fmt::Debug for Launched {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Launched").finish_non_exhaustive()
+    }
+}
+
+/// Starts add-on processes. The executable was checked and its hash matched the pinned one just before.
+pub trait Launcher: Send {
+    fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched>;
+}
+
+/// Something an add-on's reader thread saw.
+#[derive(Debug)]
+pub struct AddonEvent {
+    id: String,
+    run: u64,
+    kind: EventKind,
+}
+
+#[derive(Debug)]
+enum EventKind {
+    Message(Box<AddonMessage>),
+    /// A frame that is too large, cut short or not exactly one known message.
+    Broken,
+    /// Its standard output closed between frames: the process ended.
+    Ended,
+}
+
+/// The way an add-on's reader thread reaches the core thread. False when the core thread is gone.
+pub type EventSink = Arc<dyn Fn(AddonEvent) -> bool + Send + Sync>;
+
+/// Every add-on and what Banana knows about it.
+pub struct Addons {
+    dir: PathBuf,
+    store: Box<dyn PrefsBackend + Send>,
+    enabled: Enabled,
+    found: Vec<Discovered>,
+    slots: BTreeMap<String, Slot>,
+    launcher: Box<dyn Launcher>,
+    sink: EventSink,
+    next_run: u64,
+    /// A list with at least one add-on was sent, so an empty one must be sent too when the last one goes.
+    shown: bool,
+    banana: String,
+}
+
+impl std::fmt::Debug for Addons {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Addons")
+            .field("found", &self.found.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    /// The state while no process runs. A running one is `starting` until its `hello`, then `on`.
+    state: SlotState,
+    running: Option<Running>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct SlotState {
+    state: Option<AddonState>,
+    problem: Option<&'static str>,
+}
+
+impl SlotState {
+    const OFF: Self = Self {
+        state: Some(AddonState::Off),
+        problem: None,
+    };
+
+    fn failed(problem: &'static str) -> Self {
+        Self {
+            state: Some(AddonState::Failed),
+            problem: Some(problem),
+        }
+    }
+}
+
+struct Running {
+    run: u64,
+    source: String,
+    allowed: Vec<Capability>,
+    /// What the add-on said in its `hello`. Empty until then.
+    capabilities: Vec<Capability>,
+    writer: mpsc::Sender<HostMessage>,
+    process: Box<dyn AddonProcess>,
+    /// Set until the add-on answered `hello`.
+    hello_by: Option<Instant>,
+    next_id: u32,
+    pending: BTreeMap<u32, Pending>,
+    /// The newest search that did not fit in the requests out at once: page query id and query.
+    waiting: Option<(u32, String)>,
+}
+
+struct Pending {
+    query_id: u32,
+    until: Instant,
+}
+
+impl Running {
+    fn ready(&self) -> bool {
+        self.hello_by.is_none()
+    }
+}
+
+fn failed_search(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderSearchResults {
+        source: source.to_owned(),
+        query_id,
+        tracks: Vec::new(),
+        failed: true,
+    }
+}
+
+impl Addons {
+    /// The supervisor over `data_dir\addons`, with the choices in `data_dir\addons.json`. Reads nothing yet.
+    pub fn new(data_dir: &Path, launcher: Box<dyn Launcher>, sink: EventSink) -> Self {
+        Self::with_store(
+            data_dir.join(ADDONS_DIR),
+            Box::new(FileBackend::with_max_bytes(
+                data_dir.join(ENABLED_FILE),
+                banana_addon::MAX_ENABLED_BYTES,
+            )),
+            launcher,
+            sink,
+        )
+    }
+
+    pub fn with_store(
+        dir: PathBuf,
+        store: Box<dyn PrefsBackend + Send>,
+        launcher: Box<dyn Launcher>,
+        sink: EventSink,
+    ) -> Self {
+        Self {
+            dir,
+            store,
+            enabled: Enabled::default(),
+            found: Vec::new(),
+            slots: BTreeMap::new(),
+            launcher,
+            sink,
+            next_run: 0,
+            shown: false,
+            banana: env!("CARGO_PKG_VERSION").to_owned(),
+        }
+    }
+
+    /// Reads the add-ons and the saved choices, forgets add-ons that were deleted, and starts each one that is on, one
+    /// at a time. With no add-ons this writes nothing and returns nothing.
+    pub fn start(&mut self, now: Instant) -> Vec<Outbound> {
+        self.enabled = match self.store.read() {
+            Ok(Some(bytes)) => Enabled::parse(&bytes),
+            _ => Enabled::default(),
+        };
+        self.refresh();
+        let mut out = Vec::new();
+        if self.enabled.retain_installed(&self.found) {
+            out.extend(self.save());
+        }
+        self.start_ready(now);
+        out.extend(self.views());
+        out
+    }
+
+    /// One page request the router queued.
+    pub fn request(&mut self, request: AddonRequest, now: Instant) -> Vec<Outbound> {
+        match request {
+            AddonRequest::Search {
+                query_id,
+                source,
+                query,
+            } => self.search(query_id, &source, query, now),
+            AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
+            AddonRequest::Refresh => {
+                self.refresh();
+                self.views()
+            }
+        }
+    }
+
+    /// Something an add-on's reader thread saw. Events of a run that was stopped since are dropped.
+    pub fn event(&mut self, event: AddonEvent, now: Instant) -> Vec<Outbound> {
+        let AddonEvent { id, run, kind } = event;
+        let Some(running) = self
+            .slots
+            .get_mut(&id)
+            .and_then(|slot| slot.running.as_mut())
+            .filter(|running| running.run == run)
+        else {
+            return Vec::new();
+        };
+        let message = match kind {
+            EventKind::Message(message) => *message,
+            EventKind::Broken | EventKind::Ended => {
+                let problem = if running.ready() {
+                    STOPPED
+                } else {
+                    DID_NOT_START
+                };
+                return self.stop_failed(&id, problem, now);
+            }
+        };
+        match message {
+            AddonMessage::Hello {
+                protocol,
+                capabilities,
+                ..
+            } => {
+                let fits = protocol == PROTOCOL
+                    && capabilities.iter().all(|cap| running.allowed.contains(cap));
+                if running.ready() {
+                    return self.stop_failed(&id, STOPPED, now);
+                }
+                if !fits {
+                    return self.stop_failed(&id, DID_NOT_START, now);
+                }
+                running.hello_by = None;
+                running.capabilities = capabilities;
+                self.views()
+            }
+            _ if !running.ready() => self.stop_failed(&id, DID_NOT_START, now),
+            AddonMessage::Results {
+                id: request,
+                tracks,
+            } => self.answer(&id, request, Some(&tracks), now),
+            AddonMessage::Error { id: request, .. } => self.answer(&id, request, None, now),
+            // Banana never asks about an account yet, so any such answer is to a question it did not ask.
+            AddonMessage::Account { id: request, .. } => {
+                if request >= running.next_id || running.pending.contains_key(&request) {
+                    self.stop_failed(&id, STOPPED, now)
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// Fails requests and handshakes that ran out of time, and notices processes that ended.
+    pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        let ids: Vec<String> = self.slots.keys().cloned().collect();
+        for id in ids {
+            let Some(running) = self.slots.get_mut(&id).and_then(|s| s.running.as_mut()) else {
+                continue;
+            };
+            if running.hello_by.is_some_and(|by| now >= by) {
+                out.extend(self.stop_failed(&id, DID_NOT_START, now));
+                continue;
+            }
+            if running.process.exited() {
+                let problem = if running.ready() {
+                    STOPPED
+                } else {
+                    DID_NOT_START
+                };
+                out.extend(self.stop_failed(&id, problem, now));
+                continue;
+            }
+            let late: Vec<u32> = running
+                .pending
+                .iter()
+                .filter(|(_, pending)| now >= pending.until)
+                .map(|(&request, _)| request)
+                .collect();
+            for request in late {
+                if let Some(pending) = running.pending.remove(&request) {
+                    out.push(failed_search(&running.source, pending.query_id));
+                }
+            }
+            out.extend(Self::send_waiting(running, now));
+        }
+        out
+    }
+
+    /// Asks every running add-on to end, waits up to [`SHUTDOWN_WAIT`] in all, then ends the ones still running.
+    pub fn shutdown(&mut self) {
+        let mut running: Vec<Running> = self
+            .slots
+            .values_mut()
+            .filter_map(|slot| slot.running.take())
+            .collect();
+        for one in &mut running {
+            let _ = one.writer.send(HostMessage::Shutdown);
+        }
+        let until = Instant::now() + SHUTDOWN_WAIT;
+        // Dropping each writer closes the add-on's standard input once the shutdown frame is written.
+        let mut processes: Vec<Box<dyn AddonProcess>> =
+            running.into_iter().map(|one| one.process).collect();
+        while Instant::now() < until {
+            processes.retain_mut(|process| !process.exited());
+            if processes.is_empty() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        for process in &mut processes {
+            process.kill();
+        }
+    }
+
+    fn refresh(&mut self) {
+        let found = discover(&self.dir);
+        let gone: Vec<String> = self
+            .slots
+            .keys()
+            .filter(|id| !found.iter().any(|f| &f.id == *id))
+            .cloned()
+            .collect();
+        for id in gone {
+            if let Some(mut slot) = self.slots.remove(&id)
+                && let Some(running) = slot.running.take()
+            {
+                retire(running);
+            }
+        }
+        for one in &found {
+            let pinned = self.enabled.pinned(&one.id).is_some();
+            let slot = self.slots.entry(one.id.clone()).or_default();
+            if slot.running.is_some() {
+                continue;
+            }
+            match &one.manifest {
+                Err(problem) => {
+                    slot.state = SlotState {
+                        state: Some(AddonState::Invalid),
+                        problem: Some(problem.code()),
+                    };
+                }
+                Ok(_) if !pinned => slot.state = SlotState::OFF,
+                // Turned on but not running: keep why (failed, changed, another add-on has the source).
+                Ok(_) => {}
+            }
+        }
+        self.found = found;
+    }
+
+    fn save(&mut self) -> Vec<Outbound> {
+        match self.store.write_atomic(&self.enabled.to_bytes()) {
+            Ok(()) => Vec::new(),
+            // The choice still holds for this run; the page says once that it could not be kept.
+            Err(_) => vec![Outbound::SettingsSaveFailed],
+        }
+    }
+
+    fn views(&mut self) -> Vec<Outbound> {
+        if self.found.is_empty() && !self.shown {
+            return Vec::new();
+        }
+        let addons: Vec<_> = self
+            .found
+            .iter()
+            .map(|one| {
+                let slot = self.slots.get(&one.id);
+                let (state, problem) = match slot {
+                    Some(Slot {
+                        running: Some(running),
+                        ..
+                    }) => (
+                        if running.ready() {
+                            AddonState::On
+                        } else {
+                            AddonState::Starting
+                        },
+                        None,
+                    ),
+                    Some(slot) => (
+                        slot.state.state.unwrap_or(AddonState::Off),
+                        slot.state.problem,
+                    ),
+                    None => (AddonState::Off, None),
+                };
+                view(one, state, problem)
+            })
+            .collect();
+        self.shown = !addons.is_empty();
+        vec![Outbound::Addons { addons }]
+    }
+
+    /// Starts every add-on that is on and not running, except ones that need the user (changed, failed). One that waited
+    /// because another add-on had its source is tried again.
+    fn start_ready(&mut self, now: Instant) {
+        let ids: Vec<String> = self
+            .found
+            .iter()
+            .filter(|one| self.enabled.pinned(&one.id).is_some())
+            .map(|one| one.id.clone())
+            .collect();
+        for id in ids {
+            let slot = self.slots.entry(id.clone()).or_default();
+            let waiting = slot.state.problem == Some(SOURCE_TAKEN);
+            let fresh = matches!(slot.state.state, None | Some(AddonState::Off));
+            if slot.running.is_none() && (fresh || waiting) {
+                self.try_start(&id, now);
+            }
+        }
+    }
+
+    fn try_start(&mut self, id: &str, now: Instant) {
+        let Some(found) = self.found.iter().find(|one| one.id == id) else {
+            return;
+        };
+        let state = match self.enabled.check(found) {
+            Check::Invalid(problem) => SlotState {
+                state: Some(AddonState::Invalid),
+                problem: Some(problem.code()),
+            },
+            Check::Off => SlotState::OFF,
+            Check::Changed => SlotState {
+                state: Some(AddonState::Changed),
+                problem: None,
+            },
+            Check::Ready(exe) => {
+                let Ok(manifest) = &found.manifest else {
+                    return;
+                };
+                let source = manifest.provider.source.clone();
+                let taken = self.slots.iter().any(|(other, slot)| {
+                    other != id && slot.running.as_ref().is_some_and(|r| r.source == source)
+                });
+                if taken {
+                    SlotState::failed(SOURCE_TAKEN)
+                } else {
+                    match self.launch(found.clone(), &exe, source, now) {
+                        Some(running) => {
+                            let slot = self.slots.entry(id.to_owned()).or_default();
+                            slot.running = Some(running);
+                            slot.state = SlotState::default();
+                            return;
+                        }
+                        None => SlotState::failed(DID_NOT_START),
+                    }
+                }
+            }
+        };
+        self.slots.entry(id.to_owned()).or_default().state = state;
+    }
+
+    fn launch(
+        &mut self,
+        found: Discovered,
+        exe: &Path,
+        source: String,
+        now: Instant,
+    ) -> Option<Running> {
+        let allowed = found
+            .manifest
+            .as_ref()
+            .map(|manifest| manifest.provider.capabilities.clone())
+            .unwrap_or_default();
+        let Launched {
+            stdin,
+            stdout,
+            stderr,
+            mut process,
+        } = self.launcher.launch(&found, exe).ok()?;
+        self.next_run += 1;
+        let run = self.next_run;
+        let (writer, rx) = mpsc::channel::<HostMessage>();
+        let sink = Arc::clone(&self.sink);
+        let id = found.id;
+        let threads = [
+            thread::Builder::new()
+                .name("banana-addon-in".into())
+                .spawn(move || write_frames(stdin, &rx))
+                .is_ok(),
+            thread::Builder::new()
+                .name("banana-addon-out".into())
+                .spawn(move || read_frames(stdout, &id, run, &sink))
+                .is_ok(),
+            thread::Builder::new()
+                .name("banana-addon-err".into())
+                .spawn(move || drain(stderr))
+                .is_ok(),
+        ];
+        let hello = HostMessage::Hello {
+            protocol: PROTOCOL,
+            banana: self.banana.clone(),
+        };
+        if !threads.iter().all(|&ok| ok) || writer.send(hello).is_err() {
+            process.kill();
+            return None;
+        }
+        Some(Running {
+            run,
+            source,
+            allowed,
+            capabilities: Vec::new(),
+            writer,
+            process,
+            hello_by: Some(now + HELLO_TIMEOUT),
+            next_id: 1,
+            pending: BTreeMap::new(),
+            waiting: None,
+        })
+    }
+
+    /// Stops a running add-on that broke, answers its open requests as failed, and starts one that waited for its source.
+    fn stop_failed(&mut self, id: &str, problem: &'static str, now: Instant) -> Vec<Outbound> {
+        let Some(slot) = self.slots.get_mut(id) else {
+            return Vec::new();
+        };
+        let Some(mut running) = slot.running.take() else {
+            return Vec::new();
+        };
+        slot.state = SlotState::failed(problem);
+        running.process.kill();
+        let mut out = fail_open(&mut running);
+        self.start_ready(now);
+        out.extend(self.views());
+        out
+    }
+
+    fn set_enabled(&mut self, id: &str, on: bool, now: Instant) -> Vec<Outbound> {
+        self.refresh();
+        let Some(found) = self.found.iter().find(|one| one.id == id).cloned() else {
+            return self.views();
+        };
+        let mut out = Vec::new();
+        if on {
+            if self
+                .slots
+                .get(id)
+                .is_some_and(|slot| slot.running.is_some())
+            {
+                return self.views();
+            }
+            let Ok(manifest) = &found.manifest else {
+                return self.views();
+            };
+            let hash = executable_path(&found.folder, manifest)
+                .ok()
+                .and_then(|exe| hash_file(&exe).ok());
+            let Some(hash) = hash else {
+                self.slots.entry(id.to_owned()).or_default().state = SlotState {
+                    state: Some(AddonState::Invalid),
+                    problem: Some(banana_addon::Problem::Executable.code()),
+                };
+                return self.views();
+            };
+            self.enabled.turn_on(id, hash);
+            out.extend(self.save());
+            self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
+            self.try_start(id, now);
+        } else {
+            if self.enabled.turn_off(id) {
+                out.extend(self.save());
+            }
+            let slot = self.slots.entry(id.to_owned()).or_default();
+            slot.state = SlotState::OFF;
+            if let Some(mut running) = slot.running.take() {
+                out.extend(fail_open(&mut running));
+                retire(running);
+            }
+            self.start_ready(now);
+        }
+        out.extend(self.views());
+        out
+    }
+
+    fn search(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        query: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Search)
+            })
+        }) else {
+            return vec![failed_search(source, query_id)];
+        };
+        if running.pending.len() < MAX_IN_FLIGHT {
+            return Self::send_search(running, query_id, query, now);
+        }
+        // Full: this search waits for a free place, and replaces (fails) an older one that was waiting.
+        let replaced = running.waiting.replace((query_id, query));
+        replaced
+            .map(|(old, _)| failed_search(source, old))
+            .into_iter()
+            .collect()
+    }
+
+    fn send_search(
+        running: &mut Running,
+        query_id: u32,
+        query: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let request = running.next_id;
+        running.next_id = running.next_id.wrapping_add(1).max(1);
+        if running
+            .writer
+            .send(HostMessage::Search { id: request, query })
+            .is_err()
+        {
+            return vec![failed_search(&running.source, query_id)];
+        }
+        running.pending.insert(
+            request,
+            Pending {
+                query_id,
+                until: now + REQUEST_TIMEOUT,
+            },
+        );
+        Vec::new()
+    }
+
+    fn send_waiting(running: &mut Running, now: Instant) -> Vec<Outbound> {
+        if running.pending.len() >= MAX_IN_FLIGHT {
+            return Vec::new();
+        }
+        match running.waiting.take() {
+            Some((query_id, query)) => Self::send_search(running, query_id, query, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// An answer to request `request`: tracks, or `None` for an `error`.
+    fn answer(
+        &mut self,
+        id: &str,
+        request: u32,
+        tracks: Option<&[banana_addon::AddonTrack]>,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
+            return Vec::new();
+        };
+        let Some(pending) = running.pending.remove(&request) else {
+            // An id Banana never used breaks the protocol; one that already timed out is just late.
+            if request >= running.next_id || request == 0 {
+                return self.stop_failed(id, STOPPED, now);
+            }
+            return Vec::new();
+        };
+        let source = running.source.clone();
+        let mut out = vec![match tracks {
+            Some(tracks) => Outbound::ProviderSearchResults {
+                tracks: tracks
+                    .iter()
+                    .filter_map(|track| to_track_meta(&source, track))
+                    .collect(),
+                source,
+                query_id: pending.query_id,
+                failed: false,
+            },
+            None => failed_search(&source, pending.query_id),
+        }];
+        out.extend(Self::send_waiting(running, now));
+        out
+    }
+}
+
+impl Drop for Addons {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Answers every open and waiting request of a stopping add-on as failed.
+fn fail_open(running: &mut Running) -> Vec<Outbound> {
+    let source = running.source.clone();
+    let mut out: Vec<Outbound> = std::mem::take(&mut running.pending)
+        .into_values()
+        .map(|pending| failed_search(&source, pending.query_id))
+        .collect();
+    out.extend(
+        running
+            .waiting
+            .take()
+            .map(|(query_id, _)| failed_search(&source, query_id)),
+    );
+    out
+}
+
+/// Stops an add-on the user turned off without holding up the core thread: it gets `shutdown` and up to
+/// [`SHUTDOWN_WAIT`] to end on its own on a short-lived thread, then it is ended.
+fn retire(running: Running) {
+    let Running {
+        writer,
+        mut process,
+        ..
+    } = running;
+    let _ = writer.send(HostMessage::Shutdown);
+    drop(writer);
+    // When the thread cannot start, the closure and the process in it are dropped at once, which ends the process.
+    let _ = thread::Builder::new()
+        .name("banana-addon-stop".into())
+        .spawn(move || {
+            let until = Instant::now() + SHUTDOWN_WAIT;
+            while Instant::now() < until && !process.exited() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            process.kill();
+        });
+}
+
+fn write_frames(mut stdin: Box<dyn Write + Send>, rx: &mpsc::Receiver<HostMessage>) {
+    while let Ok(message) = rx.recv() {
+        let last = message == HostMessage::Shutdown;
+        if write_message(&mut stdin, &message).is_err() || last {
+            break;
+        }
+    }
+}
+
+fn read_frames(stdout: Box<dyn Read + Send>, id: &str, run: u64, sink: &EventSink) {
+    let mut reader = FrameReader::new(stdout);
+    loop {
+        let kind = match reader.next_frame() {
+            Ok(Some(body)) => match AddonMessage::decode(&body) {
+                Ok(message) => EventKind::Message(Box::new(message)),
+                Err(_) => EventKind::Broken,
+            },
+            Ok(None) => EventKind::Ended,
+            Err(_) => EventKind::Broken,
+        };
+        let last = !matches!(kind, EventKind::Message(_));
+        let delivered = sink(AddonEvent {
+            id: id.to_owned(),
+            run,
+            kind,
+        });
+        if last || !delivered {
+            return;
+        }
+    }
+}
+
+fn drain(mut stderr: Box<dyn Read + Send>) {
+    let _ = io::copy(&mut stderr, &mut io::sink());
+}
+
+#[cfg(test)]
+mod tests;
