@@ -185,11 +185,25 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     if response.title.as_str().is_empty() || response.author_name.as_str().is_empty() {
         return Err(ApiError::Decode);
     }
+    let title = strip_author_suffix(&response.title, response.author_name.as_str());
     Ok(Metadata {
-        title: response.title,
+        title,
         author: response.author_name,
         thumbnail_url: response.thumbnail_url.as_deref().and_then(thumbnail_url),
     })
+}
+
+/// SoundCloud oEmbed often returns `"<title> by <author_name>"` while also returning
+/// `author_name` separately. Strip that exact trailing suffix when something remains.
+fn strip_author_suffix(title: &PlainText, author: &str) -> PlainText {
+    let suffix = format!(" by {author}");
+    if let Some(prefix) = title.as_str().strip_suffix(&suffix) {
+        let trimmed = prefix.trim_end();
+        if !trimmed.is_empty() {
+            return PlainText::sanitize(trimmed);
+        }
+    }
+    title.clone()
 }
 
 // Only a public SoundCloud artwork URL is kept. The host fetches it with
@@ -243,6 +257,46 @@ mod tests {
                 .thumbnail_url
                 .as_deref(),
             Some("https://i1.sndcdn.com/artworks-mix.jpg")
+        );
+    }
+
+    #[test]
+    fn strips_trailing_by_author_suffix_only_on_exact_author_match() {
+        let permalink = Permalink::parse("https://soundcloud.com/artist/sets/list").unwrap();
+        let repeated =
+            Response(br#"{"title":"Screaming by inoqx","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&repeated, &permalink).unwrap().title.as_str(),
+            "Screaming"
+        );
+
+        let trailing_space =
+            Response(br#"{"title":"Screaming   by inoqx","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&trailing_space, &permalink)
+                .unwrap()
+                .title
+                .as_str(),
+            "Screaming"
+        );
+
+        let different_name =
+            Response(br#"{"title":"Screaming by someone else","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&different_name, &permalink)
+                .unwrap()
+                .title
+                .as_str(),
+            "Screaming by someone else"
+        );
+
+        let only_by_author = Response(br#"{"title":"by inoqx","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&only_by_author, &permalink)
+                .unwrap()
+                .title
+                .as_str(),
+            "by inoqx"
         );
     }
 
