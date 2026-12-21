@@ -1,4 +1,4 @@
-﻿//! The stdio protocol between Banana and an add-on process.
+//! The stdio protocol between Banana and an add-on process.
 //!
 //! Each frame is a 4-byte little-endian length, then that many bytes of UTF-8 JSON: one object with a `type`. Unknown
 //! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`]. Each request carries an `id`
@@ -536,9 +536,8 @@ mod tests {
         };
         let value = serde_json::to_value(&hello).unwrap();
         assert_eq!(value["type"], "hello");
-        assert_eq!(
-            host_supports_sign_in_window(value["banana"].as_str().unwrap()),
-            false
-        );
+        assert!(!host_supports_sign_in_window(
+            value["banana"].as_str().unwrap()
+        ));
     }
 }

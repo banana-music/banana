@@ -833,6 +833,8 @@ fn shutdown_ends_every_add_on_within_the_wait() {
 
 #[path = "install_tests.rs"]
 mod install_tests;
+#[path = "signin_window_tests.rs"]
+mod signin_window_tests;
 
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {
