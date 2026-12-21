@@ -2,7 +2,7 @@
 //! the activation message helpers used by the Banana desktop shell, and the
 //! kill-on-close job object that keeps a helper process from outliving Banana, the spawn that puts the helper in that job
 //! from its first instruction, one generic Credential Manager entry per name for local secrets, and a recursive folder-change watch
-//! that is polled, never waited on.
+//! that is polled, never waited on, and the hook for WebView2's report of a failed process.
 //!
 //! This crate is the only workspace member allowed to call Win32 functions
 //! directly. Every `unsafe` block sits behind a function-level
@@ -43,6 +43,8 @@ mod startup;
 mod startup;
 #[cfg(windows)]
 pub mod taskbar;
+#[cfg(windows)]
+pub mod webview_failure;
 #[cfg(windows)]
 pub mod window_chrome;
 #[cfg(windows)]

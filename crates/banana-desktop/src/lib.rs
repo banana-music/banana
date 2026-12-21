@@ -12,6 +12,7 @@ pub mod art;
 pub mod bridge;
 pub mod config;
 pub mod core_thread;
+pub mod diag_log;
 mod discord_rpc;
 #[cfg(windows)]
 mod folder_watch;
