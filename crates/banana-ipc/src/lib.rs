@@ -123,7 +123,10 @@ pub enum Inbound {
     Search {
         query: String,
     },
-    AddSoundCloudLink(banana_core::soundcloud::Permalink),
+    AddSoundCloudLink(
+        banana_core::soundcloud::Permalink,
+        banana_core::session::SoundCloudPlacement,
+    ),
     PlayerReport(banana_core::player::PlayerReport),
     Authorized {
         music_user_token: banana_core::secret::Secret,
@@ -250,7 +253,7 @@ impl fmt::Debug for Inbound {
                 .debug_struct("Search")
                 .field("query_len", &query.len())
                 .finish(),
-            Self::AddSoundCloudLink(_) => f.write_str("AddSoundCloudLink"),
+            Self::AddSoundCloudLink(..) => f.write_str("AddSoundCloudLink"),
             Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
             Self::Authorized { music_user_token } => f
                 .debug_struct("Authorized")
@@ -1375,6 +1378,9 @@ struct SearchPayload {
 #[serde(deny_unknown_fields)]
 struct SoundCloudLinkPayload {
     permalink: banana_core::soundcloud::Permalink,
+    /// Where the track goes once it resolves; Play next when absent.
+    #[serde(default)]
+    placement: banana_core::session::SoundCloudPlacement,
 }
 
 #[derive(Deserialize)]
@@ -1531,8 +1537,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
         AddSoundCloudLink => {
-            let SoundCloudLinkPayload { permalink } = parse(payload)?;
-            Inbound::AddSoundCloudLink(permalink)
+            let SoundCloudLinkPayload {
+                permalink,
+                placement,
+            } = parse(payload)?;
+            Inbound::AddSoundCloudLink(permalink, placement)
         }
         Search | AppleSearch => {
             let SearchPayload { query } = parse(payload)?;

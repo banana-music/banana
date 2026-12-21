@@ -1,7 +1,7 @@
 import {hasOp, live, send} from './host.js';
 import {artPath} from './logic/clean.js';
 import {route} from './router.js';
-import {Lib, song} from './state.js';
+import {Lib, S, song} from './state.js';
 import {esc} from './ui/dom.js';
 import {SERVICE_PATHS} from './ui/icons.js';
 import {renderView} from './views/index.js';
@@ -48,6 +48,8 @@ export function parseLink(text) {
 export const MESSAGES = {
  adding: 'Getting the details from SoundCloud.',
  added: 'Added to Up next.',
+ queued: 'Added to the end of the queue.',
+ playing: 'Playing now.',
  lookup: 'Couldn\'t open that link. Check that the track is public, then try again.',
  busy: 'Another SoundCloud link is still loading. Try again in a moment.',
  timeout: 'SoundCloud didn\'t answer. Try again in a moment.',
@@ -60,26 +62,54 @@ export const MESSAGES = {
 };
 export const LOOKUP_TIMEOUT_MS = 15000;
 
-/* One link at a time: the host also refuses a second while one resolves. */
-export const SC = {state: 'idle', link: null, error: null, timer: 0};
-const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
-function settle(state, error = null) { clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error; rerender(); }
-export const canAdd = () => live && hasOp('addSoundCloudLink');
+/* Where a link goes once the host has read it. The host reads the link first (a second or two), then puts the track
+   next in line (the default, and what a pasted link does), at the end of the queue, or plays it at once. */
+export const PLACEMENTS = {next: 'added', end: 'queued', now: 'playing'};
+const DONE = new Set(Object.values(PLACEMENTS));
 
-export function addLink(text) {
- if (SC.state === 'adding') return;
+/* One link at a time: the host also refuses a second while one resolves. A request that arrives while one resolves waits
+   its turn (the newest one wins), so a second click on a song is not lost. `state` is idle, adding, failed, or what
+   the finished request did: added (next), queued (end) or playing (now), and MESSAGES has a line for each. */
+export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null};
+const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
+function settle(state, error = null) {
+ clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
+ const later = SC.later; SC.later = null;
+ rerender();
+ if (later) addLink(later.text, later.placement);
+}
+export const canAdd = () => live && hasOp('addSoundCloudLink');
+/* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
+   mistaken for its result. */
+const entriesWith = link => new Set([S.cur, ...S.up].filter(e => e && song(e.song) && song(e.song).sc && song(e.song).sc.link === link).map(e => e.key));
+
+export function addLink(text, placement = 'next') {
+ if (!PLACEMENTS[placement]) placement = 'next';
  const parsed = parseLink(text);
+ if (SC.state === 'adding') {
+  // The same request again changes nothing; a different one waits for the answer to the first.
+  if (parsed.link && !(parsed.link === SC.link && placement === SC.placement)) SC.later = {text, placement};
+  return;
+ }
  SC.link = parsed.link || null;
  if (parsed.error) { settle('failed', parsed.error); return; }
  if (!canAdd()) { settle('failed', 'desktop'); return; }
- send('addSoundCloudLink', {permalink: parsed.link});
+ // The default placement keeps the message the host has always been sent.
+ send('addSoundCloudLink', placement === 'next' ? {permalink: parsed.link} : {permalink: parsed.link, placement});
  clearTimeout(SC.timer);
- SC.state = 'adding'; SC.error = null;
+ SC.state = 'adding'; SC.error = null; SC.placement = placement; SC.before = entriesWith(parsed.link);
+ // The song playing when Play now was pressed: only a different one counts as its result.
+ SC.beforeCurrent = S.cur && SC.before.has(S.cur.key) ? S.cur.key : null;
  SC.timer = setTimeout(() => { if (SC.state === 'adding') settle('failed', 'timeout'); }, LOOKUP_TIMEOUT_MS);
  rerender();
 }
+/* The three things a page can do with a SoundCloud track link (a public https://soundcloud.com/<owner>/<track> address).
+   Each reads the link through the host and answers through SC; none works outside the desktop app. */
+export const playLink = text => addLink(text, 'now');
+export const playNextLink = text => addLink(text, 'next');
+export const queueLink = text => addLink(text, 'end');
 /* A new query starts over. */
-export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; } }
+export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later = null; } }
 
 /* The host's answer to a pending link. True when the error was ours, so no generic toast shows. */
 export function onLinkError(code) {
@@ -87,9 +117,17 @@ export function onLinkError(code) {
  settle('failed', code === 'soundCloudLookupBusy' ? 'busy' : code === 'notAllowed' ? 'unavailable' : 'lookup');
  return true;
 }
+/* `entries` are the queue entries of a snapshot, the one playing first. The request is done when an entry for its link
+   shows up that was not there before it was sent. Play now ends as "playing" when that entry is the song playing, and as
+   "added" when it is waiting in the queue: the host does that when the listener started another song while the link was
+   being read, so the late link never takes over. */
 export function onLinkQueued(entries) {
  if (SC.state !== 'adding' || !SC.link) return;
- if (entries.some(e => e && e.track && e.track.identity && e.track.identity.soundCloud === SC.link)) settle('added');
+ const holds = e => !!(e && e.track && e.track.identity && e.track.identity.soundCloud === SC.link);
+ const now = entries[0];
+ // A copy that was waiting up next and is now the song playing has an old id but a new place.
+ if (SC.placement === 'now' && holds(now) && now.id !== SC.beforeCurrent) { settle('playing'); return; }
+ if (entries.some(e => holds(e) && !SC.before.has(e.id))) settle(SC.placement === 'now' ? 'added' : PLACEMENTS[SC.placement]);
 }
 
 /* Each queue entry is its own song, so a playlist's current sound never renames another entry. */
@@ -113,14 +151,17 @@ export function scLogo(href, label, cls = '', mark = false) {
  const art = mark ? '<svg class="scmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + SERVICE_PATHS.soundcloud + '</svg>' : '<img class="logo-dark" alt="" src="/img/soundcloud-logo-white.png" width="200" height="24"><img class="logo-light" alt="" src="/img/soundcloud-logo-black.png" width="200" height="24">';
  return '<a class="sclogo' + (cls ? ' ' + cls : '') + '" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc(label) + '">' + art + '</a>';
 }
+export function scLogoStatic(label = 'SoundCloud', cls = '', mark = false) {
+ const art = mark ? '<svg class="scmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + SERVICE_PATHS.soundcloud + '</svg>' : '<img class="logo-dark" alt="" src="/img/soundcloud-logo-white.png" width="200" height="24"><img class="logo-light" alt="" src="/img/soundcloud-logo-black.png" width="200" height="24">';
+ return '<span class="sclogo sclogo-static' + (cls ? ' ' + cls : '') + '" role="img" aria-label="' + esc(label) + '">' + art + '</span>';
+}
 /* Where a credit points: the sound playing now when the widget named a public page, else the item. */
 export const workLink = s => s && s.sc ? s.sc.sound || s.sc.link : null;
 export const logoLabel = s => 'Open ' + s.title + ' by ' + s.artistName + ' on SoundCloud';
 
-/* Now playing: the linked logo and a plain link to the original page (the artist line above already credits the uploader). */
-export function scCredit(s) {
- const to = workLink(s);
- return '<div class="sccredit"><span class="sclinks">' + scLogo(to, logoLabel(s)) + '<a class="textlink" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a></span></div>';
+/* Player credit: plain, non-interactive SoundCloud logo (no link; opening SoundCloud lives in the context menu). */
+export function scCredit() {
+ return '<div class="sccredit"><span class="sclinks">' + scLogoStatic('SoundCloud') + '</span></div>';
 }
 
 /* The search page for a pasted link. */
@@ -129,8 +170,8 @@ export function linkPanel(q) {
  const shown = parsed.link || String(q).trim();
  const problem = parsed.error || (!canAdd() ? 'desktop' : null);
  // What is wrong with the text itself comes first; a host answer only shows for the link it was about.
- const msg = adding ? MESSAGES.adding : problem ? MESSAGES[problem] : SC.link !== parsed.link ? '' : SC.state === 'added' ? MESSAGES.added : SC.state === 'failed' && SC.error ? MESSAGES[SC.error] : '';
- const warn = !adding && !!msg && msg !== MESSAGES.added;
+ const msg = adding ? MESSAGES.adding : problem ? MESSAGES[problem] : SC.link !== parsed.link ? '' : DONE.has(SC.state) ? MESSAGES[SC.state] : SC.state === 'failed' && SC.error ? MESSAGES[SC.error] : '';
+ const warn = !adding && !!msg && !Object.values(PLACEMENTS).some(done => msg === MESSAGES[done]);
  return '<div class="pagehead"><div><h1>SoundCloud link</h1></div></div>' +
   '<section class="sec scadd" aria-labelledby="scaddh"><h2 class="sr" id="scaddh">Add from SoundCloud</h2>' +
   '<div class="scbox"><span class="scurl ellipsis">' + esc(shown) + '</span>' +

@@ -46,15 +46,37 @@ fn t_nav_allows_only_root_ui_origin_and_denies_new_windows() {
 }
 
 #[test]
-fn t_external_links_are_only_soundcloud_home_and_canonical_permalinks() {
+fn t_external_links_are_only_soundcloud_pages_and_song_pages() {
     for uri in [
         "https://soundcloud.com/",
         "https://soundcloud.com/artist/track",
         "https://soundcloud.com/artist/sets/mix",
+        "https://music.apple.com/us/song/1440857781",
+        "https://music.apple.com/gb/song/i.AbC_1-2",
+        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
     ] {
         assert_eq!(external_link(uri), Some(uri));
     }
     for uri in INVALID_NAV_URLS.iter().copied().chain([
+        "https://music.apple.com/",
+        "https://music.apple.com/us/song/",
+        "https://music.apple.com/us/album/1440857781",
+        "https://music.apple.com/US/song/1440857781",
+        "https://music.apple.com/usa/song/1440857781",
+        "https://music.apple.com/us/song/1440857781/",
+        "https://music.apple.com/us/song/1440857781?i=1",
+        "https://music.apple.com/us/song/..",
+        "https://music.apple.com/us/song/a/b",
+        "https://music.apple.com.evil.test/us/song/1440857781",
+        "http://music.apple.com/us/song/1440857781",
+        "https://open.spotify.com/track/",
+        "https://open.spotify.com/track/short",
+        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqTX",
+        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPW\" & calc",
+        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=1",
+        "https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT",
+        "https://open.spotify.com.evil.test/track/4cOdK2wGLETKBW3PvgPWqT",
+        "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
         HTTPS_ROOT,
         "https://soundcloud.com",
         "https://www.soundcloud.com/artist/track",
@@ -103,16 +125,14 @@ fn t_soundcloud_gate_ships_with_the_attribution_ui() {
     for needle in [
         "soundcloud-logo-white.png",
         "soundcloud-logo-black.png",
-        "target=\"_blank\"",
-        "Open on SoundCloud",
-        "logoLabel",
+        "scLogoStatic",
     ] {
         assert!(credit.contains(needle), "{needle}");
     }
     for user in ["js/player/nowplaying.js", "js/player/bar.js"] {
         let (_, text) = asset(user).expect(user);
         assert!(
-            text.contains("scCredit") || text.contains("scLogo"),
+            text.contains("scCredit") || text.contains("scLogoStatic"),
             "{user}"
         );
     }
