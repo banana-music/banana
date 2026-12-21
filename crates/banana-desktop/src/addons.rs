@@ -537,7 +537,10 @@ impl Running {
         };
         self.pending.values().any(|pending| match pending.request {
             Request::Account { epoch, .. } | Request::Token { epoch, .. } => epoch == account.epoch,
-            Request::Search(_) | Request::Artist(_) | Request::Collection(_) => false,
+            Request::Search(_)
+            | Request::Catalog(_)
+            | Request::Artist(_)
+            | Request::Collection(_) => false,
         })
     }
 
