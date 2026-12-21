@@ -411,21 +411,24 @@ function card(x, top = false) {
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${(top || x.kind !== 'artist') && !x.scOnly ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
-// Artist navigation is independent of playback. Spotify has no artist route yet.
+// Artist navigation is independent of playback.
 export function preferredArtistSource(pages) {
  return ['spotify','apple','soundcloud','local'].find(src => pages.get(src)?.id);
 }
 
-function artistPage(src, s) {
+export function artistPage(src, s, canBrowse = canProviderBrowse) {
  const name = artistName(s);
  if (!name) return null;
  if (src === 'local' && s.artistId) return {name, route:'artist', id:s.artistId};
- if (src === 'apple') {
-  const parts = creditSegments(name, appleCredits(s));
+ if (src === 'apple' || (src === 'spotify' && canBrowse(src))) {
+  const spotify = src === 'spotify';
+  const credits = spotify ? s.addonArtists : appleCredits(s);
+  if (!Array.isArray(credits)) return null;
+  const parts = creditSegments(name, spotify ? credits.filter(c => typeof c?.id === 'string' && /^[A-Za-z0-9]{22}$/.test(c.id)) : credits);
   const first = parts.find(p => p.id);
-  if (first) return {name:first.text, route:'appleArtist', id:first.id, parts};
+  if (first) return {name:first.text, route:spotify ? 'spotifyArtist' : 'appleArtist', id:first.id, parts};
  }
- if (src === 'soundcloud' && canProviderBrowse(src)) {
+ if (src === 'soundcloud' && canBrowse(src)) {
   const id = scArtistFromTrack(s.sc?.link);
   if (id) return {name, route:'scArtist', id};
  }

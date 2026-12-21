@@ -96,7 +96,7 @@
 .findTop .findMeta .textlink{position:relative;color:var(--text);vertical-align:top}
 .findTop .findMeta .textlink:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
 /* Each logo paints to the end of the shared byline. Only the buttons take clicks. */
-.artistChip{position:relative;isolation:isolate;display:flex;align-items:center;min-width:0;pointer-events:none}
+.artistChip{position:relative;isolation:isolate;display:flex;align-items:center;min-width:0;padding-right:8px;pointer-events:none}
 .artistChip button{pointer-events:auto}
 .artistChip .findLogos{order:-1;gap:0;margin:-4px 0 -4px -4px}
 .artistChip .findLogos>*{display:grid;place-items:center;width:24px;height:24px;border-radius:50%}
@@ -105,9 +105,11 @@
 .artistSource:nth-child(2){--start:20px}
 .artistSource:nth-child(3){--start:44px}
 .artistSource:nth-child(4){--start:68px}
-.artistSource::before{content:"";position:absolute;pointer-events:none;z-index:-1;left:var(--start,-4px);right:-5px;top:50%;height:24px;border-radius:12px;background:var(--hover2);opacity:0;transform:translateY(-50%) scaleX(0);transform-origin:left;transition:transform var(--t-fast) var(--ease),opacity var(--t-fast)}
+.artistSource::before{content:"";position:absolute;pointer-events:none;z-index:-1;left:var(--start,-4px);right:0;top:50%;height:24px;border-radius:12px;background:var(--hover2);opacity:0;transform:translateY(-50%) scaleX(0);transform-origin:left;transition:transform var(--t-fast) var(--ease),opacity var(--t-fast)}
 .artistChip .artistSource:is(:hover,:focus-visible),.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred{color:var(--text);background:var(--hover2)}
 .artistSource:is(:hover,:focus-visible)::before,.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred::before{opacity:1;transform:translateY(-50%) scaleX(1)}
+.artistChip .artistSource:is(:hover,:focus-visible)~*:not(:hover,:focus-visible),
+.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred~*:not(:hover,:focus-visible){opacity:.38}
 .artistChip button:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .findTop .findMeta>b{font-weight:700}
 .findTop .findPlay{width:52px;height:52px;top:auto;right:24px;bottom:24px}

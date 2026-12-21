@@ -261,3 +261,20 @@ test('artist navigation skips unavailable pages independently of play order', as
  }
  assert.equal(preferredArtistSource(pages),undefined);
 });
+
+test('Spotify needs browse access and valid artist credits to take priority', async () => {
+ const {artistPage,preferredArtistSource} = await import('../../ui/js/views/search.js');
+ const id = '0123456789ABCDEFGHIJKL';
+ const s = {artistName:'North Hall',addonArtists:[{name:'North Hall',id}]};
+ const apple = {id:'123'};
+ for (const page of [artistPage('spotify',s,()=>false),
+  artistPage('spotify',{artistName:s.artistName},()=>true),
+  artistPage('spotify',{...s,addonArtists:[{name:s.artistName,id:'bad'}]},()=>true)]) {
+  assert.equal(page,null);
+  assert.equal(preferredArtistSource(new Map([['spotify',page],['apple',apple]])),'apple');
+ }
+ const page = artistPage('spotify',s,()=>true);
+ assert.equal(page.route,'spotifyArtist');
+ assert.equal(page.id,id);
+ assert.equal(preferredArtistSource(new Map([['apple',apple],['spotify',page]])),'spotify');
+});
