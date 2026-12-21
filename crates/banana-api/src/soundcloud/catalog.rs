@@ -56,10 +56,10 @@ impl Catalog {
             return Err(ApiError::Decode);
         }
         let results = self.get("/v1/search", Some(("q", query)))?;
-        Ok(tracks(results))
+        Ok(tracks(results, MAX_ROWS))
     }
 
-    fn get<T: DeserializeOwned>(
+    pub(super) fn get<T: DeserializeOwned>(
         &self,
         path: &str,
         query: Option<(&str, &str)>,
@@ -74,8 +74,58 @@ impl Catalog {
             .get(url.as_str())
             .call()
             .map_err(|_| ApiError::Offline)?;
+        Self::decode_response(response)
+    }
+
+    pub(super) fn account_request<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        access_token: &str,
+        disconnect: bool,
+    ) -> Result<T, ApiError> {
+        let mut url = self.origin.clone();
+        url.set_path(path);
+        let authorization = zeroize::Zeroizing::new(format!("Bearer {access_token}"));
+        let response = if disconnect {
+            self.agent
+                .post(url.as_str())
+                .header("Authorization", authorization.as_str())
+                .send_empty()
+        } else {
+            self.agent
+                .get(url.as_str())
+                .header("Authorization", authorization.as_str())
+                .call()
+        }
+        .map_err(|_| ApiError::Offline)?;
+        Self::decode_response(response)
+    }
+
+    pub(super) fn post_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        payload: &impl serde::Serialize,
+    ) -> Result<T, ApiError> {
+        let mut url = self.origin.clone();
+        url.set_path(path);
+        let body =
+            zeroize::Zeroizing::new(serde_json::to_vec(payload).map_err(|_| ApiError::Decode)?);
+        let response = self
+            .agent
+            .post(url.as_str())
+            .header("Content-Type", "application/json")
+            .send(body.as_slice())
+            .map_err(|_| ApiError::Offline)?;
+        Self::decode_response(response)
+    }
+
+    fn decode_response<T: DeserializeOwned>(
+        response: ureq::http::Response<ureq::Body>,
+    ) -> Result<T, ApiError> {
         match response.status().as_u16() {
             200 => {}
+            401 => return Err(ApiError::Unauthorized),
+            403 => return Err(ApiError::Forbidden),
             429 => {
                 let retry_after_ms = response
                     .headers()
@@ -88,7 +138,7 @@ impl Catalog {
             status @ 500..=599 => return Err(ApiError::Server { status }),
             _ => return Err(ApiError::Decode),
         }
-        let mut bytes = Vec::new();
+        let mut bytes = zeroize::Zeroizing::new(Vec::new());
         response
             .into_body()
             .into_reader()
@@ -103,8 +153,10 @@ impl Catalog {
 }
 
 #[derive(Deserialize)]
-struct Results {
+pub(super) struct Results {
     items: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub more: bool,
 }
 
 #[derive(Deserialize)]
@@ -116,12 +168,12 @@ struct Item {
     duration_ms: u32,
 }
 
-fn tracks(results: Results) -> Vec<TrackMeta> {
+pub(super) fn tracks(results: Results, limit: usize) -> Vec<TrackMeta> {
     let mut seen = std::collections::HashSet::new();
     results
         .items
         .into_iter()
-        .take(MAX_ROWS)
+        .take(limit)
         .filter_map(|row| serde_json::from_value::<Item>(row).ok())
         .filter(|row| {
             !row.permalink.is_playlist()
@@ -239,9 +291,13 @@ mod tests {
         let mut no_credit = good.clone();
         no_credit["permalink"] = "https://soundcloud.com/artist/other".into();
         no_credit["uploader"] = "".into();
-        let rows = tracks(Results {
-            items: vec![playlist, no_credit, good.clone(), good],
-        });
+        let rows = tracks(
+            Results {
+                items: vec![playlist, no_credit, good.clone(), good],
+                more: false,
+            },
+            MAX_ROWS,
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title.as_str(), "Track");
         assert_eq!(rows[0].duration_ms, Some(48000));

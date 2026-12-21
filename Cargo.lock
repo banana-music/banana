@@ -140,11 +140,14 @@ name = "banana-api"
 version = "0.0.0"
 dependencies = [
  "banana-core",
+ "base64 0.22.1",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "ureq",
  "url",
+ "zeroize",
 ]
 
 [[package]]

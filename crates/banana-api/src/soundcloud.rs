@@ -1,6 +1,9 @@
 //! Public SoundCloud permalinks used by the official widget.
 
+mod account;
 mod catalog;
+
+pub use account::{Authorization, Tokens};
 mod oembed;
 
 pub use catalog::Catalog;
