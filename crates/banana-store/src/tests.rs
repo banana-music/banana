@@ -453,7 +453,7 @@ fn file_backend_reopens_playlist_genres_and_keeps_the_newest_512() {
     let scratch = Scratch::new("playlist-genres");
     let path = scratch.file("prefs.json");
     let mut prefs = Preferences::default();
-    let genre = "??".repeat(96);
+    let genre = "\u{1f3b5}".repeat(96);
     for index in 0..513 {
         let key = format!("local:{index:0250}");
         assert!(prefs.set_playlist_genre(key, Some(genre.clone())));
