@@ -74,8 +74,8 @@ fn refused_editorial_extras_retry_without_extend_and_keep_latest_and_similar() {
 
 #[test]
 fn a_status_less_helper_failure_of_the_editorial_read_also_retries_without_extend() {
-    // MusicKit reports an HTTP 400 for `extend=editorialArtwork` as a failed read with no status (live, 21 Dec: the
-    // developer token Banana runs with gets that 400 for every artist), so the retry must not depend on a 403 or 400.
+    // MusicKit reports an HTTP error of a read, such as Apple's 400 for `extend=editorialArtwork` on api.music.apple.com, as a
+    // failed read with no status, so the retry must not depend on a 403 or 400.
     refused_editorial_retry(Some(0));
 }
 

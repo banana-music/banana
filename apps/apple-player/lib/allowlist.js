@@ -12,6 +12,10 @@ const SCHEME = 'banana-apple';
 const PLAYER_HOST = 'player';
 const PLAYER_ORIGIN = `${SCHEME}://${PLAYER_HOST}`;
 const PARTITION = 'persist:apple';
+// The session that reads the web player's token (lib/webtoken.js). Without "persist:" it lives in memory only, so neither the
+// page nor the script with the token reaches the disk cache, and it holds no cookies of the listener's sign in.
+const TOKEN_PARTITION = 'apple-token';
+const WEB_PLAYER_ORIGIN = 'https://music.apple.com';
 
 // Local player files served by the scheme handler. Explicit map: no path walking.
 const PLAYER_FILES = Object.freeze({
@@ -118,6 +122,39 @@ function decideRequest({ url, resourceType = 'other', fromPage = true }) {
   return { allow: false, reason: 'not-allowlisted', host };
 }
 
+// Apple only accepts the web player's token on requests that carry the web player's origin.
+const WEB_ORIGIN_HOSTS = Object.freeze(['api.music.apple.com', 'amp-api.music.apple.com', '*.itunes.apple.com']);
+
+/**
+ * Whether a request gets the web player's Origin and Referer, and the player page's CORS answer. Only requests the hidden player
+ * window makes (`fromPlayer`, decided by the caller from the web contents id) and never a frame navigation: the sign in popup's own
+ * pages and fetches on these hosts (for example the commerce validation step) keep the origin Apple's sign in expects.
+ * Anything that is not clearly a player request to a plain https Apple host is left alone.
+ */
+function wantsWebOrigin(rawUrl, resourceType, fromPlayer) {
+  if (fromPlayer !== true || typeof resourceType !== 'string') return false;
+  if (resourceType === 'mainFrame' || resourceType === 'subFrame') return false;
+  const u = parseUrl(rawUrl);
+  return !!plainHttps(u) && WEB_ORIGIN_HOSTS.some((h) => hostMatches(u.hostname, h));
+}
+
+/** The Apple Music API: where a 401 or 403 can mean that Apple no longer accepts the developer token. */
+function isApiUrl(rawUrl) {
+  const u = parseUrl(rawUrl);
+  return !!plainHttps(u) && HOSTS.some((h) => h.role === 'api' && hostMatches(u.hostname, h.host));
+}
+
+/**
+ * The whole network policy of the token session: the web player's page and its /assets/ scripts, and Apple's token test.
+ * The player and the sign in popup use another session and can reach none of the web player's pages.
+ */
+function decideTokenRequest({ url, fromPage = true }) {
+  const u = parseUrl(url);
+  if (fromPage || !plainHttps(u)) return { allow: false };
+  if (u.origin === WEB_PLAYER_ORIGIN) return { allow: /^\/(?:[a-z]{2}\/(?:new|browse)|assets\/[A-Za-z0-9~._-]+\.js)$/.test(u.pathname) };
+  return { allow: u.origin === 'https://api.music.apple.com' && u.pathname === '/v1/test' };
+}
+
 /** window.open from the hidden player page: only an Apple auth host, once at a time. */
 function decideWindowOpen({ url, openerUrl, popupOpen = false }) {
   if (!isPlayerUrl(openerUrl)) return { allow: false, reason: 'opener-not-player' };
@@ -167,5 +204,6 @@ function buildCsp() {
 
 module.exports = {
   SCHEME, PLAYER_HOST, PLAYER_ORIGIN, PARTITION, PLAYER_FILES, HOSTS, COMPONENT_UPDATER_HOSTS,
-  hostMatches, isPlayerUrl, decideRequest, decideWindowOpen, decideNavigation, decidePermission, buildCsp,
+  TOKEN_PARTITION, WEB_PLAYER_ORIGIN, isApiUrl, decideTokenRequest,
+  WEB_ORIGIN_HOSTS, wantsWebOrigin, hostMatches, isPlayerUrl, decideRequest, decideWindowOpen, decideNavigation, decidePermission, buildCsp,
 };
