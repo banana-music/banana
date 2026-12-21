@@ -167,7 +167,8 @@ impl<P: HelperPort> Worker<P> {
                     }
                     // The optional views are only extras: the page opens without them. If Apple refused the editorial
                     // artwork extension, retry the same extras once without it so only the banner and wordmark are lost,
-                    // never the latest release or the similar artists.
+                    // never the latest release or the similar artists. MusicKit reports Apple's HTTP 400 for that extension
+                    // as a bare failed read with no status, so a plain `Failed` counts as a refusal too.
                     Some(Err(error)) => {
                         out.push(WorkerOut::Log(format!(
                             "apple artist extras failed: {}",
@@ -176,7 +177,9 @@ impl<P: HelperPort> Worker<P> {
                         if !plain
                             && matches!(
                                 error,
-                                CatalogError::Forbidden | CatalogError::InvalidRequest
+                                CatalogError::Forbidden
+                                    | CatalogError::InvalidRequest
+                                    | CatalogError::Failed
                             )
                             && Instant::now() < deadline
                         {
