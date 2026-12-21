@@ -119,6 +119,8 @@ pub enum CoreEvent {
     PickFolder {
         roots: Vec<String>,
     },
+    /// Open an add-on's sign-in link in the user's browser, on the main thread. Sent only after they asked.
+    OpenSignIn(String),
     Quit,
 }
 
@@ -858,6 +860,11 @@ fn run(
                 .flat_map(|request| supervisor.request(request, now))
                 .collect();
             if !deliver(&mut sink, messages) {
+                break;
+            }
+            if let Some(link) = supervisor.take_sign_in_link()
+                && !sink(CoreEvent::OpenSignIn(link))
+            {
                 break;
             }
         }

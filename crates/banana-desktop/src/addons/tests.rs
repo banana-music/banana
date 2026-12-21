@@ -1,5 +1,5 @@
 use super::*;
-use banana_addon::{AddonView, MANIFEST_FILE};
+use banana_addon::{AccountState, AccountView, AddonView, MANIFEST_FILE};
 use banana_core::ids::TrackIdentity;
 use banana_store::MemoryPrefsBackend;
 use serde_json::{Value, json};
@@ -208,7 +208,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "account"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -828,3 +828,182 @@ fn shutdown_ends_every_add_on_within_the_wait() {
 
 #[path = "install_tests.rs"]
 mod install_tests;
+
+fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
+    let answer = match message["type"].as_str() {
+        Some("hello") => {
+            json!({"type": "hello", "protocol": 1, "capabilities": ["search", "account"]})
+        }
+        Some("account") => account(message["id"].as_u64().unwrap()),
+        _ => return Vec::new(),
+    };
+    vec![answer]
+}
+
+const PAIR_URL: &str = "https://accounts.spotify.com/pair?code=ABCD";
+
+fn waiting_answer(id: u64) -> Value {
+    json!({"type": "account", "id": id, "signedIn": false, "authUrl": PAIR_URL, "userCode": "ABCD-1234"})
+}
+
+/// Signed out at first; a sign-in gives a link, and the next question finds the user signed in.
+fn signs_in(message: &Value) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match action.as_str() {
+        "signIn" => waiting_answer(id),
+        "status" if id > 1 => {
+            json!({"type": "account", "id": id, "signedIn": true, "display": "Nate"})
+        }
+        _ => json!({"type": "account", "id": id, "signedIn": false, "needs": "premium"}),
+    })
+}
+
+/// The user never finishes signing in.
+fn never_finishes(message: &Value) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match action.as_str() {
+        "signIn" => waiting_answer(id),
+        "status" if id > 1 => waiting_answer(id),
+        _ => json!({"type": "account", "id": id, "signedIn": false}),
+    })
+}
+
+fn refuses_sign_in(message: &Value) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match action.as_str() {
+        "signIn" => json!({"type": "error", "id": id, "code": "offline"}),
+        _ => json!({"type": "account", "id": id, "signedIn": false}),
+    })
+}
+
+/// Answers an account question with search results.
+fn crossed(message: &Value) -> Vec<Value> {
+    with_account(
+        message,
+        |id| json!({"type": "results", "id": id, "tracks": []}),
+    )
+}
+
+fn account_of<'a>(out: &'a [Outbound], id: &str) -> Option<&'a AccountView> {
+    list(out)?
+        .iter()
+        .find(|view| view.id == id)?
+        .account
+        .as_ref()
+}
+
+fn has_account(state: AccountState) -> impl FnMut(&[Outbound]) -> bool {
+    move |out| account_of(out, "soundcloud-web").is_some_and(|account| account.state == state)
+}
+
+/// Turns the add-on on and waits for its first account answer.
+fn signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
+    let mut harness = Harness::new(tag, &[("soundcloud-web", "soundcloud", behavior)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    let out = harness.until(has_account(AccountState::SignedOut));
+    (harness, out)
+}
+
+fn ask(harness: &mut Harness, sign_in: bool) -> Vec<Outbound> {
+    harness.request(AddonRequest::Account {
+        id: "soundcloud-web".into(),
+        sign_in,
+    })
+}
+
+fn open_link(harness: &mut Harness) -> Option<String> {
+    assert!(
+        harness
+            .request(AddonRequest::OpenSignIn {
+                id: "soundcloud-web".into(),
+            })
+            .is_empty()
+    );
+    harness.addons.take_sign_in_link()
+}
+
+#[test]
+fn a_sign_in_shows_its_link_opens_it_only_when_asked_and_is_followed_until_signed_in() {
+    let (mut harness, out) = signed_out("sign-in", signs_in);
+    assert_eq!(
+        account_of(&out, "soundcloud-web").unwrap().needs,
+        Some("premium")
+    );
+    assert_eq!(open_link(&mut harness), None);
+
+    ask(&mut harness, true);
+    let out = harness.until(has_account(AccountState::SigningIn));
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(account.url.as_deref(), Some(PAIR_URL));
+    assert_eq!(account.code.as_deref(), Some("ABCD-1234"));
+    // The link waits for the user's click and is taken once.
+    assert_eq!(harness.addons.take_sign_in_link(), None);
+    assert_eq!(open_link(&mut harness).as_deref(), Some(PAIR_URL));
+    assert_eq!(harness.addons.take_sign_in_link(), None);
+
+    // Nothing is asked before the poll is due.
+    harness.addons.tick(harness.now);
+    harness.addons.tick(harness.now + SIGN_IN_POLL);
+    let out = harness.until(has_account(AccountState::SignedIn));
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(
+        account.display.as_ref().map(PlainText::as_str),
+        Some("Nate")
+    );
+    assert_eq!((account.url.as_ref(), account.problem), (None, None));
+    assert_eq!(open_link(&mut harness), None);
+}
+
+#[test]
+fn a_sign_in_nobody_finishes_is_given_up_and_can_be_cancelled() {
+    let (mut harness, _) = signed_out("sign-in-late", never_finishes);
+    ask(&mut harness, true);
+    harness.until(has_account(AccountState::SigningIn));
+
+    let out = ask(&mut harness, false);
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(
+        (account.state, account.url.as_ref(), account.problem),
+        (AccountState::SignedOut, None, None)
+    );
+
+    // A second try, once the sign-out is answered, left alone until it runs out.
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        harness.addons.event(event, harness.now);
+    }
+    ask(&mut harness, true);
+    harness.until(has_account(AccountState::SigningIn));
+    let out = harness.addons.tick(harness.now + SIGN_IN_TIMEOUT);
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(account.state, AccountState::SignedOut);
+    assert_eq!(account.url, None);
+    assert_eq!(account.problem, Some("signInFailed"));
+}
+
+#[test]
+fn a_refused_sign_in_says_so() {
+    let (mut harness, _) = signed_out("sign-in-refused", refuses_sign_in);
+    ask(&mut harness, true);
+    let out = harness.until(|out| {
+        account_of(out, "soundcloud-web").is_some_and(|account| account.problem.is_some())
+    });
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(
+        (account.state, account.problem),
+        (AccountState::SignedOut, Some("signInFailed"))
+    );
+}
+
+#[test]
+fn an_answer_of_the_wrong_kind_stops_the_add_on() {
+    let mut harness = Harness::new("crossed", &[("soundcloud-web", "soundcloud", crossed)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    let out = harness.until(has_state("soundcloud-web", AddonState::Failed));
+    assert_eq!(
+        state_of(&out, "soundcloud-web"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert_eq!(account_of(&out, "soundcloud-web"), None);
+}

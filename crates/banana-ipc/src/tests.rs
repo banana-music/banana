@@ -712,6 +712,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
+        OpName::AddonAccount,
+        OpName::OpenAddonSignIn,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -3214,11 +3216,50 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         );
     }
 
+    for (action, sign_in) in [("signIn", true), ("signOut", false)] {
+        let (_, message) = run(
+            "addonAccount",
+            json!({"id": "spotify-librespot", "action": action}),
+        )
+        .unwrap();
+        assert!(matches!(
+            message,
+            Inbound::AddonAccount { ref id, sign_in: seen } if id == "spotify-librespot" && seen == sign_in
+        ));
+    }
+    for bad in [
+        json!({"id": "a", "action": "status"}),
+        json!({"id": "a"}),
+        json!({"id": "a", "action": "signIn", "url": "https://example.com"}),
+    ] {
+        assert_eq!(run("addonAccount", bad).unwrap_err(), IpcError::Schema);
+    }
+    assert_eq!(
+        run("addonAccount", json!({"id": "../x", "action": "signIn"})).unwrap_err(),
+        IpcError::Bounds
+    );
+    let (_, message) = run("openAddonSignIn", json!({"id": "spotify-librespot"})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::OpenAddonSignIn { ref id } if id == "spotify-librespot"
+    ));
+    // The page names the add-on only; the address comes from the add-on.
+    assert_eq!(
+        run(
+            "openAddonSignIn",
+            json!({"id": "a", "url": "https://example.com"})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
+
     for op in [
         OpName::ProviderSearch,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
+        OpName::AddonAccount,
+        OpName::OpenAddonSignIn,
     ] {
         assert!(allowed(Sender::Ui, op));
         assert!(!allowed(Sender::Player, op));

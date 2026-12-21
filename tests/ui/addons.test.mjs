@@ -6,6 +6,8 @@ installEnv();
 const {
  ADDONS,
  addonNoticeText,
+ addonSignIn,
+ addonSignOut,
  addonStateText,
  addonsGroupHtml,
  canProviderSearch,
@@ -14,6 +16,7 @@ const {
  installAddon,
  onAddons,
  onProviderSearchResults,
+ openAddonSignIn,
  pendingUninstallId,
  requestUninstallAddon,
  resetAddons,
@@ -818,6 +821,81 @@ test('Add-on updates do not steal focus when the user moved elsewhere, and confi
   if (prevActive) Object.defineProperty(globalThis.document, 'activeElement', prevActive);
   else delete globalThis.document.activeElement;
   globalThis.document.querySelector = prevDocQs;
+  resetAddons();
+ }
+});
+
+const PAIR_URL = 'https://accounts.spotify.com/pair?code=ABCD&x=%20';
+const spotify = account => ({addons: [{
+ id: 'spotify-librespot', name: 'Spotify', version: '0.1.0', official: true, source: 'spotify',
+ capabilities: ['search', 'account'], disclaimer: 'Risk.', state: 'on', account
+}]});
+
+test('Add-on sign-in shows the link and code, and signs in or opens only for a real click', async () => {
+ resetAddons();
+ const sent = [];
+ try {
+  await withBridge({
+   addonAccount: payload => { sent.push(['account', payload]); return 1; },
+   openAddonSignIn: payload => { sent.push(['open', payload]); return 2; }
+  }, () => {
+   onBridge({op: 'addons', payload: spotify({state: 'signedOut', needs: 'premium'})});
+   let html = addonsGroupHtml();
+   assert.match(html, /Not signed in\. A Premium account is needed\./);
+   assert.match(html, /data-act="addonSignIn" data-addon="spotify-librespot">Sign in</);
+   assert.equal(addonSignIn('spotify-librespot', false), false);
+   assert.equal(addonSignOut('spotify-librespot'), false);
+   assert.equal(openAddonSignIn('spotify-librespot', true), false);
+   assert.equal(addonSignIn('spotify-librespot', true), true);
+   assert.deepEqual(sent, [['account', {id: 'spotify-librespot', action: 'signIn'}]]);
+
+   sent.length = 0;
+   onBridge({op: 'addons', payload: spotify({state: 'signingIn', url: PAIR_URL, code: 'ABCD-1234'})});
+   html = addonsGroupHtml();
+   assert.match(html, /class="addonurl">https:\/\/accounts\.spotify\.com\/pair\?code=ABCD&amp;x=%20</);
+   assert.match(html, /Your code: <strong class="addoncode">ABCD-1234</);
+   assert.match(html, />Open link</);
+   assert.match(html, />Cancel</);
+   assert.doesNotMatch(html, /href=/);
+   assert.equal(addonSignIn('spotify-librespot', true), false);
+   assert.equal(openAddonSignIn('spotify-librespot', false), false);
+   assert.equal(openAddonSignIn('spotify-librespot', true), true);
+   assert.equal(addonSignOut('spotify-librespot'), true);
+   assert.deepEqual(sent, [
+    ['open', {id: 'spotify-librespot'}],
+    ['account', {id: 'spotify-librespot', action: 'signOut'}]
+   ]);
+
+   onBridge({op: 'addons', payload: spotify({state: 'signedIn', display: 'Nate <b>'})});
+   html = addonsGroupHtml();
+   assert.match(html, /Signed in as Nate &lt;b&gt;/);
+   assert.match(html, />Sign out</);
+
+   onBridge({op: 'addons', payload: spotify({state: 'signedOut', problem: 'signInFailed'})});
+   assert.match(addonsGroupHtml(), /Sign-in did not work\. Try again\./);
+  });
+ } finally {
+  resetAddons();
+ }
+});
+
+test('A sign-in address that is not plain HTTPS is never shown or opened', async () => {
+ resetAddons();
+ try {
+  await withBridge({addonAccount: () => 1, openAddonSignIn: () => 2}, () => {
+   for (const url of [
+    'http://spotify.com/pair', 'javascript:alert(1)', 'file:///C:/x.exe', 'https://localhost/x',
+    'https://spotify.com@evil.example/', 'https://spotify.com/a b', 'https://spotify.com/<x>',
+    'https://spotify.com/' + 'a'.repeat(500)
+   ]) {
+    onBridge({op: 'addons', payload: spotify({state: 'signingIn', url, code: 'ABCD'})});
+    const html = addonsGroupHtml();
+    assert.doesNotMatch(html, /addonurl|addoncode|>Open link</, url);
+    assert.match(html, />Cancel</);
+    assert.equal(openAddonSignIn('spotify-librespot', true), false, url);
+   }
+  });
+ } finally {
   resetAddons();
  }
 });

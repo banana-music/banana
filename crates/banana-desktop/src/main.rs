@@ -131,6 +131,8 @@ mod desktop {
         PickFolder(Vec<String>),
         /// A credit link the page asked to open; already passed `config::external_link`.
         OpenLink(String),
+        /// An add-on's sign-in link the user asked to open.
+        OpenSignIn(String),
     }
 
     /// Opens a checked SoundCloud link in the user's default browser, never in a
@@ -139,11 +141,9 @@ mod desktop {
         let Some(link) = config::external_link(link) else {
             return;
         };
-        let now = Instant::now();
-        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+        if !link_allowed_now(last) {
             return;
         }
-        *last = Some(now);
         // explorer.exe hands an https URL to the default browser. The path is
         // absolute so PATH cannot pick another program, and the link is one
         // argument made of URL-safe ASCII only.
@@ -162,6 +162,32 @@ mod desktop {
         drop(spawn_guard);
         if opened.is_err() {
             log("link open failed");
+        }
+    }
+
+    /// Whether another link may open now, at most one a second.
+    fn link_allowed_now(last: &mut Option<Instant>) -> bool {
+        let now = Instant::now();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
+    /// Opens an add-on's sign-in link in the default browser. The add-on chose the address, so it is checked again here:
+    /// HTTPS only, plain URL characters and a normal host name. It goes to the shell directly, because explorer.exe does
+    /// not pass a query string through reliably.
+    fn open_sign_in(link: &str, last: &mut Option<Instant>) {
+        if !banana_addon::is_sign_in_url(link) || !link_allowed_now(last) {
+            return;
+        }
+        // Held for the same reason as in `open_link`.
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = banana_win32::open_https_url(link);
+        drop(spawn_guard);
+        if opened.is_err() {
+            log("sign-in link open failed");
         }
     }
 
@@ -635,6 +661,7 @@ mod desktop {
                             media_keys,
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
+                        CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -925,6 +952,9 @@ mod desktop {
                     let _ = view.core.send(CoreMsg::PickerClosed);
                 }
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
+                Event::UserEvent(UserEvent::OpenSignIn(link)) => {
+                    open_sign_in(&link, &mut last_link);
+                }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media
