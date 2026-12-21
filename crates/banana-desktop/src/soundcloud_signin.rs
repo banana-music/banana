@@ -22,6 +22,7 @@
 //! This module never touches, fills or bypasses captchas or bot checks; the person using the window solves those.
 
 use crate::addons::SessionStore;
+use crate::signin_window;
 use banana_addon::AccountToken;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -52,8 +53,9 @@ pub const SESSION_TARGET: &str = "Banana.Addon.soundcloud-web.Session";
 const SESSION_COMMENT: &str = "Banana SoundCloud add-on web session";
 const COOKIE_URL: &str = "https://soundcloud.com/";
 const WINDOW_TITLE: &str = "Sign in to SoundCloud - Banana";
-/// Wide enough for SoundCloud's sign-in card next to its header; narrower, the page lays the card out past the edge.
-const WINDOW_SIZE: (f64, f64) = (1000.0, 760.0);
+/// Logical inner size. Wide enough for SoundCloud's header and sign-in card side by side, and tall enough for the
+/// whole sign-in frame (it ends 836 px down) at 100% on a 1080p screen. A shorter work area shrinks it.
+const WINDOW_SIZE: (f64, f64) = (1000.0, 860.0);
 const WINDOW_MIN: (f64, f64) = (760.0, 600.0);
 const POPUP_TITLE: &str = "Sign in - Banana";
 /// The popup's size when the page asks for none, and the bounds of one it asks for.
@@ -63,6 +65,13 @@ const POPUP_MAX: f64 = 1000.0;
 /// The page needs a moment to settle its anonymous cookies. The baseline is taken after this, and a sign-in is an
 /// `oauth_token` cookie that appears or changes after the baseline.
 const SETTLE: Duration = Duration::from_secs(3);
+
+/// Browser arguments of the sign-in window's own WebView2 environment, shared by its popups: Banana's usual ones, plus
+/// no scrollbars. SoundCloud's page sets `overflow-y: scroll` on its body, so a sized window still showed a grey bar;
+/// mouse wheel and keyboard scrolling still work.
+fn browser_arguments() -> String {
+    format!("{} --hide-scrollbars", crate::config::browser_arguments())
+}
 
 /// What a [`SignInWindow::poll`] found.
 pub enum SignInPoll {
@@ -241,9 +250,12 @@ impl fmt::Debug for SignInWindow {
 
 /// The hidden window a popup will be shown in, owned by the sign-in window so it stays above it and off the taskbar.
 fn popup_window<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Option<Window> {
+    let icon = signin_window::app_icon();
     WindowBuilder::new()
         .with_title(POPUP_TITLE)
         .with_inner_size(LogicalSize::new(POPUP_SIZE.0, POPUP_SIZE.1))
+        .with_window_icon(icon.clone())
+        .with_taskbar_icon(icon)
         .with_visible(false)
         .with_owner_window(owner.hwnd())
         .build(target)
@@ -262,7 +274,8 @@ fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWind
     let Some(window) = popup.window.as_ref() else {
         return NewWindowResponse::Deny;
     };
-    window.set_inner_size(popup_size(features.size));
+    let size = popup_size(features.size);
+    signin_window::fit_to_work_area(window, (size.width, size.height));
     let built = WebViewBuilder::new()
         .with_environment(features.opener.environment)
         .with_incognito(false)
@@ -308,12 +321,16 @@ impl SignInWindow {
         let profile = profile_dir(app_data);
         remove_profile_dir(&profile).map_err(|_| SignInError::Profile)?;
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
+        let icon = signin_window::app_icon();
         let window = WindowBuilder::new()
             .with_title(WINDOW_TITLE)
             .with_inner_size(LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
             .with_min_inner_size(LogicalSize::new(WINDOW_MIN.0, WINDOW_MIN.1))
+            .with_window_icon(icon.clone())
+            .with_taskbar_icon(icon)
             .build(target)
             .map_err(|_| SignInError::Window)?;
+        signin_window::fit_to_work_area(&window, WINDOW_SIZE);
         let popup = Rc::new(RefCell::new(Popup {
             window: popup_window(target, &window),
             ..Popup::default()
@@ -322,6 +339,7 @@ impl SignInWindow {
         let opened_at = Instant::now();
         let host = Rc::clone(&popup);
         let webview = WebViewBuilder::new_with_web_context(&mut context)
+            .with_additional_browser_args(browser_arguments())
             .with_incognito(false)
             .with_devtools(false)
             .with_default_context_menus(false)
