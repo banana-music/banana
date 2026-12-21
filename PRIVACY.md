@@ -8,6 +8,10 @@ This policy explains what the Banana app does with information. It describes the
 
 The controller for Banana is insxnsive, the Banana maintainer. For privacy requests, email nate@insxnsive.works or insxnsive@proton.me. Bug reports go to the GitHub Issues page linked below.
 
+### Privacy emails
+
+The Banana maintainer reads and answers privacy emails himself. Emails sent to nate@insxnsive.works or insxnsive@proton.me are used only to answer and follow up on that request. They are kept in his email account for as long as needed for that, with no fixed retention period, until he deletes them. You can ask for your emails to be deleted by writing to either of the same addresses. The email provider's own privacy policy applies to how the mailbox stores mail.
+
 ## The short version
 
 - Banana runs on your device and has no Banana servers or accounts that collect data. It has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
@@ -166,7 +170,7 @@ Banana is early software, so its data practices can change as features change. M
 
 ## Contact
 
-For privacy requests, email nate@insxnsive.works or insxnsive@proton.me.
+For privacy requests, email nate@insxnsive.works or insxnsive@proton.me. See Privacy emails above for how those messages are handled.
 
 For bug reports, use the Banana GitHub Issues page: [https://github.com/banana-music/banana/issues](https://github.com/banana-music/banana/issues)
 
