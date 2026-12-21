@@ -64,7 +64,8 @@ export function artHtml(src, cls = '', opts = {}) {
  const own = artPath(src && src.art), named = src && src.token ? artPath(tokenArt.get(src.token)) : undefined;
  const art = own && !brokenArt.has(own) ? own : named || own;
  const ok = art && !brokenArt.has(art);
- const img = ok ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
+ // `opts.tint === false`: a picture that takes no part in the page's tint is not sampled (that reads the whole picture).
+ const img = ok ? '<img alt="" src="' + esc(art) + '"' + (opts.tint === false ? '' : ' data-tint-src') + '>' : coverSvg(src && src.cover, opts);
  // A large surface names the cover it shows (data-big), so its high-resolution form can be laid over it when it comes. The
  // large one sits on top of the cover and only fades in once loaded: the cover underneath is what shows until then.
  const big = ok && opts.big ? ' data-big="' + esc(art) + '"' : '';

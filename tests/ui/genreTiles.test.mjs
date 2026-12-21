@@ -381,25 +381,25 @@ test('Browse by genre: tiles with See all and arrows; no cover is read before th
  assert.doesNotMatch(all[2], /gcount/, 'no song count on Apple genres');
  assert.doesNotMatch(all.join(''), /gcovers/, 'no covers before any chart was read');
  settleFeeds(feeds);
- assert.deepEqual(reads(), ['g0'], 'one genre at a time, in tile order');
+ assert.deepEqual(reads(), ['g0', 'g1'], 'two genres at once (the host works on two reads), in tile order');
 });
 
-test('the covers of an Apple genre come from the albums of its most played songs, one genre is read at a time, and none twice', () => {
+test('the covers of an Apple genre come from the albums of its most played songs, two genres are read at once, and none twice', () => {
  const { feeds, genres } = connect();
  page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
  settleFeeds(feeds);
- assert.deepEqual(reads(), ['g0']);
+ assert.deepEqual(reads(), ['g0', 'g1']);
  page(idOf('charts', 'g0'), 'charts', [songRow(1, 'Album A', 'Artist A'), songRow(2, 'Album A', 'Artist A'), songRow(3, 'Album B', 'Artist B'), songRow(4, '', 'Nobody'), songRow(5, 'Album C', 'Artist C'), songRow(6, 'Album D', 'Artist D')], { detail: ref('genre', 'g0') });
- assert.deepEqual(reads(), ['g0', 'g1'], 'the next genre is asked once the first one is in');
+ assert.deepEqual(reads(), ['g0', 'g1', 'g2'], 'the next genre is asked as soon as one of the two is in');
  renderView({ keepFocus: true });
  let first = appleTiles()[0];
  assert.equal((first.match(/<span class="gc f\d">/g) || []).length, 3, 'three albums, not four songs');
  assert.match(first, /<span class="gc f1">.*<span class="gc f3">.*<span class="gc f2">/s);
- // The page asks for no more while a read is out, and never again for a genre that was asked.
+ // The page asks for no more while two reads are out, and never again for a genre that was asked.
  renderView({ keepFocus: true }); renderView({ keepFocus: true });
- assert.deepEqual(reads(), ['g0', 'g1']);
+ assert.deepEqual(reads(), ['g0', 'g1', 'g2']);
  failedRead(idOf('charts', 'g1'), 'charts', 'busy', { detail: ref('genre', 'g1') });
- assert.deepEqual(reads(), ['g0', 'g1', 'g2'], 'a failed genre does not stop the others');
+ assert.deepEqual(reads(), ['g0', 'g1', 'g2', 'g3'], 'a failed genre does not stop the others');
  page(idOf('charts', 'g2'), 'charts', [songRow(7, 'Album E', 'Artist E')], { detail: ref('genre', 'g2') });
  page(idOf('charts', 'g3'), 'charts', [], { detail: ref('genre', 'g3') });
  page(idOf('charts', 'g4'), 'charts', [songRow(8, 'Album F', 'Artist F'), songRow(9, 'Album G', 'Artist G')], { detail: ref('genre', 'g4') });
@@ -415,7 +415,7 @@ test('the covers of an Apple genre come from the albums of its most played songs
  assert.deepEqual(reads(), ['g0', 'g1', 'g2', 'g3', 'g4'], 'nothing is asked twice');
 });
 
-test('moving to the next page of genres reads that page, still one genre at a time', () => {
+test('moving to the next page of genres reads that page, two genres at once', () => {
  const { feeds, genres } = connect();
  page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
  settleFeeds(feeds);
@@ -424,7 +424,7 @@ test('moving to the next page of genres reads that page, still one genre at a ti
  const row = fakeRow('apple', 7);
  row.tiles.slice(0, 5).forEach(t => t.insertAdjacentHTML('afterbegin', 'x'));
  tiles.genreAction('genreNext', row.next);
- assert.deepEqual(reads(), ['g0', 'g1', 'g2', 'g3', 'g4', 'g5'], 'g5 first, g6 after it');
+ assert.deepEqual(reads(), ['g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6'], 'g5 and g6 are read together: the page has the two left');
  assert.equal(row.tiles[5].covers, null, 'the tile is drawn when its chart is in');
  page(idOf('charts', 'g5'), 'charts', [songRow(30, 'Album 5', 'Artist 5')], { detail: ref('genre', 'g5') });
  assert.deepEqual(reads().slice(-2), ['g5', 'g6']);
@@ -482,6 +482,70 @@ test('a page change and a chart that comes in late ask for the covers they put o
  clearTimeout(registry.ART.timer); registry.ART.timer = 0;
 });
 
+test('the covers of the tiles shown are asked for as soon as they are named, as near, and let go with their page', () => {
+ const { feeds, genres } = connect();
+ tiles.installGenreTiles({ addEventListener() {} });
+ const asked = [];
+ window.banana.appleArtDemand = p => { asked.push(p); return ++nextId; };
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ settleFeeds(feeds);
+ const id = idOf('charts', 'g0');
+ page(id, 'charts', [songRow(960, 'Album P', 'Artist P', { artKey: 'ak960' }), songRow(961, 'Album R', 'Artist R', { artKey: 'ak961' })], { detail: ref('genre', 'g0') });
+ artFor(id, 960, hex(7960), artOf(960)); artFor(id, 961, hex(7961), artOf(961));
+ clearTimeout(registry.ART.timer); registry.ART.timer = 0;
+ asked.length = 0;
+ // Nothing is on screen (the page has no layout here): only the Home tiles ask.
+ registry.syncDemand(1000);
+ assert.deepEqual(asked.flatMap(p => p.add.map(a => [a.token, a.visibility])).sort(), [[hex(7960), 'near'], [hex(7961), 'near']]);
+ // Another page of tiles is shown: the covers of the first page are let go once the host's grace is over.
+ tiles.GENRE.page.set('apple', 1);
+ asked.length = 0;
+ registry.syncDemand(1000 + 1);
+ registry.syncDemand(1000 + registry.RELEASE_MS + 2);
+ assert.deepEqual(asked.flatMap(p => p.remove).sort(), [hex(7960), hex(7961)]);
+ tiles.GENRE.page.clear();
+ // Away from Home nothing is held for the tiles.
+ router.setRoute({ name: 'appleGenres' });
+ registry.syncDemand(5000);
+ router.setRoute({ name: 'home' });
+ delete window.banana.appleArtDemand;
+ clearTimeout(registry.ART.timer); registry.ART.timer = 0;
+});
+
+test('a page that names the covers of a chart draws the tiles of that genre with them at once', () => {
+ const { feeds, genres } = connect();
+ tiles.installGenreTiles({ addEventListener() {} });
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ settleFeeds(feeds);
+ // The tile as it is on the page: it takes the covers drawn for it, and keeps them until they are drawn again.
+ const tile = { dataset: { gid: 'g0' }, html: '', covers: null };
+ tile.querySelector = sel => sel === '.gcovers' ? tile.covers : null;
+ tile.insertAdjacentHTML = (_pos, html) => { tile.html = html; tile.covers = { remove() { tile.covers = null; }, set outerHTML(h) { tile.html = h; } }; };
+ const real = document.querySelectorAll;
+ document.querySelectorAll = sel => sel === '.gtile[data-gid]' ? [tile] : [];
+ try {
+  const id = idOf('charts', 'g0');
+  page(id, 'charts', [songRow(970, 'Album Q', 'Artist Q', { artKey: 'ak970' })], { detail: ref('genre', 'g0') });
+  assert.match(tile.html, /<span class="gc f2">/, 'the tile is drawn when its chart is in');
+  assert.doesNotMatch(tile.html, /data-art=/, 'the cover has no name yet');
+  artFor(id, 970, hex(7970), artOf(970));
+  assert.match(tile.html, new RegExp('data-art="' + hex(7970) + '"'), 'its name comes with the page of covers: the tile is drawn again then');
+  assert.match(tile.html, new RegExp('src="' + artOf(970) + '"'));
+ } finally { document.querySelectorAll = real; }
+ clearTimeout(registry.ART.timer); registry.ART.timer = 0;
+});
+
+test('the covers of a genre tile are not sampled for tint, the other covers still are', async () => {
+ setAlbums([album('Rock', 1, 3), album('Rock', 1, 2)]);
+ const html = tiles.localGenreRowHtml();
+ assert.match(html, /<img alt="" src="\/art\//, 'the covers are pictures');
+ assert.doesNotMatch(html, /data-tint-src/);
+ const { artHtml } = await import('../../ui/js/ui/art.js');
+ assert.match(artHtml({ art: artOf(1) }), /data-tint-src/);
+ assert.doesNotMatch(artHtml({ art: artOf(1) }, 'x', { tint: false }), /data-tint-src/);
+ setAlbums([]);
+});
+
 test('a genre read that failed is tried once more, a while later and on a later draw, never in a loop', () => {
  const { feeds, genres } = connect();
  page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
@@ -501,14 +565,18 @@ test('a genre read that failed is tried once more, a while later and on a later 
  assert.equal(count(), 2, 'one more try, no more');
 });
 
-test('a chart that never answers does not hold the other genres back', async t => {
+test('a chart that never answers holds one place only, and gives it up after the time allowed', async t => {
  t.mock.timers.enable({ apis: ['setTimeout'] });
  const { feeds, genres } = connect();
  page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
  settleFeeds(feeds);
- assert.deepEqual(reads(), ['g0']);
+ assert.deepEqual(reads(), ['g0', 'g1']);
+ page(idOf('charts', 'g1'), 'charts', [], { detail: ref('genre', 'g1') });
+ assert.deepEqual(reads(), ['g0', 'g1', 'g2'], 'g0 is still out, the other place goes on');
+ page(idOf('charts', 'g2'), 'charts', [], { detail: ref('genre', 'g2') });
+ assert.deepEqual(reads(), ['g0', 'g1', 'g2', 'g3']);
  t.mock.timers.tick(tiles.READ_TIMEOUT_MS + 1);
- assert.deepEqual(reads(), ['g0', 'g1'], 'the next genre goes after the time allowed');
+ assert.deepEqual(reads(), ['g0', 'g1', 'g2', 'g3', 'g4'], 'the next genre goes after the time allowed');
 });
 
 // ---------- See all ----------

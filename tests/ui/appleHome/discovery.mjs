@@ -17,6 +17,15 @@ function connectDiscovery() {
  return { rec: lastId('recommendations'), recent: lastId('recent'), charts: lastId('charts'), genres: lastId('genres') };
 }
 
+/* The id of the chart read for one genre: the tiles read two genres at once, so the last chart read is not always the one asked. */
+function chartIdOf(genre) {
+ for (let i = sentLog.length - 1; i >= 0; i--) {
+  const [id, payload] = sentLog[i];
+  if (payload.view === 'charts' && payload.detail && payload.detail.id === genre) return id;
+ }
+ return undefined;
+}
+
 test('Home shows the most-played chart shelf with See all and real genre tiles that open a genre chart', () => {
  const { rec, recent, charts, genres } = connectDiscovery();
  assert.ok(charts && genres, 'the chart and genre reads are asked once');
@@ -42,7 +51,7 @@ test('Home shows the most-played chart shelf with See all and real genre tiles t
  assert.equal(router.route.name, 'appleList');
  assert.equal(router.route.view, 'charts');
  assert.equal(router.route.title, 'Pop');
- const chartId = lastId('charts');
+ const chartId = chartIdOf('g1');
  assert.notEqual(chartId, charts);
  assert.deepEqual(sentLog.find(([id]) => id === chartId)[1], { view: 'charts', detail: ref('genre', 'g1'), refresh: false });
  renderView({ keepFocus: true });
@@ -62,7 +71,7 @@ function openPopGenre() {
  const html = view();
  const ai = /data-act="appleGenreOpen" data-ai="(a\d+)" data-fk="genre:g1"/.exec(html)[1];
  browseAct('appleGenreOpen', { dataset: { ai } });
- return lastId('charts');
+ return chartIdOf('g1');
 }
 
 test('an expired genre handle refreshes the genre feed once and reopens the same named genre with its new handle', () => {
