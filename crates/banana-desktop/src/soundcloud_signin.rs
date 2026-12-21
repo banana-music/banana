@@ -298,13 +298,15 @@ fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWind
 
 impl SignInWindow {
     /// Opens the window with its own profile folder under `app_data` and loads [`SIGN_IN_URL`]. A profile left by a
-    /// crash is deleted first, so every attempt starts signed out.
+    /// crash is deleted first, so every attempt starts signed out. When it cannot be deleted the window does not open:
+    /// a profile that is still signed in would make the old session the baseline, and could hand over a session the
+    /// user never signed in with in this attempt.
     pub fn open<T>(
         target: &EventLoopWindowTarget<T>,
         app_data: &Path,
     ) -> Result<Self, SignInError> {
         let profile = profile_dir(app_data);
-        let _ = remove_profile_dir(&profile);
+        remove_profile_dir(&profile).map_err(|_| SignInError::Profile)?;
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
         let window = WindowBuilder::new()
             .with_title(WINDOW_TITLE)
