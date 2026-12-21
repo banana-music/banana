@@ -3,6 +3,9 @@
 //! Each frame is a 4-byte little-endian length, then that many bytes of UTF-8 JSON: one object with a `type`. Unknown
 //! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`]. Each request carries an `id`
 //! Banana chose and gets exactly one answer with that `id`.
+//!
+//! Signing in is a browser step the sandbox cannot take, so the add-on answers `signIn` at once with a link and
+//! usually a code, and Banana asks for `status` until the account answer says it is signed in or drops the link.
 
 use crate::manifest::Capability;
 use crate::track::AddonTrack;
@@ -20,6 +23,34 @@ pub const MAX_TRACKS: usize = 50;
 pub const MAX_QUERY_BYTES: usize = 120;
 /// Requests out at once for one add-on.
 pub const MAX_IN_FLIGHT: usize = 4;
+/// A sign-in link, in bytes.
+pub const MAX_AUTH_URL_BYTES: usize = 500;
+/// A sign-in code, in characters.
+pub const MAX_USER_CODE_CHARS: usize = 32;
+
+/// Whether `url` may be shown as a sign-in link and opened in the user's browser: `https`, a host with no user name in
+/// front, and only characters that need no quoting anywhere on the way to the browser.
+pub fn is_sign_in_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    url.len() <= MAX_AUTH_URL_BYTES
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#=&%+".contains(&b))
+        && host.contains('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+}
+
+fn is_user_code(code: &str) -> bool {
+    (1..=MAX_USER_CODE_CHARS).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b' '))
+}
 
 /// Banana to the add-on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -70,6 +101,12 @@ pub enum AddonMessage {
         display: Option<String>,
         #[serde(default)]
         needs: Option<AccountNeed>,
+        /// Where the user finishes signing in. Present only while a sign-in waits for them.
+        #[serde(default)]
+        auth_url: Option<String>,
+        /// The code to enter there.
+        #[serde(default)]
+        user_code: Option<String>,
     },
     Error {
         id: u32,
@@ -103,9 +140,21 @@ impl AddonMessage {
         let bounded = match &message {
             Self::Hello { name, .. } => name.as_ref().is_none_or(|name| name.chars().count() <= 60),
             Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS,
-            Self::Account { display, .. } => display
-                .as_ref()
-                .is_none_or(|display| display.chars().count() <= 60),
+            Self::Account {
+                signed_in,
+                display,
+                auth_url,
+                user_code,
+                ..
+            } => {
+                display
+                    .as_ref()
+                    .is_none_or(|display| display.chars().count() <= 60)
+                    && auth_url.as_deref().is_none_or(is_sign_in_url)
+                    && user_code.as_deref().is_none_or(is_user_code)
+                    && (user_code.is_none() || auth_url.is_some())
+                    && !(*signed_in && auth_url.is_some())
+            }
             Self::Error { .. } => true,
         };
         if bounded {
