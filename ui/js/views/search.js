@@ -653,7 +653,8 @@ function noSearchYet(id) {
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
 }
-/* A typed album:, genre: or year: filter leaves out every add-on song that does not say, which is nearly all of them. */
+/* A typed album:, genre: or year: filter leaves out every add-on song that does not say. A song has a year only when its add-on
+   sent a day for it (see logic/trackDates.js). */
 function noSuchField(id, parsed) {
  const field = canProviderSearch(id) && parsed.fields.find(t => !PROVIDER_FIELDS.includes(t.field));
  return field ? sourceName(id) + ' songs often have no ' + field.field + ', so that filter can hide them. ' : '';
