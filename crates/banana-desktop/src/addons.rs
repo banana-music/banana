@@ -687,8 +687,13 @@ impl Addons {
 
     /// What the shell should do with the sign-in window now, if anything. Ask after every request, add-on event and
     /// tick: the window opens when an add-on starts a window sign-in, and closes when that sign-in ends any other way
-    /// than through the window (Cancel, the time limit, the add-on stopping or being removed).
+    /// than through the window (Cancel, the time limit, the add-on stopping or being removed). While a Close is on its
+    /// way to the shell nothing new is sent: a new window opens only after [`Self::sign_in_window_cleared`], so each
+    /// acknowledgement belongs to the one window that was open.
     pub fn take_sign_in_window(&mut self) -> Option<SignInWindowCommand> {
+        if self.window_closing {
+            return None;
+        }
         let wanted = self.slots.iter().find_map(|(id, slot)| {
             slot.running
                 .as_ref()

@@ -266,6 +266,8 @@ fn closing_the_window_cancels_and_a_refused_or_unanswered_session_fails_without_
         Some(SignInWindowCommand::Close)
     );
     settle(&mut harness);
+    // The shell closed it.
+    harness.addons.sign_in_window_cleared(harness.now);
     sign_in(&mut harness, ADDON);
     harness.addons.take_sign_in_window();
     let out = harness.addons.tick(harness.now + SIGN_IN_TIMEOUT);
@@ -530,6 +532,49 @@ fn an_uninstall_after_cancel_waits_for_the_close_already_on_its_way() {
     assert!(harness.folder(ADDON).exists());
 
     harness.addons.sign_in_window_cleared(harness.now);
+    assert_eq!(sessions.forgets(), 1);
+    assert!(!harness.folder(ADDON).exists());
+}
+
+#[test]
+fn a_new_sign_in_waits_for_the_close_on_its_way_and_an_uninstall_then_waits_once() {
+    let sessions = FakeSessions::default();
+    let mut harness = started("window-open-during-close", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedOut));
+    sign_in(&mut harness, ADDON);
+    harness.addons.take_sign_in_window();
+    ask(&mut harness, false);
+    assert_eq!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Close)
+    );
+    settle(&mut harness);
+
+    // A new sign-in while that Close is unanswered: no Open goes out yet.
+    sign_in(&mut harness, ADDON);
+    assert_eq!(harness.addons.take_sign_in_window(), None);
+    // Once the shell says the old window is gone, the new one opens.
+    harness.addons.sign_in_window_cleared(harness.now);
+    assert_eq!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Open(ADDON.into()))
+    );
+
+    // The same again, with an Uninstall before the acknowledgement: no second Close is ever queued, and the one
+    // acknowledgement finishes the uninstall.
+    ask(&mut harness, false);
+    assert_eq!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Close)
+    );
+    settle(&mut harness);
+    sign_in(&mut harness, ADDON);
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!(harness.addons.take_sign_in_window(), None);
+    assert_eq!(sessions.forgets(), 0);
+    assert!(harness.folder(ADDON).exists());
+    harness.addons.sign_in_window_cleared(harness.now);
+    assert_eq!(harness.addons.take_sign_in_window(), None);
     assert_eq!(sessions.forgets(), 1);
     assert!(!harness.folder(ADDON).exists());
 }
