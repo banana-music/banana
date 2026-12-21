@@ -134,6 +134,8 @@ pub(crate) struct Controls {
     pub(crate) generation: AtomicU64,
     pub(crate) gain: AtomicU32,
     pub(crate) sound: SoundControls,
+    /// The levels of what plays now, packed by [`crate::meter::pack`]; 0 while nothing plays.
+    pub(crate) levels: AtomicU64,
     /// Test only: what the worker last said about how far ahead of the sink it is, so a test that moves the manual clock
     /// can wait for the worker instead of racing it (a worker that falls behind a clock that runs faster than real time
     /// leaves silence in the output).
@@ -161,6 +163,7 @@ impl Default for Controls {
             generation: AtomicU64::new(0),
             gain: AtomicU32::new(1.0_f32.to_bits()),
             sound: SoundControls::default(),
+            levels: AtomicU64::new(0),
             #[cfg(test)]
             feed: Feed::default(),
         }

@@ -4,7 +4,7 @@ use banana_core::player::{PlayerWindow, WindowRev, WindowSlot};
 
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, UnavailableReason};
-use banana_core::sound::{Loudness, OutputQuality, SoundSettings};
+use banana_core::sound::{AudioLevels, Loudness, OutputQuality, SoundSettings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineKind {
@@ -115,6 +115,10 @@ pub trait PlaybackEngine {
     /// Where the loudness of the song playing now comes from.
     fn loudness(&self) -> Loudness {
         Loudness::default()
+    }
+    /// How loud the song is at the moment it plays, for an engine that measures its own audio.
+    fn levels(&self) -> Option<AudioLevels> {
+        None
     }
 }
 

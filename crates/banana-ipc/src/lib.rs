@@ -523,6 +523,10 @@ pub enum Outbound {
     /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
     /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
     DiscordPreview(serde_json::Value),
+    /// How loud the local song playing now is, for the full screen player's motion. Sent when it changes, a few times a
+    /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
+    /// not hear).
+    AudioLevels(Option<banana_core::sound::AudioLevels>),
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),

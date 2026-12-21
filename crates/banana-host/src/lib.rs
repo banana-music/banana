@@ -7,7 +7,9 @@ use banana_core::ids::{StorefrontId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
-use banana_core::sound::{BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps};
+use banana_core::sound::{
+    AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps,
+};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
     Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, LockedSetting,
@@ -88,6 +90,8 @@ pub struct Router {
     clear_resume: bool,
     /// The sound lock and loudness source the page was last told about.
     sound_seen: (Option<SoundLock>, Loudness),
+    /// The audio levels the page was last told about.
+    levels_seen: Option<AudioLevels>,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -194,6 +198,7 @@ impl Router {
             resume_baseline: None,
             clear_resume: false,
             sound_seen: (None, Loudness::default()),
+            levels_seen: None,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -1006,6 +1011,18 @@ impl Router {
         if seen != self.sound_seen {
             self.sound_seen = seen;
             outbound.push(Outbound::Settings(self.settings_snapshot()));
+        }
+        // The full screen player moves with how loud a local song is. Only Banana's own engine hears its audio.
+        let levels = match self.mode {
+            HostMode::Local => self
+                .local_engine
+                .as_deref()
+                .and_then(|engine| engine.levels()),
+            _ => None,
+        };
+        if levels != self.levels_seen {
+            self.levels_seen = levels;
+            outbound.push(Outbound::AudioLevels(levels));
         }
         outbound
     }
