@@ -57,6 +57,59 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn catalog_search_needs_search_and_its_answer_holds_a_bounded_number_of_artists_and_collections() {
+    let mut rich = manifest_json();
+    rich["provider"]["capabilities"] = json!(["search", "catalogSearch"]);
+    assert_eq!(
+        parse(&rich).unwrap().provider.capabilities,
+        [Capability::Search, Capability::CatalogSearch]
+    );
+    rich["provider"]["capabilities"] = json!(["resolve", "catalogSearch"]);
+    assert_eq!(parse(&rich), Err(ManifestError::Invalid));
+
+    let frame = encode_frame(&HostMessage::CatalogSearch {
+        id: 8,
+        query: "inoqx".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&frame[4..]).unwrap(),
+        json!({"type": "catalogSearch", "id": 8, "query": "inoqx"})
+    );
+
+    let decode =
+        |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
+    let artist = |n: usize| {
+        json!({"id": format!("soundcloud:users:{n}"), "name": format!("a{n}"),
+            "permalink": format!("https://soundcloud.com/a{n}")})
+    };
+    let set = |n: usize| {
+        json!({"id": format!("soundcloud:playlists:{n}"), "title": "t", "kind": "playlist", "artist": "a",
+            "permalink": format!("https://soundcloud.com/a/sets/s{n}")})
+    };
+    let answer = |artists: usize, sets: usize| {
+        decode(json!({"type": "catalog", "id": 8,
+            "artists": (0..artists).map(artist).collect::<Vec<_>>(),
+            "collections": (0..sets).map(set).collect::<Vec<_>>()}))
+    };
+    assert_eq!(answer(0, 0).unwrap().answers(), Some(8));
+    assert!(answer(MAX_SEARCH_ARTISTS, MAX_SEARCH_COLLECTIONS).is_ok());
+    let mut odd = artist(1);
+    odd["email"] = json!("x@example.com");
+    for bad in [
+        answer(MAX_SEARCH_ARTISTS + 1, 0),
+        answer(0, MAX_SEARCH_COLLECTIONS + 1),
+        // Both lists are required, and an unknown field inside an artist is refused.
+        decode(json!({"type": "catalog", "id": 8, "artists": []})),
+        decode(json!({"type": "catalog", "id": 8, "artists": [odd], "collections": []})),
+        // The tracks' answer stays as it was: it carries nothing else.
+        decode(json!({"type": "results", "id": 8, "tracks": [], "artists": []})),
+    ] {
+        assert_eq!(bad.unwrap_err(), FrameError::Malformed);
+    }
+}
+
+#[test]
 fn a_good_manifest_is_read_with_its_text_cleaned_and_capabilities_sorted() {
     let manifest = parse(&manifest_json()).unwrap();
     assert_eq!(manifest.id, "soundcloud-web");

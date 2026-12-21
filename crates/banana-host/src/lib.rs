@@ -790,6 +790,14 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderSearchCatalog { source, query } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::SearchCatalog {
+                    query_id: id,
+                    source,
+                    query,
+                });
+                return Vec::new();
+            }
             Inbound::ProviderArtist { source, target } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Artist {
                     query_id: id,
@@ -908,6 +916,7 @@ impl Router {
             | Inbound::AppleArtDemand(_)
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
+            | Inbound::ProviderSearchCatalog { .. }
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::SetAddonEnabled { .. }

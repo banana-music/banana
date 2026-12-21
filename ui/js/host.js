@@ -10,7 +10,7 @@ import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
-import {onAddons, onProviderArtist, onProviderCollection, onProviderSearchArt, onProviderSearchResults} from './addons.js';
+import {onAddons, onProviderArtist, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
 import {onLinkError} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
@@ -156,6 +156,7 @@ export function onBridge(m) {
    case 'settings': onSettings(m.payload); break;
    case 'addons': onAddons(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
+   case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
    case 'providerArtist': onProviderArtist(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;

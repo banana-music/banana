@@ -2574,6 +2574,26 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
     );
     assert!(router.take_addon_requests().is_empty());
 
+    let catalog = wire(
+        "ui",
+        90,
+        "providerSearchCatalog",
+        r#"{"source":"soundcloud","query":"inoqx"}"#,
+    );
+    assert_eq!(
+        error_code(&plain.handle(Sender::Ui, &catalog)),
+        Some(IpcError::NotAllowed)
+    );
+    assert!(router.handle(Sender::Ui, &catalog).is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![AddonRequest::SearchCatalog {
+            query_id: 90,
+            source: "soundcloud".into(),
+            query: "inoqx".into(),
+        }]
+    );
+
     let install = wire("ui", 73, "installAddon", r#"{"id":"soundcloud-web"}"#);
     let uninstall = wire("ui", 74, "uninstallAddon", r#"{"id":"my-addon"}"#);
     for frame in [&install, &uninstall] {

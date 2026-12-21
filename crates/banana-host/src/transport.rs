@@ -89,6 +89,7 @@ pub(super) fn write_message(
         | Outbound::AppleArtState { .. }
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
+        | Outbound::ProviderSearchCatalog { .. }
         | Outbound::ProviderSearchArt { .. }
         | Outbound::ProviderArtist { .. }
         | Outbound::ProviderCollection { .. }
