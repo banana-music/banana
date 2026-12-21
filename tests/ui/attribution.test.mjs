@@ -66,7 +66,10 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.equal(S.cur.song, 'sc.5');
   renderNP();
   const np = env.el('#np').innerHTML;
-  assert.ok(np.includes('From SoundCloud, uploaded by ' + ESCAPED), 'uploader credit, escaped');
+  const npMain = np.slice(0, np.indexOf('class="uplist"'));
+  assert.match(npMain, new RegExp('<div class="sub ellipsis">' + ESCAPED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</div>'), 'uploader appears in the artist line, escaped');
+  assert.ok(!np.includes('From SoundCloud, uploaded by'), 'redundant credit sentence is removed');
+  assert.ok(!np.includes('class="scby"'), 'removed sentence class is absent');
   assert.ok(!np.includes('<img src=x'), 'host text never becomes markup');
   assert.ok(np.includes('>Open on SoundCloud</a>'), 'a plain link to the original page');
   assert.ok(np.includes('src="' + ART + '"'), 'artwork comes from the local art route');
@@ -77,7 +80,6 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   }
   assert.deepEqual(hrefs(np), [TRACK, TRACK, SONG], 'Now playing: logo and text link; Up next: the row logo');
   assert.match(np, /class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song"[^>]*aria-label="Open Song by Curator on SoundCloud"/);
-  assert.match(np, /<span class="scby">From SoundCloud, uploaded by /, 'the credit sentence is not an ellipsis span');
   assert.match(np, /<img class="logo-dark" alt="" src="\/img\/soundcloud-logo-white\.png"/);
   assert.match(np, /<img class="logo-light" alt="" src="\/img\/soundcloud-logo-black\.png"/);
   const bar = nowHtml(song(S.cur.song));
@@ -114,8 +116,10 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   assert.ok(row.includes(reason));
   assert.match(row, /class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song"/);
   assert.match(row, /data-act="retryU" data-key="15">Retry/);
-  // Now playing: the credit sentence and both links stay with the warning.
-  assert.ok(np.includes('From SoundCloud, uploaded by Uploader A'));
+  // Now playing: the uploader stays in the artist line once, and both links stay with the warning.
+  const npTop = np.slice(0, np.indexOf('class="uplist"'));
+  assert.equal(npTop.split('Uploader A').length - 1, 2, 'Uploader A appears once in artist line and once in logo aria-label');
+  assert.ok(!np.includes('From SoundCloud, uploaded by'));
   assert.ok(np.includes('>Open on SoundCloud</a>'));
   assert.ok(np.includes('class="npwarn"'));
   // The bar: uploader beside the reason, logo still linked.
