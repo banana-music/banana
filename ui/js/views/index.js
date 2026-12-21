@@ -17,8 +17,8 @@ import {afterGenreRender, viewGenreGrid} from './genreTiles.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
-import {viewScArtist} from './scArtist.js';
-import {viewScCollection} from './scCollection.js';
+import {tintScArtist, viewScArtist} from './scArtist.js';
+import {tintScCollection, viewScCollection} from './scCollection.js';
 import {allowsApple, applySearchTopGlow, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
@@ -108,6 +108,8 @@ function sampled(img) {
  sampleImage(img);
  if (route.name === 'appleArtist') tintAppleArtist(route.id);
  else if (route.name === 'appleList') tintAppleList(route);
+ else if (route.name === 'scArtist') tintScArtist(route.id);
+ else if (route.name === 'scCollection') tintScCollection(route.id);
  else if (route.name === 'search') applySearchTopGlow($('#view'));
 }
 export function watchCover(img) {

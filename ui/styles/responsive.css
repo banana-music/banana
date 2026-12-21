@@ -95,6 +95,7 @@
   .arthead{padding-top:4px}
   .arthead .avatar{width:112px;height:112px}
   .arthead h1,.banner h1{font-size:32px;margin:12px 0}
+  .artmeta{margin:-4px 0 14px}
   .arthead .wordmark img{max-height:64px}
   .arthead.hero h1{font-size:32px;margin:0}
   .arthead.hero .wordmark .art img{max-height:64px}
