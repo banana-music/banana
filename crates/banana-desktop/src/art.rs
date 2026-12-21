@@ -171,7 +171,7 @@ pub struct MemoryArt {
 struct MemoryArtState {
     next: u64,
     entries: std::collections::VecDeque<MemoryArtEntry>,
-    /// Shared Apple search, artist and browse covers, oldest first.
+    /// Shared search, artist and browse covers, oldest first.
     thumbs: std::collections::VecDeque<MemoryArtEntry>,
     /// Bumped by every [`MemoryArt::clear_thumbs`] under the same lock: fetches started before an account reset cannot
     /// insert their bytes after it.
@@ -279,7 +279,14 @@ impl MemoryArt {
     /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
     pub fn insert_thumb(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_thumb_locked(&mut state, source, kind, bytes)
+        self.insert_thumb_locked(&mut state, source, kind, bytes, true)
+    }
+
+    /// Like [`MemoryArt::insert_thumb`] for a cover that is not Apple's, such as one of an add-on's search result: it
+    /// stays when the Apple account goes.
+    pub fn insert_cover(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        self.insert_thumb_locked(&mut state, source, kind, bytes, false)
     }
 
     /// Like [`MemoryArt::insert_thumb`], but only when no [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
@@ -291,7 +298,8 @@ impl MemoryArt {
         bytes: Vec<u8>,
     ) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        (state.epoch == epoch).then(|| self.insert_thumb_locked(&mut state, source, kind, bytes))
+        (state.epoch == epoch)
+            .then(|| self.insert_thumb_locked(&mut state, source, kind, bytes, true))
     }
 
     fn insert_thumb_locked(
@@ -300,6 +308,7 @@ impl MemoryArt {
         source: &str,
         kind: ArtKind,
         bytes: Vec<u8>,
+        apple: bool,
     ) -> String {
         if let Some(found) = Self::find(state, source, Some(kind)) {
             return route_path(&found.key, kind);
@@ -318,7 +327,7 @@ impl MemoryArt {
             source: source.to_owned(),
             bytes: bytes.into(),
             origin: None,
-            apple: true,
+            apple,
         });
         route_path(&key, kind)
     }
@@ -457,12 +466,12 @@ impl MemoryArt {
             .sum()
     }
 
-    /// Drops every shared search, artist and browse cover, every high-resolution cover, every Apple image in the main list
+    /// Drops every Apple search, artist and browse cover, every high-resolution cover, every Apple image in the main list
     /// and every lease, and bumps the cleanup epoch atomically. SoundCloud images stay. Fetches that started before this reset can no longer insert their bytes
     /// when they complete, so one account's covers cannot be reused by the next.
     pub fn clear_thumbs(&self) {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.thumbs.clear();
+        state.thumbs.retain(|entry| !entry.apple);
         state.hires.clear();
         state.entries.retain(|entry| !entry.apple);
         state.leases.clear();

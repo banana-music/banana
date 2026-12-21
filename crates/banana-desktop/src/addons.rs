@@ -28,6 +28,7 @@ use banana_core::track::PlainText;
 use banana_host::AddonRequest;
 use banana_ipc::Outbound;
 use banana_store::{FileBackend, PrefsBackend};
+use covers::Covers;
 use install::{Failure, Installer, Prepared};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -39,6 +40,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod covers;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
@@ -119,6 +121,8 @@ enum EventKind {
     Checked(Result<Option<String>, Failure>),
     /// The update check has been through every add-on. The id is empty.
     CheckDone,
+    /// A cover of a search result is here.
+    Cover(covers::Arrived),
 }
 
 /// The way an add-on's reader thread reaches the core thread. False when the core thread is gone.
@@ -137,6 +141,8 @@ pub struct Addons {
     banana: String,
     /// Without one (tests of the rest) an install fails at once.
     installer: Option<Installer>,
+    /// Without them results keep their placeholders.
+    covers: Option<Covers>,
     /// Official add-ons waiting to be installed. The first one is being fetched.
     installing: VecDeque<String>,
     /// Why the last install of an add-on failed, until it is tried or switched again.
@@ -458,6 +464,12 @@ impl Addons {
         self
     }
 
+    /// Where the covers of search results come from.
+    pub fn with_covers(mut self, covers: Covers) -> Self {
+        self.covers = Some(covers);
+        self
+    }
+
     pub fn with_store(
         dir: PathBuf,
         store: Box<dyn PrefsBackend + Send>,
@@ -475,6 +487,7 @@ impl Addons {
             next_run: 0,
             banana: env!("CARGO_PKG_VERSION").to_owned(),
             installer: None,
+            covers: None,
             installing: VecDeque::new(),
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
@@ -671,6 +684,13 @@ impl Addons {
                 self.checking = false;
                 Vec::new()
             }
+            EventKind::Cover(arrived) => {
+                let covers = self.covers.as_ref();
+                covers
+                    .and_then(|covers| covers.arrived(arrived))
+                    .into_iter()
+                    .collect()
+            }
             kind => self.running_event(id, run, kind, now),
         }
     }
@@ -702,9 +722,10 @@ impl Addons {
                 return self.stop_failed(&id, problem, now);
             }
             // Handled in `event`.
-            EventKind::Installed(_) | EventKind::Checked(_) | EventKind::CheckDone => {
-                return Vec::new();
-            }
+            EventKind::Installed(_)
+            | EventKind::Checked(_)
+            | EventKind::CheckDone
+            | EventKind::Cover(_) => return Vec::new(),
         };
         match message {
             AddonMessage::Hello {
@@ -1407,6 +1428,12 @@ impl Addons {
         query: String,
         now: Instant,
     ) -> Vec<Outbound> {
+        // Only SoundCloud results have covers, and a search of all sources asks every add-on.
+        if source == "soundcloud"
+            && let Some(covers) = &self.covers
+        {
+            covers.expect(query_id);
+        }
         let Some(running) = self.slots.values_mut().find_map(|slot| {
             slot.running.as_mut().filter(|running| {
                 running.source == source
@@ -1524,14 +1551,32 @@ impl Addons {
         let mut out = Vec::new();
         match (asked, reply) {
             (Request::Search(query_id), Reply::Tracks(tracks)) => {
-                out.push(fit_results(
-                    source.clone(),
-                    query_id,
-                    tracks
-                        .iter()
-                        .filter_map(|track| to_track_meta(&source, track, plays))
-                        .collect(),
-                ));
+                let (tracks, pictures): (Vec<_>, Vec<_>) = tracks
+                    .iter()
+                    .filter_map(|track| {
+                        Some((
+                            to_track_meta(&source, track, plays)?,
+                            track.artwork_url.clone(),
+                        ))
+                    })
+                    .unzip();
+                let results = fit_results(source.clone(), query_id, tracks);
+                let shown = match &results {
+                    Outbound::ProviderSearchResults { tracks, .. } => tracks.len(),
+                    _ => 0,
+                };
+                out.push(results);
+                // SoundCloud's picture hosts are the only ones Banana knows for an add-on source.
+                if source == "soundcloud"
+                    && let Some(covers) = &self.covers
+                {
+                    let wanted: Vec<(u32, String)> = (0..)
+                        .zip(pictures)
+                        .take(shown)
+                        .filter_map(|(index, picture)| Some((index, picture?)))
+                        .collect();
+                    out.extend(covers.start(&source, query_id, &wanted, &self.sink));
+                }
             }
             (Request::Search(query_id), Reply::Error) => {
                 out.push(failed_search(&source, query_id));

@@ -227,9 +227,52 @@ fn thumbnail_url(value: &str) -> Option<String> {
     .then(|| url.to_string())
 }
 
+/// The picture to show for a search result, from the artwork address SoundCloud lists on the track: the same host rule as
+/// [`metadata`], and 300 px instead of the 100 px the listed `-large` form holds, which is too small for a result card.
+pub fn cover_url(listed: &str) -> Option<String> {
+    let url = thumbnail_url(listed)?;
+    let larger = ["jpg", "png"].into_iter().find_map(|extension| {
+        let name = url.strip_suffix(&format!("-large.{extension}"))?;
+        Some(format!("{name}-t300x300.{extension}"))
+    });
+    Some(larger.unwrap_or(url))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_cover_is_the_300_px_picture_from_sndcdn_only() {
+        for (listed, cover) in [
+            (
+                "https://i1.sndcdn.com/artworks-Bj0-u2GPCg-large.jpg",
+                "https://i1.sndcdn.com/artworks-Bj0-u2GPCg-t300x300.jpg",
+            ),
+            (
+                "https://i1.sndcdn.com/artworks-Xas-TGmd2A-large.png",
+                "https://i1.sndcdn.com/artworks-Xas-TGmd2A-t300x300.png",
+            ),
+            (
+                "https://i1.sndcdn.com/artworks-mix-t500x500.jpg",
+                "https://i1.sndcdn.com/artworks-mix-t500x500.jpg",
+            ),
+        ] {
+            assert_eq!(cover_url(listed).as_deref(), Some(cover));
+        }
+        for refused in [
+            "http://i1.sndcdn.com/artworks-a-large.jpg",
+            "https://evil.test/artworks-a-large.jpg",
+            "https://i1.sndcdn.com.evil.test/artworks-a-large.jpg",
+            "https://cf-media.sndcdn.com/a-large.jpg",
+            "https://i1.sndcdn.com/artworks-a-large.jpg?next=1",
+            "https://user@i1.sndcdn.com/artworks-a-large.jpg",
+            "https://soundcloud.com/images/fb_placeholder.png",
+            "",
+        ] {
+            assert_eq!(cover_url(refused), None, "{refused}");
+        }
+    }
 
     struct Response(Vec<u8>);
     impl OEmbedFetcher for Response {

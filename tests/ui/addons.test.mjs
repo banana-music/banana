@@ -18,13 +18,16 @@ const {
  resetProviderSearch
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
-const {likeableSong, playlistableSong, songMenuItems} = await import('../../ui/js/actions.js');
+const {likeableSong, playlistableSong, songMenuItems, toggleLike} = await import('../../ui/js/actions.js');
 const {curSong, metaOf} = await import('../../ui/js/state.js');
 const {setRoute} = await import('../../ui/js/router.js');
-const {H, Lib, loadLibrary} = await import('../../ui/js/state.js');
+const {H, Lib, S, isLikedSong, loadLibrary, song, store} = await import('../../ui/js/state.js');
+const {markPlaying} = await import('../../ui/js/player/nowplaying.js');
+const {A} = await import('../../ui/js/host.js');
+const {viewLiked} = await import('../../ui/js/views/library.js');
 const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
-const {onLinkQueued} = await import('../../ui/js/soundcloud.js');
-const {searchAction, selectSource, viewSearch} = await import('../../ui/js/views/search.js');
+const {SC, onLinkQueued} = await import('../../ui/js/soundcloud.js');
+const {selectSource, viewSearch} = await import('../../ui/js/views/search.js');
 
 async function withBridge(overrides, fn) {
  const bridge = globalThis.window.banana;
@@ -147,7 +150,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   });
   assert.match(viewSearch('night drive'), /Searching SoundCloud\.\.\./);
 
-  // Matching query_id renders standard Top result card + numbered Songs rows with SoundCloud credit and fallback art.
+  // Matching query_id renders the standard Top result card and numbered Songs rows, each with its uploader and logo.
   onBridge({
    op: 'providerSearchResults',
    payload: {
@@ -172,23 +175,60 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   });
   const done = viewSearch('night drive');
   assert.match(done, /<h2>Top result<\/h2>/);
-  assert.match(done, /class="findCard findTop song scTop"/);
+  const link = 'https://soundcloud.com/uploader/night-drive', id = 'sc.search.' + link;
+  assert.match(done, /class="findCard findTop song"/);
   assert.match(done, /class="art scArtFallback"/);
   assert.match(done, /Night &lt;Drive&gt;/);
-  assert.match(done, /Uploaded by DJ &amp; Co/);
-  assert.match(done, /Open on SoundCloud/);
-  assert.match(done, /data-act="scSearchAdd" data-link="https:\/\/soundcloud\.com\/uploader\/night-drive"/);
-  assert.match(done, /Add to queue/);
+  // The uploader once, after the same plain logo as the other sources: no link, no words and no pill the others do not have.
+  const mark = size => '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '"';
+  const card = done.slice(done.indexOf('class="findCard findTop'), done.indexOf('<h2>Songs</h2>'));
+  assert.ok(card.includes('<span class="findMeta"><b>Song</b>' + mark(13)));
+  assert.match(card, /<\/svg><\/span><span class="ellipsis" data-artist-name="DJ &amp; Co">DJ &amp; Co<\/span><\/span>/, 'the uploader is named once and carries the artist menu');
+  assert.doesNotMatch(done, /Uploaded by|Open on SoundCloud|Add to queue|btn ghost|<a /);
+  // The same controls as every other song: play, heart and More.
+  assert.ok(card.includes('data-act="playTop" data-ctx="search" data-id="' + id + '"'));
+  assert.ok(card.includes('class="heart findHeart" data-act="like" data-id="' + id + '"'));
+  assert.match(card, /class="iconbtn cardmore" data-act="rowMore"/);
   // Second track appears in numbered Songs rows with duration.
-  assert.match(done, /class="findRow scRow"/);
-  assert.match(done, /Night Drive Part 2/);
-  assert.match(done, /Uploaded by Synth Rider/);
-  assert.match(done, /3:05/);
+  const row = done.slice(done.indexOf('<div class="findRow"'));
+  assert.match(row, /Night Drive Part 2/);
+  assert.ok(row.includes('<span class="findMeta">' + mark(12)));
+  // The uploader is a button that searches for the name and carries the artist menu.
+  assert.match(row, /<\/svg><\/span><span class="ellipsis"><button class="textlink" data-act="findArtist" data-id="Synth Rider" data-artist-name="Synth Rider" aria-label="Search for Synth Rider">Synth Rider<\/button><\/span><\/span>/);
+  assert.match(row, /3:05/);
+  assert.match(row, /class="heart " data-act="like"/);
+  assert.match(row, /class="iconbtn" data-act="rowMore"/);
 
-  // Clicking Play or Add to queue dispatches addSoundCloudLink with the canonical permalink.
-  assert.equal(searchAction('scSearchAdd', {dataset: {link: 'https://soundcloud.com/uploader/night-drive'}}), true);
-  assert.deepEqual(addedLinks, [{permalink: 'https://soundcloud.com/uploader/night-drive'}]);
-  onLinkQueued([{track: {identity: {soundCloud: 'https://soundcloud.com/uploader/night-drive'}}}]);
+  // Play asks the host to read the link and play it now; the host starts it, so the page never jumps on its own.
+  const jumped = [];
+  globalThis.window.banana.jump = payload => { jumped.push(payload); return 1; };
+  const before = S.up;
+  S.up = [{key: 3, song: 'sc.3'}];
+  A.playSong(id, {ids: [id], solo: true});
+  assert.deepEqual(addedLinks, [{permalink: link, placement: 'now'}]);
+  assert.match(viewSearch('night drive'), /class="findCard findTop song" aria-busy="true"/);
+  const queued = entry => ({id: entry, track: {identity: {soundCloud: link}}});
+  onLinkQueued([queued(9), queued(3)]);
+  assert.equal(SC.state, 'playing');
+  // Play next only puts it next.
+  A.queueNext([id]);
+  assert.deepEqual(addedLinks[1], {permalink: link});
+  onLinkQueued([queued(12)]);
+  assert.equal(SC.state, 'added');
+  assert.equal(jumped.length, 0);
+  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 4).map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song']);
+  S.up = before;
+  delete globalThis.window.banana.jump;
+
+  // Only the fields SoundCloud can be asked for are offered, and their values are part of what it is asked.
+  const fields = [...done.matchAll(/data-act="findFieldTag" data-id="(\w+)"/g)].map(m => m[1]);
+  assert.deepEqual(fields, ['artist', 'title']);
+  sent.length = 0;
+  setRoute({name: 'search', q: 'drive artist:"Synth Rider"'});
+  resetProviderSearch();
+  viewSearch('drive artist:"Synth Rider"');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(sent, [{source: 'soundcloud', query: 'drive Synth Rider'}]);
 
   // Empty results render standard "No results for ..." message.
   setRoute({name: 'search', q: 'no-match-xyz'});
@@ -212,6 +252,71 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
  setRoute({name: 'home'});
  selectSource('all');
  resetAddons();
+});
+
+test('covers of SoundCloud results arrive after them and only from the host art route', async () => {
+ resetAddons();
+ const link = n => 'https://soundcloud.com/uploader/song-' + n, art = n => '/art/' + String(n).repeat(32) + '.jpg';
+ let nextId = 400;
+ await withBridge({providerSearch: () => ++nextId}, async () => {
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'on'}]});
+  setRoute({name: 'search', q: 'song'});
+  selectSource('soundcloud');
+  viewSearch('song');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const tracks = [1, 2, 3].map(n => ({identity: {soundCloud: link(n)}, title: 'Song ' + n, artist: 'U', durationMs: 1000 * n}));
+  onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks, failed: false}});
+  assert.equal((viewSearch('song').match(/scArtFallback/g) || []).length, 3);
+  const covers = (list, query_id = nextId) => onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id, covers: list}});
+  covers([{index: 0, art_url: art(1)}], nextId - 1);
+  covers([{index: 1, art_url: 'https://i1.sndcdn.com/artworks-a-t300x300.jpg'}, {index: 7, art_url: art(1)}, null]);
+  assert.equal((viewSearch('song').match(/scArtFallback/g) || []).length, 3, 'an older search, a remote address and a place outside the results change nothing');
+  covers([{index: 0, art_url: art(1)}, {index: 2, art_url: art(3)}]);
+  const html = viewSearch('song');
+  assert.equal(song('sc.search.' + link(1)).art, art(1));
+  assert.ok(html.includes('src="' + art(1) + '"') && html.includes('src="' + art(3) + '"'));
+  assert.equal((html.match(/scArtFallback/g) || []).length, 1, 'only the song without a cover keeps the logo');
+ });
+ setRoute({name: 'home'});
+ selectSource('all');
+ resetAddons();
+});
+
+test('a SoundCloud song can be liked: the like is kept by its link and Liked songs credits and plays it', async () => {
+ resetAddons();
+ const link = 'https://soundcloud.com/uploader/kept', id = 'sc.search.' + link, likedId = 'scLike:' + link;
+ const sent = [], prevLib = Lib.data;
+ loadLibrary({artists: [], albums: [], songs: [1, 2].map(n => ({id: 's' + n, title: 'Local ' + n, artistName: 'L', durationMs: 1000, identity: {local: 'l.' + String(n).repeat(32)}})), playlists: []});
+ Lib.songs.set(id, {id, transient: true, providerSearch: true, providerSource: 'soundcloud', title: 'Kept', artistName: 'Up & Co', albumName: '', durationMs: 90000, art: '/art/' + 'a'.repeat(32) + '.jpg', identity: {soundCloud: link}, sc: {link, sound: null}});
+ try {
+  await withBridge({addSoundCloudLink: p => { sent.push(['link', p.permalink]); return 1; }, playNow: p => { sent.push(['playNow', p.track.title]); return 1; }, playNext: p => { sent.push(['playNext', p.track.title]); return 1; }}, () => {
+   toggleLike(id);
+   assert.equal(isLikedSong(id), true);
+   assert.deepEqual({...store.scLikes[link], likedAt: 0}, {title: 'Kept', artist: 'Up & Co', durationMs: 90000, likedAt: 0});
+   // The search result goes with the search; the liked song stays, with the cover it had.
+   Lib.songs.delete(id);
+   const html = viewLiked({name: 'liked'});
+   assert.ok(html.includes('data-song="' + likedId + '"'));
+   assert.ok(html.includes('src="/art/' + 'a'.repeat(32) + '.jpg"'));
+   assert.match(html, /<span class="tr-svc">.*?<span class="sr">SoundCloud<\/span><\/span>Up &amp; Co/);
+   // Picked, it plays by its link. In a list, the songs the host can queue by themselves play.
+   const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
+   A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
+   A.playList([likedId, local[0].id, local[1].id], 0, null);
+   assert.deepEqual(sent, [['link', link], ['playNow', local[0].title], ['playNext', local[1].title]]);
+   onLinkQueued([{id: 77, track: {identity: {soundCloud: link}}}]);
+   // The row shows as playing though the queue has its own id for the song.
+   Lib.songs.set('sc.77', {id: 'sc.77', title: 'Kept', artistName: 'Up & Co', sc: {link, sound: null}});
+   const marks = new Map(), row = song => ({dataset: {song}, classList: {toggle: (c, on) => marks.set(song, on)}});
+   const list = [likedId, 'scLike:https://soundcloud.com/uploader/other'].map(row), all = document.querySelectorAll, cur = S.cur;
+   document.querySelectorAll = sel => sel === '[data-song]' ? list : [];
+   S.cur = {key: 77, song: 'sc.77'};
+   try { markPlaying(); } finally { document.querySelectorAll = all; S.cur = cur; Lib.songs.delete('sc.77'); }
+   assert.deepEqual([...marks.values()], [true, false]);
+   toggleLike(likedId);
+   assert.deepEqual(store.scLikes, {});
+  });
+ } finally { Lib.songs.delete(id); Lib.songs.delete(likedId); delete store.scLikes[link]; if (prevLib) loadLibrary(prevLib); }
 });
 
 test('All sources includes SoundCloud add-on tracks, merges duplicates with both logos, and keeps local results on error', async () => {

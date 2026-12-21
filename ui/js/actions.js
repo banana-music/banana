@@ -1,7 +1,7 @@
 import {A} from './host.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, addonSong, curSong, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits} from './ui/links.js';
@@ -18,10 +18,13 @@ import {renderPlaylists} from './views/sidebar.js';
 /* ---------- Row context menus for songs ----------
    Shared by the table, card and artist-row context menus and reusable by a future search redesign. Every item is a real
    action: missing album or artist metadata leaves its navigation item out, an unavailable row keeps only the items that
-   do work. A SoundCloud item plays through the host's link path (Play now, Play next, Add to queue) and offers Song info,
-   copy, share and Open on SoundCloud, never like, library, local playlists or radio. */
+   do work. A SoundCloud item plays through the host's link path (Play now, Play next, Add to queue), can be liked on this
+   PC, and offers Song info, copy, share and Open on SoundCloud, never library, local playlists or radio. */
 const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
 const addBlock = (items, block) => { if (!block.length) return; if (items.length) items.push('-'); items.push(...block); };
+const likeItem = id => isLikedSong(id)
+ ? {id: 'like', label: 'Unlike song', icon: icon('heart').replace('fill="none"', 'fill="currentColor"')}
+ : {id: 'like', label: 'Like song', icon: icon('heart')};
 export function songMenuItems(id, opts = {}) {
  const s = song(id);
  if (!s) return [];
@@ -33,8 +36,10 @@ export function songMenuItems(id, opts = {}) {
  const scUrl = s.sc ? scLink(s.sc.link) : null;
  if (s.sc) {
   // A SoundCloud track plays through the host's own link path, so the three play items only show where that path
-  // exists (the desktop app). They need a canonical link; Like, library, local playlists and radio never apply.
+  // exists (the desktop app). They need a canonical link. A SoundCloud song is liked on this PC by its link, like a heart
+  // on its row; library, local playlists and radio never apply.
   if (playable && scUrl && canAdd()) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+  if (likeSlot(s)) items.push(likeItem(id));
  } else {
   if (playable) {
    items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
@@ -51,8 +56,7 @@ export function songMenuItems(id, opts = {}) {
   // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
   if (!addon && (!apple || catalog)) {
-   const liked = isLikedSong(id);
-   items.push({id: 'like', label: liked ? 'Unlike song' : 'Like song', icon: liked ? icon('heart').replace('fill="none"', 'fill="currentColor"') : icon('heart')});
+   items.push(likeItem(id));
   }
   if (!apple && !addon && !isLocal()) {
    const inLib = store.library.has(id);
@@ -147,14 +151,13 @@ export function openSongContextMenu(id, at, opts = {}) {
 }
 
 /* ---------- Likes, library, playlists ---------- */
-/* The L shortcut likes the current song through the same path as every heart: local songs keep store.likes, Apple
-   catalog songs keep the Banana-owned like on this PC, and SoundCloud and unresolved Apple items are left alone. */
+/* The L shortcut likes the current song through the same path as every heart: local songs keep store.likes, Apple catalog and
+   SoundCloud songs keep the Banana-owned like on this PC, and unresolved Apple items are left alone. */
 export function likeCurrentShortcut() {
  const s = curSong();
- if (!s || s.sc) return false;
- if (s.apple) {
-  const catalog = s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
-  if (!catalog) return false;
+ if (!s) return false;
+ if (s.apple || s.sc) {
+  if (!likeSlot(s)) return false;
   toggleLike(s.id);
   return true;
  }
@@ -165,22 +168,30 @@ export function likeCurrentShortcut() {
 
 /* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
    browse songs are keyed by their stable catalog id in store.appleLikes, since the host exposes no rating write and the
-   Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. */
-const catalogOf = s => s && s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
-/* A song Banana can keep a like for: a local song, or an Apple catalog song (a SoundCloud item and an unresolved Apple row cannot). */
-export const likeableSong = id => { const s = song(id); return !!s && !s.sc && !addonSong(s) && (!s.apple || !!catalogOf(s)); };
+   Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. SoundCloud
+   songs are keyed by their public link in store.scLikes, on the same terms. */
+/* A song Banana can keep a like for: a local song, an Apple catalog song or a SoundCloud song (an unresolved Apple row and a
+   SoundCloud playlist cannot, nor can a song only an add-on can play). */
+export const likeableSong = id => { const s = song(id); return !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !addonSong(s))); };
 /* Sets one like to `on` (a no-op when it already is) and updates every heart for it. `render: false` leaves the Liked songs
    page alone, for a batch that redraws it once. Returns whether anything changed. */
 export function setLiked(id, on, {render = true} = {}) {
  const s = song(id);
  if (!s) return false;
- const catalog = catalogOf(s);
- if (catalog) {
-  if (!!store.appleLikes[catalog] === on) return false;
+ const slot = likeSlot(s);
+ if (slot) {
+  const {list, key} = slot;
+  if (!!list[key] === on) return false;
   if (on) {
-   store.appleLikes[catalog] = {catalog, title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), album: String(s.albumName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || 0)), likedAt: nextAppleLikeAt()};
-   trimAppleLikes();
-  } else delete store.appleLikes[catalog];
+   const kept = {title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || 0)), likedAt: nextAppleLikeAt(list)};
+   list[key] = s.apple ? {catalog: key, album: String(s.albumName || '').slice(0, 256), ...kept} : kept;
+   trimAppleLikes(list);
+   if (s.sc) {
+    ensureScLikeSongs();
+    const liked = song('scLike:' + key);
+    if (liked && s.art) liked.art = s.art;
+   }
+  } else delete list[key];
  } else {
   if (s.sc || addonSong(s) || store.likes.has(id) === on) return false;
   if (on) store.likes.add(id); else store.likes.delete(id);
@@ -193,18 +204,18 @@ export function setLiked(id, on, {render = true} = {}) {
 export function toggleLike(id) {
  const s = song(id);
  if (!s) return;
- const catalog = catalogOf(s);
- if (!catalog && (s.sc || addonSong(s))) return;
- const on = catalog ? !store.appleLikes[catalog] : !store.likes.has(id);
+ const slot = likeSlot(s);
+ if (!slot && (s.sc || addonSong(s))) return;
+ const on = !isLikedSong(id);
  setLiked(id, on);
- if (catalog) toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
+ if (slot) toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
 }
 function updateLikeControls(id, on) {
  const s = song(id);
  if (!s) return;
- const apple = !!(s.apple && s.identity && typeof s.identity.catalog === 'string');
- const selector = apple ? '.heart[data-like-key="' + CSS.escape('apple:' + s.identity.catalog) + '"]' : '.heart[data-id="' + CSS.escape(id) + '"]';
- const label = apple ? (on ? 'Unlike ' : 'Like ') + s.title + ' in Banana' : (on ? 'Remove ' : 'Like ') + s.title + (on ? ' from liked songs' : '');
+ const slot = likeSlot(s);
+ const selector = slot ? '.heart[data-like-key="' + CSS.escape(slot.name) + '"]' : '.heart[data-id="' + CSS.escape(id) + '"]';
+ const label = slot ? (on ? 'Unlike ' : 'Like ') + s.title + ' in Banana' : (on ? 'Remove ' : 'Like ') + s.title + (on ? ' from liked songs' : '');
  $$(selector).forEach(b => {
   b.setAttribute('aria-pressed', String(on));
   b.setAttribute('aria-label', label);
