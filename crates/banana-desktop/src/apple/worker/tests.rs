@@ -76,6 +76,7 @@ impl HelperPort for Port {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowseReply {
     Ok,
+    EmptySearch,
     Status(u16),
     Malformed,
     /// The helper's own refusal of an answer over its event size limit (`error{code:"response-too-large"}`).

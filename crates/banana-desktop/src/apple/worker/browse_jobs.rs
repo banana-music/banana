@@ -136,6 +136,7 @@ impl<P: HelperPort> Worker<P> {
             offset,
             limit,
             attempt: 1,
+            search_fallback: None,
             pending: None,
             in_flight: false,
             not_before: self.now(),
@@ -180,7 +181,8 @@ impl<P: HelperPort> Worker<P> {
                 self.emit_browse_failures(job, AppleBrowseFailure::Stale, out);
                 continue;
             }
-            match self.submit_browse(&key, offset, limit) {
+            let fallback = self.browse.jobs[index].search_fallback.as_deref();
+            match self.submit_browse(&key, offset, limit, fallback) {
                 Ok(pending) => {
                     let job = &mut self.browse.jobs[index];
                     job.pending = Some(pending);
@@ -200,6 +202,7 @@ impl<P: HelperPort> Worker<P> {
         key: &BrowseCollectionKey,
         offset: u32,
         limit: u8,
+        search_fallback: Option<&str>,
     ) -> Result<BrowsePending, CatalogError> {
         match key {
             BrowseCollectionKey::Recommendations => self
@@ -285,7 +288,7 @@ impl<P: HelperPort> Worker<P> {
                     .as_ref()
                     .ok_or(CatalogError::InvalidRequest)?;
                 self.catalog
-                    .search_catalog(storefront, term, limit)
+                    .search_catalog(storefront, search_fallback.unwrap_or(term), limit)
                     .map(BrowsePending::Search)
             }
             BrowseCollectionKey::Genres => {
@@ -337,7 +340,7 @@ impl<P: HelperPort> Worker<P> {
 
     pub(super) fn complete_browse_job(
         &mut self,
-        job: BrowseJob,
+        mut job: BrowseJob,
         result: Result<BrowseOutcome, CatalogError>,
         out: &mut Vec<WorkerOut>,
     ) {
@@ -356,6 +359,22 @@ impl<P: HelperPort> Worker<P> {
             || !revision_matches
         {
             // Stale completion: visible state, cache, allowlists and artwork stay untouched.
+            return;
+        }
+        if let Ok(BrowseOutcome::Search(page)) = &result
+            && page.songs.is_empty()
+            && page.artists.is_empty()
+            && page.albums.is_empty()
+            && page.playlists.is_empty()
+            && page.unplayable == 0
+            && page.malformed == 0
+            && job.search_fallback.is_none()
+            && let BrowseCollectionKey::Search(term) = &job.key
+            && let Some(word) = search_seed(term)
+        {
+            // Keep the original query as the cache key and let the UI rank the wider results against it.
+            job.search_fallback = Some(word.to_owned());
+            self.browse.jobs.push(job);
             return;
         }
         match result {
@@ -423,6 +442,16 @@ impl<P: HelperPort> Worker<P> {
         )));
         self.emit_browse_failures(job, map_browse_error(error), out);
     }
+}
+
+/// One wider lookup after an empty phrase search. Prefer the longest word and break ties independently of query order.
+fn search_seed(term: &str) -> Option<&str> {
+    let words = term.split_whitespace();
+    words.clone().nth(1)?;
+    words
+        .map(|word| word.trim_matches(|ch: char| !ch.is_alphanumeric()))
+        .filter(|word| word.chars().filter(|ch| ch.is_alphanumeric()).count() >= 3)
+        .max_by_key(|word| (word.chars().count(), *word))
 }
 
 /// The smallest page a too large or filtered browse answer is asked for again in.

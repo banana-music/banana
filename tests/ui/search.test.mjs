@@ -41,6 +41,16 @@ test('multi-word queries match across title, artist and album in any word order 
  }
  assert.equal(search(fixture,'Runaway Kanye','spotify').counts.songs,0,'source filters still exclude items from other services');
  assert.ok(textScore('Runaway Kanye','kanye runaway')>0,'reordered words match inside one name');
+ const apple={...fixture.songs[0],len:548};
+ const local={...apple,id:'local-runaway',src:'local',pop:0};
+ const both={...fixture,songs:[local,apple,...fixture.songs.slice(1)]};
+ for(const query of ['Runaway Kanye','kanye runaway']){
+  const result=search(both,query,'all','local');
+  assert.equal(result.songs[0].id,'local-runaway');
+  assert.deepEqual(result.songs[0].srcs,['local','apple']);
+  assert.equal(result.songs.length,3);
+  assert.equal(search(both,query,'apple').songs[0].id,'runaway');
+ }
 });
 test('His World ranks the Apple-first Sonic original above exact-title covers',()=>{
  const r=search(data,'His World','all');
