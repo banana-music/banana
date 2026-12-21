@@ -1,7 +1,7 @@
 import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
-import {S, albumTitle, artistName, isLikedSong, isLocal, song, store, totalMs} from '../state.js';
+import {S, addonSong, albumTitle, artistName, isLikedSong, isLocal, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
@@ -12,7 +12,7 @@ import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './li
 /* ---------- Rendering: shared pieces ---------- */
 /* The one like rule for every surface: Banana can like local songs and Apple catalog songs (saved on this PC), never a
    SoundCloud item or an Apple upload without a catalog id. */
-export const likeableSong = s => !!s && !s.sc && !s.providerSearch && (!s.apple || !!(s.identity && typeof s.identity.catalog === 'string'));
+export const likeableSong = s => !!s && !s.sc && !addonSong(s) && !s.providerSearch && (!s.apple || !!(s.identity && typeof s.identity.catalog === 'string'));
 export function heartBtn(id, extra = '') {
  const s = song(id);
  if (!likeableSong(s)) return '';

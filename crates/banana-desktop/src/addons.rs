@@ -6,7 +6,7 @@
 //! error so a chatty add-on never blocks. Nothing an add-on sends reaches the page or the log as is: answers become
 //! `providerSearchResults` with tracks checked by `banana_addon::to_track_meta`, and a broken add-on is just stopped.
 //! An add-on with an account is asked for its state, and a sign-in that waits for the user's browser is followed by
-//! asking again until it ends.
+//! asking again until it ends. An add-on with `play` plays the tracks it found ([`playback`]).
 //!
 //! The processes themselves come from a [`Launcher`]: on Windows the AppContainer one in [`launch`], in tests a fake.
 //! Official add-ons are installed and updated by [`install`], one at a time on a thread of its own; the supervisor moves
@@ -15,8 +15,12 @@
 use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountView, AddonMessage, AddonState, CATALOG,
     Capability, Check, Discovered, ENABLED_FILE, Enabled, FrameReader, HostMessage, MAX_IN_FLIGHT,
-    PROTOCOL, catalog_view, discover, executable_path, hash_file, official, to_track_meta, view,
-    write_message,
+    PROTOCOL, PlaybackState, catalog_view, discover, executable_path, hash_file, official,
+    to_track_meta, view, write_message,
+};
+use banana_core::ids::{EntryId, TrackIdentity};
+use banana_core::player::{
+    PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
 use banana_core::track::PlainText;
 use banana_host::AddonRequest;
@@ -36,6 +40,7 @@ use std::{
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
+mod playback;
 
 /// An add-on must answer `hello` within this time after it starts.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -134,6 +139,12 @@ pub struct Addons {
     up_to_date: BTreeSet<String>,
     /// A sign-in link the user asked to open, for the shell to take.
     open_link: Option<String>,
+    /// The track an add-on plays now.
+    play: Option<playback::Play>,
+    /// The volume each play starts with, 0 to 100, and 0 while muted.
+    volume: u8,
+    /// Playback reports for the router, for the core thread to take.
+    reports: Vec<PlayerReport>,
 }
 
 impl std::fmt::Debug for Addons {
@@ -191,6 +202,10 @@ struct Running {
     waiting: Option<(u32, String)>,
     /// Set once an add-on with an account answered `hello`.
     account: Option<Account>,
+    /// Ids of recent plays: what an add-on still says about an old one is ignored.
+    plays: BTreeSet<u32>,
+    /// Playback events counted in the second that started at the instant.
+    events: (Instant, u32),
 }
 
 struct Pending {
@@ -300,6 +315,21 @@ impl Running {
             .count()
     }
 
+    fn take_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn new_play_id(&mut self) -> u32 {
+        let id = self.take_id();
+        self.plays.insert(id);
+        if self.plays.len() > MAX_LATE {
+            self.plays.pop_first();
+        }
+        id
+    }
+
     /// Takes the next request id and sends the message built with it. The request is then pending.
     fn send(
         &mut self,
@@ -307,8 +337,7 @@ impl Running {
         message: impl FnOnce(u32) -> HostMessage,
         now: Instant,
     ) -> bool {
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.take_id();
         if self.writer.send(message(id)).is_err() {
             return false;
         }
@@ -405,6 +434,9 @@ impl Addons {
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
             open_link: None,
+            play: None,
+            volume: 100,
+            reports: Vec::new(),
         }
     }
 
@@ -539,7 +571,14 @@ impl Addons {
                 id: request,
                 tracks,
             } => self.answer(&id, request, Reply::Tracks(&tracks), now),
+            AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
             AddonMessage::Error { id: request, .. } => self.answer(&id, request, Reply::Error, now),
+            AddonMessage::Playback {
+                id: request,
+                state,
+                position_ms,
+                duration_ms,
+            } => self.playback(&id, request, state, position_ms, duration_ms, now),
             AddonMessage::Account {
                 id: request,
                 signed_in,
@@ -561,6 +600,7 @@ impl Addons {
 
     /// Fails requests and handshakes that ran out of time, and notices processes that ended.
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
+        self.tick_play(now);
         let mut out = Vec::new();
         let mut changed = false;
         let ids: Vec<String> = self.slots.keys().cloned().collect();
@@ -1042,6 +1082,8 @@ impl Addons {
             late: BTreeSet::new(),
             waiting: None,
             account: None,
+            plays: BTreeSet::new(),
+            events: (now, 0),
         })
     }
 
@@ -1183,6 +1225,7 @@ impl Addons {
         };
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
+        let plays = running.capabilities.contains(&Capability::Play);
         let mut out = Vec::new();
         match (asked, reply) {
             (Request::Search(query_id), Reply::Tracks(tracks)) => {
@@ -1191,7 +1234,7 @@ impl Addons {
                     query_id,
                     tracks
                         .iter()
-                        .filter_map(|track| to_track_meta(&source, track))
+                        .filter_map(|track| to_track_meta(&source, track, plays))
                         .collect(),
                 ));
             }

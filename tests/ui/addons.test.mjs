@@ -24,6 +24,8 @@ const {
  toggleAddon
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
+const {likeableSong, playlistableSong, songMenuItems} = await import('../../ui/js/actions.js');
+const {curSong, metaOf} = await import('../../ui/js/state.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {H, Lib, loadLibrary} = await import('../../ui/js/state.js');
 const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
@@ -1080,6 +1082,43 @@ test('Transient provider search songs are evicted on replacement, reset, and lib
   });
  } finally {
   Lib.songs.delete('sc.queued-1');
+  selectSource('all');
+  resetAddons();
+ }
+});
+
+test('Add-on songs play and queue from the standard results, and take the length the add-on reports while playing', async () => {
+ resetAddons();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ setRoute({name: 'search', q: 'night'});
+ const track = {identity: {addon: {source: 'spotify', id: 'spotify:track:abc'}}, title: 'Night <Drive>', artist: 'Band'};
+ let requestId = 700;
+ try {
+  await withBridge({providerSearch: () => ++requestId}, async () => {
+   onBridge({op: 'addons', payload: {addons: [{
+    id: 'spotify-librespot', name: 'Spotify', version: '0.1.0', source: 'spotify', capabilities: ['search', 'play'], disclaimer: 'Risk.', state: 'on'
+   }]}});
+   selectSource('spotify');
+   viewSearch('night');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   onBridge({op: 'providerSearchResults', payload: {source: 'spotify', query_id: requestId, tracks: [track], failed: false}});
+   const html = viewSearch('night');
+   assert.match(html, /aria-label="Play Night &lt;Drive&gt;"/);
+   assert.match(html, /data-act="rowMore"/);
+   assert.doesNotMatch(html, /data-act="like"/);
+   const id = /data-song="([^"]+)"/.exec(html)[1];
+   assert.deepEqual(metaOf(id).identity, track.identity);
+   assert.equal(likeableSong(id), false);
+   assert.equal(playlistableSong(id), false);
+   assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['play', 'next', 'queue', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+
+   assert.equal(Lib.songs.get(id).durationMs, 0);
+   onBridge({op: 'snapshot', payload: {state: 'open', playing: true, current: {entry: {id: 'e1', track: {...track, durationMs: 181000}}}}});
+   assert.equal(curSong().id, id);
+   assert.equal(curSong().durationMs, 181000);
+  });
+ } finally {
+  onBridge({op: 'snapshot', payload: {state: 'open'}});
   selectSource('all');
   resetAddons();
  }

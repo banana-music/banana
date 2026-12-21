@@ -1,5 +1,6 @@
 import {fmt} from './logic/util.js';
-import {album, albumTitle, artistName, song} from './state.js';
+import {serviceName} from './logic/playlists.js';
+import {addonSong, album, albumTitle, artistName, song} from './state.js';
 import {scLink, workLink} from './soundcloud.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
@@ -57,6 +58,7 @@ function sourceName(s) {
  if (s.sc) return 'SoundCloud';
  if (s.apple || s.service === 'apple' || (s.identity && s.identity.catalog !== undefined)) return 'Apple Music';
  if (s.identity && s.identity.local !== undefined) return 'Local file';
+ if (addonSong(s)) return serviceName(s.service) || 'Add-on';
  return 'Library';
 }
 

@@ -8,7 +8,7 @@
 //! usually a code, and Banana asks for `status` until the account answer says it is signed in or drops the link.
 
 use crate::manifest::Capability;
-use crate::track::AddonTrack;
+use crate::track::{AddonTrack, MAX_DURATION_MS};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
@@ -60,10 +60,45 @@ fn is_user_code(code: &str) -> bool {
     rename_all_fields = "camelCase"
 )]
 pub enum HostMessage {
-    Hello { protocol: u32, banana: String },
-    Search { id: u32, query: String },
-    Resolve { id: u32, url: String },
-    Account { id: u32, action: AccountAction },
+    Hello {
+        protocol: u32,
+        banana: String,
+    },
+    Search {
+        id: u32,
+        query: String,
+    },
+    Resolve {
+        id: u32,
+        url: String,
+    },
+    Account {
+        id: u32,
+        action: AccountAction,
+    },
+    /// Start a track. `id` names this play: every later playback message and event carries it.
+    Play {
+        id: u32,
+        track: String,
+        position_ms: u32,
+    },
+    Pause {
+        id: u32,
+    },
+    Resume {
+        id: u32,
+    },
+    Stop {
+        id: u32,
+    },
+    Seek {
+        id: u32,
+        position_ms: u32,
+    },
+    Volume {
+        id: u32,
+        percent: u8,
+    },
     Shutdown,
 }
 
@@ -108,12 +143,30 @@ pub enum AddonMessage {
         #[serde(default)]
         user_code: Option<String>,
     },
+    /// What the play `id` is doing. Not an answer: an add-on sends it whenever this changes, and the position while
+    /// the track plays.
+    Playback {
+        id: u32,
+        state: PlaybackState,
+        position_ms: u32,
+        #[serde(default)]
+        duration_ms: Option<u32>,
+    },
     Error {
         id: u32,
         code: ErrorCode,
         #[serde(default)]
         retry_after_ms: Option<u64>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackState {
+    Playing,
+    Paused,
+    Ended,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -155,6 +208,14 @@ impl AddonMessage {
                     && (user_code.is_none() || auth_url.is_some())
                     && !(*signed_in && auth_url.is_some())
             }
+            Self::Playback {
+                position_ms,
+                duration_ms,
+                ..
+            } => {
+                *position_ms <= MAX_DURATION_MS
+                    && duration_ms.is_none_or(|duration| duration <= MAX_DURATION_MS)
+            }
             Self::Error { .. } => true,
         };
         if bounded {
@@ -167,7 +228,7 @@ impl AddonMessage {
     /// The request this message answers, if any.
     pub fn answers(&self) -> Option<u32> {
         match self {
-            Self::Hello { .. } => None,
+            Self::Hello { .. } | Self::Playback { .. } => None,
             Self::Results { id, .. } | Self::Account { id, .. } | Self::Error { id, .. } => {
                 Some(*id)
             }
