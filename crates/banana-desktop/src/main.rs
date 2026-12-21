@@ -31,14 +31,14 @@ mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
-        addons::{Addons, launch::SandboxLauncher},
+        addons::{Addons, covers::Covers, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
             guard_delivery_script, is_delivery_url,
         },
         config,
-        core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
+        core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         media::SystemMediaControls,
@@ -47,6 +47,7 @@ mod desktop {
             APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
             close_action, route_tray,
         },
+        spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
         tray::Tray,
@@ -115,7 +116,7 @@ mod desktop {
         },
         Activate,
         Tray(TrayAction),
-        TaskbarCreated,
+        TaskbarCreated(bool),
         MediaKey(MediaKey),
         Settings {
             keep_in_tray: bool,
@@ -131,6 +132,10 @@ mod desktop {
         PickFolder(Vec<String>),
         /// A credit link the page asked to open; already passed `config::external_link`.
         OpenLink(String),
+        /// An add-on's sign-in link the user asked to open.
+        OpenSignIn(String),
+        /// Open the Spotify add-on's own sign-in window on the waiting address, or close it when that sign-in ended.
+        SignInWindow(Option<SignInWindowInfo>),
     }
 
     /// Opens a checked SoundCloud link in the user's default browser, never in a
@@ -139,11 +144,9 @@ mod desktop {
         let Some(link) = config::external_link(link) else {
             return;
         };
-        let now = Instant::now();
-        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+        if !link_allowed_now(last) {
             return;
         }
-        *last = Some(now);
         // explorer.exe hands an https URL to the default browser. The path is
         // absolute so PATH cannot pick another program, and the link is one
         // argument made of URL-safe ASCII only.
@@ -165,6 +168,32 @@ mod desktop {
         }
     }
 
+    /// Whether another link may open now, at most one a second.
+    fn link_allowed_now(last: &mut Option<Instant>) -> bool {
+        let now = Instant::now();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
+    /// Opens an add-on's sign-in link in the default browser. The add-on chose the address, so it is checked again here:
+    /// HTTPS only, plain URL characters and a normal host name. It goes to the shell directly, because explorer.exe does
+    /// not pass a query string through reliably.
+    fn open_sign_in(link: &str, last: &mut Option<Instant>) {
+        if !banana_addon::is_sign_in_url(link) || !link_allowed_now(last) {
+            return;
+        }
+        // Held for the same reason as in `open_link`.
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = banana_win32::open_https_url(link);
+        drop(spawn_guard);
+        if opened.is_err() {
+            log("sign-in link open failed");
+        }
+    }
+
     /// The folder the user picks. In `cdp-test` builds `BANANA_TEST_PICK_FOLDER`
     /// answers instead of the dialog, so a test never waits for a person.
     fn pick_folder(window: &Window) -> Option<PathBuf> {
@@ -180,12 +209,46 @@ mod desktop {
             .pick_folder()
     }
 
+    fn attach_taskbar(
+        window: &Window,
+        proxy: &EventLoopProxy<UserEvent>,
+        mini: bool,
+    ) -> Option<ThumbnailToolbar> {
+        let taskbar_proxy = proxy.clone();
+        match ThumbnailToolbar::new(window, &taskbar::ICONS, move |event| {
+            let event = match event {
+                ThumbnailEvent::Created => UserEvent::TaskbarCreated(mini),
+                ThumbnailEvent::Click(id) => {
+                    let Some(action) = taskbar::action(id) else {
+                        return false;
+                    };
+                    UserEvent::Tray(action)
+                }
+            };
+            let _ = taskbar_proxy.send_event(event);
+            true
+        }) {
+            Ok(toolbar) => {
+                if toolbar.message_filter_failed() {
+                    log("taskbar message filter error ChangeWindowMessageFilterEx");
+                }
+                Some(toolbar)
+            }
+            Err(error) => {
+                log(&format!("taskbar unavailable {error}"));
+                None
+            }
+        }
+    }
+
     // Field order is drop order: native controls go before the webview and window.
     struct DesktopView {
         media: Option<MediaPipeline<SystemMediaControls>>,
         tray: Option<Tray>,
         taskbar: Option<ThumbnailToolbar>,
         taskbar_controls: TaskbarControls,
+        mini_taskbar: Option<ThumbnailToolbar>,
+        mini_taskbar_controls: TaskbarControls,
         shell_errors: HashSet<&'static str>,
         webview: Option<WebView>,
         context: WebContext,
@@ -366,6 +429,12 @@ mod desktop {
             let result = (|| {
                 if mode.mini {
                     self.modes.ensure_mini(target, &self.window, self.light)?;
+                    if self.mini_taskbar.is_none()
+                        && let Some(mini) = self.modes.mini()
+                    {
+                        self.mini_taskbar = attach_taskbar(mini, &self.proxy, true);
+                        self.mini_taskbar_controls = self.taskbar_controls.for_new_window();
+                    }
                 }
                 self.modes
                     .apply(&self.window, webview, mode.mini, mode.on_top, show)
@@ -374,6 +443,11 @@ mod desktop {
                 self.log_shell_error(error);
                 self.request_page_window_mode(self.modes.is_mini());
             } else {
+                if self.modes.is_mini() {
+                    self.taskbar_controls.hidden();
+                } else {
+                    self.mini_taskbar_controls.hidden();
+                }
                 self.resize(self.active_window().inner_size());
             }
         }
@@ -434,6 +508,12 @@ mod desktop {
                         }
                         if let Some(toolbar) = &self.taskbar
                             && let Err(error) = self.taskbar_controls.on_snapshot(toolbar, snapshot)
+                        {
+                            self.log_shell_error(error);
+                        }
+                        if let Some(toolbar) = &self.mini_taskbar
+                            && let Err(error) =
+                                self.mini_taskbar_controls.on_snapshot(toolbar, snapshot)
                         {
                             self.log_shell_error(error);
                         }
@@ -626,36 +706,12 @@ mod desktop {
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, false);
 
-        // Subclass the still-hidden window before Explorer creates its first taskbar button.
-        let taskbar_proxy = proxy.clone();
-        let taskbar = match ThumbnailToolbar::new(&window, &taskbar::ICONS, move |event| {
-            let event = match event {
-                ThumbnailEvent::Created => UserEvent::TaskbarCreated,
-                ThumbnailEvent::Click(id) => {
-                    let Some(action) = taskbar::action(id) else {
-                        return false;
-                    };
-                    UserEvent::Tray(action)
-                }
-            };
-            let _ = taskbar_proxy.send_event(event);
-            true
-        }) {
-            Ok(toolbar) => {
-                if toolbar.message_filter_failed() {
-                    log("taskbar message filter error ChangeWindowMessageFilterEx");
-                }
-                Some(toolbar)
-            }
-            Err(error) => {
-                log(&format!("taskbar unavailable {error}"));
-                None
-            }
-        };
+        let taskbar = attach_taskbar(&window, &proxy, false);
 
         // SoundCloud artwork lives in memory only and shares the one art route
         // with the library's cached files.
         let soundcloud_art = Arc::new(MemoryArt::default());
+        let addon_art = Arc::clone(&soundcloud_art);
         let core_proxy = proxy.clone();
         let (core, worker) = CoreHandle::spawn_desktop(
             MODE,
@@ -676,6 +732,8 @@ mod desktop {
                             media_keys,
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
+                        CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
+                        CoreEvent::SignInWindow(window) => UserEvent::SignInWindow(window),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -736,6 +794,8 @@ mod desktop {
             tray,
             taskbar,
             taskbar_controls: TaskbarControls::default(),
+            mini_taskbar: None,
+            mini_taskbar_controls: TaskbarControls::default(),
             shell_errors: HashSet::new(),
             webview: None,
             context: WebContext::new(Some(data_dir)),
@@ -762,12 +822,13 @@ mod desktop {
         let mut hidden = false;
         // When a credit link last opened in the browser.
         let mut last_link: Option<Instant> = None;
+        // The Spotify add-on's sign-in window while it is open. Its own WebView2 profile is removed when it closes.
+        let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
-        let mut addons = Some(Box::new(Addons::new(
-            &app_dir,
-            Box::new(SandboxLauncher),
-            view.core.addon_sink(),
-        )));
+        let mut addons = Some(Box::new(
+            Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
+                .with_covers(Covers::new(addon_art)),
+        ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
@@ -840,10 +901,16 @@ mod desktop {
                         view.deliver(messages);
                     }
                 }
-                Event::UserEvent(UserEvent::TaskbarCreated) => {
+                Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
+                    let (toolbar, controls) = if mini {
+                        (&view.mini_taskbar, &mut view.mini_taskbar_controls)
+                    } else {
+                        (&view.taskbar, &mut view.taskbar_controls)
+                    };
                     if !hidden
-                        && let Some(toolbar) = &view.taskbar
-                        && let Err(error) = view.taskbar_controls.created(toolbar)
+                        && mini == view.modes.is_mini()
+                        && let Some(toolbar) = toolbar
+                        && let Err(error) = controls.created(toolbar)
                     {
                         view.log_shell_error(error);
                     }
@@ -972,6 +1039,45 @@ mod desktop {
                     let _ = view.core.send(CoreMsg::PickerClosed);
                 }
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
+                Event::UserEvent(UserEvent::OpenSignIn(link)) => {
+                    open_sign_in(&link, &mut last_link);
+                }
+                Event::UserEvent(UserEvent::SignInWindow(window)) => {
+                    match window {
+                        Some(info) if sign_in_window.is_none() => {
+                            match spotify_signin::SignInWindow::open(
+                                target,
+                                &app_dir,
+                                &info.url,
+                                info.code.as_deref(),
+                            ) {
+                                Ok(opened) => sign_in_window = Some(opened),
+                                Err(error) => {
+                                    // The window could not open: fall back to the system browser with the same waiting
+                                    // address, the same path Open link used. A refused address is never auto-opened.
+                                    let _ = spotify_signin::clear_profile_dir(&app_dir);
+                                    log(&format!(
+                                        "spotify sign-in window unavailable reason={error:?}"
+                                    ));
+                                    if spotify_signin::opens_in_browser_on_failure(error) {
+                                        open_sign_in(&info.url, &mut last_link);
+                                    }
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Some(opened) = sign_in_window.take()
+                                && let Err(error) = opened.close_and_clear_profile()
+                            {
+                                log(&format!(
+                                    "spotify sign-in profile cleanup failed kind={:?}",
+                                    error.kind()
+                                ));
+                            }
+                        }
+                    }
+                }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media
@@ -1006,6 +1112,25 @@ mod desktop {
                     window_id,
                     event: WindowEvent::CloseRequested,
                     ..
+                } if sign_in_window
+                    .as_ref()
+                    .is_some_and(|opened| opened.window_id() == window_id) =>
+                {
+                    // Closing the window by hand cancels the waiting sign-in; the add-on drops its side on sign-out.
+                    if let Some(opened) = sign_in_window.take()
+                        && let Err(error) = opened.close_and_clear_profile()
+                    {
+                        log(&format!(
+                            "spotify sign-in profile cleanup failed kind={:?}",
+                            error.kind()
+                        ));
+                    }
+                    let _ = view.core.send(CoreMsg::SignInWindowClosed);
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    window_id,
+                    ..
                 } if window_id == view.active_window().id() => {
                     if view.modes.is_mini() {
                         view.apply_window_mode(
@@ -1026,7 +1151,8 @@ mod desktop {
                         CloseOutcome::HideToTray => {
                             hidden = true;
                             view.taskbar_controls.hidden();
-                            view.window.set_visible(false);
+                            view.mini_taskbar_controls.hidden();
+                            view.active_window().set_visible(false);
                         }
                         CloseOutcome::EndSession => {
                             let _ = view.core.quit();
@@ -1041,6 +1167,10 @@ mod desktop {
         if view.modes.is_mini() {
             view.modes.remember();
         }
+        // A sign-in window still open at exit closes and takes its own profile folder with it.
+        if let Some(opened) = sign_in_window.take() {
+            let _ = opened.close_and_clear_profile();
+        }
         let _ = view.core.shutdown();
         let _ = worker.join();
         // Release native controls while the window exists, then the webview and
@@ -1048,6 +1178,7 @@ mod desktop {
         drop(view.media.take());
         drop(view.tray.take());
         drop(view.taskbar.take());
+        drop(view.mini_taskbar.take());
         drop(view.webview.take());
         drop(view);
         drop(guard);

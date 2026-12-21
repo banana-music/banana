@@ -16,7 +16,9 @@ import {afterGenreRender, viewGenreGrid} from './genreTiles.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
-import {allowsApple, applySearchTopGlow, searchCols, viewSearch} from './search.js';
+import {viewScArtist} from './scArtist.js';
+import {viewScCollection} from './scCollection.js';
+import {allowsApple, applySearchTopGlow, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
@@ -67,6 +69,8 @@ export function renderView(opts = {}) {
   case 'playlist': html = viewPlaylist(route.id); break;
   case 'artist': html = viewArtist(route.id); break;
   case 'appleArtist': ensureAppleArtist(route.id, !opts.keepFocus); html = viewAppleArtist(route.id); break;
+  case 'scArtist': html = viewScArtist(route.id); break;
+  case 'scCollection': html = viewScCollection(route.id); break;
   case 'search': if (allowsApple() && !opts.typing && !viewOn('search')) ensureAppleSearch(route.q, !opts.keepFocus);
    if (!opts.keepFocus) {
     $('#q').value = route.q || '';
@@ -80,7 +84,8 @@ export function renderView(opts = {}) {
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  saveShelves(v);
  v.innerHTML = html;
- if (route.name === 'search') applySearchTopGlow(v);
+ if (route.name === 'search') { applySearchTopGlow(v); syncPillRow(); }
+ syncSuggest();
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  afterGenreRender(v);

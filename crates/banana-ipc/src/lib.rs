@@ -72,6 +72,8 @@ pub enum OpName {
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
     WindowTheme,
     WindowMode,
+    /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
+    WatchLevels,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -88,9 +90,15 @@ pub enum OpName {
     AppleArtDemand,
     AppleArtMiss,
     ProviderSearch,
+    ProviderSearchCatalog,
+    ProviderArtist,
+    ProviderCollection,
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
+    AddonAccount,
+    OpenAddonSignIn,
+    CheckAddonUpdates,
     // Player
     PlayerReport,
     Authorized,
@@ -119,7 +127,10 @@ pub enum Inbound {
     Search {
         query: String,
     },
-    AddSoundCloudLink(banana_core::soundcloud::Permalink),
+    AddSoundCloudLink(
+        banana_core::soundcloud::Permalink,
+        banana_core::session::SoundCloudPlacement,
+    ),
     PlayerReport(banana_core::player::PlayerReport),
     Authorized {
         music_user_token: banana_core::secret::Secret,
@@ -134,6 +145,8 @@ pub enum Inbound {
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
+    /// What the Discord card shows.
+    SetDiscordCard(DiscordCardChange),
     SetSetting {
         key: SettingKey,
         value: bool,
@@ -151,6 +164,10 @@ pub enum Inbound {
     WindowMode {
         mini: bool,
         on_top: bool,
+    },
+    /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
+    WatchLevels {
+        on: bool,
     },
     AddFolder,
     RemoveFolder {
@@ -204,6 +221,22 @@ pub enum Inbound {
         source: String,
         query: String,
     },
+    /// The artists, albums and playlists of a search, from an add-on with `catalogSearch`. Answered by
+    /// `providerSearchCatalog`. A request of its own, so the tracks never wait for it.
+    ProviderSearchCatalog {
+        source: String,
+        query: String,
+    },
+    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`.
+    ProviderArtist {
+        source: String,
+        target: String,
+    },
+    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`.
+    ProviderCollection {
+        source: String,
+        target: String,
+    },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
         id: String,
@@ -217,6 +250,17 @@ pub enum Inbound {
     UninstallAddon {
         id: String,
     },
+    /// Sign in to, or out of, a running add-on's account.
+    AddonAccount {
+        id: String,
+        sign_in: bool,
+    },
+    /// Open the sign-in link a running add-on gave. The page names the add-on only; the host holds the link.
+    OpenAddonSignIn {
+        id: String,
+    },
+    /// Debug builds only: look for newer releases of the installed official add-ons now.
+    CheckAddonUpdates,
 }
 
 impl fmt::Debug for Inbound {
@@ -227,7 +271,7 @@ impl fmt::Debug for Inbound {
                 .debug_struct("Search")
                 .field("query_len", &query.len())
                 .finish(),
-            Self::AddSoundCloudLink(_) => f.write_str("AddSoundCloudLink"),
+            Self::AddSoundCloudLink(..) => f.write_str("AddSoundCloudLink"),
             Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
             Self::Authorized { music_user_token } => f
                 .debug_struct("Authorized")
@@ -243,6 +287,7 @@ impl fmt::Debug for Inbound {
             Self::SetOutputQuality(change) => {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
+            Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -258,6 +303,7 @@ impl fmt::Debug for Inbound {
                 .field("mini", mini)
                 .field("on_top", on_top)
                 .finish(),
+            Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -309,6 +355,21 @@ impl fmt::Debug for Inbound {
                 .field("source", source)
                 .field("query_len", &query.len())
                 .finish(),
+            Self::ProviderSearchCatalog { source, query } => f
+                .debug_struct("ProviderSearchCatalog")
+                .field("source", source)
+                .field("query_len", &query.len())
+                .finish(),
+            Self::ProviderArtist { source, target } => f
+                .debug_struct("ProviderArtist")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .finish(),
+            Self::ProviderCollection { source, target } => f
+                .debug_struct("ProviderCollection")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .finish(),
             Self::SetAddonEnabled { id, enabled } => f
                 .debug_struct("SetAddonEnabled")
                 .field("id", id)
@@ -318,6 +379,15 @@ impl fmt::Debug for Inbound {
             Self::UninstallAddon { id } => {
                 f.debug_struct("UninstallAddon").field("id", id).finish()
             }
+            Self::AddonAccount { id, sign_in } => f
+                .debug_struct("AddonAccount")
+                .field("id", id)
+                .field("sign_in", sign_in)
+                .finish(),
+            Self::OpenAddonSignIn { id } => {
+                f.debug_struct("OpenAddonSignIn").field("id", id).finish()
+            }
+            Self::CheckAddonUpdates => f.write_str("CheckAddonUpdates"),
         }
     }
 }
@@ -457,6 +527,13 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
+    /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
+    DiscordPreview(serde_json::Value),
+    /// How loud the local song playing now is, for the full screen player's motion. Sent when it changes, a few times a
+    /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
+    /// not hear).
+    AudioLevels(Option<banana_core::sound::AudioLevels>),
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -468,11 +545,49 @@ pub enum Outbound {
     /// nothing new.
     Addons {
         addons: Vec<banana_addon::AddonView>,
+        /// True only in a debug build, which shows a manual "Check for update" button.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        can_check_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
     ProviderSearchResults {
         source: String,
         query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
+    },
+    /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
+    /// empty.
+    ProviderSearchCatalog {
+        source: String,
+        query_id: u32,
+        artists: Vec<banana_addon::ProviderArtistView>,
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
+        failed: bool,
+    },
+    /// Covers of a `providerSearchResults` or `providerSearchCatalog` sent before, as they arrive. Each names its result
+    /// by its place in `tracks`, or in `artists` or `collections` when it says so in `of`.
+    ProviderSearchArt {
+        source: String,
+        query_id: u32,
+        covers: Vec<ProviderCover>,
+    },
+    /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded.
+    ProviderArtist {
+        source: String,
+        query_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        artist: Option<banana_addon::ProviderArtistView>,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
+        failed: bool,
+    },
+    /// The answer to `providerCollection`. `failed` is true when the collection could not be loaded.
+    ProviderCollection {
+        source: String,
+        query_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        collection: Option<banana_addon::ProviderCollectionView>,
         tracks: Vec<banana_core::track::TrackMeta>,
         failed: bool,
     },
@@ -757,6 +872,28 @@ fn is_art_key_text(text: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid Apple browse art key")]
 pub struct AppleBrowseArtKeyError;
+
+/// The cover of one add-on search result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderCover {
+    /// The result's place in its list: `tracks`, unless `of` names another.
+    pub index: u32,
+    /// A local art route path (`/art/<32 hex>.jpg|png`), never a remote address.
+    pub art_url: String,
+    /// Left out for a track's cover.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<CoverOf>,
+}
+
+/// Which list of a `providerSearchCatalog` a cover belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CoverOf {
+    /// An artist's picture.
+    Artist,
+    /// An album's or playlist's cover.
+    Collection,
+}
 
 /// Opaque host and worker issued handle for one browse item's cover: 1 to 64 ASCII bytes from `[A-Za-z0-9_-]`. It is
 /// never a URL, path or raw Apple id, and serializes as a plain JSON string.
@@ -1244,6 +1381,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | SetSound
                 | WindowTheme
                 | WindowMode
+                | WatchLevels
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1260,9 +1398,15 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtDemand
                 | AppleArtMiss
                 | ProviderSearch
+                | ProviderSearchCatalog
+                | ProviderArtist
+                | ProviderCollection
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
+                | AddonAccount
+                | OpenAddonSignIn
+                | CheckAddonUpdates
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -1311,6 +1455,9 @@ struct SearchPayload {
 #[serde(deny_unknown_fields)]
 struct SoundCloudLinkPayload {
     permalink: banana_core::soundcloud::Permalink,
+    /// Where the track goes once it resolves; Play next when absent.
+    #[serde(default)]
+    placement: banana_core::session::SoundCloudPlacement,
 }
 
 #[derive(Deserialize)]
@@ -1378,6 +1525,12 @@ struct WindowModePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct WatchLevelsPayload {
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EmptyPayload {}
 
 #[derive(Deserialize)]
@@ -1414,8 +1567,30 @@ struct ProviderSearchPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderBrowsePayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AddonIdPayload {
     id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddonAccountPayload {
+    id: String,
+    action: AddonAccountAction,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum AddonAccountAction {
+    SignIn,
+    SignOut,
 }
 
 #[derive(Deserialize)]
@@ -1445,8 +1620,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
         AddSoundCloudLink => {
-            let SoundCloudLinkPayload { permalink } = parse(payload)?;
-            Inbound::AddSoundCloudLink(permalink)
+            let SoundCloudLinkPayload {
+                permalink,
+                placement,
+            } = parse(payload)?;
+            Inbound::AddSoundCloudLink(permalink, placement)
         }
         Search | AppleSearch => {
             let SearchPayload { query } = parse(payload)?;
@@ -1506,7 +1684,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             miss.validate()?;
             Inbound::AppleArtMiss(miss)
         }
-        ProviderSearch => {
+        ProviderSearch | ProviderSearchCatalog => {
             let ProviderSearchPayload { source, query } = parse(payload)?;
             if !banana_addon::is_source(&source) {
                 return Err(IpcError::Bounds);
@@ -1515,9 +1693,23 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             if query.is_empty() || query.len() > banana_addon::MAX_QUERY_BYTES {
                 return Err(IpcError::Bounds);
             }
-            Inbound::ProviderSearch {
-                source,
-                query: query.to_owned(),
+            let query = query.to_owned();
+            if op == ProviderSearch {
+                Inbound::ProviderSearch { source, query }
+            } else {
+                Inbound::ProviderSearchCatalog { source, query }
+            }
+        }
+        ProviderArtist | ProviderCollection => {
+            let ProviderBrowsePayload { source, target } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            let target = target.trim().to_owned();
+            if op == ProviderArtist {
+                Inbound::ProviderArtist { source, target }
+            } else {
+                Inbound::ProviderCollection { source, target }
             }
         }
         SetAddonEnabled => {
@@ -1541,6 +1733,31 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 return Err(IpcError::Bounds);
             }
             Inbound::UninstallAddon { id }
+        }
+        AddonAccount => {
+            let AddonAccountPayload { id, action } = parse(payload)?;
+            if !banana_addon::is_addon_id(&id) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::AddonAccount {
+                id,
+                sign_in: matches!(action, AddonAccountAction::SignIn),
+            }
+        }
+        OpenAddonSignIn => {
+            let AddonIdPayload { id } = parse(payload)?;
+            if !banana_addon::is_addon_id(&id) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::OpenAddonSignIn { id }
+        }
+        CheckAddonUpdates => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            Inbound::CheckAddonUpdates
         }
         AppleSignOut | AppleRetry => {
             match payload {
@@ -1624,6 +1841,19 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             };
             Inbound::SetOutputQuality(change)
         }
+        SetSetting
+            if payload.get("key").and_then(Value::as_str) == Some(settings::DISCORD_CARD_KEY) =>
+        {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct CardPayload {
+                #[serde(rename = "key")]
+                _key: String,
+                value: DiscordCardChange,
+            }
+            let CardPayload { value, .. } = parse(payload)?;
+            Inbound::SetDiscordCard(value)
+        }
         SetSetting if payload.get("key").and_then(Value::as_str) == Some("outputDevice") => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1665,6 +1895,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WindowMode => {
             let WindowModePayload { mini, on_top } = parse(payload)?;
             Inbound::WindowMode { mini, on_top }
+        }
+        WatchLevels => {
+            let WatchLevelsPayload { on } = parse(payload)?;
+            Inbound::WatchLevels { on }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {

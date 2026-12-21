@@ -106,7 +106,12 @@ test('song menu omits options that cannot work and keeps Apple local likes hones
  assert.equal(labelsOf(songMenuItems(upload)).includes('Like song'), false, 'an upload without a catalog id has no stable like');
  const sc = { id: 'sc.menu', transient: true, sc: { link: 'https://soundcloud.com/a/b' } };
  Lib.songs.set(sc.id, sc);
- assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share'], 'a SoundCloud item offers info, copy including its real link, and share but no playback or library writes');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud'], 'a SoundCloud item plays through the host link path, is liked on this PC, copies its real link, shares and opens its page, with no library write, playlist or radio');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id, { playable: false })), ['Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud'], 'an unavailable SoundCloud row keeps only what works');
+ const playlist = { id: 'sc.set', transient: true, sc: { link: 'https://soundcloud.com/a/sets/b' } };
+ Lib.songs.set(playlist.id, playlist);
+ assert.equal(labelsOf(songMenuItems(playlist.id)).includes('Like song'), false, 'a playlist is not a song');
+ Lib.songs.delete(playlist.id);
  Lib.songs.delete(sc.id);
 });
 
@@ -369,6 +374,15 @@ function searchFixture(appleId) {
   ]
  };
 }
+
+test('the top result links the artist outside the play button and keeps the year separate', () => {
+ resetDemo();
+ const data = searchFixture('apple:9101');
+ data.songs[0].year = '2019';
+ const card = resultsHtml('harbor', data, 4).split('class="findCard findTop song"')[1].split('</section>')[0];
+ assert.match(card, /class="findOpen">[\s\S]*?Harbor<\/strong>\s*<\/button><span class="findMeta">/);
+ assert.ok(card.includes('<button class="textlink" data-act="go" data-route="artist" data-id="ar.north-hall">North Hall</button> · 2019'));
+});
 
 test('redesigned search song rows and top song card show hearts and open working menus', () => {
  resetDemo();

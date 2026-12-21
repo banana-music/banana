@@ -120,7 +120,7 @@ test('the Apple Music card shows the plan\'s line and at most the plan\'s button
   status('connected');
   assert.match(card(), /<button class="btn ghost" data-act="appleSignOut">Sign out<\/button>/);
   // With the route on, Resume says Apple Music songs do not come back after a restart.
-  assert.match(sectionHtml('playback'), /Apple Music and SoundCloud songs are not saved, so they do not come back/);
+  assert.match(sectionHtml('playback'), /Reopens your local song and Up next where you left off\./);
 });
 
 test('every reason has a plain line: as the whole line when unavailable, as a calm note under other statuses', () => {
@@ -1213,7 +1213,7 @@ test('an open Settings window follows the song: it locks when an Apple item star
 
 test('Apple song rows use shared context menus and the Banana local like path in the page wiring', () => {
   const main = read('ui/js/main.js');
-  assert.match(main, /import \{isNativeContextTarget, openContextMenuFor\} from '\.\/rowMenus\.js';/);
+  assert.match(main, /import \{[^}]*\bisNativeContextTarget\b[^}]*\bopenContextMenuFor\b[^}]*\} from '\.\/rowMenus\.js';/);
   assert.match(read('ui/js/rowMenus.js'), /appleContextTarget/);
   assert.match(read('ui/js/actions.js'), /store\.appleLikes/);
   assert.match(main, /import \{likeCurrentShortcut, newPlaylist, toggleLike\} from '\.\/actions\.js';/, 'the page uses the shared like path for the L shortcut');

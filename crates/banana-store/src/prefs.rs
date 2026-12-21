@@ -1,6 +1,9 @@
 //! Device preferences: an allowlisted JSON document with clamping and reset-on-bad-input.
 
-use banana_core::sound::{OutputQuality, SoundSettings};
+use banana_core::{
+    discord::DiscordCard,
+    sound::{OutputQuality, SoundSettings},
+};
 use serde::{Deserialize, Serialize};
 
 /// Whether the listener wants their Apple library indexed into local search.
@@ -47,6 +50,10 @@ pub struct Preferences {
     pub watch_folders: bool,
     /// Show the current song in Discord via the local RPC named pipe. Off until the user turns it on.
     pub discord: bool,
+    /// What the Discord card shows. Files written before this field existed load with the card's defaults, and so does a
+    /// value this build does not know, without touching the rest of the file.
+    #[serde(deserialize_with = "or_default")]
+    pub discord_card: DiscordCard,
 }
 
 impl Default for Preferences {
@@ -66,6 +73,7 @@ impl Default for Preferences {
             prefer_embedded_art: true,
             watch_folders: false,
             discord: false,
+            discord_card: DiscordCard::default(),
         }
     }
 }

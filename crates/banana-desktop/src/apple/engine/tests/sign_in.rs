@@ -210,6 +210,37 @@ fn a_new_token_updates_the_expiry_warning() {
     );
 }
 
+/// The stored token can be close to its end while the helper uses the web player's, which it renews by itself: no warning
+/// then. The warning stands when the stored one is in use.
+#[test]
+fn the_web_players_token_has_no_expiry_warning() {
+    use banana_apple::protocol::{TokenInUse, TokenOrigin};
+    let hour = Duration::from_secs(3600);
+    let in_use = |origin| {
+        event(Event::Token(TokenInUse {
+            origin,
+            expires_in: Some(hour),
+        }))
+    };
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.token_lifetime(ms(0), hour);
+    engine.notice(ms(1), in_use(TokenOrigin::Web), &mut helper);
+    engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(
+        status_events(&engine.notice(ms(3), auth_status(AuthState::SignedIn), &mut helper)),
+        [(AppleState::Connected, None)]
+    );
+    // The helper restarts and falls back to the stored token.
+    engine.notice(ms(4), Notice::Status(Status::Recovering), &mut helper);
+    engine.token_lifetime(ms(5), hour);
+    engine.notice(ms(6), in_use(TokenOrigin::Stored), &mut helper);
+    assert_eq!(
+        status_events(&engine.notice(ms(7), Notice::Status(Status::Ready), &mut helper)),
+        [(AppleState::Connected, Some(AppleReason::TokenExpiring))]
+    );
+}
+
 /// Sol (98ec8ea) finding 3: an expired playback authorization suspends the queue and shows the card signed out, so the
 /// user can sign in again; it is not a sign-out, so a later signed out report from the helper does not wipe.
 #[test]

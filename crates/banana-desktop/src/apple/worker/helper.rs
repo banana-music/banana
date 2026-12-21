@@ -58,6 +58,7 @@ impl<P: HelperPort> Worker<P> {
         self.mix = None;
         self.artist_of.clear();
         self.artist_asked.clear();
+        self.artist_pictures.clear();
         // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
         // running finishes and is dropped by its generation.
         self.hires_queued = None;

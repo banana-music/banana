@@ -2,14 +2,14 @@ import {SET, Sim, live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {clamp, fmt} from '../logic/util.js';
 import {motionReduced} from '../motion.js';
-import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
+import {S, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
 import {patchCover} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
-import {logoLabel, scLogo, workLink} from '../soundcloud.js';
+import {scLogoStatic} from '../soundcloud.js';
 import {barCoverHtml, coverArt, coverInSidebar} from './cover.js';
 
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
@@ -90,11 +90,11 @@ export function nowHtml(s) {
  const reason = un ? warnBar(un) : '';
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
- const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
+ const by = s.sc ? artistLinkHtml(s) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
  const heart = likeableSong(s) ? heartBtn(s.id) : '';
  const starting = S.playPending ? '<span class="starting" role="status">Starting...</span>' : '';
  const sub = starting ? starting + (by ? ' · ' : '') + by : by;
- const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + sub + '</div>' + (s.sc ? scLogo(workLink(s), logoLabel(s), 'sclogo-bar') : '') + '</div>';
+ const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + sub + '</div>' + (s.sc ? scLogoStatic('SoundCloud', 'sclogo-bar') : '') + '</div>';
  if (!un) return '<div class="now' + (side ? ' no-cover' : '') + '" id="barNow">' + art + text + heart + '</div>';
  // Unavailable: one inner row the bar restacks (title, reason, then Skip and Retry) when the
  // buttons would squeeze the title out. player.css sizes it by the width .now really gets.

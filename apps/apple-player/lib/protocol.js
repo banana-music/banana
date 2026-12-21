@@ -42,8 +42,11 @@ const ERROR_CODES = [
   'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
   'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large', 'response-filtered',
   'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
-  'queue-not-loaded',
+  'queue-not-loaded', 'no-token', 'token-rejected',
 ];
+// Which developer token the player was configured with: Apple's web player's own, or the one the host sent.
+const TOKEN_SOURCES = ['web', 'stored'];
+const MAX_TOKEN_LIFETIME_S = 366 * 86400;
 
 class Reject extends Error {
   constructor(code) {
@@ -166,13 +169,16 @@ const EMPTY_OPS = ['authorize', 'signOut', 'play', 'pause', 'next', 'previous', 
 
 const COMMAND_VALIDATORS = {
   configure(p) {
-    exactKeys(p, ['developerToken'], ['appName', 'appBuild']);
-    if (typeof p.developerToken !== 'string' || p.developerToken.length > 4096) bad();
-    return {
-      developerToken: matching(p.developerToken, TOKEN_RE),
-      appName: p.appName === undefined ? 'Banana' : matching(p.appName, APP_NAME_RE),
-      appBuild: p.appBuild === undefined ? '0' : matching(p.appBuild, APP_BUILD_RE),
-    };
+    // The host's own token is the fallback for the web player's (lib/webtoken.js), so it may be missing.
+    exactKeys(p, [], ['developerToken', 'appName', 'appBuild']);
+    const out = {};
+    if (p.developerToken !== undefined) {
+      if (typeof p.developerToken !== 'string' || p.developerToken.length > 4096) bad();
+      out.developerToken = matching(p.developerToken, TOKEN_RE);
+    }
+    out.appName = p.appName === undefined ? 'Banana' : matching(p.appName, APP_NAME_RE);
+    out.appBuild = p.appBuild === undefined ? '0' : matching(p.appBuild, APP_BUILD_RE);
+    return out;
   },
   setQueue(p) {
     exactKeys(p, ['ids'], ['startIndex']);
@@ -335,6 +341,12 @@ const EVENT_VALIDATORS = {
     if (p.reason !== undefined) out.reason = oneOf(p.reason, AUTH_REASONS);
     return out;
   },
+  token(p) {
+    exactKeys(p, ['source'], ['expiresInS']);
+    const out = { source: oneOf(p.source, TOKEN_SOURCES) };
+    if (p.expiresInS !== undefined) out.expiresInS = inRangeInt(p.expiresInS, 0, MAX_TOKEN_LIFETIME_S);
+    return out;
+  },
   state(p) {
     exactKeys(p, ['playback', 'volume', 'index']);
     return {
@@ -378,7 +390,7 @@ const EVENT_VALIDATORS = {
   },
 };
 const EVENT_OPS = Object.keys(EVENT_VALIDATORS);
-// Events the page may send. `ready` is composed by the main process. `musickit` is internal to the helper.
+// Events the page may send. `ready` and `token` are composed by the main process. `musickit` is internal to the helper.
 const PAGE_EVENT_OPS = ['authStatus', 'state', 'nowPlaying', 'time', 'queue', 'error', 'apiResult', 'musickit'];
 
 function jsonSafe(value, depth) {

@@ -206,6 +206,17 @@
     return { path: path, params: params };
   }
 
+  // Apple's artist logos, banners and motion videos. api.music.apple.com answers a read that asks for them with HTTP 400
+  // whatever the token; the web player reads them from its own API host. Every other read stays on MusicKit's host.
+  var EDITORIAL_HOST = 'https://amp-api.music.apple.com';
+  function readOptions(path, params) {
+    var extend = params && typeof params.extend === 'string' ? params.extend.split(',') : [];
+    var editorial = extend.some(function (name) {
+      return /^editorial[A-Za-z]+$/.test(name);
+    });
+    return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
+  }
+
   function createController(deps) {
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
@@ -354,7 +365,8 @@
     // comes back; the request path, query and credentials never appear in an event.
     async function sendApiRead(id, path, params) {
       try {
-        var res = await music.api.music(path, params || {});
+        var options = readOptions(path, params);
+        var res = options ? await music.api.music(path, params, options) : await music.api.music(path, params || {});
         var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
         // The host refuses an event over its size limit without reading which command it answers, so the size is checked
         // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.

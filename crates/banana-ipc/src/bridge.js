@@ -10,13 +10,13 @@
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "setSetting", "setSound", "windowTheme", "windowMode", "addFolder", "removeFolder", "rescan", "clearArtCache",
+        "requestSettings", "setSetting", "setSound", "windowTheme", "windowMode", "watchLevels", "addFolder", "removeFolder", "rescan", "clearArtCache",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleMix", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
-        "providerSearch", "setAddonEnabled", "installAddon", "uninstallAddon"
+        "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates"
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "addFolder", "rescan", "clearArtCache", "appleSignOut", "appleRetry"
+        "requestSettings", "addFolder", "rescan", "clearArtCache", "appleSignOut", "appleRetry", "checkAddonUpdates"
     ]);
     const listeners = new Set();
     let nextId = 1;

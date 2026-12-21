@@ -152,11 +152,15 @@ test('the source pill shows all four logos or the picked source, names the filte
  assert.equal(env.el('#q').placeholder, PLACEHOLDER);
 });
 
-test('Play songs from is saved with the page settings, falls back to Apple Music and drives search at once', () => {
+test('Play songs from is saved with the page settings, falls back to Apple Music and drives search at once', async () => {
+ const {onBridge} = await import('../../ui/js/host.js');
  assert.equal(store.settings.playFrom, 'apple', 'a saved value Banana does not know reads as Apple Music');
+ // Both streaming add-ons are installed, on and signed in, so both can play.
+ const addon = (id, source, extra = {}) => ({id, name: source, version: '1', kind: 'provider', source, capabilities: ['search', 'play'], disclaimer: 'x', official: true, enabled: true, state: 'on', ...extra});
+ onBridge({op: 'addons', payload: {addons: [addon('spotify-librespot', 'spotify', {capabilities: ['search', 'play', 'account'], account: {state: 'signedIn'}}), addon('soundcloud-web', 'soundcloud')]}});
  const html = sectionHtml('accounts');
  assert.match(html, /<div class="lt" id="lbl-playFrom">Play songs from<\/div>/);
- assert.match(html, /When a song is on more than one service, Banana plays it from this one\. If the song isn&#39;t on it, Banana goes down this list\./);
+ assert.match(html, /Preferred service when a song is on more than one\./);
  // Apple Music is not on in this test, so it is not offered, and the check sits on the next service down the list.
  assert.deepEqual([...html.matchAll(/data-set="playFrom" data-val="([^"]+)"/g)].map(m => m[1]), ['spotify', 'soundcloud', 'local']);
  assert.match(html, /data-val="spotify" aria-checked="true" tabindex="0"/);
@@ -169,6 +173,7 @@ test('Play songs from is saved with the page settings, falls back to Apple Music
  assert.equal(store.settings.playFrom, 'local', 'an unknown service is refused');
  assert.match(resultsHtml('His World', catalog, 6, 'all', 'songs'), /data-song="s2c" data-versions="s2c s2 s2b"/, 'search reads the saved choice');
  setSetting('playFrom', 'apple');
+ onBridge({op: 'addons', payload: {addons: []}});
 });
 
 test('live data: an Apple Music search result and the same local file show once, with both logos', async () => {

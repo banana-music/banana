@@ -26,6 +26,19 @@ pub struct SessionConfig {
     pub shuffle_seed: u64,         // injected; tests use a constant
 }
 
+/// Where a resolved SoundCloud link goes: the same three places a local song can be sent to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudPlacement {
+    /// Play next: behind the picks already waiting.
+    #[default]
+    Next,
+    /// Add to queue: after every pick and the collection lane.
+    End,
+    /// Play now: it starts at once and the song playing moves to history; the queue stays as it is.
+    Now,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", tag = "type")]
 pub enum Command {
@@ -53,6 +66,8 @@ pub enum Command {
     QueueSoundCloud {
         track: TrackMeta,
         thumbnail_url: Option<String>,
+        #[serde(default)]
+        placement: SoundCloudPlacement,
     },
     PlayNow {
         track: TrackMeta,
@@ -193,7 +208,7 @@ pub enum QueueSnapshot {
     Open {
         rev: u64,
         current: Option<EntryView>,
-        /// Confirmed playback: Apple Music and SoundCloud items report true only after their engine confirms a start.
+        /// Confirmed playback: Apple Music, SoundCloud and add-on items report true only after their player confirms a start.
         playing: bool,
         /// An Apple Music item has play intent but has not reported a matching Started yet. The page keeps Pause as
         /// the action and shows a brief Starting state without letting the clock rise.
@@ -331,7 +346,7 @@ pub struct Session {
     seek_preview: Option<SeekPreview>,
     ended: bool,
     awaiting_handoff: bool,
-    soundcloud_started: bool,
+    external_started: bool,
     /// The current Apple item reported Started since it became current and playing was requested.
     apple_started: bool,
     replaying_current: bool,
@@ -455,8 +470,8 @@ impl Session {
     }
 
     /// What is worth keeping across a restart, and what the host needs to decide when to keep it: the current entry, whether
-    /// it plays, and the local part of the queue. Apple Music and SoundCloud entries are left out. Songs are kept only while
-    /// the current song is a local one: with an Apple Music or SoundCloud song current, or none, only Shuffle and Repeat
+    /// it plays, and the local part of the queue. Apple Music, SoundCloud and add-on entries are left out. Songs are kept only while
+    /// the current song is a local one: with an Apple Music, SoundCloud or add-on song current, or none, only Shuffle and Repeat
     /// are kept, so local songs left waiting behind it never come back as the queue. At most `limit` songs of Up next are
     /// kept.
     pub fn resume_state(&self, limit: usize) -> Option<(Option<EntryId>, bool, ResumeState)> {
@@ -609,7 +624,7 @@ impl Session {
             rev: self.rev,
             current: self.queue.current.as_ref().map(view),
             playing: self.playing
-                && (!self.current_is_soundcloud() || self.soundcloud_started)
+                && (!self.current_is_external() || self.external_started)
                 && (!self.current_is_apple() || self.apple_started),
             play_pending: self.playing
                 && !self.ended
@@ -674,39 +689,45 @@ impl Session {
     }
 }
 
+/// Songs that play outside the engine, one at a time, through their own player: the SoundCloud widget or an add-on.
+fn plays_externally(identity: &TrackIdentity) -> bool {
+    matches!(
+        identity,
+        TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_)
+    )
+}
+
 impl Session {
     fn command(&mut self, command: Command, changes: &mut Changes) {
         match command {
             Command::PlayNext { track } => self.queue_pick(track, Origin::Pick, changes),
             Command::PlayNextRun { track, join } => self.queue_pick_run(track, join, changes),
-            Command::AddToEnd { track } => self.queue_add_to_end(track, true, changes),
-            Command::AppendArtistTrack { track } => self.queue_add_to_end(track, false, changes),
+            Command::AddToEnd { track } => {
+                self.queue_add_to_end(track, Origin::Queued, true, changes);
+            }
+            Command::AppendArtistTrack { track } => {
+                self.queue_add_to_end(track, Origin::Queued, false, changes);
+            }
             Command::ClearQueue => self.clear_queue(changes),
             Command::QueueSoundCloud {
                 track,
                 thumbnail_url,
+                placement,
             } => {
-                self.queue_pick(
-                    track,
-                    Origin::SoundCloud {
-                        thumbnail_url,
-                        sound_url: None,
-                    },
-                    changes,
-                );
+                let origin = |queued| Origin::SoundCloud {
+                    thumbnail_url,
+                    sound_url: None,
+                    queued,
+                };
+                match placement {
+                    SoundCloudPlacement::Next => self.queue_pick(track, origin(false), changes),
+                    SoundCloudPlacement::End => {
+                        self.queue_add_to_end(track, origin(true), true, changes);
+                    }
+                    SoundCloudPlacement::Now => self.play_now(track, origin(false), changes),
+                }
             }
-            Command::PlayNow { track, origin } => {
-                let first = self
-                    .queue
-                    .upcoming()
-                    .next()
-                    .filter(|entry| entry.track.identity == track.identity)
-                    .map(|entry| entry.id);
-                let entry = first
-                    .and_then(|id| self.queue.remove(id))
-                    .unwrap_or_else(|| self.new_entry(track, origin));
-                self.start(entry, true, changes);
-            }
+            Command::PlayNow { track, origin } => self.play_now(track, origin, changes),
             Command::StartCollection {
                 source,
                 tracks,
@@ -1121,8 +1142,28 @@ impl Session {
         changes.say(NoticeKind::Jumped { title }, undo);
     }
 
-    fn queue_add_to_end(&mut self, track: TrackMeta, manual: bool, changes: &mut Changes) {
-        let entry = self.new_entry(track, Origin::Queued);
+    /// Starts `track` at once. When the first song up next is the same track, that entry is the one that starts.
+    fn play_now(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
+        let first = self
+            .queue
+            .upcoming()
+            .next()
+            .filter(|entry| entry.track.identity == track.identity)
+            .map(|entry| entry.id);
+        let entry = first
+            .and_then(|id| self.queue.remove(id))
+            .unwrap_or_else(|| self.new_entry(track, origin));
+        self.start(entry, true, changes);
+    }
+
+    fn queue_add_to_end(
+        &mut self,
+        track: TrackMeta,
+        origin: Origin,
+        manual: bool,
+        changes: &mut Changes,
+    ) {
+        let entry = self.new_entry(track, origin);
         if manual {
             let title = entry.track.title.clone();
             let undo = self.record(
@@ -1213,11 +1254,11 @@ impl Session {
             .is_some_and(|entry| self.unavailable.contains_key(&entry.track.identity))
     }
 
-    fn current_is_soundcloud(&self) -> bool {
+    fn current_is_external(&self) -> bool {
         self.queue
             .current
             .as_ref()
-            .is_some_and(|entry| matches!(entry.track.identity, TrackIdentity::SoundCloud(_)))
+            .is_some_and(|entry| plays_externally(&entry.track.identity))
     }
 
     fn current_is_apple(&self) -> bool {
@@ -1243,7 +1284,7 @@ impl Session {
         self.awaiting_handoff = false;
         self.replaying_current = false;
         self.playing = playing;
-        self.soundcloud_started = false;
+        self.external_started = false;
         self.apple_started = false;
         self.ever_advanced = true;
         self.refill();
@@ -1293,7 +1334,7 @@ impl Session {
             self.awaiting_handoff = false;
             self.replaying_current = false;
             self.playing = false;
-            self.soundcloud_started = false;
+            self.external_started = false;
             self.apple_started = false;
             changes.load();
             changes.say(NoticeKind::EndOfQueue, None);
@@ -1346,7 +1387,7 @@ impl Session {
             self.seek(0, changes);
         }
         self.playing = !self.playing;
-        self.soundcloud_started = false;
+        self.external_started = false;
         self.apple_started = false;
         changes.state = true;
         changes.players.push(if self.playing {
@@ -1433,9 +1474,7 @@ impl Session {
         if let Some(&reason) = self.unavailable.get(&entry.track.identity) {
             return Availability::Unavailable { reason };
         }
-        if matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
-            && !self.current_is(entry.id)
-        {
+        if plays_externally(&entry.track.identity) && !self.current_is(entry.id) {
             return Availability::Queued;
         }
         match self.slot_status.get(&entry.id) {
@@ -1524,9 +1563,9 @@ impl Session {
                 self.reject(entry, reason, changes)
             }
             PlayerReport::Started { entry }
-                if self.current_is(entry) && self.current_is_soundcloud() =>
+                if self.current_is(entry) && self.current_is_external() =>
             {
-                self.soundcloud_started = self.playing;
+                self.external_started = self.playing;
                 changes.state = true;
             }
             PlayerReport::Started { entry }
@@ -1539,7 +1578,7 @@ impl Session {
                 }
             }
             PlayerReport::Duration { entry, duration_ms }
-                if self.current_is(entry) && self.current_is_soundcloud() =>
+                if self.current_is(entry) && self.current_is_external() =>
             {
                 if let Some(current) = &mut self.queue.current {
                     current.track.duration_ms = Some(duration_ms);
@@ -1579,7 +1618,7 @@ impl Session {
             PlayerReport::Paused { entry, position_ms } if self.current_is(entry) => {
                 self.position_ms = self.clamp_position(position_ms);
                 self.playing = false;
-                self.soundcloud_started = false;
+                self.external_started = false;
                 self.apple_started = false;
                 changes.state = true;
             }
@@ -1590,7 +1629,7 @@ impl Session {
 
     fn engine_restarted(&mut self, changes: &mut Changes) {
         self.playing = false;
-        self.soundcloud_started = false;
+        self.external_started = false;
         self.apple_started = false;
         self.seek_preview = None;
         self.awaiting_handoff = false;
@@ -1612,7 +1651,7 @@ impl Session {
             self.unavailable.insert(identity, reason);
             if self.current_is(id) {
                 self.playing = false;
-                self.soundcloud_started = false;
+                self.external_started = false;
                 self.apple_started = false;
             }
             changes.state = true;
@@ -1638,7 +1677,7 @@ impl Session {
                 .queue
                 .upcoming()
                 .take(2)
-                .any(|entry| matches!(entry.track.identity, TrackIdentity::SoundCloud(_)))
+                .any(|entry| plays_externally(&entry.track.identity))
         {
             return;
         }
@@ -1660,7 +1699,7 @@ impl Session {
     }
 
     fn ended(&mut self, changes: &mut Changes) {
-        self.soundcloud_started = false;
+        self.external_started = false;
         self.apple_started = false;
         self.ended = true;
         self.seek_preview = None;
@@ -1699,7 +1738,7 @@ impl Session {
             AccountEvent::Suspended if self.account == AccountState::Active => {
                 self.account = AccountState::Suspended;
                 self.playing = false;
-                self.soundcloud_started = false;
+                self.external_started = false;
                 self.apple_started = false;
                 self.seek_preview = None;
                 self.awaiting_handoff = false;
@@ -1716,7 +1755,7 @@ impl Session {
                 if self.account == AccountState::SignedOut || result == AccountMatch::Confirmed {
                     self.account = AccountState::Active;
                     self.playing = false;
-                    self.soundcloud_started = false;
+                    self.external_started = false;
                     self.apple_started = false;
                     changes.load();
                     if std::mem::take(&mut self.pending_restart_notice) {

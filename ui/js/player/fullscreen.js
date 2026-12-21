@@ -3,11 +3,11 @@ import {motionReduced, whenMotionReduced} from '../motion.js';
 import {S, album, albumTitle, artistName, curSong} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
-import {artKey, coverTint, songCover} from '../ui/art.js';
+import {artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows} from '../ui/artRegistry.js';
 import {reasonText} from '../logic/availability.js';
-import {parseColor, rgba} from '../logic/color.js';
 import {$, $$, esc} from '../ui/dom.js';
+import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {scCredit} from '../soundcloud.js';
@@ -25,7 +25,8 @@ import {miniActive} from './mini.js';
    transport, the volume and the queue. It is a view of the player, not a second player: every control carries the play bar's own
    data-act (transport.js), the sliders are the bar's sliders (player/sliders.js), the heart is views/shared.js heartBtn, the queue
    rows are the Now playing panel's (nowplaying.js upRowHtml), and the song-change motion is the shared song transition
-   (songTransition.js, the 'fs' place). Nothing here talks to the host.
+   (songTransition.js, the 'fs' place). Nothing here talks to the host. The drifting background, the breath, the cover glow and the
+   wave mark are fullscreenMotion.js (design handoff "Drift and pulse").
    Opening: the Full screen buttons (bar, Now playing panel) or F. Closing: Esc, the close button or F; focus goes back to what
    opened it. While it is open the shell behind it is inert, so Tab stays inside. Reduced motion (the setting or the OS) shows and
    hides it at once. It is drawn only while open: onPlayerChange calls renderFullscreen, which returns at once when closed.
@@ -100,11 +101,13 @@ export function slotsHtml(s) {
 }
 
 /* ---------- Markup ---------- */
+/* The design's progress block: the bar, then the wave mark and the elapsed time on the left and the length on the right. */
+const fsProgHtml = () => progHtml().replace('<span class="tm" data-tpos>', WAVE_HTML + '<span class="tm" data-tpos>');
 export function shellHtml() {
- return '<div class="fs-top"><button class="iconbtn fs-close" data-act="closeFS" aria-label="Close full screen Now playing" title="Close (Esc)">' + icon('down', 2) + '</button>' +
+ return backgroundHtml() + '<div class="fs-top"><button class="iconbtn fs-close" data-act="closeFS" aria-label="Close full screen Now playing" title="Close (Esc)">' + icon('down', 2) + '</button>' +
   '<div class="fs-from" data-fs="from"></div><div class="fs-tools" data-fs="tools"></div></div>' +
   '<div class="fs-body"><div class="fs-main" data-fs="main"><div class="fs-grid"><div class="fs-art" data-fs="art"></div><div class="fs-side">' +
-  '<div class="fs-head" data-fs="head"></div>' + progHtml() + ctrlsHtml() + volumeHtml() + '<div class="fs-slots" data-fs="slots"></div></div></div></div>' +
+  '<div class="fs-head" data-fs="head"></div>' + fsProgHtml() + ctrlsHtml() + volumeHtml() + '<div class="fs-slots" data-fs="slots"></div></div></div></div>' +
   '<aside class="fs-queue" data-fs="queue" id="fsQueue" aria-label="Up next"></aside></div>';
 }
 export function artHtml(s, shown = true) {
@@ -138,12 +141,6 @@ const part = name => { const r = root(); return r && typeof r.querySelector === 
 const BEHIND = '#app > .side, #app > .main, #app > .np, #app > .bar, #app > .rz-handle, #selbar';
 function setInert(on) { for (const el of $$(BEHIND)) { if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert'); } }
 
-function tint(s) {
- const r = root(); if (!r || !r.style) return;
- const rgb = s ? parseColor(coverTint(songCover(s.id))) : null;
- const light = document.documentElement.classList.contains('light');
- r.style.setProperty('--fs-tint', rgb ? rgba(rgb, light ? .3 : .5) : 'transparent');
-}
 const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? albumTitle(s) : '', s && s.art && !s.apple ? artKey(s.art) : '', s && s.apple ? appleCreditKey(s) : '', s && s.sc ? [s.sc.sound, s.artistName] : 0, S.cur && S.cur.key, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext]);
 
 /* Redraws what changed. Called by onPlayerChange with every player change; cheap and silent while closed. */
@@ -155,7 +152,6 @@ export function renderFullscreen() {
  if (cache.song === key && cache.cover !== cover) {
   const art = part('art');
   if (art && !patchCover(art.querySelector('.fsart:not(.song-ghost)'), artHtml(s))) art.innerHTML = artHtml(s);
-  tint(s);
  }
  cache.cover = cover;
  if (cache.song !== key) {
@@ -164,9 +160,9 @@ export function renderFullscreen() {
   if (art) art.innerHTML = artHtml(s);
   if (head) head.innerHTML = headHtml(s);
   cache.slots = undefined;
-  tint(s);
   if (cache.tools) updateNowPlayingActions();
  }
+ syncMotion(s);
  if (cache.slots === undefined) { cache.slots = true; const el = part('slots'); if (el) el.innerHTML = slotsHtml(s); }
  if (cache.tools === undefined) { cache.tools = true; const el = part('tools'); if (el) el.innerHTML = toolsHtml(); }
  const from = fromText();
@@ -192,6 +188,7 @@ export function openFullscreen(opts = {}) {
  clearTimeout(closeTimer); closeTimer = 0;
  for (const k of Object.keys(cache)) delete cache[k];
  r.innerHTML = shellHtml();
+ startMotion(r);
  r.hidden = false;
  if (r.classList) { r.classList.remove('in'); r.classList.toggle('q-open', queueOpen); }
  clearSel();
@@ -214,6 +211,7 @@ export function closeFullscreen(opts = {}) {
  if (!r || !open) return false;
  cancelWithin(r);
  open = false;
+ stopMotion();
  if (r.classList) r.classList.remove('in');
  clearSel();
  setInert(false);

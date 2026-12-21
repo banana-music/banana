@@ -711,7 +711,7 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  assert.ok(html.includes('<div class="lt">SoundCloud</div><div class="ld">Connected as sam ' + DOT + ' 3 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="soundcloud">Disconnect</button>'));
  assert.equal((html.match(/data-act="accountDisconnect"/g) || []).length, 3);
  assert.match(html, /<section class="sgroup" aria-label="Playlists"><h3>Playlists<\/h3>/);
- assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Coming in a later update\.<\/div>/);
+ assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Coming later\.<\/div>/);
  for (const label of ['On launch', 'Every hour', 'Only when I ask']) assert.ok(html.includes('>' + label + '</button>'), label);
  assert.equal((html.match(/data-set="syncPlaylists"[^>]+aria-checked="false"[^>]+disabled data-locked="true"/g) || []).length, 3);
  assert.doesNotMatch(html, /showService|Show which service each playlist is from/, 'the dead provider-name toggle is gone');
@@ -740,13 +740,15 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  assert.match(section('accounts'), /data-act="accountConnect" data-service="apple">Connect/);
  assert.equal(applyProviderAction('apple', 'connect'), true);
  assert.ok(section('accounts').includes('Connected as alex ' + DOT + ' 4 playlists'));
- // Production without a provider host gates unfinished service actions honestly.
+ // Production without a provider host or add-ons gates unfinished service actions honestly.
  resetProviderState();
  const bridge = globalThis.window.banana;
  bridge.providerAction = undefined;
+ bridge.installAddon = undefined;
  const prod = section('accounts');
  delete bridge.providerAction;
- assert.match(prod, /Connecting this service is coming in a later update\./);
+ delete bridge.installAddon;
+ assert.match(prod, /Not connected\. Coming later\./);
  assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 2);
  resetProviderState(); loadLibrary(DEMO);
  store.plService = 'all'; store.plGroup = false; store.plCollapsed = {}; store.plSort = 'custom'; store.plOrder = [];

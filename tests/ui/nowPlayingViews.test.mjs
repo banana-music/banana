@@ -87,7 +87,8 @@ test('the heart in both views is the one shared heart; a song that cannot be lik
  assert.equal(likeableSong(s), true);
  const sc = { id: 'sc.x', title: 'S', artistName: 'U', sc: { sound: 's', link: 'https://soundcloud.com/a/b' } };
  const upload = { id: 'ap.up', title: 'Up', artistName: 'A', apple: true };
- assert.equal(likeableSong(sc), false); assert.equal(likeableSong(upload), false);
+ const set = { ...sc, sc: { sound: null, link: 'https://soundcloud.com/a/sets/b' } };
+ assert.equal(likeableSong(sc), true); assert.equal(likeableSong(set), false, 'a playlist is not a song'); assert.equal(likeableSong(upload), false);
  assert.doesNotMatch(fs.headHtml(upload), /class="heart/);
  assert.doesNotMatch(mini.headHtml(upload), /class="heart/);
  assert.match(fs.headHtml(null), /Nothing playing/);

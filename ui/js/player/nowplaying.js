@@ -13,7 +13,7 @@ import {toast} from '../ui/toast.js';
 import {renderMini} from './mini.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
-import {S, album, albumTitle, artistName, curSong, song, store} from '../state.js';
+import {S, album, albumTitle, artistName, curSong, scTrackLink, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -21,7 +21,7 @@ import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
-import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
+import {scCredit, scLogoStatic} from '../soundcloud.js';
 import {autoplayNotice, pickTag} from '../radio.js';
 import {syncSling} from '../slingshot.js';
 
@@ -144,8 +144,8 @@ export function upRowHtml(e, i, list) {
  const time = !e.unavailable && u.durationMs > 0 ? '<span class="tm">' + fmt(u.durationMs) + '</span>' : '';
  const tag = pickTag(e.key), auto = tag ? '<span class="autotag" title="' + esc(tag.title) + '">' + esc(tag.label) + '</span>' : '';
  const grip = '<span class="upgrip" aria-hidden="true"></span>';
- const credit = u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row', true) : '';
- return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend">' + credit + '<span class="upside">' + time + remove + '</span></span></div>';
+ const credit = u.sc ? scLogoStatic('SoundCloud', 'sclogo-row', true) : '';
+ return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + (u.sc ? artistLinkHtml(u) : esc(artistName(u))) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend">' + credit + '<span class="upside">' + time + remove + '</span></span></div>';
 }
 
 /* Confirming Clear closes the dialog and empties Up next, so its Clear button disappears in the next redraw. The panel's
@@ -223,8 +223,10 @@ function patchNP() {
 }
 export function markPlaying() {
  const id = S.cur && S.cur.song;
+ // A SoundCloud song has an id of its own for every queue entry, so a search or Liked songs row knows it by its link.
+ const link = scTrackLink(song(id)), ids = link ? [id, 'sc.search.' + link, 'scLike:' + link] : [id];
  // A merged search row lists every version it stands for, and counts as playing when any of them plays.
- $$('[data-song]').forEach(el => { const on = !!id && (el.dataset.song === id || (el.dataset.versions || '').split(' ').includes(id)); el.classList.toggle('playing', on); });
+ $$('[data-song]').forEach(el => { const on = !!id && (ids.includes(el.dataset.song) || (el.dataset.versions || '').split(' ').some(v => ids.includes(v))); el.classList.toggle('playing', on); });
  // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song
  // and audio plays. Paused or stopped removes is-playing everywhere, so the supplied CSS shows the still mark.
  $$('.bn-np').forEach(m => {
