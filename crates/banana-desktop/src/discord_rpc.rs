@@ -275,7 +275,12 @@ pub(crate) struct Preview {
     track: PresenceTrack,
     position_ms: u32,
     art: Option<String>,
+    /// A sample song, shown before anything has been played.
+    sample: bool,
 }
+
+/// The sample song's cover: never sent to Discord, it only tells the page to draw a blank cover.
+const SAMPLE_COVER: &str = "https://is1-ssl.mzstatic.com/image/thumb/sample/300x300bb.jpg";
 
 /// The preview of the current song, built by [`presence_from_snapshot`] like the card itself. A song the user hides from
 /// Discord while paused still has one: the page then says that nothing shows.
@@ -302,10 +307,34 @@ pub(crate) fn preview_from_snapshot(
         track: PresenceTrack { card, ..track },
         position_ms: *position_ms,
         art: art_path_of(entry).map(str::to_owned),
+        sample: false,
     })
 }
 
 impl Preview {
+    /// The sample song the preview shows before anything has been played, under the user's choices like a real one. It is
+    /// paused part way in, so its time stands still.
+    pub(crate) fn sample(card: DiscordCard) -> Self {
+        Self {
+            track: PresenceTrack {
+                entry: EntryId::from_raw(0),
+                title: "Lovers Rock".into(),
+                artist: "TV Girl".into(),
+                album: Some("Who Really Cares".into()),
+                playing: false,
+                elapsed_ms: None,
+                duration_ms: Some(213_000),
+                cover: Some(SAMPLE_COVER.into()),
+                artist_picture: None,
+                link: Some(BANANA_PAGE.into()),
+                card,
+            },
+            position_ms: 84_000,
+            art: None,
+            sample: true,
+        }
+    }
+
     /// The last song, kept in the preview when nothing plays: no longer playing, and under the choices as they are now.
     pub(crate) fn stopped(mut self, card: DiscordCard) -> Self {
         self.track.card = card;
@@ -321,7 +350,7 @@ impl Preview {
             elapsed_ms: None,
             ..p.track.clone()
         };
-        if still(self) != still(shown) || self.art != shown.art {
+        if still(self) != still(shown) || self.art != shown.art || self.sample != shown.sample {
             return true;
         }
         let expected =
@@ -355,6 +384,7 @@ pub(crate) fn preview_payload(preview: Option<&Preview>, now_unix_ms: u64) -> Va
         "playing": activity(true),
         "paused": paused,
         "advancing": preview.track.playing,
+        "sample": preview.sample,
         "now": now_unix_ms,
         "art": preview.art,
         "cover": preview.track.cover,
@@ -1339,6 +1369,41 @@ mod tests {
         assert!(hidden["paused"].is_null());
         assert!(hidden["playing"].is_object());
         assert!(preview_payload(None, now).is_null());
+    }
+
+    #[test]
+    fn before_any_song_the_preview_is_a_sample_under_the_same_rules() {
+        let card = DiscordCard {
+            order: LineOrder::ArtistSongAlbum,
+            time: CardTime::Passed,
+            ..DiscordCard::default()
+        };
+        let sample = Preview::sample(card);
+        let payload = preview_payload(Some(&sample), 1_000_000);
+        assert_eq!(payload["sample"], true);
+        assert_eq!(payload["advancing"], false);
+        // The activity code draws it like any song: the chosen order and time, the cover with the small logo, both buttons.
+        let playing = &payload["playing"];
+        assert_eq!(playing["details"], "TV Girl");
+        assert_eq!(playing["state"], "Lovers Rock");
+        assert_eq!(playing["timestamps"], json!({"start": 1_000_000 - 84_000}));
+        assert_eq!(playing["assets"]["large_image"], SAMPLE_COVER);
+        assert_eq!(playing["assets"]["small_image"], SMALL_LOGO_URL);
+        assert_eq!(playing["buttons"].as_array().map(Vec::len), Some(2));
+        assert!(payload["art"].is_null());
+        let covered = DiscordCard {
+            cover: false,
+            ..card
+        };
+        assert_eq!(
+            preview_payload(Some(&Preview::sample(covered)), 0)["playing"]["assets"]["large_image"],
+            LOGO_URL
+        );
+        // A real song replaces it.
+        let snapshot = sample_snapshot("Song", "Artist", None, true, 1_000, Some(200_000));
+        let real = preview_from_snapshot(&snapshot, card, no_art, |_| None).expect("a song");
+        assert!(real.differs_from(&sample, 0));
+        assert_eq!(preview_payload(Some(&real), 0)["sample"], false);
     }
 
     #[test]

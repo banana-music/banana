@@ -69,10 +69,12 @@ pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
-/// The Discord card's preview in Settings: the song it shows, and what the page was last sent and when.
+/// The Discord card's preview in Settings: the song it shows (the last one played, else a sample), and what the page was
+/// last sent and when.
 #[derive(Default)]
 struct DiscordPreview {
     kept: Option<Preview>,
+    current: Option<Preview>,
     shown: Option<(Option<Preview>, Instant)>,
 }
 
@@ -81,7 +83,7 @@ impl DiscordPreview {
     fn due(&mut self, now: Instant) -> Option<Outbound> {
         let changed = match &self.shown {
             None => true,
-            Some((shown, at)) => match (&self.kept, shown) {
+            Some((shown, at)) => match (&self.current, shown) {
                 (Some(next), Some(before)) => {
                     let since = now
                         .saturating_duration_since(*at)
@@ -97,9 +99,9 @@ impl DiscordPreview {
         if !changed {
             return None;
         }
-        self.shown = Some((self.kept.clone(), now));
+        self.shown = Some((self.current.clone(), now));
         Some(Outbound::DiscordPreview(preview_payload(
-            self.kept.as_ref(),
+            self.current.as_ref(),
             unix_now_ms(),
         )))
     }
@@ -984,6 +986,12 @@ fn run(
                             Some(next) => Some(next),
                             None => preview.kept.take().map(|kept| kept.stopped(card)),
                         };
+                        preview.current = Some(
+                            preview
+                                .kept
+                                .clone()
+                                .unwrap_or_else(|| Preview::sample(card)),
+                        );
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }
