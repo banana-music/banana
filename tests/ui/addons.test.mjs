@@ -282,6 +282,48 @@ test('covers of SoundCloud results arrive after them and only from the host art 
  resetAddons();
 });
 
+test('going back to a recent SoundCloud query shows its answer at once without asking again', async () => {
+ resetAddons();
+ const link = n => 'https://soundcloud.com/uploader/back-' + n, art = '/art/' + '7'.repeat(32) + '.jpg';
+ const sent = [];
+ let nextId = 500;
+ await withBridge({providerSearch: payload => { sent.push(payload.query); return ++nextId; }}, async () => {
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'on'}]});
+  selectSource('soundcloud');
+  const answer = (query, tracks, failed = false) => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks, failed}});
+  const typed = async q => { setRoute({name: 'search', q}); resetProviderSearch(); viewSearch(q); await new Promise(resolve => setTimeout(resolve, 300)); };
+  await typed('inoqx');
+  answer('inoqx', [{identity: {soundCloud: link(1)}, title: 'Back One', artist: 'inoqx', durationMs: 1000}]);
+  onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: nextId, covers: [{index: 0, art_url: art}]}});
+  await typed('inoq');
+  answer('inoq', [{identity: {soundCloud: link(2)}, title: 'Back Two', artist: 'x', durationMs: 1000}]);
+  // Deleting the letter and typing it again: the first answer, with its cover, is on screen without a new request.
+  setRoute({name: 'search', q: 'inoqx'});
+  resetProviderSearch();
+  const back = viewSearch('inoqx');
+  assert.deepEqual(sent, ['inoqx', 'inoq']);
+  assert.match(back, /Back One/);
+  assert.doesNotMatch(back, /Searching SoundCloud/);
+  assert.ok(back.includes('src="' + art + '"'), 'the cover that arrived for the first answer comes back with it');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(sent, ['inoqx', 'inoq'], 'no request goes out later either');
+  // A failed answer is never kept: the same query asks again.
+  await typed('broken');
+  answer('broken', [], true);
+  await typed('broken');
+  assert.deepEqual(sent, ['inoqx', 'inoq', 'broken', 'broken']);
+  // Turning the add-on off forgets every kept answer.
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'off'}]});
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'on'}]});
+  await typed('inoqx');
+  assert.equal(sent.at(-1), 'inoqx');
+  assert.equal(sent.length, 5);
+ });
+ setRoute({name: 'home'});
+ selectSource('all');
+ resetAddons();
+});
+
 test('a SoundCloud song can be liked: the like is kept by its link and Liked songs credits and plays it', async () => {
  resetAddons();
  const link = 'https://soundcloud.com/uploader/kept', id = 'sc.search.' + link, likedId = 'scLike:' + link;
@@ -401,13 +443,14 @@ test('All sources includes SoundCloud add-on tracks, merges duplicates with both
    assert.match(localOnly, /Neon Highway/);
    assert.doesNotMatch(localOnly, /Neon Rain/);
 
-   // SoundCloud failure in All sources keeps local results visible.
+   // SoundCloud failure in All sources keeps local results visible. ("neon" itself is answered from the recent answers.)
    selectSource('all');
    resetProviderSearch();
-   viewSearch('neon');
+   setRoute({name: 'search', q: 'neon high'});
+   viewSearch('neon high');
    await new Promise(resolve => setTimeout(resolve, 300));
    onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks: [], failed: true}});
-   const failedAll = viewSearch('neon');
+   const failedAll = viewSearch('neon high');
    assert.match(failedAll, /Neon Highway/);
    assert.match(failedAll, /Could not reach SoundCloud\./);
   });
@@ -481,12 +524,18 @@ test('Non-SoundCloud add-on search (Spotify) renders standard results and merges
    assert.doesNotMatch(done, /No results for/);
    assert.doesNotMatch(done, /data-act="like"/);
 
-   // All sources also queries Spotify and shows the returned tracks.
+   // All sources shows the Spotify tracks too, straight from the recent answer to the same query.
    sent.length = 0;
    selectSource('all');
-   viewSearch('midnight city');
+   const allHtml = viewSearch('midnight city');
    await new Promise(resolve => setTimeout(resolve, 300));
-   assert.deepEqual(sent, [{source: 'spotify', query: 'midnight city'}]);
+   assert.deepEqual(sent, []);
+   assert.match(allHtml, /Midnight City/);
+   assert.match(allHtml, /aria-label="Spotify"/);
+   // A new query in All sources asks Spotify.
+   viewSearch('midnight');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, [{source: 'spotify', query: 'midnight'}]);
    onBridge({
     op: 'providerSearchResults',
     payload: {
@@ -501,9 +550,7 @@ test('Non-SoundCloud add-on search (Spotify) renders standard results and merges
      failed: false
     }
    });
-   const allHtml = viewSearch('midnight city');
-   assert.match(allHtml, /Midnight City/);
-   assert.match(allHtml, /aria-label="Spotify"/);
+   assert.match(viewSearch('midnight'), /Midnight City/);
   });
  } finally {
   selectSource('all');
