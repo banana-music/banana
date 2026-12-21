@@ -4,9 +4,10 @@ import {route} from './router.js';
 import {MESSAGES, SC, scLink, scLogo} from './soundcloud.js';
 import {$, esc} from './ui/dom.js';
 import {renderView} from './views/index.js';
-import {refreshSettings} from './views/settings.js';
+import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
+const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage'
@@ -49,9 +50,9 @@ function cleanHomepage(value) {
 function cleanAddon(raw) {
  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
  const id = cleanText(raw.id, 64);
- const name = cleanText(raw.name, 80);
  const state = STATES.has(raw.state) ? raw.state : null;
- if (!id || !name || !state) return null;
+ if (!id || !state) return null;
+ const name = cleanText(raw.name, 80) || id;
  const version = cleanText(raw.version, 32);
  const kind = cleanText(raw.kind, 24);
  const source = cleanText(raw.source, 32);
@@ -75,14 +76,17 @@ export function onAddons(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.addons)) return;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  const dlg = $('#settings');
- if (dlg && dlg.open) refreshSettings();
+ if (dlg && dlg.open) {
+  if (eqDragging()) holdRefresh();
+  else refreshSettings();
+ }
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
 
 export function searchAddonFor(source) {
- if (typeof source !== 'string' || !source) return null;
+ if (typeof source !== 'string' || !source || OFFICIAL_SOURCES.has(source)) return null;
  return ADDONS.list.find(a => a.state === 'on' && a.source === source && a.capabilities.includes('search')) || null;
 }
 
@@ -102,7 +106,7 @@ export function addonStateText(addon) {
 
 export function isAddonSwitchOn(addon) {
  if (!addon) return false;
- return addon.state === 'on' || addon.state === 'starting' || (addon.state === 'failed' && addon.problem === 'sourceTaken');
+ return addon.state === 'on' || addon.state === 'starting' || addon.state === 'failed';
 }
 
 export function toggleAddon(id, enabled) {
@@ -155,12 +159,14 @@ export function addonsGroupHtml() {
   const stateLine = '<div class="ld addonstate">' + esc(addonStateText(addon)) + '</div>';
   const disclaimer = addon.disclaimer ? '<div class="ld addondisc">' + esc(addon.disclaimer) + '</div>' : '';
   const homepage = addon.homepage
-   ? '<div class="ld"><a class="textlink" href="' + esc(addon.homepage) + '" target="_blank" rel="noopener noreferrer">Homepage</a></div>'
+   ? '<div class="ld addonhome">' + esc(addon.homepage) + '</div>'
    : '';
   let controls;
   if (addon.state === 'available' || addon.state === 'installing') {
    const busy = addon.state === 'installing';
-   controls = '<div class="addonacts"><button class="btn ghost" data-act="installAddon" data-addon="' + esc(addon.id) + '"' + (busy || !canInstall ? ' disabled' : '') + (busy ? ' aria-busy="true"' : '') + '>' + (busy ? 'Installing...' : 'Install') + '</button></div>';
+   controls = canInstall
+    ? '<div class="addonacts"><button class="btn ghost" data-act="installAddon" data-addon="' + esc(addon.id) + '"' + (busy ? ' disabled aria-busy="true"' : '') + '>' + (busy ? 'Installing...' : 'Install') + '</button></div>'
+    : '';
   } else {
    const checked = isAddonSwitchOn(addon);
    const disabled = addon.state === 'invalid' || !canToggle;

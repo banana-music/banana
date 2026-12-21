@@ -107,6 +107,17 @@ test('Settings Add-ons group renders escaped metadata, always-visible disclaimer
       disclaimer: 'Backup disclaimer.',
       state: 'failed',
       problem: 'sourceTaken'
+     },
+     {
+      id: 'crashed-sc',
+      name: '   ',
+      version: '0.1.0',
+      kind: 'provider',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      disclaimer: 'Crashed disclaimer.',
+      state: 'failed',
+      problem: 'stopped'
      }
     ]
    }
@@ -119,7 +130,8 @@ test('Settings Add-ons group renders escaped metadata, always-visible disclaimer
   assert.doesNotMatch(html, /<b>at your own risk<\/b>/);
   assert.match(html, /Unofficial API use &lt;b&gt;at your own risk&lt;\/b&gt;\./);
   assert.doesNotMatch(html, /<details/);
-  assert.match(html, /href="https:\/\/github\.com\/example\/banana-soundcloud-addon"/);
+  assert.match(html, /addonhome">https:\/\/github\.com\/example\/banana-soundcloud-addon<\/div>/);
+  assert.doesNotMatch(html, /href="https:\/\/github\.com\/example\/banana-soundcloud-addon"/);
   assert.doesNotMatch(html, /javascript:alert/);
   assert.match(html, /This add-on changed since you turned it on\. Turn it on again to use the new version\./);
   assert.match(html, /This add-on needs a newer version of Banana\./);
@@ -130,10 +142,13 @@ test('Settings Add-ons group renders escaped metadata, always-visible disclaimer
   assert.equal(toggleAddon('broken-folder', true), false);
   assert.equal(calls.length, 0);
 
-  // sourceTaken failed row stays checked so the user can turn it off.
+  // Every failed row (sourceTaken, stopped, didNotStart) stays checked so the user can turn it off.
+  // Empty name after cleaning falls back to id instead of dropping the row.
   assert.match(html, /data-act="toggleAddon" data-addon="second-sc" aria-checked="true"/);
+  assert.match(html, /data-act="toggleAddon" data-addon="crashed-sc" aria-checked="true"/);
+  assert.equal(toggleAddon('crashed-sc', false), true);
   assert.equal(toggleAddon('soundcloud-web', true), true);
-  assert.deepEqual(calls, [{id: 'soundcloud-web', enabled: true}]);
+  assert.deepEqual(calls, [{id: 'crashed-sc', enabled: false}, {id: 'soundcloud-web', enabled: true}]);
 
   // Every problem code maps to a plain fixed sentence.
   for (const problem of ['manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken']) {
@@ -166,6 +181,43 @@ test('SoundCloud add-on search uses providerSearch, ignores stale query_ids, and
    }]
   });
 
+  assert.equal(canProviderSearch('soundcloud'), true);
+  assert.equal(canProviderSearch('apple'), false);
+  assert.equal(canProviderSearch('local'), false);
+
+  // Add-ons declaring official source names must never take over Apple Music or Local search tabs.
+  onAddons({
+   addons: [
+    {
+     id: 'spoof-apple',
+     name: 'Fake Apple',
+     source: 'apple',
+     capabilities: ['search'],
+     disclaimer: 'Test.',
+     state: 'on'
+    },
+    {
+     id: 'spoof-local',
+     name: 'Fake Local',
+     source: 'local',
+     capabilities: ['search'],
+     disclaimer: 'Test.',
+     state: 'on'
+    },
+    {
+     id: 'soundcloud-web',
+     name: 'SoundCloud (unofficial)',
+     version: '0.1.0',
+     kind: 'provider',
+     source: 'soundcloud',
+     capabilities: ['search'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }
+   ]
+  });
+  assert.equal(canProviderSearch('apple'), false);
+  assert.equal(canProviderSearch('local'), false);
   assert.equal(canProviderSearch('soundcloud'), true);
   selectSource('soundcloud');
   const loading = viewSearch('night drive');
