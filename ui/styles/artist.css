@@ -16,6 +16,13 @@
 .arthead .avatar{width:232px;height:232px;border-radius:50%;box-shadow:0 24px 60px rgba(0,0,0,.45)}
 .arthead h1{font-size:72px;line-height:1;margin:22px 0 22px;text-align:center;max-width:100%;overflow-wrap:anywhere}
 .artacts{display:flex;align-items:center;gap:12px}
+/* A wrapper that only marks where a SoundCloud picture goes. */
+.scart{display:contents}
+/* A SoundCloud artist's logo and facts, between the name and the buttons. */
+.artmeta{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 10px;max-width:100%;margin:-8px 0 20px;font-size:14px;color:var(--text2);text-align:center}
+.artmeta .sclogo,.chip-sc .sclogo{padding:0}
+.scall{margin-top:39px}
+.scall .scmore{margin-top:18px}
 .arthead .roundbtn.play{width:64px;height:64px}
 .arthead .roundbtn.play svg{width:24px;height:24px}
 .banner .roundbtn.play{width:56px;height:56px}
