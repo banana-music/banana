@@ -59,6 +59,18 @@ impl Enabled {
         self.sandboxed.insert(id.to_owned());
     }
 
+    /// Keeps `id` on but has the user agree again before it next starts, because an update replaced its files: the pin
+    /// becomes one no executable has. Returns false, changing nothing, when `id` is off.
+    pub fn require_agreement(&mut self, id: &str) -> bool {
+        match self.enabled.get_mut(id) {
+            Some(pin) => {
+                *pin = "0".repeat(64);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Returns true when something changed.
     pub fn turn_off(&mut self, id: &str) -> bool {
         self.enabled.remove(id).is_some()
@@ -157,15 +169,25 @@ pub struct AddonView {
     pub homepage: Option<String>,
     /// Banana lists this id and can install it.
     pub official: bool,
+    /// The user turned it on: it has a pinned hash. It can be true while `state` is `invalid` or `changed`.
+    pub enabled: bool,
     pub state: AddonState,
     /// A fixed code: `manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`,
     /// `notPublished`, `downloadFailed`, `badSignature`, `badPackage`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,
+    /// A fixed code about the last request, not a fault: `upToDate`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<&'static str>,
 }
 
 /// The page's view of `found` in `state`. An add-on whose manifest failed shows its folder name and nothing else.
-pub fn view(found: &Discovered, state: AddonState, problem: Option<&'static str>) -> AddonView {
+pub fn view(
+    found: &Discovered,
+    enabled: bool,
+    state: AddonState,
+    problem: Option<&'static str>,
+) -> AddonView {
     match &found.manifest {
         Ok(manifest) => AddonView {
             id: found.id.clone(),
@@ -178,8 +200,10 @@ pub fn view(found: &Discovered, state: AddonState, problem: Option<&'static str>
             disclaimer: Some(manifest.disclaimer.clone()),
             homepage: manifest.homepage.clone(),
             official: official(&found.id).is_some(),
+            enabled,
             state,
             problem,
+            notice: None,
         },
         Err(invalid) => AddonView {
             id: found.id.clone(),
@@ -192,8 +216,10 @@ pub fn view(found: &Discovered, state: AddonState, problem: Option<&'static str>
             disclaimer: None,
             homepage: None,
             official: official(&found.id).is_some(),
+            enabled,
             state: AddonState::Invalid,
             problem: Some(problem.unwrap_or(invalid.code())),
+            notice: None,
         },
     }
 }
@@ -215,7 +241,9 @@ pub fn catalog_view(
         disclaimer: Some(PlainText::sanitize(listed.disclaimer)),
         homepage: None,
         official: true,
+        enabled: false,
         state,
         problem,
+        notice: None,
     }
 }

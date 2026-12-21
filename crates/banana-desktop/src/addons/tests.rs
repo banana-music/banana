@@ -573,6 +573,35 @@ fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_o
 }
 
 #[test]
+fn an_add_on_that_is_on_but_can_no_longer_be_read_can_still_be_switched_off() {
+    let mut harness = Harness::new("broken-on", &[("soundcloud-web", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    harness.until(has_state("soundcloud-web", AddonState::On));
+    harness.addons.shutdown();
+    std::fs::write(
+        harness.folder("soundcloud-web").join(MANIFEST_FILE),
+        b"not json",
+    )
+    .unwrap();
+
+    let enabled = |out: &[Outbound]| list(out).unwrap()[0].enabled;
+    let out = harness.request(AddonRequest::Refresh);
+    assert_eq!(
+        state_of(&out, "soundcloud-web").map(|(state, _)| state),
+        Some(AddonState::Invalid)
+    );
+    assert!(enabled(&out));
+    let out = harness.switch("soundcloud-web", false);
+    assert!(!enabled(&out));
+    // Off, and still remembered as having a sandbox to remove with its folder.
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": ["soundcloud-web"]})
+    );
+}
+
+#[test]
 fn an_add_on_that_was_on_starts_with_banana_and_a_changed_one_does_not() {
     let mut harness = Harness::new("restart", &[("soundcloud-web", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);

@@ -46,6 +46,8 @@ pub const MAX_LATE: usize = 64;
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
+/// The `notice` code for an install that found the newest release already installed.
+const UP_TO_DATE: &str = "upToDate";
 const STOPPED: &str = "stopped";
 const SOURCE_TAKEN: &str = "sourceTaken";
 
@@ -117,6 +119,8 @@ pub struct Addons {
     installing: VecDeque<String>,
     /// Why the last install of an add-on failed, until it is tried or switched again.
     install_problems: BTreeMap<String, &'static str>,
+    /// Add-ons an install found nothing to do for, until the next request about add-ons.
+    up_to_date: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Addons {
@@ -235,6 +239,7 @@ impl Addons {
             installer: None,
             installing: VecDeque::new(),
             install_problems: BTreeMap::new(),
+            up_to_date: BTreeSet::new(),
         }
     }
 
@@ -257,6 +262,10 @@ impl Addons {
 
     /// One page request the router queued.
     pub fn request(&mut self, request: AddonRequest, now: Instant) -> Vec<Outbound> {
+        // A notice answers one request about add-ons; the next one clears it.
+        if !matches!(request, AddonRequest::Search { .. }) {
+            self.up_to_date.clear();
+        }
         match request {
             AddonRequest::Search {
                 query_id,
@@ -488,7 +497,10 @@ impl Addons {
                 };
                 // A failed update leaves the installed add-on as it was, with the reason on it.
                 let problem = problem.or_else(|| self.install_problems.get(&one.id).copied());
-                view(one, state, problem)
+                let enabled = self.enabled.pinned(&one.id).is_some();
+                let mut addon = view(one, enabled, state, problem);
+                addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
+                addon
             })
             .collect();
         addons.extend(
@@ -568,12 +580,28 @@ impl Addons {
             Err(failure) => {
                 self.install_problems.insert(id.to_owned(), failure.code());
             }
-            Ok(Prepared::UpToDate) => {}
+            Ok(Prepared::UpToDate) => {
+                self.up_to_date.insert(id.to_owned());
+            }
             Ok(Prepared::Staged(staged)) => {
                 out.extend(self.stop_now(id));
-                if install::swap_in(&self.dir, id, &staged).is_err() {
+                // An update is new code even when the executable is the same, so an add-on that is on waits for the
+                // user again. That is saved before the files move, so a crash in between cannot start them unasked.
+                let before = self.enabled.clone();
+                let mut saved = true;
+                if self.enabled.require_agreement(id) {
+                    let failed = self.save();
+                    saved = failed.is_empty();
+                    out.extend(failed);
+                }
+                if !saved || install::swap_in(&self.dir, id, &staged).is_err() {
+                    let _ = fs::remove_dir_all(&staged);
                     self.install_problems
                         .insert(id.to_owned(), Failure::Download.code());
+                    if self.enabled != before {
+                        self.enabled = before;
+                        out.extend(self.save());
+                    }
                 }
                 // Checked again from the start, whatever it was before.
                 self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;

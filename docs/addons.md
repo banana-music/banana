@@ -40,7 +40,7 @@ The page names an add-on by id only. No repository or address comes from the pag
 
 Release files are fetched over HTTPS from the repository's release addresses, with at most 3 redirects, each to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`. Banana gives up after 15 seconds without a connection, 60 seconds without data or 10 minutes in all.
 
-A newly installed add-on is off. After an update, an add-on that was on starts again only when its executable did not change. Otherwise it shows `changed`, so the user agrees to the new program before it runs. A failed install leaves what was there before and puts the reason on the card. GitHub limits anonymous requests, so many tries in one hour can end in `downloadFailed` for a while.
+A newly installed add-on is off. After any update, an add-on that was on shows `changed` and does not run until the user turns it on again, even when the executable is the same, because other files may have changed. When there was nothing to do, the card gets the notice `upToDate`. A failed install leaves what was there before and puts the reason on the card. GitHub limits anonymous requests, so many tries in one hour can end in `downloadFailed` for a while.
 
 ## Uninstalling
 
@@ -154,10 +154,10 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 
 ## Page messages
 
-- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`).
+- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install that found nothing newer. The next add-on request clears it.
 - An official add-on that is not installed is listed too, with state `available`, or `installing` while it is fetched. Its `version` is empty, its `capabilities` list is empty and it has no `description` or `homepage`.
 - `setAddonEnabled { id, enabled }` from the page turns one on or off. It is ignored while that add-on is being installed.
-- `installAddon { id }` installs or updates an official add-on. Any other id is refused. For an installed add-on that is already current, only a fresh list comes back.
+- `installAddon { id }` installs or updates an official add-on. Any other id is refused. For an installed add-on that is already current, the fresh list carries `notice: "upToDate"` on it.
 - `uninstallAddon { id }` removes an installed add-on.
 - `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, failed }`, where `query_id` is the request's envelope id. With no add-on serving that source, `failed` is true at once.
 - One page message holds at most 64 KiB of JSON. When an add-on's tracks do not all fit in one `providerSearchResults`, Banana keeps as many of the first ones as fit and leaves out the rest. Fifty tracks with title, artist and album at 512 bytes each come to about 107 KB, so with very long text expect fewer than 50. Short text is never cut.

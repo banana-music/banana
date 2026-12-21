@@ -165,6 +165,14 @@ fn harness(tag: &str, github: &FakeGitHub) -> Harness {
     harness
 }
 
+fn view_of<'a>(out: &'a [Outbound], id: &str) -> &'a AddonView {
+    list(out)
+        .unwrap()
+        .iter()
+        .find(|view| view.id == id)
+        .unwrap()
+}
+
 impl Harness {
     fn install(&mut self, id: &str) -> Vec<Outbound> {
         self.request(AddonRequest::Install { id: id.into() })
@@ -243,7 +251,6 @@ fn an_update_stops_a_running_add_on_and_waits_for_the_user_to_agree_again() {
     harness.installed(ID);
     harness.switch(ID, true);
     harness.until(has_state(ID, AddonState::On));
-    let pinned = harness.store.saved().unwrap();
 
     Release::new("0.2.0", b"second program").publish(&github);
     let out = harness.installed(ID);
@@ -251,9 +258,29 @@ fn an_update_stops_a_running_add_on_and_waits_for_the_user_to_agree_again() {
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
     assert_eq!(harness.exe().as_deref(), Some(&b"second program"[..]));
     assert_eq!(harness.entries(), [ID]);
-    assert_eq!(harness.store.saved().unwrap(), pinned);
+    // Still on, but waiting.
+    assert!(view_of(&out, ID).enabled);
     // Its data stays: an update is not an uninstall.
     assert!(harness.spy.removed.lock().unwrap().is_empty());
+
+    harness.switch(ID, true);
+    harness.until(has_state(ID, AddonState::On));
+}
+
+#[test]
+fn an_update_that_keeps_the_executable_still_waits_for_the_user() {
+    let github = FakeGitHub::default();
+    Release::new("0.1.0", b"the program").publish(&github);
+    let mut harness = harness("same-exe", &github);
+    harness.installed(ID);
+    harness.switch(ID, true);
+    harness.until(has_state(ID, AddonState::On));
+
+    Release::new("0.2.0", b"the program").publish(&github);
+    let out = harness.installed(ID);
+    assert_eq!(state_of(&out, ID), Some((AddonState::Changed, None)));
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
 
     harness.switch(ID, true);
     harness.until(has_state(ID, AddonState::On));
@@ -277,12 +304,16 @@ fn the_same_or_an_older_release_changes_nothing() {
         github.asked.lock().unwrap().clear();
         let out = harness.installed(ID);
         assert_eq!(state_of(&out, ID), Some((AddonState::On, None)));
+        assert_eq!(view_of(&out, ID).notice, Some("upToDate"));
         assert_eq!(harness.exe().as_deref(), Some(&b"current program"[..]));
         // The listing, the file list and its signature; no file.
         assert_eq!(github.asked.lock().unwrap().len(), 3);
     }
     assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
+    // The notice answered that request only.
+    let out = harness.request(AddonRequest::Refresh);
+    assert_eq!(view_of(&out, ID).notice, None);
 }
 
 #[test]

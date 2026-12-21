@@ -230,20 +230,45 @@ fn the_page_view_names_a_problem_by_a_fixed_code_only() {
     scratch.addon("soundcloud-web", &manifest_json(), Some(b"MZ"));
     scratch.addon("broken", &json!({"schema": 1, "name": "<b>x</b>"}), None);
     let found = discover(&scratch.0);
-    let broken = serde_json::to_value(view(&found[0], AddonState::Invalid, None)).unwrap();
+    let broken = serde_json::to_value(view(&found[0], true, AddonState::Invalid, None)).unwrap();
+    // Turned on stays visible when the add-on cannot be read, so it can be switched off.
+    assert_eq!(broken["enabled"], true);
     assert_eq!(broken["state"], "invalid");
     assert_eq!(broken["problem"], "manifest");
     assert_eq!(broken["name"], "broken");
     assert_eq!(broken["disclaimer"], serde_json::Value::Null);
-    let good = serde_json::to_value(view(&found[1], AddonState::On, None)).unwrap();
+    let good = serde_json::to_value(view(&found[1], false, AddonState::On, None)).unwrap();
+    assert_eq!(good["enabled"], false);
+    assert!(good.get("notice").is_none());
     assert_eq!(good["state"], "on");
     assert_eq!(good["source"], "soundcloud");
     assert_eq!(good["capabilities"], json!(["search", "resolve"]));
     assert_eq!(good["kind"], "provider");
     assert!(good.get("problem").is_none());
-    let failed =
-        serde_json::to_value(view(&found[1], AddonState::Failed, Some("didNotStart"))).unwrap();
+    let failed = serde_json::to_value(view(
+        &found[1],
+        true,
+        AddonState::Failed,
+        Some("didNotStart"),
+    ))
+    .unwrap();
     assert_eq!(failed["problem"], "didNotStart");
+    let card = catalog_view(
+        official("soundcloud-web").unwrap(),
+        AddonState::Available,
+        None,
+    );
+    assert!(!card.enabled && card.official);
+
+    // After an update the add-on stays on, and even the same executable waits for the user.
+    let mut enabled = Enabled::default();
+    assert!(!enabled.require_agreement("soundcloud-web"));
+    assert_eq!(enabled.check(&found[1]), Check::Off);
+    let exe = executable_path(&found[1].folder, found[1].manifest.as_ref().unwrap()).unwrap();
+    enabled.turn_on("soundcloud-web", hash_file(&exe).unwrap());
+    assert!(enabled.require_agreement("soundcloud-web"));
+    assert_eq!(enabled.check(&found[1]), Check::Changed);
+    assert_eq!(Enabled::parse(&enabled.to_bytes()), enabled);
 }
 
 #[test]
