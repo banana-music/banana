@@ -1,7 +1,8 @@
 import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
-import {artPath, scLink} from './logic/clean.js';
+import {artPath, identKey, scLink} from './logic/clean.js';
+import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
@@ -23,6 +24,8 @@ const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'pl
 /* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
 const MAX_SEARCH_ARTISTS = 10;
 const MAX_SEARCH_COLLECTIONS = 10;
+/* Why an artist or album page could not be loaded, as the host says it. */
+const PAGE_PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'timedOut', 'off']);
 const COLLECTION_KINDS = new Set(['album', 'ep', 'single', 'playlist']);
 const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
@@ -219,6 +222,7 @@ export function onAddons(payload) {
  const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
+ const spotifyWas = browseStatus('spotify');
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  ADDONS.canCheck = payload.can_check_updates === true;
  pendingUninstall = null;
@@ -247,6 +251,9 @@ export function onAddons(payload) {
    providerCollections.delete(key);
   }
  }
+ // Spotify's pages belong to the account: another sign-in state starts them over.
+ const spotifyChanged = browseStatus('spotify') !== spotifyWas;
+ if (spotifyChanged) dropPages('spotify');
  const trackedInstallId = installingFocusId
   || (activeAddon && ADDONS.list.some(a => a.id === activeAddon && a.state === 'installing') ? activeAddon : null);
  refreshSettingsSafe();
@@ -281,7 +288,7 @@ export function onAddons(payload) {
    focusAddonRow(activeAddon);
   }
  }
- if (route.name === 'search') renderView({keepFocus: true});
+ if (route.name === 'search' || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
@@ -303,6 +310,21 @@ export function browseAddonFor(source) {
 }
 
 export const canProviderBrowse = source => hasOp('providerArtist') && hasOp('providerCollection') && !!browseAddonFor(source);
+
+/* What stands between the user and the artist pages of a source whose account they need: `missing` (no add-on), `off`, `old`
+   (it has no pages), `checking`, `signedOut`, or `ready`. */
+export function browseStatus(source) {
+ if (!hasOp('providerArtist') || !hasOp('providerCollection')) return 'missing';
+ const addon = browseAddonFor(source);
+ if (!addon) {
+  const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available' && a.state !== 'installing');
+  if (own.some(a => a.state === 'starting')) return 'checking';
+  return own.some(a => a.state === 'on') ? 'old' : own.length ? 'off' : 'missing';
+ }
+ if (!addon.capabilities.includes('account')) return 'ready';
+ const state = addon.account?.state;
+ return state === 'signedIn' ? 'ready' : !state || state === 'checking' ? 'checking' : 'signedOut';
+}
 
 /* Whether the running add-on of `source` lists all of an artist's tracks a page at a time. One that does not (an older
    release) keeps the artist page to the tracks its artist answer held. */
@@ -698,7 +720,7 @@ function cachedSearch(source, term) {
 function cacheSearch(entry) {
  const key = cacheKey(entry.source, entry.term);
  searchCache.delete(key);
- searchCache.set(key, {tracks: entry.tracks, art: entry.art, found: entry.found, answered: entry.answered, at: Date.now()});
+ searchCache.set(key, {tracks: entry.tracks, credits: entry.credits, art: entry.art, found: entry.found, answered: entry.answered, at: Date.now()});
  while (searchCache.size > SEARCH_CACHE_SIZE) searchCache.delete(searchCache.keys().next().value);
 }
 
@@ -731,7 +753,7 @@ function startProviderSearch(source, term, fresh = false) {
   const ask = hit.found.state !== 'done' && canCatalogSearch(source);
   // They count as on their way from the first drawing on, so a kept answer without songs does not say "No results" yet.
   if (ask) hit.found = {...newFound(), state: 'loading'};
-  const kept = {source, term, request: null, tracks: hit.tracks, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
+  const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
   if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);
   return;
@@ -792,6 +814,7 @@ export function onProviderSearchResults(payload) {
  entry.art = [];
  evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+ entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
  if (route.name === 'search') renderView({keepFocus: true});
@@ -887,7 +910,7 @@ export function onProviderSearchArt(payload) {
   entry.art[cover.index] = path;
   artArrived(path);
   if (!shown) continue;
-  const id = scSearchId(track.identity?.soundCloud), s = Lib.songs.get(id);
+  const id = payload.source === 'soundcloud' ? scSearchId(track.identity?.soundCloud) : Lib.byIdent.get(identKey(track.identity)), s = Lib.songs.get(id);
   if (!s) continue;
   s.art = path;
   for (const el of $$('#view .findRow, #view .findTop')) {
@@ -926,7 +949,7 @@ export function providerSearchTracks(source, raw) {
   const identity = track?.identity && typeof track.identity === 'object' && !Array.isArray(track.identity) ? track.identity : null;
   const rawServiceId = identity && typeof identity[source] === 'string' ? identity[source].trim() : '';
   const idKey = rawServiceId || String(index);
-  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs}];
+  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), art: entry.art?.[index] || null}];
  });
 }
 
@@ -951,6 +974,29 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
  }
  return '';
 }
+
+/* The routes of a source's artist and release pages. A SoundCloud route carries the page's address, a Spotify route the bare id. */
+const PAGE_ROUTES = {soundcloud: ['scArtist', 'scCollection'], spotify: ['spotifyArtist', 'spotifyAlbum']};
+function onScreen(entry, artist) {
+ const name = PAGE_ROUTES[entry.source]?.[artist ? 0 : 1];
+ const id = entry.source === 'spotify' ? spotifyId(entry.ref, artist ? 'artist' : 'album') : entry.ref;
+ return !!name && route.name === name && route.id === id;
+}
+/* The page's song for a track of an artist or release page, once the page has drawn it. */
+function pageSong(source, track) {
+ const link = source === 'soundcloud' && scLink(track?.identity?.soundCloud);
+ if (source === 'soundcloud') return link ? Lib.songs.get('sc.browse.' + link) : undefined;
+ return track?.identity ? Lib.songs.get(Lib.byIdent.get(identKey(track.identity))) : undefined;
+}
+/* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 1000 songs. Older
+   Spotify pages are let go before that and load again when they are opened. The add-on answers those from memory. */
+const MAX_SPOTIFY_PAGES = 12;
+function dropPages(source, keep = 0) {
+ const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
+ held.sort((a, b) => a.e.at - b.e.at);
+ for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
+}
+let pagesAsked = 0;
 
 function browseKey(source, ref) {
  return String(source || '') + '\0' + String(ref || '').trim();
@@ -987,15 +1033,20 @@ export function requestProviderArtist(source, rawRef, force = false) {
   artist: null,
   tracks: [],
   collections: [],
+  credits: [],
+  problem: null,
+  at: ++pagesAsked,
   timer: 0
  };
  providerArtists.set(key, entry);
+ if (source === 'spotify') dropPages(source, MAX_SPOTIFY_PAGES);
  if (request !== null) {
   entry.timer = setTimeout(() => {
    if (providerArtists.get(key) !== entry || entry.request !== request) return;
    entry.request = null;
    entry.state = 'failed';
-   if (route.name === 'scArtist' && route.id === ref) renderView({keepFocus: true});
+   entry.problem = 'timedOut';
+   if (onScreen(entry, true)) renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }
  return entry;
@@ -1016,15 +1067,20 @@ export function requestProviderCollection(source, rawRef, force = false) {
   state: request === null ? 'failed' : 'loading',
   collection: null,
   tracks: [],
+  credits: [],
+  problem: null,
+  at: ++pagesAsked,
   timer: 0
  };
  providerCollections.set(key, entry);
+ if (source === 'spotify') dropPages(source, MAX_SPOTIFY_PAGES);
  if (request !== null) {
   entry.timer = setTimeout(() => {
    if (providerCollections.get(key) !== entry || entry.request !== request) return;
    entry.request = null;
    entry.state = 'failed';
-   if (route.name === 'scCollection' && route.id === ref) renderView({keepFocus: true});
+   entry.problem = 'timedOut';
+   if (onScreen(entry, false)) renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }
  return entry;
@@ -1105,16 +1161,18 @@ export function onProviderArtist(payload) {
   entry.artist = null;
   entry.tracks = [];
   entry.collections = [];
+  entry.problem = PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
   entry.state = 'failed';
  } else {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
+  entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
   entry.answered = payload.query_id;
   entry.art = [];
   entry.state = 'done';
  }
- if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
+ if (onScreen(entry, true)) renderView({keepFocus: true});
 }
 
 export function onProviderCollection(payload) {
@@ -1129,15 +1187,17 @@ export function onProviderCollection(payload) {
  if (payload.failed === true || !payload.collection || typeof payload.collection !== 'object') {
   entry.collection = null;
   entry.tracks = [];
+  entry.problem = PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
   entry.state = 'failed';
  } else {
   entry.collection = payload.collection;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+  entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
   entry.answered = payload.query_id;
   entry.art = [];
   entry.state = 'done';
  }
- if (route.name === 'scCollection' && route.id === entry.ref) renderView({keepFocus: true});
+ if (onScreen(entry, false)) renderView({keepFocus: true});
 }
 
 /* The pictures of one page of an artist's tracks: `index` 1 is its first track, and each place on the page is named `p<query>.<index>`. */
@@ -1169,16 +1229,25 @@ export function onProviderBrowseArt(payload) {
  const artist = [...providerArtists.values()].find(holds);
  const entry = artist || [...providerCollections.values()].find(holds);
  if (!entry) return;
- const shown = route.name === (artist ? 'scArtist' : 'scCollection') && route.id === entry.ref;
+ const shown = onScreen(entry, !!artist);
  for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 0) continue;
   entry.art[index] = path;
   artArrived(path);
-  const link = scLink(entry.tracks[index - 1]?.identity?.soundCloud);
-  const song = link && Lib.songs.get('sc.browse.' + link);
+  const song = pageSong(entry.source, entry.tracks[index - 1]);
   if (song) song.art = path;
   if (!shown) continue;
+  // A Spotify song sits in the same rows as an Apple or library song, which name the song and not the place.
+  if (song && entry.source === 'spotify') {
+   for (const el of $$('#view [data-song]')) {
+    const art = el.dataset?.song === song.id && el.querySelector?.('.art');
+    if (!art) continue;
+    art.outerHTML = artHtml(songCover(song.id));
+    watchCover(el.querySelector('.art img'));
+   }
+   continue;
+  }
   for (const art of $$('#view [data-scart="' + index + '"] > .art')) {
    art.innerHTML = '<img alt="" src="' + esc(path) + '" data-tint-src>';
    watchCover(art.querySelector('img'));
