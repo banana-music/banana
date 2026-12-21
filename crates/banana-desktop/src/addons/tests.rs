@@ -1,6 +1,10 @@
 use super::*;
 use banana_addon::{AccountState, AccountView, AddonView, MANIFEST_FILE};
+use banana_core::ids::EntryId;
 use banana_core::ids::TrackIdentity;
+use banana_core::player::{
+    PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
+};
 use banana_store::MemoryPrefsBackend;
 use serde_json::{Value, json};
 use std::{
@@ -46,7 +50,8 @@ fn silent(_: &Value) -> Vec<Value> {
 fn greedy(message: &Value) -> Vec<Value> {
     match message["type"].as_str() {
         Some("hello") => {
-            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
+            // The manifest does not list `resolve`.
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "resolve"]})]
         }
         _ => Vec::new(),
     }
@@ -208,7 +213,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "account"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "account", "play"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -1144,4 +1149,340 @@ fn a_cover_that_fails_or_is_too_large_leaves_the_placeholder() {
     while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
         assert!(harness.addons.event(event, harness.now).is_empty());
     }
+}
+
+fn with_play(message: &Value, play: impl FnOnce(&Value) -> Vec<Value>) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
+        }
+        Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [
+            {"id": "spotify:track:abc", "title": "Night Drive", "artist": "Band"}
+        ]})],
+        _ => play(message),
+    }
+}
+
+fn playback(message: &Value, state: &str, position_ms: u64) -> Value {
+    json!({"type": "playback", "id": message["id"], "state": state, "positionMs": position_ms,
+           "durationMs": 200_000})
+}
+
+/// Plays, pauses, resumes and seeks as asked.
+fn player(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => {
+            let at = message["positionMs"].as_u64().unwrap();
+            // An event for an earlier play, which changes nothing.
+            let stale = json!({"type": "playback", "id": message["id"], "state": "playing",
+                               "positionMs": at + 1000, "durationMs": 200_000});
+            vec![playback(message, "playing", at), stale]
+        }
+        Some("pause") => vec![playback(message, "paused", 4000)],
+        Some("resume") => vec![playback(message, "playing", 4000)],
+        Some("seek") => vec![playback(
+            message,
+            "playing",
+            message["positionMs"].as_u64().unwrap(),
+        )],
+        Some("stop") => vec![playback(message, "ended", 0)],
+        _ => Vec::new(),
+    })
+}
+
+fn ends_at_once(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => vec![playback(message, "ended", 0)],
+        _ => Vec::new(),
+    })
+}
+
+fn cannot_play(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => vec![
+            json!({"type": "error", "id": message["id"], "code": "notFound"}),
+            // A second word about the same play is ignored.
+            json!({"type": "error", "id": message["id"], "code": "failed"}),
+        ],
+        _ => Vec::new(),
+    })
+}
+
+fn flood(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => (0..=playback::MAX_EVENTS_PER_SECOND)
+            .map(|n| playback(message, "playing", u64::from(n)))
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// Turns the add-on on, searches, and returns the window the router would send for the first result.
+fn loaded(tag: &str, behavior: Behavior, playing: bool) -> (Harness, PlayerWindow) {
+    let mut harness = Harness::new(tag, &[("spotify-librespot", "spotify", behavior)]);
+    harness.addons.start(harness.now);
+    harness.switch("spotify-librespot", true);
+    harness.until(has_state("spotify-librespot", AddonState::On));
+    harness.request(AddonRequest::Search {
+        query_id: 1,
+        source: "spotify".into(),
+        query: "night".into(),
+    });
+    let out = harness.until(|out| !results(out).is_empty());
+    let track = out
+        .into_iter()
+        .find_map(|message| match message {
+            Outbound::ProviderSearchResults { mut tracks, .. } => tracks.pop(),
+            _ => None,
+        })
+        .expect("one track");
+    let window = PlayerWindow {
+        rev: WindowRev(3),
+        current: Some(banana_core::player::WindowSlot {
+            entry: EntryId::from_raw(7),
+            track,
+        }),
+        next: [None, None],
+        playing,
+        position_ms: 0,
+    };
+    (harness, window)
+}
+
+fn command(harness: &mut Harness, command: PlayerCommand) {
+    harness.addons.player(&command, harness.now);
+}
+
+/// Feeds events until `done` holds for the reports collected so far.
+fn reports_until(
+    harness: &mut Harness,
+    done: impl Fn(&[PlayerReport]) -> bool,
+) -> Vec<PlayerReport> {
+    let mut reports = harness.addons.take_reports();
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while !done(&reports) {
+        let left = give_up.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out; got {reports:?}");
+        if let Ok(event) = harness.events.recv_timeout(left) {
+            harness.addons.event(event, harness.now);
+        }
+        reports.extend(harness.addons.take_reports());
+    }
+    reports
+}
+
+const ENTRY: fn() -> EntryId = || EntryId::from_raw(7);
+
+#[test]
+fn an_add_on_plays_pauses_resumes_and_seeks_the_entry_the_router_gave_it() {
+    let (mut harness, window) = loaded("play", player, true);
+    command(
+        &mut harness,
+        PlayerCommand::SetVolume {
+            percent: 40,
+            muted: false,
+        },
+    );
+    command(&mut harness, PlayerCommand::LoadWindow(window.clone()));
+    let entry = ENTRY();
+    let reports = reports_until(&mut harness, |reports| reports.len() >= 5);
+    assert_eq!(
+        reports[..4],
+        [
+            PlayerReport::Accepted {
+                rev: WindowRev(3),
+                entry
+            },
+            PlayerReport::Duration {
+                entry,
+                duration_ms: 200_000
+            },
+            PlayerReport::Started { entry },
+            PlayerReport::Position {
+                entry,
+                position_ms: 0
+            },
+        ]
+    );
+    // A second event for the same play moves the position without starting again.
+    assert_eq!(
+        reports[4],
+        PlayerReport::Position {
+            entry,
+            position_ms: 1000
+        }
+    );
+
+    // The same entry again is only a queue change.
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    assert!(harness.addons.take_reports().is_empty());
+
+    command(&mut harness, PlayerCommand::Pause);
+    let reports = reports_until(&mut harness, |reports| !reports.is_empty());
+    assert_eq!(
+        reports,
+        [PlayerReport::Paused {
+            entry,
+            position_ms: 4000
+        }]
+    );
+    command(&mut harness, PlayerCommand::Play);
+    let reports = reports_until(&mut harness, |reports| reports.len() >= 2);
+    assert_eq!(reports[0], PlayerReport::Started { entry });
+    command(
+        &mut harness,
+        PlayerCommand::Seek {
+            position_ms: 90_000,
+        },
+    );
+    let reports = reports_until(&mut harness, |reports| !reports.is_empty());
+    assert_eq!(
+        reports,
+        [PlayerReport::Position {
+            entry,
+            position_ms: 90_000
+        }]
+    );
+
+    // The stop's answer is about a play that is over, so it reports nothing and breaks nothing.
+    command(&mut harness, PlayerCommand::ResetSession);
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        assert!(harness.addons.event(event, harness.now).is_empty());
+    }
+    assert!(harness.addons.take_reports().is_empty());
+}
+
+#[test]
+fn a_paused_load_waits_for_play_and_an_add_on_that_goes_away_fails_the_entry() {
+    let (mut harness, window) = loaded("play-paused", player, false);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    assert!(matches!(
+        harness.addons.take_reports()[..],
+        [PlayerReport::Accepted { .. }]
+    ));
+    assert!(
+        harness
+            .events
+            .recv_timeout(Duration::from_millis(300))
+            .is_err(),
+        "nothing was sent"
+    );
+    command(&mut harness, PlayerCommand::Play);
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+
+    harness.switch("spotify-librespot", false);
+    assert!(
+        harness
+            .addons
+            .take_reports()
+            .contains(&PlayerReport::Failed {
+                entry: ENTRY(),
+                reason: UnavailableReason::AddonUnavailable,
+            })
+    );
+}
+
+#[test]
+fn an_add_on_play_ends_or_fails_the_entry() {
+    let failed = PlayerReport::Failed {
+        entry: ENTRY(),
+        reason: UnavailableReason::AddonUnavailable,
+    };
+    let (mut harness, window) = loaded("play-ends", ends_at_once, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Ended { entry: ENTRY() })
+    });
+
+    let (mut harness, window) = loaded("play-error", cannot_play, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| reports.contains(&failed));
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        assert!(harness.addons.event(event, harness.now).is_empty());
+    }
+
+    // An add-on that never says anything about a play.
+    let (mut harness, window) = loaded(
+        "play-silent",
+        |message| with_play(message, |_| Vec::new()),
+        true,
+    );
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    harness.addons.take_reports();
+    harness.addons.tick(harness.now + playback::PLAY_TIMEOUT);
+    assert_eq!(harness.addons.take_reports(), std::slice::from_ref(&failed));
+}
+
+#[test]
+fn a_flood_of_playback_events_stops_the_add_on() {
+    let (mut harness, window) = loaded("play-flood", flood, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    let out = harness.until(has_state("spotify-librespot", AddonState::Failed));
+    assert_eq!(
+        state_of(&out, "spotify-librespot"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert!(
+        harness
+            .addons
+            .take_reports()
+            .contains(&PlayerReport::Failed {
+                entry: ENTRY(),
+                reason: UnavailableReason::AddonUnavailable,
+            })
+    );
+}
+
+#[test]
+fn an_entry_no_running_add_on_can_play_fails_at_once() {
+    let (mut harness, window) = loaded("play-gone", player, true);
+    harness.switch("spotify-librespot", false);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    assert_eq!(
+        harness.addons.take_reports(),
+        [PlayerReport::Failed {
+            entry: ENTRY(),
+            reason: UnavailableReason::AddonUnavailable,
+        }]
+    );
+}
+
+#[test]
+fn a_play_that_goes_quiet_after_starting_fails_unless_paused_or_ended() {
+    let failed = PlayerReport::Failed {
+        entry: ENTRY(),
+        reason: UnavailableReason::AddonUnavailable,
+    };
+    let started =
+        |reports: &[PlayerReport]| reports.contains(&PlayerReport::Started { entry: ENTRY() });
+    let quiet = |harness: &mut Harness| {
+        harness.addons.tick(harness.now + playback::PLAY_TIMEOUT);
+        harness.addons.take_reports()
+    };
+
+    let (mut harness, window) = loaded("quiet", player, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, started);
+    assert_eq!(quiet(&mut harness), std::slice::from_ref(&failed));
+
+    // Paused, silence is expected. Resumed, it is not.
+    let (mut harness, window) = loaded("quiet-paused", player, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, started);
+    command(&mut harness, PlayerCommand::Pause);
+    reports_until(&mut harness, |reports| {
+        matches!(reports.last(), Some(PlayerReport::Paused { .. }))
+    });
+    assert!(quiet(&mut harness).is_empty());
+    command(&mut harness, PlayerCommand::Play);
+    assert_eq!(quiet(&mut harness), std::slice::from_ref(&failed));
+
+    let (mut harness, window) = loaded("quiet-ended", ends_at_once, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Ended { entry: ENTRY() })
+    });
+    assert!(quiet(&mut harness).is_empty());
 }

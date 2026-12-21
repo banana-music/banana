@@ -1,7 +1,7 @@
 import {A} from './host.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, scTrackLink, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, scTrackLink, song, store, trimAppleLikes} from './state.js';
 import {canAdd} from './soundcloud.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
@@ -30,6 +30,7 @@ export function songMenuItems(id, opts = {}) {
  if (!s) return [];
  const playable = opts.playable !== false;
  const apple = !!s.apple;
+ const addon = addonSong(s);
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
  if (!s.sc) {
@@ -37,7 +38,9 @@ export function songMenuItems(id, opts = {}) {
    items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
    // Local songs start a scored local radio; Apple catalog songs with a credited host artist ask for Banana's documented
    // Similar artists mix. SoundCloud rows skip this whole block, so they never offer radio either.
-   if (apple) {
+   if (addon) {
+    // No radio: there is nothing of the add-on's to draw a mix from.
+   } else if (apple) {
     if (catalog && appleCredits(s).some(c => c && typeof c.id === 'string')) items.push({id: 'radio', label: 'Similar artists mix', icon: icon('radio')});
    } else {
     items.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
@@ -45,14 +48,14 @@ export function songMenuItems(id, opts = {}) {
   }
   // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
-  if (!apple || catalog) {
+  if (!addon && (!apple || catalog)) {
    items.push(likeItem(id));
   }
-  if (!apple && !isLocal()) {
+  if (!apple && !addon && !isLocal()) {
    const inLib = store.library.has(id);
    items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
   }
-  const mine = apple ? [] : localPlaylists();
+  const mine = apple || addon ? [] : localPlaylists();
   if (mine.length) {
    items.push('-');
    for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
@@ -157,8 +160,8 @@ export function likeCurrentShortcut() {
    Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. SoundCloud
    songs are keyed by their public link in store.scLikes, on the same terms. */
 /* A song Banana can keep a like for: a local song, an Apple catalog song or a SoundCloud song (an unresolved Apple row and a
-   SoundCloud playlist cannot). */
-export const likeableSong = id => { const s = song(id); return !!s && (!!likeSlot(s) || (!s.sc && !s.apple)); };
+   SoundCloud playlist cannot, nor can a song only an add-on can play). */
+export const likeableSong = id => { const s = song(id); return !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !addonSong(s))); };
 /* Sets one like to `on` (a no-op when it already is) and updates every heart for it. `render: false` leaves the Liked songs
    page alone, for a batch that redraws it once. Returns whether anything changed. */
 export function setLiked(id, on, {render = true} = {}) {
@@ -179,7 +182,7 @@ export function setLiked(id, on, {render = true} = {}) {
    }
   } else delete list[key];
  } else {
-  if (s.sc || store.likes.has(id) === on) return false;
+  if (s.sc || addonSong(s) || store.likes.has(id) === on) return false;
   if (on) store.likes.add(id); else store.likes.delete(id);
  }
  save();
@@ -191,7 +194,7 @@ export function toggleLike(id) {
  const s = song(id);
  if (!s) return;
  const slot = likeSlot(s);
- if (!slot && s.sc) return;
+ if (!slot && (s.sc || addonSong(s))) return;
  const on = !isLikedSong(id);
  setLiked(id, on);
  if (slot) toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
@@ -212,7 +215,7 @@ function updateLikeControls(id, on) {
 }
 /* The songs a local playlist can hold: local library songs. A SoundCloud item and an Apple Music song cannot be added (their
    rows have no stable id Banana may keep). */
-export const playlistableSong = id => { const s = song(id); return !!s && !s.sc && !s.apple; };
+export const playlistableSong = id => { const s = song(id); return !!s && !s.sc && !s.apple && !addonSong(s); };
 /* Adds songs to a local playlist, skipping ones already in it. Returns {p, added, skipped, before} (before is the list to
    restore for Undo), or null when the playlist is gone. */
 export function addSongsToPlaylist(plId, ids) {

@@ -4,7 +4,7 @@ import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRank
 import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
-import {Lib, albumTitle, artistName, artistSongs, song, store} from '../state.js';
+import {Lib, addonSong, albumTitle, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
 import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
@@ -105,6 +105,8 @@ function providerSearchSong(providerSrc, track) {
   Lib.songs.set(id, s);
   return s;
  }
+ // A song only the add-on can play keeps one page id per identity, so its row, its queue entry and the player share it.
+ if (track.identity?.addon) return Lib.songs.get(songFromMeta(track));
  const id = 'provider.search.' + providerSrc + '.' + track.idKey;
  const s = Lib.songs.get(id) || {id, transient: true};
  Object.assign(s, {
@@ -271,8 +273,8 @@ function picture(x) {
  if (Array.isArray(x.art)) return artHtml({cover:[({bust:'avatar',diag:'slope',sun:'sunset'})[x.art[0]] || x.art[0], ...x.art.slice(1)]});
  if (x.kind === 'song') {
   const s = song(x.id);
-  if (s?.providerSearch && (!s.art || artBroken(s.art))) {
-   const mark = logo(s.providerSource || 'soundcloud', 24);
+  if ((s?.providerSearch || addonSong(s)) && (!s.art || artBroken(s.art))) {
+   const mark = logo(s.providerSource || s.service || 'soundcloud', 24);
    if (mark) return '<span class="art scArtFallback" aria-hidden="true">' + mark + '</span>';
   }
   return artHtml(songCover(x.id));

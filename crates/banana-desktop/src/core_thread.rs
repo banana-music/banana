@@ -62,6 +62,8 @@ pub trait AppleSide: Send {
 pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide> + Send>;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
+/// The most times add-on commands and reports are passed back and forth in one loop.
+const ADDON_PUMP_ROUNDS: usize = 4;
 
 /// The system's open-at-sign-in entry on its way to the router. Only the shell makes one, so tests never register Banana.
 pub struct StartupControl(pub Box<dyn StartupRegistration>);
@@ -519,6 +521,34 @@ fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
     })
 }
 
+/// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
+/// both are quiet. False when the sink is gone.
+fn pump_addons(
+    router: &mut Router,
+    supervisor: &mut Addons,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+    now: Instant,
+) -> bool {
+    for _ in 0..ADDON_PUMP_ROUNDS {
+        let commands = router.take_addon_commands();
+        for command in &commands {
+            supervisor.player(command, now);
+        }
+        let reports = supervisor.take_reports();
+        if commands.is_empty() && reports.is_empty() {
+            break;
+        }
+        let messages = reports
+            .into_iter()
+            .flat_map(|report| router.report_addon(report))
+            .collect();
+        if !deliver(sink, messages) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Delivers messages to the page. False when the sink is gone.
 fn deliver(sink: &mut impl FnMut(CoreEvent) -> bool, messages: Vec<Outbound>) -> bool {
     messages.is_empty() || sink(CoreEvent::Deliver(messages))
@@ -782,10 +812,12 @@ fn run(
                 }
             }
             Ok(CoreMsg::Addon(event)) => {
-                if let Some(supervisor) = addons.as_mut()
-                    && !deliver(&mut sink, supervisor.event(event, Instant::now()))
-                {
-                    break;
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.event(event, Instant::now());
+                    router.allow_addon_tracks(&messages);
+                    if !deliver(&mut sink, messages) {
+                        break;
+                    }
                 }
             }
             Ok(CoreMsg::Scan(event)) => {
@@ -867,6 +899,11 @@ fn run(
             {
                 break;
             }
+        }
+        if let Some(supervisor) = addons.as_mut()
+            && !pump_addons(&mut router, supervisor, &mut sink, now)
+        {
+            break;
         }
         let requests = router.take_apple_requests();
         if let Some(side) = apple.as_mut()

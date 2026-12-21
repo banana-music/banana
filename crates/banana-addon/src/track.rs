@@ -2,11 +2,12 @@
 //!
 //! Identities stay provider-qualified. A SoundCloud track becomes `TrackIdentity::SoundCloud(Permalink)`: the same
 //! identity as a pasted link or an official search result, so the same song is the same song whichever path found it,
-//! and it plays through the official Widget with SoundCloud's own credit. Other sources get their own identity when the
-//! first add-on that can play them lands; until then their tracks are left out, so nothing unplayable reaches the page.
+//! and it plays through the official Widget with SoundCloud's own credit. A track of another source is named by its
+//! add-on source and id, and only the add-on can play it: without `play` it is left out, so nothing unplayable reaches
+//! the page.
 
 use banana_core::{
-    ids::TrackIdentity,
+    ids::{AddonTrackRef, TrackIdentity},
     soundcloud::Permalink,
     track::{PlainText, TrackMeta},
 };
@@ -15,7 +16,7 @@ use serde::Deserialize;
 /// Text fields, in bytes.
 const MAX_TEXT_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 200;
-const MAX_DURATION_MS: u32 = 24 * 60 * 60 * 1000;
+pub(crate) const MAX_DURATION_MS: u32 = 24 * 60 * 60 * 1000;
 
 /// A track as an add-on sends it. Nothing in it is trusted until [`to_track_meta`] checked it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -53,9 +54,10 @@ fn track_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'/' | b'-'))
 }
 
-/// The Banana track for an add-on's track of `source`, or `None` when it fails a check or Banana cannot play tracks of
-/// that source yet. A track never gets a blank artist: credit is required.
-pub fn to_track_meta(source: &str, track: &AddonTrack) -> Option<TrackMeta> {
+/// The Banana track for an add-on's track of `source`, or `None` when it fails a check or nothing can play it: a track
+/// of a source other than SoundCloud needs an add-on that `plays`. A track never gets a blank artist: credit is
+/// required.
+pub fn to_track_meta(source: &str, track: &AddonTrack, plays: bool) -> Option<TrackMeta> {
     if !track_id(&track.id) {
         return None;
     }
@@ -74,6 +76,7 @@ pub fn to_track_meta(source: &str, track: &AddonTrack) -> Option<TrackMeta> {
             }
             TrackIdentity::SoundCloud(link)
         }
+        _ if plays => TrackIdentity::Addon(AddonTrackRef::new(source, &track.id).ok()?),
         _ => return None,
     };
     Some(TrackMeta {
