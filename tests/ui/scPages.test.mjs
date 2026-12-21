@@ -8,7 +8,7 @@ const {songMenuItems} = await import('../../ui/js/actions.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {routeValid, setRoute} = await import('../../ui/js/router.js');
 const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
-const {scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
+const {onLinkError, onLinkQueued, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
@@ -181,6 +181,49 @@ test('SoundCloud artist and collection pages render standard layout with attribu
   });
  } finally {
   setRoute({name: 'home'});
+  resetAddons();
+ }
+});
+
+test('Collection Add to queue queues every playable SoundCloud track in collection order', async () => {
+ resetAddons();
+ resetLink();
+ const queued = [];
+ try {
+  await withBridge({
+   addSoundCloudLink: payload => { queued.push(payload); return queued.length; }
+  }, () => {
+   const links = [
+    'https://soundcloud.com/uploader/track-1',
+    'https://soundcloud.com/uploader/track-2',
+    'https://soundcloud.com/uploader/track-3'
+   ];
+   assert.equal(queueLinks(links), true);
+   assert.deepEqual(queued, [{permalink: links[0], placement: 'end'}]);
+
+   // Track 1 arrives in queue -> track 2 is sent next.
+   onLinkQueued([{id: 1, track: {identity: {soundCloud: links[0]}}}]);
+   assert.deepEqual(queued, [
+    {permalink: links[0], placement: 'end'},
+    {permalink: links[1], placement: 'end'}
+   ]);
+
+   // Even if track 2 lookup fails, track 3 is still queued.
+   assert.equal(onLinkError('lookupFailed'), true);
+   assert.deepEqual(queued, [
+    {permalink: links[0], placement: 'end'},
+    {permalink: links[1], placement: 'end'},
+    {permalink: links[2], placement: 'end'}
+   ]);
+
+   onLinkQueued([
+    {id: 1, track: {identity: {soundCloud: links[0]}}},
+    {id: 2, track: {identity: {soundCloud: links[2]}}}
+   ]);
+   assert.equal(queued.length, 3);
+  });
+ } finally {
+  resetLink();
   resetAddons();
  }
 });

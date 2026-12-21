@@ -34,7 +34,7 @@ import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openSc
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
-import {addLink, looksLikeSoundCloud, playLink, queueLink, scLink, scUserLink} from './soundcloud.js';
+import {addLink, looksLikeSoundCloud, playLink, queueLinks, scLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
@@ -229,8 +229,8 @@ document.addEventListener('click', e => {
   case 'scBrowsePlay': if (b.dataset.link) playLink(b.dataset.link); break;
   case 'scBrowseQueue': {
    const col = providerCollectionState('soundcloud', id);
-   const first = col?.tracks?.map(t => scLink(t?.identity?.soundCloud)).find(Boolean);
-   if (first) queueLink(first);
+   const links = (col?.tracks || []).map(t => scLink(t?.identity?.soundCloud)).filter(Boolean);
+   if (links.length) queueLinks(links);
    break;
   }
   case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
