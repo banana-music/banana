@@ -16,6 +16,8 @@ The page and the Rust side talk only through JSON messages. The types live in `c
 - `op` must be one of the `OpName` variants, and `allowed(sender, op)` must accept it for that sender.
 - `payload` is always an object. Operations in the `emptyOps` list in `bridge.js` send `{}` no matter what the caller passes.
 
+For a selection in Up next, `removeMany` takes `{"entries":[7,9]}`. Each ID names one queue occurrence. The host rejects the entire edit if any ID repeats or is no longer upcoming. A successful edit sends one `removedMany` notice with the count and one Undo token for the whole selection. Single rows still use `remove`.
+
 Decoding has two stages: first the envelope with the payload left raw, then a typed payload struct for that operation. Every struct uses `deny_unknown_fields`, so an extra key fails the whole message. The result is an `Inbound` value that `Router::handle` in `crates/banana-host/src/lib.rs` acts on.
 
 **To the page.** The router answers with `Outbound` values. Each one is serialized as `{"op": "<name>", "payload": ...}` and delivered by running `window.__bananaReceive(<json>)` in the page. `to_ui_script` in `crates/banana-ipc/src/bridge.rs` builds that script and escapes `<`, `>`, `&` and the two Unicode line separators so the JSON cannot break out of it. `onBridge` in `ui/js/host.js` switches on `op` and passes the payload to the module that owns it. Examples are `snapshot` (the queue), `libraryBegin` and `libraryPage` (the library in pages), `settings`, `notice` and `searchResults`. `Outbound::Player` carries commands for a player and never reaches the page.

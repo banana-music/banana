@@ -2,7 +2,7 @@ use crate::ids::EntryId;
 use crate::queue::{Entry, Group, QueueState};
 use crate::track::{PlainText, SourceRef};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -30,6 +30,9 @@ pub enum UndoLabel {
     Removal {
         title: PlainText,
     },
+    Selection {
+        count: u32,
+    },
     Move {
         title: PlainText,
     },
@@ -53,6 +56,65 @@ pub enum UndoLabel {
     },
 }
 
+/// Each removed row follows the closest surviving entry in its original group.
+/// Adjacent rows share an anchor and keep their order, including repeated songs.
+#[derive(Clone, Debug)]
+pub struct RemovedRows(Vec<RemovedRow>);
+
+#[derive(Clone, Debug)]
+struct RemovedRow {
+    entry: Entry,
+    after: Option<EntryId>,
+    was_played: bool,
+}
+
+impl RemovedRows {
+    pub(crate) fn take(
+        items: &mut Vec<Entry>,
+        selected: &BTreeSet<EntryId>,
+        played: &BTreeSet<EntryId>,
+    ) -> Self {
+        let mut removed = Vec::new();
+        let mut after = None;
+        for entry in std::mem::take(items) {
+            if selected.contains(&entry.id) {
+                // Previous can put an already played occurrence back in Up next.
+                removed.push(RemovedRow {
+                    was_played: played.contains(&entry.id),
+                    entry,
+                    after,
+                });
+            } else {
+                after = Some(entry.id);
+                items.push(entry);
+            }
+        }
+        Self(removed)
+    }
+
+    fn restore(self, items: &mut Vec<Entry>) {
+        if self.0.is_empty() {
+            return;
+        }
+        let present: BTreeSet<_> = items.iter().map(|e| e.id).collect();
+        let mut runs: BTreeMap<_, Vec<Entry>> = BTreeMap::new();
+        for row in self.0 {
+            // If playback passed the anchor, restore its songs at the front.
+            let after = row.after.filter(|id| present.contains(id));
+            runs.entry(after).or_default().push(row.entry);
+        }
+        let kept = std::mem::take(items);
+        items.extend(runs.remove(&None).into_iter().flatten());
+        for entry in kept {
+            let id = entry.id;
+            items.push(entry);
+            if let Some(run) = runs.remove(&Some(id)) {
+                items.extend(run);
+            }
+        }
+    }
+}
+
 /// Inverse actions keyed by EntryId. Never by title or index.
 #[derive(Clone, Debug)]
 pub enum UndoAction {
@@ -65,6 +127,12 @@ pub enum UndoAction {
         prev_neighbor: Option<EntryId>,
         next_neighbor: Option<EntryId>,
         was_last: bool,
+    },
+    RestoreSelection {
+        picks: RemovedRows,
+        lane: RemovedRows,
+        tail: RemovedRows,
+        lane_source: Option<SourceRef>,
     },
     /// Undo Move: swap back if both are still upcoming in the same group.
     Swap { a: EntryId, b: EntryId },
@@ -149,6 +217,29 @@ impl UndoAction {
                 } else {
                     None
                 }
+            }
+            Self::RestoreSelection {
+                picks,
+                lane,
+                tail,
+                lane_source,
+            } => {
+                if !lane.0.is_empty() && lane_source != &state.lane_source {
+                    return Some(SourceChanged);
+                }
+                let present: BTreeSet<_> = state.upcoming().map(|e| e.id).collect();
+                for row in picks.0.iter().chain(&lane.0).chain(&tail.0) {
+                    let id = row.entry.id;
+                    if state.current.as_ref().is_some_and(|e| e.id == id)
+                        || (!row.was_played && state.played.contains(&id))
+                    {
+                        return Some(AlreadyPlayed);
+                    }
+                    if present.contains(&id) {
+                        return Some(NoEffect);
+                    }
+                }
+                None
             }
             Self::Swap { a, b } => {
                 if state.played.contains(a) || state.played.contains(b) {
@@ -251,6 +342,13 @@ impl UndoAction {
                     .unwrap_or(if was_last { entries.len() } else { 0 });
                 entries.insert(index, entry);
             }
+            Self::RestoreSelection {
+                picks, lane, tail, ..
+            } => {
+                picks.restore(&mut state.picks);
+                lane.restore(&mut state.lane);
+                tail.restore(&mut state.tail);
+            }
             Self::Swap { a, b } => {
                 if let (Some((group, first)), Some((_, second))) = (state.find(a), state.find(b)) {
                     state.group_mut(group).swap(first, second);
@@ -313,7 +411,7 @@ impl UndoLabel {
             Self::PlaylistChange {
                 new_source_title, ..
             } => new_source_title,
-            Self::Clear { .. } => return PlainText::sanitize("Up next"),
+            Self::Clear { .. } | Self::Selection { .. } => return PlainText::sanitize("Up next"),
         };
         title.clone()
     }

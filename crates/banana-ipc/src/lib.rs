@@ -47,6 +47,7 @@ pub enum OpName {
     Move,
     MoveTo,
     Remove,
+    RemoveMany,
     ClearQueue,
     Jump,
     Next,
@@ -1172,6 +1173,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | Move
                 | MoveTo
                 | Remove
+                | RemoveMany
                 | ClearQueue
                 | Jump
                 | Next

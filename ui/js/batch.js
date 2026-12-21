@@ -115,8 +115,8 @@ export function removeSelected() {
   const list = $('#fs:not([hidden]) .fs-uplist, #np:not([inert]) .uplist');
   const next = list?.querySelector('.uprow:not(.selected) .upbtn[data-key]');
   (next || list?.closest?.('#fsQueue, #np')?.querySelector('[data-act="fsQueue"], [data-act="hideNP"]'))?.focus();
+  if (A.removeMany(keys) === false) return false;
   clearSel();
-  A.removeMany(keys);
   return true;
  }
  if (kind === 'playlist') {

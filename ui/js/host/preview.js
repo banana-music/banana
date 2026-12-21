@@ -1,6 +1,7 @@
 import {shuffleArr} from '../logic/util.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
+import {toast} from '../ui/toast.js';
 import {S, position, save, song, songPlays, store} from '../state.js';
 
 // Silent playback for the browser preview. Live snapshots also use played() to record local history.
@@ -27,9 +28,19 @@ export const Sim = {
  jump(key) { noteSongDirection('next'); const i = S.up.findIndex(e => e.key === key); if (i < 0) return; if (S.cur) this.hist.push(S.cur.song); S.cur = S.up[i]; S.up = S.up.slice(i + 1); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(S.cur.song); },
  remove(key) { this.removeMany([key]); },
  removeMany(keys) {
-  const gone = new Set(keys);
-  S.up = S.up.filter(e => !gone.has(e.key));
+  const gone = new Set(keys), before = S.up, current = S.cur;
+  const kept = before.filter(e => !gone.has(e.key));
+  if (before.length - kept.length !== keys.length) return;
+  S.up = kept.slice();
   this.sync();
+  if (keys.length > 1) toast(keys.length + ' songs removed from Up next', () => {
+   if (current !== S.cur || kept.length !== S.up.length || kept.some((e, i) => e !== S.up[i])) {
+    toast('The queue changed. You can no longer undo this removal.');
+    return;
+   }
+   S.up = before;
+   this.sync();
+  });
  },
  // Moves queue entry `key` to index `to` of Up next (the drag reorder); insert() puts new songs at an index.
  moveTo(key, to) { const i = S.up.findIndex(e => e.key === key); if (i < 0 || to < 0 || to >= S.up.length) return false; const [e] = S.up.splice(i, 1); S.up.splice(to, 0, e); this.sync(); return true; },

@@ -75,10 +75,8 @@ function pumpQueueJobs() {
   if (job.atomic && job.sent === 0 && job.tracks.length > budget && budget < QUEUE_CAP) break;
   const take = Math.min(budget, job.tracks.length - job.sent);
   for (let n = 0; n < take; n++) {
-   const item = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
-   if (job.op === 'remove') send('remove', {entry: item});
-   else if (job.op === 'playNextRun') send('playNextRun', {track: item, join: job.sent > 0});
-   else send(job.op, {track: item});
+   const track = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
+   send(job.op, job.op === 'playNextRun' ? {track, join: job.sent > 0} : {track});
    job.sent++;
   }
   budget -= take;
@@ -241,7 +239,10 @@ export const A = {
   if (!keys.length) return;
   if (keys.length === 1) return A.remove(keys[0]);
   if (!live) { Sim.removeMany(keys); return; }
-  queueTracks('remove', keys, quiet(keys.length, 'removed', keys.length + ' songs removed from Up next'));
+  // One command gives the whole selection one Undo token. Leave room for the envelope in a 64 KiB frame.
+  if (!hasOp('removeMany')) { toast('This version can only remove one song at a time.'); return false; }
+  if (JSON.stringify(keys).length > 65000) { toast('Select fewer songs to remove at once.'); return false; }
+  send('removeMany', {entries: keys});
  },
  // Moves a queue entry so it sits just before entry `beforeKey` (null: at the end of its own zone), for the drag reorder and the
  // keyboard step. The core moves entries only inside a zone (Play next picks, one collection source, the Add to queue tail). A live
@@ -300,6 +301,7 @@ export const NOTICE = {
  added: k => 'Added ' + k.title + (k.then ? ' · Then ' + k.then : ' · Next in queue'),
  addedToEnd: k => k.added + ' added to the end', addedAtEnd: k => 'Added ' + k.title + ' · At the end of the queue',
  cleared: k => 'Cleared ' + k.count + (k.count === 1 ? ' song' : ' songs') + ' from Up next',
+ removedMany: k => k.count + ' songs removed from Up next',
  nothingNew: () => 'All songs already queued',
  removed: k => k.title + ' removed', moved: k => k.title + ' moved to ' + k.position, jumped: k => 'Jumped to ' + k.title,
  started: k => 'Started ' + field(k, 'sourceTitle', 'source_title'),
