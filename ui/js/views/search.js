@@ -12,7 +12,7 @@ import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canProviderSearch, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scheduleProviderSearch} from '../addons.js';
+import {activeSearchProviderSources, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scheduleProviderSearch} from '../addons.js';
 import {MESSAGES, SC, addLink, looksLikeSoundCloud, linkPanel, resetLink, scLogo} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
@@ -68,19 +68,41 @@ function recentHtml() {
    results nor local files reach the page with an ISRC today, so they merge on title, artist and length. A song with no
    known length never merges on title alone. */
 const lenOf = s => s && s.durationMs > 0 ? s.durationMs / 1000 : null;
-/* Registers a transient SoundCloud search song in Lib.songs so standard search rows, top cards and playback helpers
-   can read its metadata without leaking into the local library. */
-function scSearchSong(track) {
- const id = 'sc.search.' + track.link;
+/* Registers a transient add-on search song in Lib.songs so standard search rows, top cards and playback helpers
+   can read its metadata without leaking into the local library. Stale entries are evicted when results change. */
+function providerSearchSong(providerSrc, track) {
+ if (providerSrc === 'soundcloud') {
+  const id = 'sc.search.' + track.link;
+  const s = Lib.songs.get(id) || {id, transient: true};
+  Object.assign(s, {
+   transient: true,
+   providerSearch: true,
+   providerSource: 'soundcloud',
+   title: track.title,
+   artistName: track.artist,
+   albumName: track.album || '',
+   durationMs: track.durationMs || 0,
+   identity: {soundCloud: track.link},
+   art: null,
+   sc: {link: track.link, sound: null}
+  });
+  Lib.songs.set(id, s);
+  return s;
+ }
+ const id = 'provider.search.' + providerSrc + '.' + track.idKey;
  const s = Lib.songs.get(id) || {id, transient: true};
  Object.assign(s, {
+  transient: true,
+  providerSearch: true,
+  providerSource: providerSrc,
+  service: providerSrc,
+  serviceId: track.serviceId || null,
   title: track.title,
   artistName: track.artist,
   albumName: track.album || '',
   durationMs: track.durationMs || 0,
-  identity: {soundCloud: track.link},
-  art: null,
-  sc: {link: track.link, sound: null}
+  identity: track.identity || null,
+  art: null
  });
  Lib.songs.set(id, s);
  return s;
@@ -117,12 +139,13 @@ function catalog(q) {
  for (const p of Lib.playlists.values()) playlists.push({...p, name:p.title, songs:p.songIds, total:p.songIds.length, genres:genresOf(p.songIds), src:'library', pop:6});
  const data = {songs, albums, artists, playlists};
  const providerTerm = searchText(q);
+ const keepProviderIds = new Set();
  if (providerTerm) {
   for (const providerSrc of activeProviderSourcesFor(source)) {
-   if (providerSrc !== 'soundcloud') continue;
    const tracks = providerSearchTracks(providerSrc, providerTerm);
    tracks.forEach((track, i) => {
-    const s = scSearchSong(track);
+    const s = providerSearchSong(providerSrc, track);
+    keepProviderIds.add(s.id);
     const pop = Math.max(0, 30 - 2 * i);
     songs.push({
      id: s.id,
@@ -131,13 +154,14 @@ function catalog(q) {
      album: s.albumName,
      time: s.durationMs ? fmt(s.durationMs) : '',
      len: lenOf(s),
-     src: 'soundcloud',
+     src: providerSrc,
      pop,
      providerMatch: true
     });
    });
   }
  }
+ evictProviderSearchSongs(null, keepProviderIds);
  const appleTerm = clipQuery(searchText(q));
  if (!allowsApple() || !viewOn('search')) return data;
  const localArtists = new Map(artists.map(x=>[normalize(x.name),x]));
@@ -231,7 +255,10 @@ function picture(x) {
  if (Array.isArray(x.art)) return artHtml({cover:[({bust:'avatar',diag:'slope',sun:'sunset'})[x.art[0]] || x.art[0], ...x.art.slice(1)]});
  if (x.kind === 'song') {
   const s = song(x.id);
-  if (s?.sc && !s.art) return '<span class="art scArtFallback" aria-hidden="true">' + logo('soundcloud', 24) + '</span>';
+  if (s?.providerSearch && !s.art) {
+   const mark = logo(s.providerSource || 'soundcloud', 24);
+   if (mark) return '<span class="art scArtFallback" aria-hidden="true">' + mark + '</span>';
+  }
   return artHtml(songCover(x.id));
  }
  if (x.ref) return artHtml({art:x.art,token:x.artToken,cover:x.kind==='artist'?['avatar','#332B29','#AB7852','#63463C']:null});
@@ -325,7 +352,7 @@ function card(x, top = false) {
    + topScFeedback + '</div>'
   : '';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
- const canMore = x.kind === 'song' ? !!(topSong && !topSong.sc) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
+ const canMore = x.kind === 'song' ? !!(topSong && !topSong.sc && !topSong.providerSearch) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}${topScLink ? ' scTop' : ''}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta}</span>
@@ -354,7 +381,7 @@ function rows(list, full) {
   const scAddBtn = scUrl
    ? '<button class="btn ghost findScAdd" data-act="scSearchAdd" data-link="' + esc(scUrl) + '"' + (SC.state === 'adding' ? ' disabled' : '') + '>Add to queue</button>'
    : '';
-  const acts = scUrl ? scAddBtn : (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc ? overflowBtn(x.title || s.title) : '');
+  const acts = scUrl ? scAddBtn : (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc && !s.providerSearch ? overflowBtn(x.title || s.title) : '');
   return `<div class="findRow${scUrl ? ' scRow' : ''}" data-song="${esc(x.id)}"${versionsAttr(x)}>
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>

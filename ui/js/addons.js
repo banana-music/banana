@@ -2,6 +2,7 @@ import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {scLink} from './soundcloud.js';
+import {Lib} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
@@ -195,6 +196,13 @@ export function onAddons(payload) {
  addonNotices.clear();
  for (const addon of ADDONS.list) {
   if (addon.notice) addonNotices.set(addon.id, addon.notice);
+ }
+ for (const src of [...providerSearches.keys()]) {
+  if (!canProviderSearch(src)) {
+   clearProviderEntry(providerSearches.get(src));
+   providerSearches.delete(src);
+   evictProviderSearchSongs(src);
+  }
  }
  const trackedInstallId = installingFocusId
   || (activeAddon && ADDONS.list.some(a => a.id === activeAddon && a.state === 'installing') ? activeAddon : null);
@@ -440,6 +448,15 @@ export function addonsGroupHtml() {
  return '<section class="sgroup" aria-label="Add-ons"><h3>Add-ons</h3><div class="scard">' + rows.join('') + '</div></section>';
 }
 
+export function evictProviderSearchSongs(source = null, keepIds = null) {
+ for (const [id, s] of Lib.songs) {
+  if (!s || !s.providerSearch) continue;
+  if (source && s.providerSource !== source) continue;
+  if (keepIds && keepIds.has(id)) continue;
+  Lib.songs.delete(id);
+ }
+}
+
 function clearProviderEntry(entry) {
  if (entry && entry.timer) clearTimeout(entry.timer);
 }
@@ -447,10 +464,12 @@ function clearProviderEntry(entry) {
 export function resetProviderSearch() {
  for (const entry of providerSearches.values()) clearProviderEntry(entry);
  providerSearches.clear();
+ evictProviderSearchSongs();
 }
 
 function startProviderSearch(source, term) {
  clearProviderEntry(providerSearches.get(source));
+ evictProviderSearchSongs(source);
  const entry = {source, term, request: null, tracks: [], state: 'loading', timer: 0};
  providerSearches.set(source, entry);
  entry.timer = setTimeout(() => {
@@ -499,6 +518,7 @@ export function onProviderSearchResults(payload) {
  clearTimeout(entry.timer);
  entry.timer = 0;
  entry.request = null;
+ evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (route.name === 'search') renderView({keepFocus: true});
@@ -520,7 +540,18 @@ export function providerSearchTracks(source, raw) {
    return [{link, title, artist, album, durationMs}];
   });
  }
- return [];
+ return entry.tracks.flatMap((track, index) => {
+  const title = typeof track?.title === 'string' ? track.title.trim() : '';
+  if (!title) return [];
+  const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
+  const album = typeof track?.album === 'string' ? track.album.trim() : '';
+  const rawMs = +(track.durationMs ?? track.duration_ms);
+  const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
+  const identity = track?.identity && typeof track.identity === 'object' && !Array.isArray(track.identity) ? track.identity : null;
+  const rawServiceId = identity && typeof identity[source] === 'string' ? identity[source].trim() : '';
+  const idKey = rawServiceId || String(index);
+  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs}];
+ });
 }
 
 export function providerSearchStatusHtml(source, raw, singleSource = false) {

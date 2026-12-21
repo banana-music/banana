@@ -899,3 +899,188 @@ test('A sign-in address that is not plain HTTPS is never shown or opened', async
   resetAddons();
  }
 });
+
+test('Non-SoundCloud add-on search (Spotify) renders standard results and merges into All sources', async () => {
+ resetAddons();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ setRoute({name: 'search', q: 'midnight city'});
+ const sent = [];
+ let nextId = 200;
+ try {
+  await withBridge({
+   providerSearch: payload => { sent.push(payload); return ++nextId; }
+  }, async () => {
+   onAddons({
+    addons: [{
+     id: 'spotify-librespot',
+     name: 'Spotify (unofficial)',
+     version: '0.1.0',
+     kind: 'provider',
+     source: 'spotify',
+     capabilities: ['search'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }]
+   });
+
+   selectSource('spotify');
+   const loading = viewSearch('midnight city');
+   assert.match(loading, /Searching Spotify\.\.\./);
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, [{source: 'spotify', query: 'midnight city'}]);
+   const spotifyId = nextId;
+
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'spotify',
+     query_id: spotifyId,
+     tracks: [
+      {
+       identity: {spotify: '4uLU6hMCjMI75M1A2tKUQC'},
+       title: 'Midnight City',
+       artist: 'M83',
+       album: 'Hurry Up',
+       durationMs: 243000
+      },
+      {
+       identity: {spotify: '7GhIk7Il098yCjg4BQjzvb'},
+       title: 'Midnight City (Live)',
+       artist: 'M83',
+       durationMs: 255000
+      }
+     ],
+     failed: false
+    }
+   });
+   const done = viewSearch('midnight city');
+   assert.match(done, /<h2>Top result<\/h2>/);
+   assert.match(done, /Midnight City/);
+   assert.match(done, /M83/);
+   assert.match(done, /Midnight City \(Live\)/);
+   assert.match(done, /4:15/);
+   assert.doesNotMatch(done, /No results for/);
+   assert.doesNotMatch(done, /data-act="like"/);
+
+   // All sources also queries Spotify and shows the returned tracks.
+   sent.length = 0;
+   selectSource('all');
+   viewSearch('midnight city');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, [{source: 'spotify', query: 'midnight city'}]);
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'spotify',
+     query_id: nextId,
+     tracks: [{
+      identity: {spotify: '4uLU6hMCjMI75M1A2tKUQC'},
+      title: 'Midnight City',
+      artist: 'M83',
+      durationMs: 243000
+     }],
+     failed: false
+    }
+   });
+   const allHtml = viewSearch('midnight city');
+   assert.match(allHtml, /Midnight City/);
+   assert.match(allHtml, /aria-label="Spotify"/);
+  });
+ } finally {
+  selectSource('all');
+  resetAddons();
+ }
+});
+
+test('Transient provider search songs are evicted on replacement, reset, and library reload without touching queued SoundCloud items', async () => {
+ resetAddons();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ setRoute({name: 'search', q: 'alpha'});
+ let nextId = 300;
+ try {
+  await withBridge({
+   providerSearch: () => ++nextId
+  }, async () => {
+   onAddons({
+    addons: [{
+     id: 'soundcloud-web',
+     name: 'SoundCloud (unofficial)',
+     version: '0.1.0',
+     kind: 'provider',
+     source: 'soundcloud',
+     capabilities: ['search'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }]
+   });
+
+   // Add a real queued SoundCloud item to verify it survives eviction and library reloads.
+   Lib.songs.set('sc.queued-1', {
+    id: 'sc.queued-1',
+    title: 'Queued SC Track',
+    artistName: 'Uploader',
+    sc: {link: 'https://soundcloud.com/u/queued-1', sound: null}
+   });
+
+   selectSource('soundcloud');
+   viewSearch('alpha');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'soundcloud',
+     query_id: nextId,
+     tracks: [{
+      identity: {soundCloud: 'https://soundcloud.com/u/alpha-1'},
+      title: 'Alpha One',
+      artist: 'Artist A',
+      durationMs: 120000
+     }],
+     failed: false
+    }
+   });
+   viewSearch('alpha');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
+
+   // Replacing the search with a new query evicts the old transient search song.
+   setRoute({name: 'search', q: 'beta'});
+   viewSearch('beta');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), false);
+   assert.equal(Lib.songs.has('sc.queued-1'), true);
+
+   await new Promise(resolve => setTimeout(resolve, 300));
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'soundcloud',
+     query_id: nextId,
+     tracks: [{
+      identity: {soundCloud: 'https://soundcloud.com/u/beta-1'},
+      title: 'Beta One',
+      artist: 'Artist B',
+      durationMs: 130000
+     }],
+     failed: false
+    }
+   });
+   viewSearch('beta');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), true);
+
+   // loadLibrary() must not preserve transient provider search songs, while keeping queued sc.<entry> items.
+   loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), false);
+   assert.equal(Lib.songs.has('sc.queued-1'), true);
+
+   // Re-populate and verify resetProviderSearch() evicts transient search songs too.
+   viewSearch('beta');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), true);
+   resetProviderSearch();
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), false);
+   assert.equal(Lib.songs.has('sc.queued-1'), true);
+  });
+ } finally {
+  Lib.songs.delete('sc.queued-1');
+  selectSource('all');
+  resetAddons();
+ }
+});
