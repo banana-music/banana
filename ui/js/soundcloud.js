@@ -139,9 +139,6 @@ export function scLogo(href, label, cls = '', mark = false) {
 export const workLink = s => s && s.sc ? s.sc.sound || s.sc.link : null;
 export const logoLabel = s => 'Open ' + s.title + ' by ' + s.artistName + ' on SoundCloud';
 
-/* A song row and a result card: the small cloud, linked, in the place where the other sources have their logo. */
-export const scMark = s => scLogo(scTrackLink(s) || workLink(s), logoLabel(s), 'scmk', true);
-
 /* Now playing: the linked logo and a plain link to the original page (the artist line above already credits the uploader). */
 export function scCredit(s) {
  const to = workLink(s);

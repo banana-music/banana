@@ -13,7 +13,7 @@ import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
 import {activeSearchProviderSources, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
-import {looksLikeSoundCloud, linkPanel, resetLink, scBusy, scMark} from '../soundcloud.js';
+import {looksLikeSoundCloud, linkPanel, resetLink, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
@@ -43,9 +43,6 @@ const logo = (id, size = 15) => {
  const path = id === 'all' ? ALL_ICON : sources.find(x => x.id === id)?.logo;
  return path ? `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true"><path d="${path}"/></svg>` : '';
 };
-/* The SoundCloud version of a song result, or null. SoundCloud asks for a link to the original page wherever a song of its is
-   shown, so its logo is that link. */
-const scOf = x => x.kind === 'song' ? (x.versions || [x]).map(v => song(v.id)).find(s => s?.sc) || null : null;
 /* The services an item is on. A song's logos are in play order: with more than one, the first (the one it plays from) is
    brighter than the rest. Screen readers hear the services by name. */
 const logos = (x, size = 12) => {
@@ -54,11 +51,6 @@ const logos = (x, size = 12) => {
  const merged = x.kind === 'song' && ids.length > 1;
  const spoken = id => id === 'local' ? 'this computer' : sourceName(id);
  const label = merged ? 'Plays from ' + spoken(ids[0]) + '. Also on ' + ids.slice(1).map(spoken).join(', ') : ids.map(sourceName).join(', ');
- const sc = scOf(x);
- if (sc) {
-  const list = ids.map(id => id === 'soundcloud' ? scMark(sc) : logo(id, size)).join('');
-  return merged ? `<span class="findLogos lead" role="group" aria-label="${esc(label)}">${list}</span>` : `<span class="findLogos">${list}</span>`;
- }
  return `<span class="findLogos${merged ? ' lead' : ''}" role="img" aria-label="${esc(label)}">${ids.map(id => logo(id, size)).join('')}</span>`;
 };
 export const playFrom = () => cleanPlayFrom(store.settings.playFrom);
@@ -358,16 +350,13 @@ function card(x, top = false) {
  const meta = '<span class="ellipsis">' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
- // A link cannot sit inside the card's button, so a card with SoundCloud's linked logo has its last line beside the button.
- const linked = !!topSong && !!scOf(x);
  const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
- return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}${linked ? ' linked' : ''}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
+ return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong>${linked ? '' : line}
+ <strong class="ellipsis">${name}</strong>${line}
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
- ${linked ? line : ''}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;

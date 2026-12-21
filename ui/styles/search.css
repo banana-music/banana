@@ -8,7 +8,8 @@
 .srcpill:hover,.srcpill[aria-expanded="true"]{background:var(--src-pill-on)}
 .srcdots{display:flex;align-items:center}
 .srcdot{display:flex;align-items:center;justify-content:center;flex:none;width:22px;height:22px;border-radius:50%;background:var(--src-dot);box-shadow:0 0 0 2px var(--src-ring);color:var(--text-soft)}
-.srcdot+.srcdot{margin-left:-7px}
+/* The badges touch, but none covers the logo of the one before it. */
+.srcdot+.srcdot{margin-left:-2px}
 .srcdot svg{width:13px;height:13px}
 .srcname{white-space:nowrap}
 .srcpill .srcchev{flex:none;width:14px;height:14px;color:var(--faint)}
@@ -121,13 +122,6 @@
 .findArt .scArtFallback{width:100%;height:100%}
 .findArt .scArtFallback svg{width:46px;height:46px}
 .findTrack .scArtFallback svg{width:22px;height:22px}
-/* A top result with SoundCloud's linked logo: the last line is beside the card's button. The two are centered together, as a
-   button centers what it holds, so the line is in the same place as inside it. The button still covers the whole card. */
-.findTop.linked{display:flex;flex-direction:column;justify-content:center}
-.findTop.linked .findOpen{height:auto;padding-block:0}
-.findTop.linked .findOpen::after{content:"";position:absolute;inset:0;border-radius:inherit}
-.findTop.linked>.findMeta{position:relative;padding:0 92px 0 24px;pointer-events:none}
-.findTop.linked .sclogo{pointer-events:auto}
 /* The song's link is being read: its play button pulses until it starts. */
 [aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:findBusy 1s ease-in-out infinite alternate}
 .findRow[aria-busy="true"] .findNum svg:not(.bn-np){display:block;width:16px;color:var(--text)}

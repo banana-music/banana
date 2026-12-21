@@ -115,14 +115,6 @@
 .sclogo img{display:block;height:12px;width:auto}
 .sclogo .logo-light,:root.light .sclogo .logo-dark{display:none}
 :root.light .sclogo .logo-light{display:block}
-/* The small cloud of a song row or result card: the size and color of the other sources' logos, easy to hit all the same. */
-.scmk{position:relative;padding:0;border-radius:3px;color:inherit}
-.scmk::after{content:"";position:absolute;inset:-7px -5px}
-.scmk:hover{background:none;color:var(--text)}
-.scmk .scmark{display:block;width:12px;height:12px}
-.findTop .scmk .scmark{width:13px;height:13px}
-.tt .ar .scmk{margin-right:6px;vertical-align:-1px;color:var(--faint)}
-.tt .ar .scmk:hover{color:var(--text)}
 /* A pasted link on the search page */
 .scbox{display:flex;align-items:center;gap:16px;max-width:760px;padding:14px 14px 14px 20px;border-radius:14px;background:var(--field);border:1px solid var(--field-line)}
 .scurl{flex:1;min-width:0;font-size:15px;color:var(--text-soft)}

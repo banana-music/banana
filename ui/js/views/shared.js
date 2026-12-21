@@ -1,7 +1,6 @@
 import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
-import {scMark} from '../soundcloud.js';
 import {S, addonSong, albumTitle, artistName, isLikedSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
@@ -45,7 +44,8 @@ export function trackTable(ids, ctx, opts = {}) {
   const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
   const service = serviceName(rawService) ? rawService : null;
   const disconnected = Array.isArray(opts.unavailable) && opts.unavailable.includes(id);
-  const mark = s.sc ? scMark(s) : opts.serviceLogos && service ? '<span class="tr-svc">' + serviceIcon(service, 'sm') + '<span class="sr">' + esc(serviceName(service)) + '</span></span>' : '';
+  const from = s.sc ? 'soundcloud' : opts.serviceLogos ? service : null;
+  const mark = from ? '<span class="tr-svc">' + serviceIcon(from, 'sm') + '<span class="sr">' + esc(serviceName(from)) + '</span></span>' : '';
   const artist = artistLinkHtml(s);
   const hint = disconnected ? '<span class="reconnect">' + esc('Reconnect ' + (service ? serviceName(service) : 'this service') + ' to play') + '</span>' : '';
   const sub = mark + artist + hint;

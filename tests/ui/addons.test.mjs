@@ -283,7 +283,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   });
   assert.match(viewSearch('night drive'), /Searching SoundCloud\.\.\./);
 
-  // Matching query_id renders the standard Top result card and numbered Songs rows, each with its linked credit.
+  // Matching query_id renders the standard Top result card and numbered Songs rows, each with its uploader and logo.
   onBridge({
    op: 'providerSearchResults',
    payload: {
@@ -309,15 +309,15 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   const done = viewSearch('night drive');
   assert.match(done, /<h2>Top result<\/h2>/);
   const link = 'https://soundcloud.com/uploader/night-drive', id = 'sc.search.' + link;
-  assert.match(done, /class="findCard findTop song linked"/);
+  assert.match(done, /class="findCard findTop song"/);
   assert.match(done, /class="art scArtFallback"/);
   assert.match(done, /Night &lt;Drive&gt;/);
-  // The uploader once, after the small cloud that links to the page: no words and no pill the other sources do not have.
-  const mark = '<a class="sclogo scmk" href="' + link + '" target="_blank" rel="noopener noreferrer" aria-label="Open Night &lt;Drive&gt; by DJ &amp; Co on SoundCloud">';
+  // The uploader once, after the same plain logo as the other sources: no link, no words and no pill the others do not have.
+  const mark = size => '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '"';
   const card = done.slice(done.indexOf('class="findCard findTop'), done.indexOf('<h2>Songs</h2>'));
-  assert.ok(card.includes('</button>\n <span class="findMeta"><b>Song</b><span class="findLogos">' + mark), 'the link is beside the card button, never inside it');
-  assert.match(card, /<\/a><\/span><span class="ellipsis">DJ &amp; Co<\/span><\/span>/);
-  assert.doesNotMatch(done, /Uploaded by|Open on SoundCloud|Add to queue|btn ghost/);
+  assert.ok(card.includes('<span class="findMeta"><b>Song</b>' + mark(13)));
+  assert.match(card, /<\/svg><\/span><span class="ellipsis">DJ &amp; Co<\/span><\/span>/);
+  assert.doesNotMatch(done, /Uploaded by|Open on SoundCloud|Add to queue|btn ghost|<a /);
   // The same controls as every other song: play, heart and More.
   assert.ok(card.includes('data-act="playTop" data-ctx="search" data-id="' + id + '"'));
   assert.ok(card.includes('class="heart findHeart" data-act="like" data-id="' + id + '"'));
@@ -325,7 +325,8 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   // Second track appears in numbered Songs rows with duration.
   const row = done.slice(done.indexOf('<div class="findRow"'));
   assert.match(row, /Night Drive Part 2/);
-  assert.match(row, /<span class="findMeta"><span class="findLogos"><a class="sclogo scmk" href="https:\/\/soundcloud\.com\/uploader\/night-drive-2"[^>]*>.*?<\/a><\/span><span class="ellipsis">Synth Rider<\/span><\/span>/);
+  assert.ok(row.includes('<span class="findMeta">' + mark(12)));
+  assert.match(row, /<\/svg><\/span><span class="ellipsis">Synth Rider<\/span><\/span>/);
   assert.match(row, /3:05/);
   assert.match(row, /class="heart " data-act="like"/);
   assert.match(row, /class="iconbtn" data-act="rowMore"/);
@@ -337,7 +338,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   S.up = [{key: 3, song: 'sc.3'}];
   A.playSong(id, {ids: [id], solo: true});
   assert.deepEqual(addedLinks, [{permalink: link}]);
-  assert.match(viewSearch('night drive'), /class="findCard findTop song linked" aria-busy="true"/);
+  assert.match(viewSearch('night drive'), /class="findCard findTop song" aria-busy="true"/);
   const queued = entry => ({id: entry, track: {identity: {soundCloud: link}}});
   onLinkQueued([queued(3)]);
   assert.equal(SC.state, 'adding');
@@ -431,7 +432,7 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
    const html = viewLiked({name: 'liked'});
    assert.ok(html.includes('data-song="' + likedId + '"'));
    assert.ok(html.includes('src="/art/' + 'a'.repeat(32) + '.jpg"'));
-   assert.match(html, /<a class="sclogo scmk" href="https:\/\/soundcloud\.com\/uploader\/kept"[^>]*>.*?<\/a>Up &amp; Co/);
+   assert.match(html, /<span class="tr-svc">.*?<span class="sr">SoundCloud<\/span><\/span>Up &amp; Co/);
    // Picked, it plays by its link. In a list, the songs the host can queue by themselves play.
    const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
    A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
