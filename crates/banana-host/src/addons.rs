@@ -30,6 +30,12 @@ pub enum AddonRequest {
         source: String,
         query: String,
     },
+    /// Find the artists, albums and playlists of `query`. The answer is a `providerSearchCatalog` with `query_id`.
+    SearchCatalog {
+        query_id: u32,
+        source: String,
+        query: String,
+    },
     /// Load an artist page from an add-on with `browse`. Answered by `providerArtist` with `query_id`.
     Artist {
         query_id: u32,

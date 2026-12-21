@@ -83,7 +83,7 @@ impl<P: HelperPort> Worker<P> {
                         })
                         .collect();
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                     self.request_artist_refs(&list.songs);
                 }
@@ -167,7 +167,8 @@ impl<P: HelperPort> Worker<P> {
                     }
                     // The optional views are only extras: the page opens without them. If Apple refused the editorial
                     // artwork extension, retry the same extras once without it so only the banner and wordmark are lost,
-                    // never the latest release or the similar artists.
+                    // never the latest release or the similar artists. MusicKit reports Apple's HTTP 400 for that extension
+                    // as a bare failed read with no status, so a plain `Failed` counts as a refusal too.
                     Some(Err(error)) => {
                         out.push(WorkerOut::Log(format!(
                             "apple artist extras failed: {}",
@@ -176,7 +177,9 @@ impl<P: HelperPort> Worker<P> {
                         if !plain
                             && matches!(
                                 error,
-                                CatalogError::Forbidden | CatalogError::InvalidRequest
+                                CatalogError::Forbidden
+                                    | CatalogError::InvalidRequest
+                                    | CatalogError::Failed
                             )
                             && Instant::now() < deadline
                         {
@@ -194,7 +197,7 @@ impl<P: HelperPort> Worker<P> {
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                 }
                 Some(Err(error)) => {
@@ -244,7 +247,7 @@ impl<P: HelperPort> Worker<P> {
                         list.songs.into_iter().map(|song| song.track).collect(),
                     )));
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                     self.artist_links_for(unnamed, out);
                     for (entry, id) in items {

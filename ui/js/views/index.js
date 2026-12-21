@@ -18,7 +18,7 @@ import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
 import {tintScArtist, viewScArtist} from './scArtist.js';
 import {tintScCollection, viewScCollection} from './scCollection.js';
-import {allowsApple, applySearchTopGlow, searchCols, viewSearch} from './search.js';
+import {allowsApple, applySearchTopGlow, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
@@ -84,7 +84,8 @@ export function renderView(opts = {}) {
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  saveShelves(v);
  v.innerHTML = html;
- if (route.name === 'search') applySearchTopGlow(v);
+ if (route.name === 'search') { applySearchTopGlow(v); syncPillRow(); }
+ syncSuggest();
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  afterGenreRender(v);

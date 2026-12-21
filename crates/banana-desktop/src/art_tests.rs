@@ -765,6 +765,26 @@ fn a_shown_cover_remembers_the_address_it_came_from() {
     assert_eq!(memory.origin_of(&thumb), None);
 }
 
+/// An Apple image answers with the address it came from and never with its store key; a SoundCloud one is kept under its
+/// address.
+#[test]
+fn an_image_knows_its_web_address_only_while_it_is_held() {
+    let memory = MemoryArt::default();
+    let address = "https://i1.sndcdn.com/artworks-a-t500x500.jpg";
+    let soundcloud = memory.insert(address, ArtKind::Jpeg, b"s".to_vec());
+    assert_eq!(memory.address_of(&soundcloud).as_deref(), Some(address));
+    let apple = memory
+        .insert_at(memory.epoch(), "store-key", ArtKind::Jpeg, b"a".to_vec())
+        .expect("held");
+    assert_eq!(memory.address_of(&apple), None);
+    let origin = "https://is1-ssl.mzstatic.com/image/thumb/a/b/300x300bb.jpg";
+    memory.set_origin(&apple, origin);
+    assert_eq!(memory.address_of(&apple).as_deref(), Some(origin));
+    memory.clear_thumbs();
+    assert_eq!(memory.address_of(&apple), None);
+    assert_eq!(memory.address_of("C:\\Music\\cover.jpg"), None);
+}
+
 /// High-resolution covers live in a list of their own: bounded by count and bytes, served on the same route, never pushing
 /// out a thumbnail or the playing art, cleared with the account, and refused for an epoch that has passed.
 #[test]

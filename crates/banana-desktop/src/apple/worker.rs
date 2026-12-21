@@ -280,6 +280,8 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_of: HashMap<CatalogId, Vec<AppleArtistCredit>>,
     /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
     artist_asked: HashSet<CatalogId>,
+    /// The pictures of the artists the answers so far named, for the Discord card. Cleared with the account.
+    artist_pictures: HashMap<CatalogId, ArtworkUrl>,
     artist_play: Option<ArtistPlayJob>,
     artist_play_read: Option<(u32, ArtistPlayRead)>,
     artist_play_ready: Duration,
@@ -378,6 +380,7 @@ impl<P: HelperPort> Worker<P> {
             browse: Browse::default(),
             artist_of: HashMap::new(),
             artist_asked: HashSet::new(),
+            artist_pictures: HashMap::new(),
             artist_play: None,
             artist_play_read: None,
             artist_play_ready: Duration::ZERO,

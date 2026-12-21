@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use banana_core::ids::LocalId;
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_core::sound::{Loudness, OutputQuality, SoundSettings};
+use banana_core::sound::{AudioLevels, Loudness, OutputQuality, SoundSettings};
 use banana_playback::{EngineError, EngineKind, PlaybackEngine};
 
 mod decode;
 mod dsp;
 mod fade;
 mod loudness;
+mod meter;
 mod output;
 mod pcm;
 mod worker;
@@ -213,6 +214,10 @@ impl PlaybackEngine for NativeEngine {
 
     fn loudness(&self) -> Loudness {
         self.controls.sound.loudness()
+    }
+
+    fn levels(&self) -> Option<AudioLevels> {
+        meter::unpack(self.controls.levels.load(Ordering::Relaxed))
     }
 }
 

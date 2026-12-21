@@ -70,6 +70,8 @@ pub(super) fn write_message(
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
         | Outbound::SettingsSaveFailed
+        | Outbound::DiscordPreview(_)
+        | Outbound::AudioLevels(_)
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
         | Outbound::AppleSearchFailed { .. }
@@ -89,6 +91,7 @@ pub(super) fn write_message(
         | Outbound::AppleArtState { .. }
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
+        | Outbound::ProviderSearchCatalog { .. }
         | Outbound::ProviderSearchArt { .. }
         | Outbound::ProviderBrowseArt { .. }
         | Outbound::ProviderArtist { .. }

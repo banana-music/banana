@@ -340,6 +340,19 @@ fn duo_of(id: &str) -> Value {
 }
 
 fn answer(id: u32, status: Option<u16>, data: Value) -> Notice {
+    // Status 0 stands for what MusicKit really reports for an HTTP 400: a failed read with no status at all, only the
+    // `api-failed` code (its error carries the 400 in its message, not in a `status` field).
+    if status == Some(0) {
+        return Notice::Event(Received {
+            event: Event::ApiResult(ApiResult {
+                ok: false,
+                status: None,
+                data: None,
+                code: Some(ErrorCode::ApiFailed),
+            }),
+            reply_to: Some(id),
+        });
+    }
     let ok = status.is_none();
     Notice::Event(Received {
         event: Event::ApiResult(ApiResult {

@@ -10,7 +10,7 @@ use banana_api::{
     ApiError,
     soundcloud::{self, Artwork, ArtworkKind, HttpOEmbed},
 };
-use banana_ipc::{Outbound, ProviderCover};
+use banana_ipc::{CoverOf, Outbound, ProviderCover};
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     sync::{
@@ -32,6 +32,8 @@ const MAX_OFFLINE: usize = THREADS;
 /// No query id is this large.
 const NO_SEARCH: u64 = u64::MAX;
 
+type PendingCover = (String, usize, Vec<(Option<CoverOf>, u32)>);
+
 type Fetch = Arc<dyn Fn(&str) -> Result<Artwork, ApiError> + Send + Sync>;
 
 /// The page a set of covers is for.
@@ -39,6 +41,7 @@ type Fetch = Arc<dyn Fn(&str) -> Result<Artwork, ApiError> + Send + Sync>;
 enum Page {
     /// Search results: only the newest search gets covers.
     Search,
+    Catalog,
     /// An artist or release page. The page keeps each one it loaded, so its pictures are never dropped for a newer one.
     Browse,
 }
@@ -61,6 +64,8 @@ pub struct Covers {
     /// The search the user asked for last. Replies can come in another order, so covers belong to this one and never to
     /// the reply that came last.
     newest: Arc<AtomicU64>,
+    /// The same for the newest request for artists, albums and playlists, which has an id of its own.
+    newest_catalog: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for Covers {
@@ -90,6 +95,7 @@ impl Covers {
             art,
             fetch,
             newest: Arc::new(AtomicU64::new(NO_SEARCH)),
+            newest_catalog: Arc::new(AtomicU64::new(NO_SEARCH)),
         }
     }
 
@@ -98,22 +104,38 @@ impl Covers {
         self.newest.store(query_id.into(), Ordering::SeqCst);
     }
 
-    /// Answers with the covers already held, and downloads the others. `wanted` pairs a track's place in the results with
-    /// the address its add-on gave. A late answer to an older search gets none and leaves the newer one alone.
+    /// The same as [`Self::expect`] for a request for artists, albums and playlists. The tracks' covers go on.
+    pub fn expect_catalog(&self, query_id: u32) {
+        self.newest_catalog.store(query_id.into(), Ordering::SeqCst);
+    }
+
+    /// Answers with the covers already held, and downloads the others. `wanted` names a result by its list (`None` for
+    /// tracks) and place, with the picture address its add-on gave. All of one call are tracks, or none is. A late
+    /// answer to an older search gets none and leaves the newer one alone.
     pub fn start(
         &self,
         source: &str,
         query_id: u32,
-        wanted: &[(u32, String)],
+        wanted: &[(Option<CoverOf>, u32, String)],
         sink: &EventSink,
     ) -> Option<Outbound> {
-        if self.newest.load(Ordering::SeqCst) != u64::from(query_id) {
+        let page = if wanted.first().is_some_and(|(of, ..)| of.is_some()) {
+            Page::Catalog
+        } else {
+            Page::Search
+        };
+        if !self.current(page, query_id) {
             return None;
         }
-        let wanted = wanted.iter().filter_map(|(index, address)| {
-            Some((*index, soundcloud::cover_url(address)?, MAX_COVER_BYTES))
+        let wanted = wanted.iter().filter_map(|(of, index, address)| {
+            Some((
+                *of,
+                *index,
+                soundcloud::cover_url(address)?,
+                MAX_COVER_BYTES,
+            ))
         });
-        self.get(Page::Search, source, query_id, wanted, sink)
+        self.get(page, source, query_id, wanted, sink)
     }
 
     /// [`Covers::start`] for an artist or release page.
@@ -127,10 +149,10 @@ impl Covers {
         let wanted = wanted.iter().filter_map(|one| {
             Some(if one.large {
                 let url = soundcloud::large_cover_url(&one.address)?;
-                (one.index, url, MAX_LARGE_BYTES)
+                (None, one.index, url, MAX_LARGE_BYTES)
             } else {
                 let url = soundcloud::cover_url(&one.address)?;
-                (one.index, url, MAX_COVER_BYTES)
+                (None, one.index, url, MAX_COVER_BYTES)
             })
         });
         self.get(Page::Browse, source, query_id, wanted, sink)
@@ -141,23 +163,24 @@ impl Covers {
         page: Page,
         source: &str,
         query_id: u32,
-        wanted: impl Iterator<Item = (u32, String, usize)>,
+        wanted: impl Iterator<Item = (Option<CoverOf>, u32, String, usize)>,
         sink: &EventSink,
     ) -> Option<Outbound> {
         let search = u64::from(query_id);
+        let newest = self.latest(page);
         let mut held = Vec::new();
         // One download for each address, however many places show it: an artist's avatar also stands in for every
         // release without a picture of its own.
-        let mut missing: VecDeque<(String, usize, Vec<u32>)> = VecDeque::new();
+        let mut missing: VecDeque<PendingCover> = VecDeque::new();
         let mut queued = HashMap::new();
-        for (index, url, max) in wanted {
+        for (of, index, url, max) in wanted {
             match self.art.find_source(&url) {
-                Some(art_url) => held.push(ProviderCover { index, art_url }),
+                Some(art_url) => held.push(ProviderCover { index, art_url, of }),
                 None => match queued.entry(url.clone()) {
-                    Entry::Occupied(at) => missing[*at.get()].2.push(index),
+                    Entry::Occupied(at) => missing[*at.get()].2.push((of, index)),
                     Entry::Vacant(at) => {
                         at.insert(missing.len());
-                        missing.push_back((url, max, vec![index]));
+                        missing.push_back((url, max, vec![(of, index)]));
                     }
                 },
             }
@@ -168,7 +191,7 @@ impl Covers {
         for _ in 0..threads {
             let (missing, offline) = (Arc::clone(&missing), Arc::clone(&offline));
             let (art, fetch) = (Arc::clone(&self.art), Arc::clone(&self.fetch));
-            let (newest, sink) = (Arc::clone(&self.newest), Arc::clone(sink));
+            let (newest, sink) = (Arc::clone(newest), Arc::clone(sink));
             let source = source.to_owned();
             // A thread that cannot start leaves its share to the others, or the placeholders in place.
             let _ = thread::Builder::new()
@@ -206,8 +229,9 @@ impl Covers {
                                 query_id,
                                 covers: places
                                     .into_iter()
-                                    .map(|index| ProviderCover {
+                                    .map(|(of, index)| ProviderCover {
                                         index,
+                                        of,
                                         art_url: art_url.clone(),
                                     })
                                     .collect(),
@@ -222,6 +246,17 @@ impl Covers {
         message(page, source, query_id, held)
     }
 
+    fn latest(&self, page: Page) -> &Arc<AtomicU64> {
+        match page {
+            Page::Catalog => &self.newest_catalog,
+            Page::Search | Page::Browse => &self.newest,
+        }
+    }
+
+    fn current(&self, page: Page, query_id: u32) -> bool {
+        page == Page::Browse || self.latest(page).load(Ordering::SeqCst) == u64::from(query_id)
+    }
+
     /// The page message for a cover that arrived, unless the user has searched for something else since.
     pub fn arrived(&self, arrived: Arrived) -> Option<Outbound> {
         let Arrived {
@@ -230,7 +265,7 @@ impl Covers {
             query_id,
             covers,
         } = arrived;
-        (page == Page::Browse || self.newest.load(Ordering::SeqCst) == u64::from(query_id))
+        self.current(page, query_id)
             .then(|| message(page, &source, query_id, covers))
             .flatten()
     }
@@ -244,7 +279,7 @@ fn message(
 ) -> Option<Outbound> {
     let source = source.to_owned();
     (!covers.is_empty()).then_some(match page {
-        Page::Search => Outbound::ProviderSearchArt {
+        Page::Search | Page::Catalog => Outbound::ProviderSearchArt {
             source,
             query_id,
             covers,

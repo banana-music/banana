@@ -129,6 +129,9 @@ impl<P: HelperPort> Worker<P> {
     pub(super) fn register_songs(&mut self, songs: &[AppleSong]) {
         for song in songs {
             self.register_track_art(&song.track, song.artwork.as_ref());
+            for artist in &song.artists {
+                self.remember_artist_picture(&artist.id, artist.artwork.as_ref());
+            }
         }
     }
 
@@ -150,6 +153,7 @@ impl<P: HelperPort> Worker<P> {
         );
         let artwork = page.artwork.as_ref();
         self.register_art(portrait, artwork, thumb_source(artwork));
+        self.remember_artist_picture(&page.id, artwork);
         for (role, template, size, png) in [
             (ArtRole::Banner, &page.banner, EDITORIAL_BANNER_BOX, false),
             (ArtRole::Logo, &page.logo, EDITORIAL_LOGO_BOX, true),
