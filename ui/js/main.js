@@ -494,6 +494,7 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
  S.cur = Sim.entry(store.resume.song); S.posMs = Math.min(+store.resume.posMs || 0, song(store.resume.song).durationMs || 0); S.up = (store.resume.up || []).filter(id => song(id)).map(id => Sim.entry(id)); S.canNext = S.up.length > 0;
 }
 applySettings();
+if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
@@ -501,7 +502,6 @@ installNowPlayingExtras();
 initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, change: updateSleepButton, tick: updateSleepButton});
 onPlayerChange();
 if (live) {
- connectHost();
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();

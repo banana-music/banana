@@ -69,6 +69,7 @@ pub(super) fn write_message(
         | Outbound::LibraryBegin { .. }
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
+        | Outbound::PlaylistGenre { .. }
         | Outbound::SettingsSaveFailed
         | Outbound::DiscordPreview(_)
         | Outbound::AudioLevels(_)

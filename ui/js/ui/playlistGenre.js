@@ -1,4 +1,6 @@
 import {colOf, ensureCol, viewOn} from '../appleBrowse.js';
+import {hasOp, send} from '../host.js';
+import {cleanGenre} from '../logic/appleWire.js';
 import {genreKey} from '../logic/genreTiles.js';
 import {filterPlaylistGenres, playlistGenreOptions, setPlaylistGenre} from '../logic/playlistGenres.js';
 import {clamp} from '../logic/util.js';
@@ -13,6 +15,21 @@ const PANEL = 'playlistGenrePicker';
 const OPTIONS = 'playlistGenreOptions';
 let source = null;
 let picker = null;
+let requestedKey = null;
+
+export function onPlaylistGenre({key, genre} = {}) {
+ if (typeof key !== 'string') return;
+ const previous = store.playlistGenres.get(key);
+ const next = cleanGenre(genre);
+ setPlaylistGenre(store.playlistGenres, key, next);
+ if (key === source?.key && previous !== next) renderView({keepFocus: true});
+}
+
+export function savePlaylistGenre(key, genre) {
+ setPlaylistGenre(store.playlistGenres, key, genre);
+ if (hasOp('setPlaylistGenre')) send('setPlaylistGenre', {key, genre});
+ else save();
+}
 
 export function beginPlaylistGenreRender() { source = null; }
 
@@ -44,6 +61,12 @@ function placePicker() {
 }
 
 export function afterPlaylistGenreRender(view) {
+ const key = source?.key ?? null;
+ if (key !== requestedKey) {
+  if (!key) requestedKey = null;
+  else if (hasOp('requestPlaylistGenre') && send('requestPlaylistGenre', {key}) !== null) requestedKey = key;
+ }
+
  if (!picker) return;
  const next = source?.key === picker.key && view.querySelector('[data-act="playlistGenre"]');
  if (!next) { closePicker(); return; }
@@ -68,8 +91,7 @@ function select(index) {
  const {key, choices} = picker;
  const choice = choices[index];
  if (choice === undefined) return;
- setPlaylistGenre(store.playlistGenres, key, choice);
- save();
+ savePlaylistGenre(key, choice);
  closePicker(true);
  renderView({keepFocus: true});
 }

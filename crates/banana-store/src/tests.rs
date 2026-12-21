@@ -55,7 +55,7 @@ fn preferences_defaults_match_contract() {
     assert!(!p.tour_dismissed);
     assert!(p.close_to_tray);
     assert!(p.resume);
-    assert_eq!(MAX_PREFS_BYTES, 16_384);
+    assert_eq!(MAX_PREFS_BYTES, 368_640);
 }
 
 #[test]
@@ -445,6 +445,31 @@ fn file_backend_round_trips_and_a_missing_file_is_none() {
     save_prefs(&mut backend, &changed).expect("save creates the folder and the file");
     let reopened = FileBackend::new(scratch.file("prefs.json"));
     assert_eq!(load_prefs(&reopened), (changed, None));
+}
+
+#[test]
+fn file_backend_reopens_playlist_genres_and_keeps_the_newest_512() {
+    let scratch = Scratch::new("playlist-genres");
+    let path = scratch.file("prefs.json");
+    let mut prefs = Preferences::default();
+    let genre = "??".repeat(96);
+    for index in 0..513 {
+        let key = format!("local:{index:0250}");
+        assert!(prefs.set_playlist_genre(key, Some(genre.clone())));
+    }
+    let apple_key = format!("apple:{}", "a".repeat(64));
+    assert!(prefs.set_playlist_genre(apple_key.clone(), Some("Indie Rock".into())));
+    save_prefs(&mut FileBackend::new(&path), &prefs).unwrap();
+
+    let (reopened, warning) = load_prefs(&FileBackend::new(&path));
+    assert_eq!(warning, None);
+    assert_eq!(reopened.playlist_genres.len(), 512);
+    assert_eq!(reopened.playlist_genre(&format!("local:{1:0250}")), None);
+    assert_eq!(
+        reopened.playlist_genre(&format!("local:{2:0250}")),
+        Some(genre.as_str())
+    );
+    assert_eq!(reopened.playlist_genre(&apple_key), Some("Indie Rock"));
 }
 
 #[test]

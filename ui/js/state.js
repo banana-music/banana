@@ -259,12 +259,17 @@ function write() {
  trimAppleLikes();
  trimAppleLikes(store.scLikes);
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, playlistGenres: [...store.playlistGenres], plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plFolders: store.plFolders, plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, ...(hostPlaylistGenres ? {} : {playlistGenres: [...store.playlistGenres]}), plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plFolders: store.plFolders, plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
 // Saves are batched for 150 ms. flushSave writes a pending one at once: settings changes call it, and
 // main.js calls it when the page goes away, so a reload inside the window loses nothing.
+let hostPlaylistGenres = false;
+export function useHostPlaylistGenres() {
+ hostPlaylistGenres = true;
+ store.playlistGenres.clear();
+}
 export function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; write(); }, 150); }
 export function flushSave() { if (!saveTimer) return; clearTimeout(saveTimer); saveTimer = 0; write(); }
 
