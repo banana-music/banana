@@ -213,7 +213,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "account", "play"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "account", "play"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -1347,4 +1347,400 @@ fn a_play_that_goes_quiet_after_starting_fails_unless_paused_or_ended() {
         reports.contains(&PlayerReport::Ended { entry: ENTRY() })
     });
     assert!(quiet(&mut harness).is_empty());
+}
+
+fn hello_browse(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({
+            "type": "hello",
+            "protocol": 1,
+            "capabilities": ["search", "browse"]
+        })],
+        Some("artist") => vec![json!({
+            "type": "artist",
+            "id": message["id"],
+            "artist": {
+                "id": "soundcloud:users:42",
+                "name": "Uploader",
+                "permalink": "https://www.soundcloud.com/uploader/?si=1",
+                "avatarUrl": "https://i1.sndcdn.com/avatars-42.jpg"
+            },
+            "tracks": [
+                {"id": "sc-1", "title": "Night Drive", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/night-drive", "durationMs": 200000},
+                {"id": "sc-bad", "title": "No Artist", "artist": " ",
+                 "permalink": "https://soundcloud.com/uploader/bad"}
+            ],
+            "collections": [
+                {"id": "soundcloud:playlists:7", "title": "Night EP", "kind": "ep", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/sets/night-ep", "releaseYear": "2025", "trackCount": 4},
+                {"id": "soundcloud:playlists:bad", "title": "Not a set", "kind": "album", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/not-a-set"}
+            ]
+        })],
+        Some("collection") => vec![json!({
+            "type": "collection",
+            "id": message["id"],
+            "collection": {
+                "id": "soundcloud:playlists:7",
+                "title": "Night EP",
+                "kind": "ep",
+                "artist": "Uploader",
+                "artistPermalink": "https://soundcloud.com/uploader/",
+                "permalink": "https://soundcloud.com/uploader/sets/night-ep",
+                "artworkUrl": "https://i1.sndcdn.com/artworks-7.jpg",
+                "releaseYear": "2025",
+                "trackCount": 1
+            },
+            "tracks": [
+                {"id": "sc-1", "title": "Night Drive", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/night-drive", "durationMs": 200000}
+            ]
+        })],
+        _ => Vec::new(),
+    }
+}
+
+fn browse_error(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["browse"]})],
+        Some("artist" | "collection") => {
+            vec![json!({"type": "error", "id": message["id"], "code": "notFound"})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn browse_silent(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["browse"]})],
+        _ => Vec::new(),
+    }
+}
+
+fn browse_oversized(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["browse"]})],
+        Some("artist") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({
+                        "id": format!("sc-{n}"),
+                        "title": "t".repeat(512),
+                        "artist": "a".repeat(512),
+                        "album": "b".repeat(512),
+                        "durationMs": 200_000,
+                        "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")
+                    })
+                })
+                .collect();
+            let collections: Vec<Value> = (0..banana_addon::MAX_COLLECTIONS)
+                .map(|n| {
+                    json!({
+                        "id": format!("soundcloud:playlists:{n}"),
+                        "title": "c".repeat(512),
+                        "kind": "album",
+                        "artist": "a".repeat(512),
+                        "permalink": format!("https://soundcloud.com/uploader/sets/set-{n:02}")
+                    })
+                })
+                .collect();
+            vec![json!({
+                "type": "artist",
+                "id": message["id"],
+                "artist": {"id": "soundcloud:users:42", "name": "Uploader", "permalink": "https://soundcloud.com/uploader"},
+                "tracks": tracks,
+                "collections": collections
+            })]
+        }
+        Some("collection") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({
+                        "id": format!("sc-{n}"),
+                        "title": "t".repeat(512),
+                        "artist": "a".repeat(512),
+                        "album": "b".repeat(512),
+                        "durationMs": 200_000,
+                        "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")
+                    })
+                })
+                .collect();
+            vec![json!({
+                "type": "collection",
+                "id": message["id"],
+                "collection": {
+                    "id": "soundcloud:playlists:7",
+                    "title": "Big Set",
+                    "kind": "album",
+                    "artist": "Uploader",
+                    "permalink": "https://soundcloud.com/uploader/sets/big-set"
+                },
+                "tracks": tracks
+            })]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn browse_requires_capability_and_routes_artist_and_collection_replies() {
+    let mut no_browse = Harness::new("browse-gated", &[("sc-search", "soundcloud", hello_search)]);
+    no_browse.addons.start(no_browse.now);
+    no_browse.switch("sc-search", true);
+    no_browse.until(has_state("sc-search", AddonState::On));
+    let out = no_browse.request(AddonRequest::Artist {
+        query_id: 10,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::ProviderArtist {
+            query_id: 10,
+            artist: None,
+            failed: true,
+            ..
+        }]
+    ));
+    let out = no_browse.request(AddonRequest::Collection {
+        query_id: 11,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/night-ep".into(),
+    });
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::ProviderCollection {
+            query_id: 11,
+            collection: None,
+            failed: true,
+            ..
+        }]
+    ));
+
+    let mut harness = Harness::new("browse-ok", &[("sc-browse", "soundcloud", hello_browse)]);
+    harness.addons.start(harness.now);
+    harness.switch("sc-browse", true);
+    harness.until(has_state("sc-browse", AddonState::On));
+
+    assert!(
+        harness
+            .request(AddonRequest::Artist {
+                query_id: 20,
+                source: "soundcloud".into(),
+                target: "https://soundcloud.com/uploader".into(),
+            })
+            .is_empty()
+    );
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderArtist { query_id: 20, .. }))
+    });
+    let artist_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderArtist { query_id: 20, .. }))
+        .unwrap();
+    match &artist_msg {
+        Outbound::ProviderArtist {
+            source,
+            artist: Some(artist),
+            tracks,
+            collections,
+            failed: false,
+            ..
+        } => {
+            assert_eq!(source, "soundcloud");
+            assert_eq!(artist.permalink, "https://soundcloud.com/uploader");
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(collections.len(), 1);
+            assert_eq!(
+                collections[0].permalink,
+                "https://soundcloud.com/uploader/sets/night-ep"
+            );
+        }
+        other => panic!("unexpected artist outbound: {other:?}"),
+    }
+
+    assert!(
+        harness
+            .request(AddonRequest::Collection {
+                query_id: 21,
+                source: "soundcloud".into(),
+                target: "https://soundcloud.com/uploader/sets/night-ep".into(),
+            })
+            .is_empty()
+    );
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderCollection { query_id: 21, .. }))
+    });
+    let col_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderCollection { query_id: 21, .. }))
+        .unwrap();
+    match &col_msg {
+        Outbound::ProviderCollection {
+            source,
+            collection: Some(col),
+            tracks,
+            failed: false,
+            ..
+        } => {
+            assert_eq!(source, "soundcloud");
+            assert_eq!(
+                col.artist_permalink.as_deref(),
+                Some("https://soundcloud.com/uploader")
+            );
+            assert_eq!(tracks.len(), 1);
+        }
+        other => panic!("unexpected collection outbound: {other:?}"),
+    }
+}
+
+#[test]
+fn browse_errors_timeouts_and_shutdown_answer_failed() {
+    let mut err_h = Harness::new("browse-err", &[("sc-err", "soundcloud", browse_error)]);
+    err_h.addons.start(err_h.now);
+    err_h.switch("sc-err", true);
+    err_h.until(has_state("sc-err", AddonState::On));
+    err_h.request(AddonRequest::Artist {
+        query_id: 30,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/missing".into(),
+    });
+    let out = err_h.until(|out| {
+        out.iter().any(|m| {
+            matches!(
+                m,
+                Outbound::ProviderArtist {
+                    query_id: 30,
+                    failed: true,
+                    ..
+                }
+            )
+        })
+    });
+    assert!(!out.is_empty());
+
+    let mut quiet = Harness::new(
+        "browse-timeout",
+        &[("sc-quiet", "soundcloud", browse_silent)],
+    );
+    quiet.addons.start(quiet.now);
+    quiet.switch("sc-quiet", true);
+    quiet.until(has_state("sc-quiet", AddonState::On));
+    quiet.request(AddonRequest::Artist {
+        query_id: 31,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/slow".into(),
+    });
+    quiet.request(AddonRequest::Collection {
+        query_id: 32,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/slow/sets/ep".into(),
+    });
+    let timed_out = quiet.addons.tick(quiet.now + REQUEST_TIMEOUT);
+    assert!(timed_out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtist {
+            query_id: 31,
+            failed: true,
+            ..
+        }
+    )));
+    assert!(timed_out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderCollection {
+            query_id: 32,
+            failed: true,
+            ..
+        }
+    )));
+
+    quiet.request(AddonRequest::Artist {
+        query_id: 33,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/stopping".into(),
+    });
+    quiet.request(AddonRequest::Collection {
+        query_id: 34,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/stopping/sets/ep".into(),
+    });
+    let closed = quiet.switch("sc-quiet", false);
+    assert!(closed.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtist {
+            query_id: 33,
+            failed: true,
+            ..
+        }
+    )));
+    assert!(closed.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderCollection {
+            query_id: 34,
+            failed: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
+    let mut harness = Harness::new(
+        "browse-oversized",
+        &[("sc-big", "soundcloud", browse_oversized)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sc-big", true);
+    harness.until(has_state("sc-big", AddonState::On));
+
+    harness.request(AddonRequest::Artist {
+        query_id: 40,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderArtist { query_id: 40, .. }))
+    });
+    let artist_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderArtist { query_id: 40, .. }))
+        .unwrap();
+    assert!(banana_ipc::encode(&artist_msg).is_ok());
+    match artist_msg {
+        Outbound::ProviderArtist {
+            artist: Some(_),
+            tracks,
+            failed: false,
+            ..
+        } => assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS),
+        other => panic!("unexpected oversized artist reply: {other:?}"),
+    }
+
+    harness.request(AddonRequest::Collection {
+        query_id: 41,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/big-set".into(),
+    });
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderCollection { query_id: 41, .. }))
+    });
+    let col_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderCollection { query_id: 41, .. }))
+        .unwrap();
+    assert!(banana_ipc::encode(&col_msg).is_ok());
+    match col_msg {
+        Outbound::ProviderCollection {
+            collection: Some(_),
+            tracks,
+            failed: false,
+            ..
+        } => assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS),
+        other => panic!("unexpected oversized collection reply: {other:?}"),
+    }
 }

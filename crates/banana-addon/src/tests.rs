@@ -513,3 +513,121 @@ fn playback_messages_have_stable_wire_names_and_bounded_times() {
         assert_eq!(decode(bad.clone()), Err(FrameError::Malformed), "{bad}");
     }
 }
+
+#[test]
+fn browse_messages_validate_and_clean_artist_and_collection_views() {
+    assert_eq!(
+        serde_json::to_value(HostMessage::Artist {
+            id: 7,
+            target: "https://soundcloud.com/uploader".into()
+        })
+        .unwrap(),
+        json!({"type": "artist", "id": 7, "ref": "https://soundcloud.com/uploader"})
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::Collection {
+            id: 8,
+            target: "https://soundcloud.com/uploader/sets/ep".into()
+        })
+        .unwrap(),
+        json!({"type": "collection", "id": 8, "ref": "https://soundcloud.com/uploader/sets/ep"})
+    );
+
+    let artist_msg = AddonMessage::decode(
+        &serde_json::to_vec(&json!({
+            "type": "artist",
+            "id": 7,
+            "artist": {
+                "id": "soundcloud:users:42",
+                "name": "  Uploader ",
+                "permalink": "https://www.soundcloud.com/uploader/?si=1",
+                "avatarUrl": "https://i1.sndcdn.com/avatars-42.jpg",
+                "location": "Warsaw, PL",
+                "followersCount": 120
+            },
+            "tracks": [],
+            "collections": [{
+                "id": "soundcloud:playlists:9",
+                "title": "Night EP",
+                "kind": "ep",
+                "artist": "Uploader",
+                "permalink": "https://m.soundcloud.com/uploader/sets/night-ep/",
+                "releaseYear": "2025",
+                "trackCount": 4
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(artist_msg.answers(), Some(7));
+    let AddonMessage::Artist {
+        artist,
+        collections,
+        ..
+    } = artist_msg
+    else {
+        panic!("expected artist");
+    };
+    let view = to_artist_view("soundcloud", &artist).unwrap();
+    assert_eq!(view.name.as_str(), "Uploader");
+    assert_eq!(view.permalink, "https://soundcloud.com/uploader");
+    let view_json = serde_json::to_string(&view).unwrap();
+    assert!(
+        !view_json.contains("sndcdn.com"),
+        "raw remote avatar URL must not reach the page"
+    );
+
+    let summary = to_collection_summary_view("soundcloud", &collections[0]).unwrap();
+    assert_eq!(summary.kind, CollectionKind::Ep);
+    assert_eq!(
+        summary.permalink,
+        "https://soundcloud.com/uploader/sets/night-ep"
+    );
+    assert_eq!(summary.release_year.as_deref(), Some("2025"));
+
+    let col_msg = AddonMessage::decode(
+        &serde_json::to_vec(&json!({
+            "type": "collection",
+            "id": 8,
+            "collection": {
+                "id": "soundcloud:playlists:9",
+                "title": "Night EP",
+                "kind": "album",
+                "artist": "Uploader",
+                "artistPermalink": "https://soundcloud.com/uploader/",
+                "permalink": "https://soundcloud.com/uploader/sets/night-ep",
+                "artworkUrl": "https://i1.sndcdn.com/artworks-9.jpg",
+                "releaseYear": "2025"
+            },
+            "tracks": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(col_msg.answers(), Some(8));
+    let AddonMessage::Collection { collection, .. } = col_msg else {
+        panic!("expected collection");
+    };
+    let col_view = to_collection_view("soundcloud", &collection).unwrap();
+    assert_eq!(
+        col_view.artist_permalink.as_deref(),
+        Some("https://soundcloud.com/uploader")
+    );
+    assert!(
+        !serde_json::to_string(&col_view)
+            .unwrap()
+            .contains("sndcdn.com")
+    );
+
+    assert!(is_browse_ref("https://soundcloud.com/uploader"));
+    assert!(!is_browse_ref(""));
+    assert!(!is_browse_ref("https://soundcloud.com/<bad>"));
+    assert_eq!(
+        canonical_soundcloud_user("https://soundcloud.com/discover"),
+        None
+    );
+    assert_eq!(
+        canonical_soundcloud_set("https://soundcloud.com/uploader/track"),
+        None
+    );
+}

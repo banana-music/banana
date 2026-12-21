@@ -30,6 +30,18 @@ pub enum AddonRequest {
         source: String,
         query: String,
     },
+    /// Load an artist page from an add-on with `browse`. Answered by `providerArtist` with `query_id`.
+    Artist {
+        query_id: u32,
+        source: String,
+        target: String,
+    },
+    /// Load an album or playlist page from an add-on with `browse`. Answered by `providerCollection` with `query_id`.
+    Collection {
+        query_id: u32,
+        source: String,
+        target: String,
+    },
     /// Turn an add-on on or off.
     SetEnabled { id: String, enabled: bool },
     /// Install an official add-on, or update it to its newest release.
@@ -149,13 +161,17 @@ fn is_addon(slot: &WindowSlot) -> bool {
 }
 
 impl Router {
-    /// Remembers the add-on tracks of search results on their way to the page.
+    /// Remembers the add-on tracks of search and browse results on their way to the page.
     pub fn allow_addon_tracks(&mut self, messages: &[Outbound]) {
         for message in messages {
-            if let Outbound::ProviderSearchResults { tracks, .. } = message {
-                for track in tracks {
-                    self.addons.allow(track);
-                }
+            let tracks = match message {
+                Outbound::ProviderSearchResults { tracks, .. }
+                | Outbound::ProviderArtist { tracks, .. }
+                | Outbound::ProviderCollection { tracks, .. } => tracks,
+                _ => continue,
+            };
+            for track in tracks {
+                self.addons.allow(track);
             }
         }
     }
