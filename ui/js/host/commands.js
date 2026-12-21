@@ -116,7 +116,7 @@ const CANCELLED_QUIET_MS = 1500;
    song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
    page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
 export const PLAY = {bounded: false};
-const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'playlist', 'album']);
+const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'playlist', 'album']);
 export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
 
 /* Actions: one surface for the UI, two engines behind it */

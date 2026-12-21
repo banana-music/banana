@@ -30,11 +30,12 @@ import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleC
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, fwd, go, route} from './router.js';
-import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openScCollectionContextMenu} from './rowMenus.js';
+import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {playPage} from './scPlay.js';
+import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, queueLinks, scLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
@@ -233,6 +234,8 @@ document.addEventListener('click', e => {
    break;
   }
   case 'scCollectionMore': openScCollectionContextMenu(b, id, b.dataset.artistRef || ''); break;
+  case 'spotifyRetry': retrySpotifyPage(b.dataset.kind, id); renderView({keepFocus: true}); break;
+  case 'spotifyAlbumMore': openSpotifyAlbumMenu(b, id); break;
   case 'scBrowsePlay': if (b.dataset.link) { cancelRun(); playLink(b.dataset.link); } break;
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
   case 'scBrowseQueue': {

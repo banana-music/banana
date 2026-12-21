@@ -384,6 +384,8 @@ impl Router {
                     IpcError::AppleUnavailable
                 },
             }],
+            // Only for the Discord preview, which the desktop shell draws.
+            AppleEvent::PreviewPicture { .. } => Vec::new(),
             AppleEvent::Art { entry, path } => {
                 if self.apple.active != Some(entry) || !is_art_path(&path) {
                     return Vec::new();
