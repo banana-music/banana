@@ -727,8 +727,7 @@ test('local output picker uses host devices and reports the actual stream format
   assert.deepEqual(sent, [{key: 'outputDevice', value: 'speakers'}, {key: 'outputDevice', value: ''}]);
   H.settings.audioOutput.path.streamRate = 44100;
   assert.match(sectionHtml('audio'), /No resampling by Banana/);
-  assert.match(html, /Switches devices while you listen/);
-  assert.match(html, /If paused, it switches when you resume/);
+  assert.match(html, /For local files; switches while playing\./);
   H.settings = cleanSettings({...H.settings, audioOutput: {...H.settings.audioOutput, switchFailed: true}});
   assert.match(sectionHtml('audio'), /Could not switch output\. Playback is still on the previous device/);
   assert.doesNotMatch(sectionHtml('audio'), /Using the system default because/);
@@ -774,10 +773,9 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   assert.deepEqual(checked(html, 'resampler'), ['balanced']);
   assert.ok(control(html, 'bitDepth').every(c => c.includes('disabled')));
   assert.equal(lockOf('bitDepth').note, SHARED_DEPTH_NOTE);
-  assert.match(html, /While a song plays, Banana takes the output device for itself/);
-  assert.match(html, /Other apps on that device go silent until you pause or the music stops/);
-  // Resume says which songs come back. Apple Music is named only when its route is on.
-  assert.match(sectionHtml('playback'), /your local Up next\. SoundCloud songs are not saved, so they do not come back/);
+  assert.match(html, /Takes the output device for local files; other apps go silent until paused\./);
+  // Resume stays concise.
+  assert.match(sectionHtml('playback'), /Reopens your local song and Up next where you left off\./);
   // In shared mode nothing claims a bit depth Windows does not report, even if a host sent one.
   assert.match(html, /Source 44\.1 kHz 16-bit, output stream 48 kHz\. Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and does not report the bit depth it sends to the device/);
   const pathLine = /id="dsc-outputPath">([^<]*)</.exec(html)[1];
