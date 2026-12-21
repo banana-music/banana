@@ -710,6 +710,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtDemand,
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
+        OpName::ProviderSearchCatalog,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::SetAddonEnabled,
@@ -3183,8 +3184,24 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         json!({"source": "soundcloud", "query": "   "}),
         json!({"source": "soundcloud", "query": "a".repeat(121)}),
     ] {
-        assert_eq!(run("providerSearch", bad).unwrap_err(), IpcError::Bounds);
+        assert_eq!(
+            run("providerSearch", bad.clone()).unwrap_err(),
+            IpcError::Bounds
+        );
+        assert_eq!(
+            run("providerSearchCatalog", bad).unwrap_err(),
+            IpcError::Bounds
+        );
     }
+    let (_, message) = run(
+        "providerSearchCatalog",
+        json!({"source": "soundcloud", "query": " inoqx "}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::ProviderSearchCatalog { ref source, ref query } if source == "soundcloud" && query == "inoqx"
+    ));
     assert_eq!(
         run(
             "providerSearch",
@@ -3289,6 +3306,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
 
     for op in [
         OpName::ProviderSearch,
+        OpName::ProviderSearchCatalog,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::SetAddonEnabled,
@@ -3317,19 +3335,66 @@ fn addons_and_provider_results_have_stable_wire_names() {
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
     );
+    let artist = banana_addon::to_artist_view(
+        "soundcloud",
+        &serde_json::from_value(json!({"id": "soundcloud:users:7", "name": "inoqx",
+            "permalink": "https://soundcloud.com/inoqx", "followersCount": 12, "verified": true}))
+        .unwrap(),
+    )
+    .unwrap();
+    let collection = banana_addon::to_collection_summary_view(
+        "soundcloud",
+        &serde_json::from_value(json!({"id": "soundcloud:playlists:9", "title": "LOST FILES",
+            "kind": "album", "artist": "inoqx", "permalink": "https://soundcloud.com/inoqx/sets/lost-files",
+            "releaseYear": "2025", "trackCount": 8}))
+        .unwrap(),
+    )
+    .unwrap();
+    let catalog = Outbound::ProviderSearchCatalog {
+        source: "soundcloud".into(),
+        query_id: 5,
+        artists: vec![artist],
+        collections: vec![collection],
+        failed: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&catalog).unwrap(),
+        json!({"op": "providerSearchCatalog", "payload": {"source": "soundcloud", "query_id": 5,
+            "artists": [{"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
+                "followersCount": 12, "verified": true}],
+            "collections": [{"id": "soundcloud:playlists:9", "title": "LOST FILES", "kind": "album",
+                "artist": "inoqx", "permalink": "https://soundcloud.com/inoqx/sets/lost-files",
+                "releaseYear": "2025", "trackCount": 8}],
+            "failed": false}})
+    );
     let covers = Outbound::ProviderSearchArt {
         source: "soundcloud".into(),
         query_id: 4,
-        covers: vec![crate::ProviderCover {
-            index: 2,
-            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
-        }],
+        covers: vec![
+            crate::ProviderCover {
+                index: 2,
+                art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+                of: None,
+            },
+            crate::ProviderCover {
+                index: 0,
+                art_url: "/art/fedcba9876543210fedcba9876543210.jpg".into(),
+                of: Some(crate::CoverOf::Artist),
+            },
+            crate::ProviderCover {
+                index: 1,
+                art_url: "/art/00112233445566778899aabbccddeeff.png".into(),
+                of: Some(crate::CoverOf::Collection),
+            },
+        ],
     };
     assert_eq!(
         serde_json::to_value(&covers).unwrap(),
         json!({"op": "providerSearchArt",
             "payload": {"source": "soundcloud", "query_id": 4, "covers": [
-                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
+                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"},
+                {"index": 0, "art_url": "/art/fedcba9876543210fedcba9876543210.jpg", "of": "artist"},
+                {"index": 1, "art_url": "/art/00112233445566778899aabbccddeeff.png", "of": "collection"}]}})
     );
     assert_eq!(
         serde_json::to_value(Outbound::Addons {
