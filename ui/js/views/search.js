@@ -393,18 +393,19 @@ function card(x, top = false) {
   : (Array.isArray(cover) && typeof cover[2] === 'string' && /^#[0-9a-f]{6}$/i.test(cover[2]))
    ? cover[2]
    : (coverTint(src) || '#766243');
- // The card is one button, so a SoundCloud uploader here gets the artist menu on right-click rather than a link of its own.
- const scName = x.kind === 'song' && song(x.id)?.sc ? artistName(song(x.id)) : '';
- const meta = '<span class="ellipsis"' + (scName ? ' data-artist-name="' + esc(scName) + '"' : '') + '>' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
+ // Keep artist buttons beside the card button so each has its own click and tab stop.
+ const credit = topSong || (top && x.kind === 'album' && x.artistId ? x : null);
+ const byline = credit ? (credit.sc ? scArtistHtml(credit) : artistLinkHtml(credit)) : '';
+ const meta = '<span class="ellipsis">' + (byline ? byline + (x.year ? ' · ' + esc(x.year) : '') : esc(subtitle(x,top))) + '</span>';
  const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong>${line}
- ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
+ <strong class="ellipsis">${name}</strong>${credit ? '' : line}
+ ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>${credit ? line : ''}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${(top || x.kind !== 'artist') && !x.scOnly ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;

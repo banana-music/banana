@@ -14,7 +14,7 @@ import {bindListDrag} from './views/sidebarMotion.js';
    the rows making way, edge scrolling, the 200 ms settle with its overshoot, Escape to cancel, no click after a drag), only
    bound to other rows; selection.css gives the rows the same lift, shadow and timings.
    - Up next: drag a queued song to a new place, or Alt+Up and Alt+Down on it. The demo player reorders the queue itself; a live
-     host moves an entry one place per command and only among entries of the same source (a move across sources is refused and
+     host moves an entry in one command and only among entries of the same source (a move across sources is refused and
      the next queue snapshot puts the entry back). A row that cannot be addressed (no queue key) does not drag.
    - A local playlist: drag a track, or Alt+Up and Alt+Down. When the dragged track is one of several selected tracks, the
      whole selection moves with it (the others gather at the drop, keeping their order). Provider playlists are never written.
@@ -65,7 +65,7 @@ const listSorted = () => { const p = localPlaylist(); return !!(p && sortStateOf
 /* A row of the page that a drag in it would reorder (and that dragdrop.js therefore leaves alone). */
 export function isReorderRow(row) {
  const p = localPlaylist();
- return !!(p && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]'));
+ return !!(p && !listSorted() && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]'));
 }
 const rowsOf = box => [...box.children].filter(r => r.dataset && r.dataset.i !== undefined);
 /* dataset.i is the visible row number used by playback and focus; a sorted or filtered playlist also records the
@@ -127,11 +127,12 @@ function unmarkGroup() {
  for (const b of $$('.dgbadge')) b.remove();
 }
 
-export function initReorder() {
+export function initReorder(transfer) {
  const np = $('#np'), view = $('#view');
  bindListDrag(np, {
   row: '.uprow', handle: '.uprow', ignore: queueControls, pitch: 60,
-  canDrag: () => A.canMove() && S.up.length > 1,
+  canDrag: () => A.canMove() && S.up.length > 0,
+  transfer,
   press: noMods,
   skip: r => !keyOf(r),
   idOf: keyOf,
@@ -159,6 +160,7 @@ export function initReorder() {
   idOf: r => r.dataset.i,
   scroller: () => $('#main'),
   inset: () => ({top: ($('#topbar') ? $('#topbar').getBoundingClientRect().height : 0)}),
+  transfer,
   begin: markGroup,
   finish: unmarkGroup,
   onDrop: (ids, box, info) => { dropTrack(box, info); }

@@ -236,7 +236,7 @@ export function onArtState(p) {
   changed.push(r.token);
  }
  afterRecords();
- if (changed.some(token => ART.spots.has(token))) lay(changed);
+ if (changed.some(token => ART.spots.has(token))) lay(changed, headerArt().some(token => tokenArt.has(token) && changed.includes(token)));
  if (retry) wait(retry);
 }
 
@@ -307,6 +307,12 @@ function grow(list) {
  upShown[which] = count + more.length;
  paintQueue();
 }
+/* The banner and the logo of the artist page on screen. The page draws them only once they are held, so no cover on it names
+   their tokens before that. */
+function headerArt() {
+ const artist = route.name === 'appleArtist' ? AA.cache.get(route.id) : null;
+ return artist ? [artist.bannerToken, artist.logoToken].filter(token => ART.tokens.has(token)) : [];
+}
 /* token -> 'visible' or 'near' (within one list height of what is on screen). */
 function onScreen() {
  const want = new Map();
@@ -323,8 +329,7 @@ function onScreen() {
   });
  }
  for (const source of demandSources) for (const token of source()) if (ART.tokens.has(token) && !want.has(token)) want.set(token, 'near');
- const artist = route.name === 'appleArtist' ? AA.cache.get(route.id) : null;
- for (const token of artist ? [artist.bannerToken, artist.logoToken] : []) if (ART.tokens.has(token)) want.set(token, 'visible');
+ for (const token of headerArt()) want.set(token, 'visible');
  for (const root of [$('#view'), $('#pllist')]) {
   if (!ART.spots.size || !root || typeof root.querySelectorAll !== 'function') continue;
   const all = root.getBoundingClientRect(), top = Math.max(all.top, 0), bottom = Math.min(all.bottom, innerHeight), height = bottom - top;

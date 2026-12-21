@@ -197,12 +197,14 @@ test('dropping an Up next row maps the new screen order to one move, also at the
  assert.deepEqual(S.up.map(e => e.key), [k2[1], k2[2], k2[3], k2[0], k2[4], k2[5]], 'it lands after the 4th row and before the 5th entry');
 });
 
-test('A.queueAt inserts at the line in the demo player; a live host has no insert command so the songs join the end of the queue', () => {
+test('A.queueAt inserts at the line in the demo player and Undo leaves earlier copies alone', () => {
  queue(songIds.slice(0, 3));
  const before = S.up.map(e => e.song);
  A.queueAt([songIds[6], songIds[7]], 1);
  assert.deepEqual(S.up.map(e => e.song), [before[0], songIds[6], songIds[7], before[1], before[2]]);
  assert.match(env.el('#toast').innerHTML, /2 songs added to the queue/);
+ env.el('#toast')._undo();
+ assert.deepEqual(S.up.map(e => e.song), before);
  A.queueAt([songIds[5]], 99);
  assert.equal(S.up.at(-1).song, songIds[5], 'past the end is the end');
  assert.equal(live, false);
@@ -313,6 +315,7 @@ test('a pick-up carries the song, the selected rows together, or a local playlis
   setRoute({ name: 'playlist', id: mine.id });
   const inPl = mkRow(a); inPl.closest = sel => /tbody tr\[data-song\]/.test(sel) ? inPl : sel.startsWith('.tt[data-ctx') ? {} : null;
   assert.equal(dd.payloadOf(inPl), null);
+  assert.deepEqual(dd.payloadOf(inPl, true).ids, [a], 'leaving the list sideways copies the row');
  } finally { store.playlists.splice(store.playlists.findIndex(x => x.id === mine.id), 1); loadLibrary(Lib.data); setRoute({ name: 'home' }); }
 });
 const song = id => state.song(id);

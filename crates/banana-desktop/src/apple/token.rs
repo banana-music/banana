@@ -1,4 +1,5 @@
-//! The Apple Music developer token: kept in Windows Credential Manager, never in a file, and handed to the helper supervisor.
+//! The stored Apple Music developer token: kept in Windows Credential Manager, never in a file, and handed to the helper
+//! supervisor. The helper prefers the token of Apple's web player, so this one is its fallback (docs/apple-music.md).
 //!
 //! The Apple private key file that signs the token never reaches Banana. The owner mints a token on their own PC with
 //! `apps/apple-player/scripts/mint-token.mjs`, which pipes it into the `banana-musickit-token` importer. Banana only reads the
@@ -156,15 +157,6 @@ pub fn check_token(token: &Secret, now_s: u64) -> Result<TokenInfo, TokenProblem
     Ok(TokenInfo {
         expires_at: claims.expires_at,
     })
-}
-
-/// Looks at the stored token without handing it out: for the startup decision and the Settings status.
-pub fn probe(vault: &dyn TokenVault, now_s: u64) -> Result<TokenInfo, TokenProblem> {
-    let token = vault
-        .read()
-        .map_err(|_| TokenProblem::Unreadable)?
-        .ok_or(TokenProblem::Missing)?;
-    check_token(&token, now_s)
 }
 
 /// Seconds since the Unix epoch, from the system clock.

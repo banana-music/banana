@@ -24,6 +24,12 @@ Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. Fr
 
 `selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only.
 
+## Dragging songs
+
+Drag a song, selection, album or playlist card onto a local playlist, the New playlist button or the line in Up next. Drag a queue or local playlist row vertically to reorder it. Drag it sideways out of the list to copy songs elsewhere. Sorted playlists need Original order for reordering.
+
+With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to choose a destination. Arrow keys move through the menu, Enter adds the songs and Escape cancels. Alt+Up and Alt+Down reorder rows within their list. Queue moves stay within the same source.
+
 ## Talking to the host
 
 Only `ui/js/host.js` may use `window.banana`, the object that `crates/banana-ipc/src/bridge.js` puts on the page. A test fails if any other file names it.
