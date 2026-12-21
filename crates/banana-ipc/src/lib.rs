@@ -72,6 +72,8 @@ pub enum OpName {
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
     WindowTheme,
     WindowMode,
+    /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
+    WatchLevels,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -162,6 +164,10 @@ pub enum Inbound {
     WindowMode {
         mini: bool,
         on_top: bool,
+    },
+    /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
+    WatchLevels {
+        on: bool,
     },
     AddFolder,
     RemoveFolder {
@@ -297,6 +303,7 @@ impl fmt::Debug for Inbound {
                 .field("mini", mini)
                 .field("on_top", on_top)
                 .finish(),
+            Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -1374,6 +1381,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | SetSound
                 | WindowTheme
                 | WindowMode
+                | WatchLevels
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1513,6 +1521,12 @@ struct WindowThemePayload {
 struct WindowModePayload {
     mini: bool,
     on_top: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchLevelsPayload {
+    on: bool,
 }
 
 #[derive(Deserialize)]
@@ -1881,6 +1895,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WindowMode => {
             let WindowModePayload { mini, on_top } = parse(payload)?;
             Inbound::WindowMode { mini, on_top }
+        }
+        WatchLevels => {
+            let WatchLevelsPayload { on } = parse(payload)?;
+            Inbound::WatchLevels { on }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {

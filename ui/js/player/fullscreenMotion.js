@@ -1,3 +1,4 @@
+import {send} from '../host.js';
 import {artPath} from '../logic/clean.js';
 import {parseColor} from '../logic/color.js';
 import {motionReduced} from '../motion.js';
@@ -11,7 +12,7 @@ import {artBroken, coverSvg, songCover} from '../ui/art.js';
    A local song moves them by how loud it is: the host's `audioLevels`, smoothed so the breath takes about two seconds to rise or
    fall, and five frequency bands for the wave mark, which never moves faster than the board's bars. Apple Music and SoundCloud
    play in their own players, whose sound Banana does not hear: those keep the board's steady 4.8 s breath and timed bars (CSS).
-   Nothing changes on a beat. Reduced motion stops all of it: no frame runs, and the CSS animations are off. */
+   The host sends the levels only while the view is open (`watchLevels`). Nothing changes on a beat. Reduced motion stops all of it: no frame runs, and the CSS animations are off. */
 
 export const COPY_PX = 96;
 export const BREATH_MAX = 1.06;
@@ -107,14 +108,36 @@ export function backgroundHtml() {
 }
 export const WAVE_HTML = '<span class="fs-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
 
+/* The host sends the levels only while the view is open and the window can be seen. Opening starts from rest; closing, or the
+   window going out of sight (minimized), stops them. What was heard before is dropped, so it never drives what follows. */
+let watching = false;
+function watch(on) { if (on === watching) return; watching = on; send('watchLevels', {on}); }
+const pageHidden = () => typeof document !== 'undefined' && document.hidden === true;
 export function startMotion(root) {
- M.root = root; M.cover = undefined; M.written = {};
+ M.root = root; M.cover = undefined; M.written = {}; M.live = false;
  M.breath = 0; M.bars = M.bars.map(() => WAVE_MIN); M.peaks = [];
+ levels = null;
+ watch(!pageHidden());
 }
 export function stopMotion() {
  if (frame) cancelAnimationFrame(frame);
- frame = 0; M.root = null; M.cover = undefined;
+ frame = 0; M.root = null; M.cover = undefined; M.live = false;
+ levels = null;
+ watch(false);
 }
+/* The window went out of sight or came back. Back in sight, the breath goes on from where it stood, toward the new levels. */
+export function onPageVisibility(hidden) {
+ if (!M.root) return;
+ if (hidden) {
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0; levels = null;
+  watch(false);
+ } else {
+  watch(true);
+  wake();
+ }
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', () => onPageVisibility(pageHidden()));
 
 /* Called with every redraw of the open view: the copies and glow follow the cover, the classes follow the song and the player. */
 export function syncMotion(s) {

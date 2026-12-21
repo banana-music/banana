@@ -315,7 +315,7 @@ fn a_tick_tells_the_page_once_when_the_loudness_source_or_the_lock_changes() {
 }
 
 #[test]
-fn a_tick_sends_the_audio_levels_only_when_they_change_and_null_when_they_stop() {
+fn a_tick_sends_the_audio_levels_only_while_the_full_screen_player_is_open_and_only_on_a_change() {
     let (mut router, shared) = router();
     let levels_in = |messages: &[Outbound]| {
         messages
@@ -326,20 +326,37 @@ fn a_tick_sends_the_audio_levels_only_when_they_change_and_null_when_they_stop()
             })
             .collect::<Vec<_>>()
     };
-    assert!(
-        levels_in(&router.tick(10)).is_empty(),
-        "nothing before a song"
-    );
+    let watch = |router: &mut Router, on| levels_in(&router.relay(Inbound::WatchLevels { on }));
     let loud = AudioLevels {
         rms: 200,
         bands: [180, 160, 120, 90, 40],
     };
     shared.lock().unwrap().levels = Some(loud);
-    assert_eq!(levels_in(&router.tick(20)), vec![Some(loud)]);
+    assert!(
+        levels_in(&router.tick(10)).is_empty(),
+        "nothing while the view is closed"
+    );
+    assert!(watch(&mut router, true).is_empty());
+    assert_eq!(
+        levels_in(&router.tick(20)),
+        vec![Some(loud)],
+        "sent once open"
+    );
     assert!(levels_in(&router.tick(30)).is_empty(), "sent once");
     shared.lock().unwrap().levels = None;
     assert_eq!(levels_in(&router.tick(40)), vec![None]);
     assert!(levels_in(&router.tick(50)).is_empty());
+    shared.lock().unwrap().levels = Some(loud);
+    assert_eq!(levels_in(&router.tick(60)), vec![Some(loud)]);
+    // Closing tells the page that none follow, and the ticks after it send nothing.
+    assert_eq!(watch(&mut router, false), vec![None]);
+    assert!(levels_in(&router.tick(70)).is_empty());
+    assert!(watch(&mut router, true).is_empty());
+    assert_eq!(
+        levels_in(&router.tick(80)),
+        vec![Some(loud)],
+        "a new opening gets the levels again"
+    );
     assert_eq!(
         serde_json::to_value(Outbound::AudioLevels(Some(loud))).unwrap(),
         serde_json::json!({"op": "audioLevels", "payload": {"rms": 200, "bands": [180, 160, 120, 90, 40]}})

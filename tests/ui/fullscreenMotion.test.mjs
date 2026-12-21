@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { installEnv } from './env.mjs';
 
-installEnv();
+const env = installEnv();
 const m = await import('../../ui/js/player/fullscreenMotion.js');
 const fs = await import('../../ui/js/player/fullscreen.js');
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
@@ -80,6 +80,36 @@ test('the host\'s levels are checked, and only a local song on a host that sends
  assert.equal(m.liveSong(local), true, 'a paused local song rests instead of switching timing');
  assert.match(read('ui/js/host.js'), /case 'audioLevels': onAudioLevels\(m\.payload\); break;/);
  assert.equal(m.motionState().running, false, 'no frame runs while the view is closed');
+});
+
+test('the host sends levels only while the view is open, and what one opening heard never drives the next', () => {
+ env.take();
+ const root = { classList: { toggle() {} }, style: { setProperty() {}, removeProperty() {} }, querySelectorAll: () => [] };
+ m.startMotion(root);
+ assert.deepEqual(env.take(), [['watchLevels', { on: true }]]);
+ m.onAudioLevels({rms: 220, bands: [200, 200, 200, 200, 200]});
+ assert.ok(m.motionState().levels);
+ m.stopMotion();
+ assert.deepEqual(env.take(), [['watchLevels', { on: false }]]);
+ assert.equal(m.motionState().levels, null, 'dropped on close');
+ m.onAudioLevels({rms: 220, bands: [200, 200, 200, 200, 200]});
+ m.startMotion(root);
+ assert.equal(m.motionState().levels, null, 'a new opening starts from rest');
+ assert.equal(m.motionState().breath, 0);
+ env.take();
+ // Minimized: the levels stop and what was heard is dropped; shown again, they start again.
+ m.onAudioLevels({rms: 220, bands: [200, 200, 200, 200, 200]});
+ m.onPageVisibility(true);
+ assert.deepEqual(env.take(), [['watchLevels', { on: false }]]);
+ assert.equal(m.motionState().levels, null);
+ m.onPageVisibility(true);
+ assert.deepEqual(env.take(), [], 'said once');
+ m.onPageVisibility(false);
+ assert.deepEqual(env.take(), [['watchLevels', { on: true }]]);
+ m.stopMotion();
+ assert.deepEqual(env.take(), [['watchLevels', { on: false }]]);
+ m.onPageVisibility(false);
+ assert.deepEqual(env.take(), [], 'a closed view asks for nothing');
 });
 
 test('the markup: three cover copies in one breathing layer, and the wave mark just before the elapsed time', () => {
