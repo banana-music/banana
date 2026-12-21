@@ -748,34 +748,27 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
 #[test]
 fn playlist_genre_operations_accept_only_exact_ui_payloads() {
     let key = format!("apple:{}", "a".repeat(64));
+    let read = |sender, payload| input(&envelope(sender, "requestPlaylistGenre", payload));
+    let write = |payload| input(&envelope("ui", "setPlaylistGenre", payload));
     assert!(matches!(
-        input(&envelope("ui", "requestPlaylistGenre", json!({"key": key}))),
+        decode(&read("ui", json!({"key": key})), Sender::Ui),
         Ok((7, Inbound::RequestPlaylistGenre(saved_key))) if saved_key == key
     ));
     assert!(matches!(
-        input(&envelope(
-            "ui",
-            "setPlaylistGenre",
-            json!({"key": key, "genre": null})
-        )),
+        decode(&write(json!({"key": key, "genre": null})), Sender::Ui),
         Ok((7, Inbound::SetPlaylistGenre { key: saved_key, genre: None })) if saved_key == key
     ));
-    assert!(input(&envelope("ui", "setPlaylistGenre", json!({"key": key}))).is_err());
-    assert!(
-        input(&envelope(
-            "shell",
-            "requestPlaylistGenre",
-            json!({"key": key})
-        ))
-        .is_err()
+    assert_eq!(
+        decode(&write(json!({"key": key})), Sender::Ui).unwrap_err(),
+        IpcError::Schema
     );
-    assert!(
-        input(&envelope(
-            "ui",
-            "requestPlaylistGenre",
-            json!({"key": "a".repeat(257)})
-        ))
-        .is_err()
+    assert_eq!(
+        decode(&read("shell", json!({"key": key})), Sender::Shell).unwrap_err(),
+        IpcError::NotAllowed
+    );
+    assert_eq!(
+        decode(&read("ui", json!({"key": "a".repeat(257)})), Sender::Ui).unwrap_err(),
+        IpcError::Bounds
     );
 }
 
