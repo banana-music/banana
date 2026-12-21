@@ -15,7 +15,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 
 | op | payload | notes |
 |---|---|---|
-| `configure` | `{developerToken, appName?, appBuild?}` | Once per helper run. The token is a JWT (max 4096 bytes), kept in memory only. To change it, restart the helper. |
+| `configure` | `{developerToken?, appName?, appBuild?}` | Once per helper run. The helper uses the developer token of Apple's web player and falls back to this one, so it may be missing. A JWT (max 4096 bytes), kept in memory only. Answered with `token` and then `authStatus`, or with `error{code:"no-token"}` when there is no token at all. To change the token, restart the helper. |
 | `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. |
 | `signOut` | `{}` | |
 | `setQueue` | `{ids:[1..300], startIndex?}` | Song ids, `[A-Za-z0-9._-]{1,64}`. Does not start playback. |
@@ -52,7 +52,10 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
 
 The host parses the returned Apple body (never a raw `next` link) into bounded typed pages. `apiRequest` stays only for the
-existing storefront, search and lookup paths.
+existing storefront, search, lookup and artist paths.
+
+A catalog `apiRequest` whose `extend` names an `editorial` extension (artist logos, banners, motion videos) is read from
+`amp-api.music.apple.com`, because `api.music.apple.com` answers it with HTTP 400. The command and its answer look the same.
 
 Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship and no
 locale-independent Favorites enumeration route are documented, so neither has a shape here.
@@ -70,6 +73,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 |---|---|
 | `ready` | `{cdm:"ready"\|"unavailable", reason?, cdmVersion?, helperVersion, electron, musickit:"loading"\|"loaded"\|"unavailable", musickitVersion?}`. Sent again whenever it changes. `reason` is `no-components-api`, `timeout` or `rejected`. The CDM wait has a 30 s limit, so the helper never hangs. |
 | `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. |
+| `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
 | `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null. |
 | `time` | `{s, durationS?}`, at most 4 per second |
@@ -77,7 +81,11 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
 
-Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded`.
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded no-token token-rejected`.
+
+`token-rejected` means that Apple refuses the developer token the player is using. The helper sends it at most once per
+`configure`, after a 401 or 403 from Apple's API and only when Apple's own token test says the same about the token alone. The
+host then restarts the helper at a quiet moment, and the new run reads the web player's token again.
 
 `player-load-failed` means the player page itself failed to load: the host treats it as a lost page and loads the page
 again. A `play` refused because the last `setQueue` failed or has not confirmed yet is answered with
@@ -110,12 +118,20 @@ Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/
 |---|---|---|
 | `js-cdn.music.apple.com` (`/musickit/`) | MusicKit JS | recorded in P0 |
 | `authorize.music.apple.com`, `idmsa.apple.com`, `appleid.apple.com`, `appleid.cdn-apple.com` | sign-in popup | confirm in P1 |
-| `amp-api.music.apple.com`, `api.music.apple.com` | catalog and library API | confirm in P1 |
+| `api.music.apple.com` | catalog and library API | confirm in P1 |
+| `amp-api.music.apple.com` | catalog reads with an `editorial` extension | confirm in P1 |
 | `*.itunes.apple.com` | licence and media | confirm in P1, narrow to the recorded hosts |
 | `*.mzstatic.com` | artwork (images) | confirm in P1 |
 | `update.googleapis.com`, `clients2.google.com`, `*.gvt1.com`, `dl.google.com` | Widevine component updater, browser process only | confirm in P1 |
 
 The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, no inline script or style, no frames.
+
+The hidden player's requests to `api.music.apple.com`, `amp-api.music.apple.com` and `*.itunes.apple.com` are sent with the web player's
+`Origin` and `Referer` (`https://music.apple.com`), which Apple requires for its token, and the answers are made readable for the
+player page. Frame navigations and the sign in popup are never changed.
+
+The web player's token is read in a second session, `apple-token`. It is in memory only, no window uses it, and it reaches only
+`https://music.apple.com/<cc>/new` or `/browse`, that site's `/assets/*.js`, and `https://api.music.apple.com/v1/test`.
 
 ## Windows
 

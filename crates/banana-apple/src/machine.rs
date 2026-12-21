@@ -13,6 +13,9 @@
 //!   `musickit: unavailable` the process is restarted with backoff, up to `max_restarts` times per session, then the session
 //!   becomes [`Status::Unavailable`] until the user retries;
 //! * exit code 4 (bad data dir) and 5 (another instance) and a failed configure or token mint are final until retry;
+//! * the helper takes the developer token of Apple's web player and falls back to the one the host sent. It says which, and how
+//!   long the web one lasts. When Apple refuses the token of a running helper, the token is renewed at the next quiet moment,
+//!   at most once per [`TOKEN_REJECTED_GAP`];
 //! * the token is renewed by a planned restart while playback is idle, before it expires. Past the soft margin while music is
 //!   playing, the restart waits for the next track boundary; only the hard margin interrupts a track (that gap is accepted);
 //! * a restart or crash while music was playing restores the queue and position, then sends `play`, but only for the track it
@@ -33,6 +36,11 @@ const RESTORE_WINDOW: Duration = Duration::from_secs(30);
 pub const RESUME_MAX_AGE: Duration = Duration::from_secs(120);
 /// Idle must have held this long before the token-renewal restart treats it as idle.
 pub const IDLE_SETTLE: Duration = Duration::from_secs(3);
+/// A token Apple refused is renewed by a planned restart, but not again before this much time has passed: when the new one is
+/// refused too, more restarts would only interrupt the music.
+pub const TOKEN_REJECTED_GAP: Duration = Duration::from_secs(3600);
+/// How long that restart may wait for idle or a track boundary before it interrupts a track.
+const TOKEN_REJECTED_GRACE: Duration = Duration::from_secs(10 * 60);
 /// After a seek is sent, `time` reports that are not near the new position are taken as older than the seek for this long.
 const SEEK_SETTLE: Duration = Duration::from_secs(10);
 /// How near the new position a `time` report must be to show that a seek has landed.
@@ -238,6 +246,8 @@ pub struct Machine {
     /// The helper was fully configured at some point, so a restart is a recovery.
     configured_once: bool,
     token_expires: Option<Duration>,
+    /// When Apple last refused the token and a renewal was planned for it.
+    token_rejected_at: Option<Duration>,
     playback: Playback,
     queue_ids: Vec<String>,
     queue_index: i32,
@@ -279,6 +289,7 @@ impl Machine {
             paused_resume: None,
             configured_once: false,
             token_expires: None,
+            token_rejected_at: None,
             playback: Playback::Idle,
             queue_ids: Vec::new(),
             queue_index: -1,
@@ -663,6 +674,19 @@ impl Machine {
         self.phase = Phase::Unavailable(reason);
     }
 
+    /// Apple refused the token of the running helper: treat it as nearly expired, so the planned restart renews it.
+    fn on_token_rejected(&mut self, now: Duration) {
+        if self
+            .token_rejected_at
+            .is_some_and(|at| now.saturating_sub(at) < TOKEN_REJECTED_GAP)
+        {
+            return;
+        }
+        self.token_rejected_at = Some(now);
+        let renew_by = now + self.policy.token_hard_margin + TOKEN_REJECTED_GRACE;
+        self.token_expires = Some(self.token_expires.map_or(renew_by, |at| at.min(renew_by)));
+    }
+
     fn on_exit(&mut self, now: Duration, code: Option<i32>) {
         match self.phase {
             Phase::ShuttingDown { .. } => self.phase = Phase::Stopped,
@@ -760,6 +784,12 @@ impl Machine {
                     self.out.push(Action::ConfigureWithFreshToken);
                 }
             }
+            (Phase::Configuring { .. }, Event::Token(token)) => {
+                // The helper's own find replaces the token that was sent, and with it the expiry.
+                if let Some(expires_in) = token.expires_in {
+                    self.token_expires = Some(now + expires_in);
+                }
+            }
             (Phase::Configuring { .. }, Event::AuthStatus(a)) if a.configured => {
                 self.phase = Phase::Ready;
                 self.finish_recovery(now);
@@ -773,6 +803,12 @@ impl Machine {
             ) => match e.code {
                 ErrorCode::ConfigureFailed if matches!(self.phase, Phase::Configuring { .. }) => {
                     self.fail_final(UnavailableReason::ConfigureFailed)
+                }
+                ErrorCode::NoToken if matches!(self.phase, Phase::Configuring { .. }) => {
+                    self.fail_final(UnavailableReason::TokenFailed)
+                }
+                ErrorCode::TokenRejected if self.phase == Phase::Ready => {
+                    self.on_token_rejected(now);
                 }
                 ErrorCode::PlayerCrashed | ErrorCode::PlayerLoadFailed => self.page_lost(now),
                 ErrorCode::MusickitUnavailable => self.process_failure(now),
