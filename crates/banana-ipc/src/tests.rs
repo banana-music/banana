@@ -3,6 +3,24 @@ use banana_core::player::{PlayerCommand, PlayerReport};
 use serde_json::json;
 
 #[test]
+fn soundcloud_search_limits_the_query_to_120_utf8_bytes() {
+    let frame = |query| {
+        let body = json!({"v": 1, "id": 7, "sender": "ui", "op": "soundCloudSearch", "payload": {"query": query}}).to_string();
+        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        frame.extend_from_slice(body.as_bytes());
+        frame
+    };
+    let bounded = "\u{e9}".repeat(60);
+    assert!(
+        matches!(decode(&frame(bounded.clone()), Sender::Ui), Ok((7, Inbound::SoundCloudSearch { query })) if query == bounded)
+    );
+    assert!(matches!(
+        decode(&frame(bounded + "a"), Sender::Ui),
+        Err(IpcError::Bounds)
+    ));
+}
+
+#[test]
 fn local_id_validates_all_string_inputs() {
     use banana_core::ids::LocalId;
 

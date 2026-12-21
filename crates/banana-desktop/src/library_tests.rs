@@ -686,6 +686,27 @@ fn ui_frame(op: &str, payload: Value) -> CoreMsg {
 }
 
 #[test]
+fn soundcloud_search_without_a_catalog_replies_with_a_failure() {
+    let (events_tx, events) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn(
+        HostMode::Demo,
+        move |event| events_tx.send(event).is_ok(),
+        |_| {},
+    )
+    .unwrap();
+    core.send(ui_frame("soundCloudSearch", json!({"query": "track"})))
+        .unwrap();
+    let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap() else {
+        panic!("expected the search reply");
+    };
+    assert!(
+        matches!(messages.as_slice(), [Outbound::SoundCloudSearchResults { query_id: 9, tracks, failed: true }] if tracks.is_empty())
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn the_core_thread_runs_the_folder_lifecycle() {
     let scratch = Scratch::new("core");
     let out = real_scan(&scratch.art_dir());

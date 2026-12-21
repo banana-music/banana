@@ -152,6 +152,67 @@ fn row_text(value: &PlainText) -> PlainText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn broker_errors_and_oversize_responses_do_not_become_search_results() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .new_agent();
+        let catalog = Catalog { origin, agent };
+        let server = std::thread::spawn(move || {
+            let oversized = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                MAX_RESPONSE + 1,
+                " ".repeat(usize::try_from(MAX_RESPONSE + 1).unwrap())
+            );
+            for response in [
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 302 Found\r\nLocation: /redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                oversized.as_str(),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim_end(), "GET /v1/search?q=test HTTP/1.1");
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        for expected in [
+            ApiError::RateLimited {
+                retry_after_ms: Some(3000),
+            },
+            ApiError::Server { status: 503 },
+            ApiError::Decode,
+            ApiError::Decode,
+            ApiError::Decode,
+        ] {
+            assert_eq!(catalog.search("test").unwrap_err(), expected);
+        }
+        server.join().unwrap();
+    }
 
     #[test]
     fn catalog_requires_an_https_origin() {

@@ -1,9 +1,5 @@
 # Messages between the page and the app
 
-## SoundCloud catalog search
-
-Set `BANANA_SOUNDCLOUD_BROKER_URL` to the broker's HTTPS origin when building the desktop app to enable the catalog check at startup. The host sends `soundCloudCatalogStatus` with an `available` flag. When it is true, the SoundCloud search source sends `soundCloudSearch` with a `query` (up to 120 UTF-8 bytes). The host replies with `soundCloudSearchResults`, carrying `query_id`, `tracks` and `failed`. Results use public track links and uploader credits and go through the existing Widget queue path. With no configured broker, the search page still accepts pasted SoundCloud links.
-
 The page and the Rust side talk only through JSON messages. The types live in `crates/banana-ipc`, and the page side lives in `ui/js/host.js`. Both sides check every message against fixed lists and limits, so a change here always touches both.
 
 ## Messages
@@ -37,6 +33,12 @@ sequenceDiagram
     R-->>S: Outbound values
     S-->>P: window.__bananaReceive({op, payload})
 ```
+
+### SoundCloud catalog search
+
+Set `BANANA_SOUNDCLOUD_BROKER_URL` to the broker's HTTPS origin when building the desktop app. The host sends `soundCloudCatalogStatus` with an `available` flag. If the first check fails, the host retries after 30 seconds and doubles the delay up to 10 minutes.
+
+When search is available, the SoundCloud source sends `soundCloudSearch` with a `query` of up to 120 UTF-8 bytes. If a search is already running, the host keeps only the newest waiting query. Results come back as `soundCloudSearchResults` with `query_id`, `tracks` and `failed`. Tracks keep their public links and uploader credits and play through the Widget. Pasted SoundCloud links also work without a broker.
 
 ## Limits
 

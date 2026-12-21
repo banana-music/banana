@@ -64,41 +64,136 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 struct SoundCloudCatalog;
 
+type CatalogQuery = (u32, String);
+
+struct CatalogSearchQueue {
+    jobs: mpsc::SyncSender<CatalogQuery>,
+    active: bool,
+    pending: Option<CatalogQuery>,
+}
+
+impl CatalogSearchQueue {
+    fn submit(&mut self, query: CatalogQuery) -> bool {
+        if self.active {
+            self.pending = Some(query);
+            return true;
+        }
+        self.active = self.jobs.try_send(query).is_ok();
+        self.active
+    }
+
+    fn complete(&mut self) -> Option<u32> {
+        self.active = false;
+        let query = self.pending.take()?;
+        let id = query.0;
+        (!self.submit(query)).then_some(id)
+    }
+}
+
+#[cfg(test)]
+mod catalog_queue_tests {
+    use super::*;
+
+    #[test]
+    fn slow_search_dispatches_only_the_newest_waiting_query() {
+        let (jobs, rx) = mpsc::sync_channel(1);
+        let mut queue = CatalogSearchQueue {
+            jobs,
+            active: false,
+            pending: None,
+        };
+        assert!(queue.submit((1, "old".into())));
+        assert_eq!(rx.try_recv().unwrap().0, 1);
+        assert!(queue.submit((2, "older".into())));
+        assert!(queue.submit((3, "newest".into())));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(queue.complete(), None);
+        assert_eq!(rx.try_recv().unwrap(), (3, "newest".into()));
+        assert_eq!(queue.complete(), None);
+        assert!(queue.submit((4, "next".into())));
+        assert_eq!(rx.try_recv().unwrap().0, 4);
+    }
+
+    #[test]
+    fn catalog_recovers_after_an_unavailable_probe() {
+        let (_jobs, rx) = mpsc::sync_channel(1);
+        let (tx, status) = mpsc::channel();
+        let mut checks = [false, true].into_iter();
+        assert!(wait_for_catalog(&rx, &tx, Duration::from_millis(1), || {
+            checks.next().unwrap()
+        }));
+        assert!(matches!(
+            status.try_recv(),
+            Ok(CoreMsg::SoundCloudCatalogStatus(false))
+        ));
+        assert!(matches!(
+            status.try_recv(),
+            Ok(CoreMsg::SoundCloudCatalogStatus(true))
+        ));
+        assert!(status.try_recv().is_err());
+    }
+}
+
+fn wait_for_catalog(
+    jobs: &mpsc::Receiver<CatalogQuery>,
+    tx: &mpsc::Sender<CoreMsg>,
+    mut retry_delay: Duration,
+    mut probe: impl FnMut() -> bool,
+) -> bool {
+    let mut reported_unavailable = false;
+    loop {
+        let available = probe();
+        if (available || !reported_unavailable)
+            && tx
+                .send(CoreMsg::SoundCloudCatalogStatus(available))
+                .is_err()
+        {
+            return false;
+        }
+        if available {
+            return true;
+        }
+        reported_unavailable = true;
+        if !matches!(
+            jobs.recv_timeout(retry_delay),
+            Err(RecvTimeoutError::Timeout)
+        ) {
+            return false;
+        }
+        retry_delay = (retry_delay * 2).min(Duration::from_secs(600));
+    }
+}
+
 impl SoundCloudCatalog {
-    fn spawn(origin: &str, tx: mpsc::Sender<CoreMsg>) -> Option<mpsc::SyncSender<(u32, String)>> {
+    fn spawn(origin: &str, tx: mpsc::Sender<CoreMsg>) -> Option<CatalogSearchQueue> {
         let catalog = soundcloud::Catalog::new(origin).ok()?;
-        let (jobs, rx) = mpsc::sync_channel::<(u32, String)>(1);
+        let (jobs, rx) = mpsc::sync_channel::<CatalogQuery>(1);
         thread::Builder::new()
             .name("banana-soundcloud-catalog".into())
             .spawn(move || {
-                let available = catalog.available().unwrap_or(false);
-                if tx
-                    .send(CoreMsg::SoundCloudCatalogStatus(available))
-                    .is_err()
-                    || !available
-                {
+                if !wait_for_catalog(&rx, &tx, Duration::from_secs(30), || {
+                    catalog.available().unwrap_or(false)
+                }) {
                     return;
                 }
                 let mut cache = std::collections::VecDeque::new();
-                while let Ok((mut id, mut query)) = rx.recv() {
-                    while let Ok(latest) = rx.try_recv() {
-                        (id, query) = latest;
-                    }
+                while let Ok((id, query)) = rx.recv() {
+                    let query = query.trim();
                     let hit =
                         cache
                             .iter()
                             .position(|(key, _, saved): &(String, Vec<_>, Instant)| {
-                                key == &query && saved.elapsed() < Duration::from_secs(30)
+                                key.as_str() == query && saved.elapsed() < Duration::from_secs(30)
                             });
                     let result = if let Some(hit) = hit {
                         Ok(cache[hit].1.clone())
                     } else {
-                        let result = catalog.search(&query);
+                        let result = catalog.search(query);
                         if let Ok(tracks) = &result {
                             if cache.len() == 24 {
                                 cache.pop_front();
                             }
-                            cache.push_back((query, tracks.clone(), Instant::now()));
+                            cache.push_back((query.to_owned(), tracks.clone(), Instant::now()));
                         }
                         result
                     };
@@ -111,7 +206,11 @@ impl SoundCloudCatalog {
                 }
             })
             .ok()?;
-        Some(jobs)
+        Some(CatalogSearchQueue {
+            jobs,
+            active: false,
+            pending: None,
+        })
     }
 }
 
@@ -747,7 +846,7 @@ fn run(
         None
     };
     let mut last_discord_on = false;
-    let catalog = soundcloud.as_ref().and_then(|(_, tx)| {
+    let mut catalog = soundcloud.as_ref().and_then(|(_, tx)| {
         let origin = option_env!("BANANA_SOUNDCLOUD_BROKER_URL")?;
         SoundCloudCatalog::spawn(origin, tx.clone())
     });
@@ -762,8 +861,8 @@ fn run(
                 if let Ok((id, Inbound::SoundCloudSearch { query })) = decoded {
                     if catalog_available
                         && catalog
-                            .as_ref()
-                            .is_some_and(|jobs| jobs.try_send((id, query)).is_ok())
+                            .as_mut()
+                            .is_some_and(|queue| queue.submit((id, query)))
                     {
                         continue;
                     }
@@ -828,7 +927,14 @@ fn run(
                 }
             }
             Ok(CoreMsg::SoundCloudSearchResults(id, result)) => {
-                if !deliver(&mut sink, vec![catalog_result(id, result)]) {
+                let mut messages = vec![catalog_result(id, result)];
+                if let Some(failed_id) = catalog.as_mut().and_then(CatalogSearchQueue::complete) {
+                    messages.push(catalog_result(
+                        failed_id,
+                        Err(banana_api::ApiError::Offline),
+                    ));
+                }
+                if !deliver(&mut sink, messages) {
                     break;
                 }
             }
