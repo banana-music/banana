@@ -111,6 +111,7 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
             song.artists.push(SongArtist {
                 id: id.clone(),
                 name: None,
+                artwork: None,
             });
         }
         for credit in &mut song.artists {

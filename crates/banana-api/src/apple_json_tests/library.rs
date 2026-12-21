@@ -571,3 +571,38 @@ fn library_artist_catalog_relationship_artwork_and_editorial_artwork_parse() {
     );
     assert_eq!(hostile.logo, None);
 }
+
+#[test]
+fn an_apple_wordmark_template_that_ends_in_jpg_resolves_to_the_transparent_png() {
+    // Apple sends the artist wordmark as a plain `{w}x{h}bb.jpg` template. The same rendition with a `.png` ending is the
+    // transparent logo, so the page must ask for that and not drop the wordmark.
+    const LOGO: &str =
+        "https://is1-ssl.mzstatic.com/image/thumb/lPXHgVOK2LRp_AkQZj_K8A/{w}x{h}bb.jpg";
+    const BANNER: &str = "https://is1-ssl.mzstatic.com/image/thumb/aBannerId/{w}x{h}{c}.{f}";
+    let page = parse_artist_page(&json!({"data": [{
+        "id": "159260351", "type": "artists",
+        "attributes": {
+            "name": "Taylor Swift", "artwork": {"url": ART},
+            "editorialArtwork": {
+                "centeredFullscreenBackground": {"url": BANNER},
+                "musicContentColorLogoTrimmed": {"url": LOGO}
+            }
+        }
+    }]}))
+    .expect("parses artist");
+    let logo = page.logo.expect("the wordmark is kept");
+    assert_eq!(
+        logo.resolve_editorial(800, 240, true).as_deref(),
+        Some("https://is1-ssl.mzstatic.com/image/thumb/lPXHgVOK2LRp_AkQZj_K8A/800x240bb.png")
+    );
+    // The banner stays a JPEG and the plain jpg request for the same template is unchanged.
+    assert_eq!(
+        logo.resolve_editorial(1200, 420, false).as_deref(),
+        Some("https://is1-ssl.mzstatic.com/image/thumb/lPXHgVOK2LRp_AkQZj_K8A/1200x420bb.jpg")
+    );
+    let banner = page.banner.expect("the banner is kept");
+    assert_eq!(
+        banner.resolve_editorial(1200, 420, false).as_deref(),
+        Some("https://is1-ssl.mzstatic.com/image/thumb/aBannerId/1200x420bb.jpg")
+    );
+}

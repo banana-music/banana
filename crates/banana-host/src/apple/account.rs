@@ -60,6 +60,7 @@ impl Router {
         self.apple.search_art.clear();
         self.apple.artists.clear();
         self.apple.artist_order.clear();
+        self.apple.artist_pictures.clear();
         self.apple.artist_art.clear();
         self.apple.browse_art.clear();
         // A large cover the old account asked for is never answered: the page keeps the cover it shows.

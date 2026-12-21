@@ -363,6 +363,22 @@ impl MemoryArt {
             .and_then(|entry| entry.origin.clone())
     }
 
+    /// The web address of the image at `path`, while it is held in the main or cover list. An Apple image has the
+    /// address it was downloaded from; a SoundCloud one is stored under its address.
+    pub fn address_of(&self, path: &str) -> Option<String> {
+        let (key, kind) = parse_path(path)?;
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let entry = state
+            .entries
+            .iter()
+            .chain(state.thumbs.iter())
+            .find(|entry| entry.key == key && entry.kind == kind)?;
+        entry
+            .origin
+            .clone()
+            .or_else(|| (!entry.apple).then(|| entry.source.clone()))
+    }
+
     /// Stores a high-resolution cover in its own list, capped at [`HIRES_ART_CAP`] entries and [`HIRES_ART_MAX_BYTES`]
     /// bytes; the main and cover lists are left alone. An image already held under `source` keeps its key. Nothing is
     /// stored, and `None` comes back, when a [`MemoryArt::clear_thumbs`] happened since `epoch` was read.

@@ -2092,6 +2092,9 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "preferEmbedded": true,
                 "watchFolders": false,
                 "discord": false,
+                "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
+                                "memberName": "song", "whenPaused": "show", "cover": true,
+                                "bananaButton": true, "songButton": true, "openSongIn": "match"},
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -2525,6 +2528,37 @@ fn output_quality_choices_are_saved_shown_and_handed_to_the_native_engine_only()
 }
 
 #[test]
+fn the_discord_card_is_saved_once_per_change_and_only_in_a_build_with_discord() {
+    let change = |value: &str| {
+        let payload = format!(r#"{{"key":"discordCard","value":{value}}}"#);
+        wire("ui", 60, "setSetting", &payload)
+    };
+    let mut router = Router::new(HostMode::Demo);
+    let hide = change(r#"{"whenPaused":"hide"}"#);
+    let locked = settings_of(&router.handle(Sender::Ui, &hide));
+    assert_eq!(locked["discordCard"]["whenPaused"], "show");
+    assert!(router.take_prefs_to_save().is_none());
+
+    router.enable_discord();
+    let settings = settings_of(&router.handle(Sender::Ui, &hide));
+    assert_eq!(settings["discordCard"]["whenPaused"], "hide");
+    assert_eq!(settings["discordCard"]["cover"], true);
+    // The switch itself is a choice of its own.
+    assert_eq!(settings["discord"], false);
+    let saved = router.take_prefs_to_save().expect("saved");
+    router.handle(Sender::Ui, &hide);
+    assert!(router.take_prefs_to_save().is_none());
+
+    let mut restarted = Router::new(HostMode::Demo);
+    restarted.enable_discord();
+    restarted.set_preferences(saved.clone());
+    assert_eq!(
+        restarted.settings_snapshot().discord_card,
+        saved.discord_card
+    );
+}
+
+#[test]
 fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one() {
     use banana_host::AddonRequest;
     let search = wire(
@@ -2574,6 +2608,26 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
         ]
     );
     assert!(router.take_addon_requests().is_empty());
+
+    let catalog = wire(
+        "ui",
+        90,
+        "providerSearchCatalog",
+        r#"{"source":"soundcloud","query":"inoqx"}"#,
+    );
+    assert_eq!(
+        error_code(&plain.handle(Sender::Ui, &catalog)),
+        Some(IpcError::NotAllowed)
+    );
+    assert!(router.handle(Sender::Ui, &catalog).is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![AddonRequest::SearchCatalog {
+            query_id: 90,
+            source: "soundcloud".into(),
+            query: "inoqx".into(),
+        }]
+    );
 
     let install = wire("ui", 73, "installAddon", r#"{"id":"soundcloud-web"}"#);
     let uninstall = wire("ui", 74, "uninstallAddon", r#"{"id":"my-addon"}"#);
