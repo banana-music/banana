@@ -19,6 +19,7 @@ mod discord_rpc;
 mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
+mod lyrics_worker;
 #[cfg(windows)]
 pub mod media;
 pub mod roots;

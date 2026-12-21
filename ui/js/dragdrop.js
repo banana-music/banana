@@ -69,7 +69,8 @@ function targetAt(x, y) {
  }
  if (el.closest('#plNewBtn')) return {kind: 'new', el: $('#plNewBtn')};
  const np = el.closest('#np');
- if (np) {
+ // With lyrics over the panel there is no queue there to drop on.
+ if (np && !store.npLyrics) {
   const rows = $$('#np .uprow'), at = rows.findIndex(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
   const i = at < 0 ? rows.length : at;
   // A live host has no insert command: the songs go to the end of the queue (Add to queue), so the line sits after the last row.

@@ -4,6 +4,7 @@ import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
+import {onLyrics} from './player/lyrics.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {H, S, loadLibrary, metaOf, songFromMeta} from './state.js';
 import {$, esc} from './ui/dom.js';
@@ -159,6 +160,7 @@ export function onBridge(m) {
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
+   case 'lyrics': onLyrics(m.payload); break;
    case 'addons': onAddons(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;

@@ -22,11 +22,12 @@ import {autoPlaylistCoverInEditor, cancelPlaylistEditor, deletePlaylistRecord, d
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
+import {followLyrics} from './player/lyrics.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, fwd, go, route} from './router.js';
@@ -207,6 +208,9 @@ document.addEventListener('click', e => {
   case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
+  case 'lyrics': toggleNPLyrics(); break;
+  // A clicked line moves the song to where it starts.
+  case 'lyricSeek': if (S.cur) { A.seek(+b.dataset.ms); followLyrics(); } break;
   case 'jump': A.jump(+b.dataset.key); break;
   case 'removeQ': A.remove(+b.dataset.key); break;
   case 'clearQ': askClearQ(); break;
@@ -338,6 +342,7 @@ function runShortcut(action, target) {
   }
   case 'focusQueue': {
    if (store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
+   toggleNPLyrics(false);
    const first = $('#np .uprow .upbtn');
    if (npShown() && first) { first.focus(); return true; }
    if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus(); return true; } }

@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound watchLevels addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound watchLevels requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -695,6 +695,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::WindowTheme,
         OpName::WindowMode,
         OpName::WatchLevels,
+        OpName::RequestLyrics,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -1193,6 +1194,62 @@ fn watch_levels_accepts_only_one_boolean_from_the_ui() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn request_lyrics_accepts_one_entry_id_from_the_ui() {
+    use banana_core::ids::EntryId;
+    let set = |sender, payload| input(&envelope(sender, "requestLyrics", payload));
+    assert!(matches!(
+        decode(&set("ui", json!({"entry": 7})), Sender::Ui),
+        Ok((7, Inbound::RequestLyrics { entry })) if entry == EntryId::from_raw(7)
+    ));
+    for payload in [
+        json!({}),
+        json!({"entry": "7"}),
+        json!({"entry": -1}),
+        json!({"entry": 7, "extra": 1}),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert!(
+            decode(&set(name, json!({"entry": 7})), sender).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn lyrics_reach_the_page_escaped() {
+    use banana_core::ids::EntryId;
+    use banana_core::lyrics::{Lyrics, LyricsSource, parse};
+    let lyrics = Lyrics {
+        source: LyricsSource::File,
+        text: parse("[00:01.00]<b>one</b> & two").unwrap(),
+    };
+    let message = Outbound::Lyrics {
+        entry: EntryId::from_raw(7),
+        lyrics: Some(lyrics),
+    };
+    let script = to_ui_script(&message).unwrap().unwrap();
+    assert_eq!(
+        script,
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":7,"lyrics":{"source":"file","synced":[{"atMs":1000,"text":"\u003cb\u003eone\u003c/b\u003e \u0026 two"}]}}});"#
+    );
+    let none = Outbound::Lyrics {
+        entry: EntryId::from_raw(8),
+        lyrics: None,
+    };
+    assert_eq!(
+        to_ui_script(&none).unwrap().unwrap(),
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":8,"lyrics":null}});"#
+    );
 }
 
 #[test]

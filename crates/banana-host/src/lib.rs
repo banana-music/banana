@@ -25,12 +25,14 @@ mod addons;
 mod apple;
 mod demo_library;
 mod local;
+mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use local::ShellRequest;
+pub use lyrics::LyricsRequest;
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
 pub use startup::StartupRegistration;
@@ -102,6 +104,7 @@ pub struct Router {
     /// True when the build supplies a public Discord application ID for local RPC.
     discord_available: bool,
     addons: addons::Addons,
+    lyrics_request: Option<LyricsRequest>,
 }
 
 impl std::fmt::Debug for Router {
@@ -208,6 +211,7 @@ impl Router {
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
+            lyrics_request: None,
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -900,6 +904,7 @@ impl Router {
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
+            Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {

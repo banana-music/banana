@@ -74,6 +74,8 @@ pub enum OpName {
     WindowMode,
     /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
     WatchLevels,
+    /// The lyrics of the queue entry that is playing. The answer is a `lyrics` message.
+    RequestLyrics,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -168,6 +170,9 @@ pub enum Inbound {
     /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
     WatchLevels {
         on: bool,
+    },
+    RequestLyrics {
+        entry: banana_core::ids::EntryId,
     },
     AddFolder,
     RemoveFolder {
@@ -304,6 +309,10 @@ impl fmt::Debug for Inbound {
                 .field("on_top", on_top)
                 .finish(),
             Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
+            Self::RequestLyrics { entry } => f
+                .debug_struct("RequestLyrics")
+                .field("entry", entry)
+                .finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -534,6 +543,11 @@ pub enum Outbound {
     /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
     /// not hear).
     AudioLevels(Option<banana_core::sound::AudioLevels>),
+    /// The answer to `requestLyrics`: the lyrics of that queue entry, or null when Banana has none for it.
+    Lyrics {
+        entry: banana_core::ids::EntryId,
+        lyrics: Option<banana_core::lyrics::Lyrics>,
+    },
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -1382,6 +1396,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WindowTheme
                 | WindowMode
                 | WatchLevels
+                | RequestLyrics
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1527,6 +1542,12 @@ struct WindowModePayload {
 #[serde(deny_unknown_fields)]
 struct WatchLevelsPayload {
     on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestLyricsPayload {
+    entry: banana_core::ids::EntryId,
 }
 
 #[derive(Deserialize)]
@@ -1899,6 +1920,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WatchLevels => {
             let WatchLevelsPayload { on } = parse(payload)?;
             Inbound::WatchLevels { on }
+        }
+        RequestLyrics => {
+            let RequestLyricsPayload { entry } = parse(payload)?;
+            Inbound::RequestLyrics { entry }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {

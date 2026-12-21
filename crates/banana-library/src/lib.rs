@@ -2,6 +2,7 @@
 
 mod art;
 mod cache;
+mod lyrics;
 mod media;
 mod snapshot;
 #[cfg(test)]
@@ -10,6 +11,7 @@ mod tests;
 pub use art::{ArtFile, ArtIndex};
 pub use banana_ipc::{LocalLibrary, Skipped};
 pub use cache::{CacheError, ScanCache};
+pub use lyrics::read_lyrics;
 
 /// What one scan is asked to do beyond reading the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

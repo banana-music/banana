@@ -72,6 +72,7 @@ pub(super) fn write_message(
         | Outbound::SettingsSaveFailed
         | Outbound::DiscordPreview(_)
         | Outbound::AudioLevels(_)
+        | Outbound::Lyrics { .. }
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
         | Outbound::AppleSearchFailed { .. }

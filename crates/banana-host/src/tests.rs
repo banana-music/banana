@@ -131,6 +131,88 @@ mod wave5_local {
     }
 
     #[test]
+    fn lyrics_are_read_for_the_current_local_song_only() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, parse};
+        let mut router = Router::with_local(fake(), catalog(3, "Tide"));
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(0), "origin": "pick"}),
+        );
+        let current = |router: &Router| match router.snapshot() {
+            QueueSnapshot::Open {
+                current: Some(view),
+                ..
+            } => view.entry.id,
+            other => panic!("nothing current: {other:?}"),
+        };
+        let first = current(&router);
+        // A local song is queued for the shell to read; nothing is answered yet.
+        assert!(ui(&mut router, "requestLyrics", json!({"entry": first.get()})).is_empty());
+        let request = router.take_lyrics_request().expect("a read");
+        assert_eq!((request.entry, request.song), (first, song_id(0)));
+        assert!(router.take_lyrics_request().is_none());
+        // A request for another entry is dropped.
+        assert!(
+            ui(
+                &mut router,
+                "requestLyrics",
+                json!({"entry": first.get() + 100})
+            )
+            .is_empty()
+        );
+        assert!(router.take_lyrics_request().is_none());
+        let lyrics = Lyrics {
+            source: LyricsSource::Tags,
+            text: parse("words of my own").unwrap(),
+        };
+        assert!(matches!(
+            router.finish_lyrics(first, Some(lyrics.clone())).as_slice(),
+            [Outbound::Lyrics { entry, lyrics: Some(_) }] if *entry == first
+        ));
+        // An answer that arrives after the song changed goes nowhere.
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(1), "origin": "pick"}),
+        );
+        assert_ne!(current(&router), first);
+        assert!(router.finish_lyrics(first, Some(lyrics)).is_empty());
+    }
+
+    #[test]
+    fn a_demo_song_has_no_lyrics_to_read() {
+        let mut router = Router::new(HostMode::Demo);
+        let library = ui(&mut router, "requestLibrary", json!({}));
+        let [Outbound::Library(snapshot)] = library.as_slice() else {
+            panic!("demo library: {library:?}");
+        };
+        let song = serde_json::to_value(&snapshot.songs[0].identity).unwrap();
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": {"identity": song, "libraryId": null, "title": "t", "artist": "a", "album": null, "durationMs": 1000}, "origin": "pick"}),
+        );
+        let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = router.snapshot()
+        else {
+            panic!("nothing current");
+        };
+        let answer = ui(
+            &mut router,
+            "requestLyrics",
+            json!({"entry": view.entry.id.get()}),
+        );
+        assert!(matches!(
+            answer.as_slice(),
+            [Outbound::Lyrics { lyrics: None, .. }]
+        ));
+        assert!(router.take_lyrics_request().is_none());
+    }
+
+    #[test]
     fn the_artwork_choice_is_saved_shown_and_rereads_local_folders_only_when_it_changes() {
         let set = |router: &mut Router, id: u32, value: bool| {
             router.handle(

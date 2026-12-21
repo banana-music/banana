@@ -3,6 +3,7 @@ import {motionReduced, whenMotionReduced} from '../motion.js';
 import {S, album, albumTitle, artistName, curSong} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
+import {settleSongPlace} from './songTransition.js';
 import {artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows} from '../ui/artRegistry.js';
 import {reasonText} from '../logic/availability.js';
@@ -14,6 +15,7 @@ import {scCredit} from '../soundcloud.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {autoplayNotice} from '../radio.js';
 import {curFixButtons} from './bar.js';
+import {fullLyrics} from './lyrics.js';
 import {bigCoverArt} from './cover.js';
 import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
@@ -34,7 +36,7 @@ import {miniActive} from './mini.js';
    Hooks for more of the song (lyrics, credits, Song info, a sleep timer):
    - registerNowPlayingSlot(id, {title, order, render(song)}) adds a titled card under the controls. render returns an HTML string
      (escape what you print) or '' to hide the card for that song. The built-in "Credits" card (order 10) is one of them.
-   - registerNowPlayingAction({id, label, icon, run(song)}) adds an icon button to the top bar.
+   - registerNowPlayingAction({id, label, icon, run(song)}) adds an icon button to the top bar (with pressed() a toggle).
    Both can be called at any time; an open view redraws. With none registered nothing extra shows. */
 
 /* ---------- Slots and actions ---------- */
@@ -48,10 +50,11 @@ export function registerNowPlayingSlot(id, def) {
 export function unregisterNowPlayingSlot(id) { const had = slots.delete(id); redrawHooks(); return had; }
 /* label and badge may be strings or functions (read each time the button is drawn or updated); badge is short text shown
    instead of the icon (a countdown); needsSong greys the button while nothing plays; menu marks a button that opens a menu
-   (aria-haspopup, aria-expanded). run(song, button) gets the clicked button so a menu can open under it. */
+   (aria-haspopup, aria-expanded); pressed, a function, makes it a toggle (aria-pressed). run(song, button) gets the clicked
+   button so a menu can open under it. */
 export function registerNowPlayingAction(def) {
  if (!def || typeof def.id !== 'string' || !def.id || typeof def.run !== 'function') return false;
- actions.set(def.id, {id: def.id, label: def.label || def.id, icon: String(def.icon || 'info'), badge: def.badge, needsSong: !!def.needsSong, menu: !!def.menu, run: def.run});
+ actions.set(def.id, {id: def.id, label: def.label || def.id, icon: String(def.icon || 'info'), badge: def.badge, needsSong: !!def.needsSong, menu: !!def.menu, pressed: typeof def.pressed === 'function' ? def.pressed : null, run: def.run});
  redrawHooks();
  return true;
 }
@@ -61,7 +64,7 @@ const read = v => { try { return typeof v === 'function' ? v() : v; } catch { re
 function actionHtml(a) {
  const label = String(read(a.label) || a.id), badge = String(read(a.badge) || '');
  return '<button class="iconbtn' + (badge ? ' fs-tool-on' : '') + '" data-act="fsAction" data-id="' + esc(a.id) + '" aria-label="' + esc(label) + '" title="' + esc(label) + '"' +
-  (a.menu ? ' aria-haspopup="menu" aria-expanded="false"' : '') + (a.needsSong && !curSong() ? ' disabled' : '') + '>' + (badge ? '<span class="fs-badge">' + esc(badge) + '</span>' : icon(a.icon, 2)) + '</button>';
+  (a.menu ? ' aria-haspopup="menu" aria-expanded="false"' : '') + (a.pressed ? ' aria-pressed="' + !!read(a.pressed) + '"' : '') + (a.needsSong && !curSong() ? ' disabled' : '') + '>' + (badge ? '<span class="fs-badge">' + esc(badge) + '</span>' : icon(a.icon, 2)) + '</button>';
 }
 /* Updates the top bar's hook buttons in place (a countdown, a label, enabled or not) without rebuilding them, so a focused
    button or an open menu is kept. nowplaying.js calls it with the sleep button's own updates. */
@@ -75,6 +78,7 @@ export function updateNowPlayingActions() {
   const label = String(read(a.label) || a.id), badge = String(read(a.badge) || '');
   b.setAttribute('aria-label', label); b.setAttribute('title', label);
   if (b.classList) b.classList.toggle('fs-tool-on', !!badge);
+  if (a.pressed) b.setAttribute('aria-pressed', String(!!read(a.pressed)));
   b.innerHTML = badge ? '<span class="fs-badge">' + esc(badge) + '</span>' : icon(a.icon, 2);
   if (a.needsSong) { if (curSong()) b.removeAttribute('disabled'); else b.setAttribute('disabled', ''); }
  }
@@ -107,7 +111,7 @@ export function shellHtml() {
  return backgroundHtml() + '<div class="fs-top"><button class="iconbtn fs-close" data-act="closeFS" aria-label="Close full screen Now playing" title="Close (Esc)">' + icon('down', 2) + '</button>' +
   '<div class="fs-from" data-fs="from"></div><div class="fs-tools" data-fs="tools"></div></div>' +
   '<div class="fs-body"><div class="fs-main" data-fs="main"><div class="fs-grid"><div class="fs-art" data-fs="art"></div><div class="fs-side">' +
-  '<div class="fs-head" data-fs="head"></div>' + fsProgHtml() + ctrlsHtml() + volumeHtml() + '<div class="fs-slots" data-fs="slots"></div></div></div></div>' +
+  '<div class="fs-head" data-fs="head"></div>' + fsProgHtml() + ctrlsHtml() + volumeHtml() + '<div class="fs-slots" data-fs="slots"></div></div><div class="fs-lyrics" data-fs="lyrics"></div></div></div>' +
   '<aside class="fs-queue" data-fs="queue" id="fsQueue" aria-label="Up next"></aside></div>';
 }
 export function artHtml(s, shown = true) {
@@ -131,10 +135,11 @@ export function queueHtml() {
 const fromText = () => S.cur && S.source && S.source.title ? 'Playing from ' + S.source.title : S.cur ? '' : 'Nothing playing';
 
 /* ---------- State ---------- */
-let open = false, queueOpen = false, trigger = null, closeTimer = 0;
+let open = false, queueOpen = false, lyricsOpen = false, trigger = null, closeTimer = 0;
 const cache = {};
 export const fsOpen = () => open;
 export const fsQueueOpen = () => queueOpen;
+export const fsLyricsOpen = () => lyricsOpen;
 const root = () => $('#fs');
 const part = name => { const r = root(); return r && typeof r.querySelector === 'function' ? r.querySelector('[data-fs="' + name + '"]') : null; };
 /* Everything behind the view stops taking focus and clicks while it is open. */
@@ -177,7 +182,18 @@ export function renderFullscreen() {
    cache.covers = covers;
   }
  }
+ if (r.classList) r.classList.toggle('lyr', lyricsOpen);
+ if (lyricsOpen) fullLyrics.mount(part('lyrics')); else fullLyrics.hide();
  syncTransport(r, cache);
+}
+/* Lyrics beside the cover, or back to the cover and the cards. The choice stays until the app closes. */
+export function toggleFsLyrics(on) {
+ lyricsOpen = on === undefined ? !lyricsOpen : !!on;
+ // A running cover animation must not carry on over the lyrics, or the other way round.
+ settleSongPlace('fs');
+ renderFullscreen();
+ updateNowPlayingActions();
+ return lyricsOpen;
 }
 
 export function openFullscreen(opts = {}) {
@@ -211,6 +227,7 @@ export function closeFullscreen(opts = {}) {
  if (!r || !open) return false;
  cancelWithin(r);
  open = false;
+ fullLyrics.hide();
  stopMotion();
  if (r.classList) r.classList.remove('in');
  clearSel();

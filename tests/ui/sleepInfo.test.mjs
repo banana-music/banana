@@ -201,23 +201,15 @@ test('Copy actions report success and failure through the clipboard, and Share p
  });
 });
 
-test('Now Playing shows sleep timer and song info controls, and info is disabled when nothing plays', () => {
+test('Now Playing shows the lyrics toggle where song info was, beside the sleep timer', () => {
  reset();
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing: false, position_ms: 0, picks: [], lane: [] } });
- let np = env.el('#np').innerHTML;
+ const np = env.el('#np').innerHTML;
  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns">/);
  assert.match(np, /<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">[^]*?<\/button><\/span><\/div>/);
- assert.match(np, /<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits" disabled>/);
+ assert.match(np, /data-act="openFS"[^]*?<\/button><button class="iconbtn" data-act="lyrics" aria-pressed="false" aria-label="Show lyrics" title="Show lyrics">[^]*?<\/button><button class="iconbtn sleepbtn"/);
  assert.match(np, /<button class="iconbtn sleepbtn" data-act="sleepMenu" aria-label="Sleep timer" aria-haspopup="menu" aria-expanded="false" title="Sleep timer">/);
- localSong(); snapshot(true, 600);
- np = env.el('#np').innerHTML;
- assert.match(np, /<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits">/);
- assert.doesNotMatch(np, /data-act="songInfo"[^>]* disabled/);
- fire('click', { target: button({ act: 'songInfo' }) });
- assert.equal(dialog.open, true, 'the Now Playing info button opens the current song dialog');
- assert.ok(dialog.innerHTML.includes('Song 1'));
- fire('click', { target: button({ act: 'closeInfo' }) });
- assert.equal(dialog.open, false);
+ assert.doesNotMatch(np, /data-act="songInfo"/, 'song info stays in the song menu and full screen');
 });
 
 test('the sleep menu starts 15, 30 and 60 minute timers, shows the countdown, extends and cancels', () => {

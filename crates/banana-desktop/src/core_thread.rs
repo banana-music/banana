@@ -1,7 +1,9 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
+use banana_audio::PathResolver;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
     ids::{EntryId, TrackIdentity},
+    lyrics::Lyrics,
     session::ResumeState,
 };
 use banana_host::{
@@ -36,6 +38,7 @@ use crate::{
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
+    lyrics_worker::LyricsWorker,
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -138,6 +141,11 @@ pub enum CoreMsg {
     PickerClosed,
     /// From the scan worker.
     Scan(WorkerEvent),
+    /// From the lyrics worker: what it found for a queue entry.
+    Lyrics {
+        entry: EntryId,
+        lyrics: Option<Lyrics>,
+    },
     /// From the Apple worker.
     Apple(AppleEvent),
     /// A line for the local log from the Apple worker. It never reaches the page.
@@ -746,6 +754,11 @@ fn run(
         .as_ref()
         .map(|setup| resume_backend(&setup.data_dir));
     // live slice: take_wiped
+    // Lyrics come from the files of the local library, so there is a reader only when there is one.
+    let lyrics_reader = scan_tx.clone().and_then(|tx| {
+        LyricsWorker::spawn(move |entry, lyrics| tx.send(CoreMsg::Lyrics { entry, lyrics }).is_ok())
+            .ok()
+    });
     let mut library = match (library, scan_tx) {
         (Some(setup), Some(tx)) => {
             match LibraryRuntime::start(setup, move |event| tx.send(CoreMsg::Scan(event)).is_ok()) {
@@ -938,6 +951,11 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::Lyrics { entry, lyrics }) => {
+                if !deliver(&mut sink, router.finish_lyrics(entry, lyrics)) {
+                    break;
+                }
+            }
             Ok(CoreMsg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -1032,6 +1050,19 @@ fn run(
             break;
         }
         router.sync_queue_art();
+        if let Some(request) = router.take_lyrics_request() {
+            let path = library
+                .as_ref()
+                .and_then(|runtime| runtime.indexes().resolve(&request.song));
+            match (path, &lyrics_reader) {
+                (Some(path), Some(reader)) => reader.read(request.entry, path),
+                _ => {
+                    if !deliver(&mut sink, router.finish_lyrics(request.entry, None)) {
+                        break;
+                    }
+                }
+            }
+        }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()
             && !requests.is_empty()
