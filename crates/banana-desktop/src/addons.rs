@@ -1061,6 +1061,12 @@ impl Addons {
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
                 addon.update = self.updates.contains(&one.id) && state != AddonState::Installing;
+                // A running official add-on with no record of a signed install. The page offers Reinstall for it.
+                addon.unverified = addon.official
+                    && matches!(state, AddonState::On | AddonState::Starting)
+                    && slot
+                        .and_then(|slot| slot.running.as_ref())
+                        .is_some_and(|running| !running.verified);
                 if state == AddonState::On {
                     addon.account = slot
                         .and_then(|slot| slot.running.as_ref())
@@ -1162,9 +1168,26 @@ impl Addons {
             Err(failure) => {
                 self.install_problems.insert(id.to_owned(), failure.code());
             }
-            Ok(Prepared::UpToDate) => {
+            Ok(Prepared::UpToDate { signed }) => {
                 self.updates.remove(id);
                 self.up_to_date.insert(id.to_owned());
+                // The folder was just found to be exactly the signed release, so it gets the record an install would
+                // have made. That is how an add-on installed before Banana kept it becomes verified.
+                if let Some(executable) = signed {
+                    self.enabled.mark_verified(id, executable);
+                    out.extend(self.save());
+                    // A process that started without the record starts again as the signed release.
+                    let stale = self.enabled.is_verified(id)
+                        && self
+                            .slots
+                            .get(id)
+                            .and_then(|slot| slot.running.as_ref())
+                            .is_some_and(|running| !running.verified);
+                    if stale {
+                        out.extend(self.stop_now(id));
+                        self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
+                    }
+                }
             }
             Ok(Prepared::Staged {
                 folder: staged,

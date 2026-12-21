@@ -862,6 +862,121 @@ fn uninstalling_forgets_the_release_record_so_a_copy_put_there_later_is_not_offi
 }
 
 #[test]
+fn only_the_hash_the_signed_list_names_for_the_executable_can_be_recorded() {
+    use super::super::install::{Failure, signed_executable};
+    let scratch = Scratch::new("signed-executable");
+    let file = scratch.0.join(EXE);
+    std::fs::write(&file, b"the program").unwrap();
+    let relative = std::path::Path::new("bin").join(EXE);
+    let index = |path: &std::path::Path, bytes: &[u8]| banana_addon::PackageIndex {
+        version: "0.1.0".into(),
+        files: vec![banana_addon::PackageFile {
+            asset: EXE.into(),
+            path: path.to_path_buf(),
+            size: bytes.len() as u64,
+            sha256: hex(bytes),
+        }],
+    };
+    // The record is the list's hash, found on disk. Windows does not tell `Bin` from `bin`.
+    let upper = std::path::Path::new("Bin").join(EXE);
+    assert_eq!(
+        signed_executable(&file, &upper, &index(&relative, b"the program")),
+        Ok(hex(b"the program"))
+    );
+    // A file that differs from the list, and an executable the list does not name, are refused.
+    assert_eq!(
+        signed_executable(&file, &relative, &index(&relative, b"other bytes")),
+        Err(Failure::Package)
+    );
+    assert_eq!(
+        signed_executable(
+            &file,
+            &relative,
+            &index(std::path::Path::new("other.exe"), b"the program")
+        ),
+        Err(Failure::Package)
+    );
+}
+
+/// An add-on as an earlier Banana left it: the release's files are installed and on, with no record.
+fn installed_before_the_record(tag: &str, github: &FakeGitHub) -> Harness {
+    Release::new("0.1.0", b"the program").publish(github);
+    let mut harness = harness(tag, github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.enabled.forget_verified(ID));
+    harness.switch(ID, false);
+    let out = harness.switch(ID, true);
+    let out = if has_state(ID, AddonState::On)(&out) {
+        out
+    } else {
+        harness.until(has_state(ID, AddonState::On))
+    };
+    assert!(view_of(&out, ID).unverified);
+    assert!(!harness.addons.is_verified(ID));
+    harness
+}
+
+fn exe_downloads(github: &FakeGitHub) -> usize {
+    let asked = github.asked.lock().unwrap();
+    asked.iter().filter(|url| url.ends_with(EXE)).count()
+}
+
+#[test]
+fn reinstall_verifies_a_current_install_without_downloading_it_again() {
+    let github = FakeGitHub::default();
+    let mut harness = installed_before_the_record("migrate", &github);
+    let downloads = exe_downloads(&github);
+    let launches = harness.spy.launches.load(Ordering::SeqCst);
+
+    harness.installed(ID);
+    let out = harness.addons.views();
+    assert_eq!(view_of(&out, ID).notice, Some("upToDate"));
+    harness.until(has_state(ID, AddonState::On));
+    assert!(harness.addons.is_verified(ID));
+    assert!(!view_of(&harness.addons.views(), ID).unverified);
+    assert_eq!(harness.verified_hash(ID), Some(hex(b"the program")));
+    assert_eq!(exe_downloads(&github), downloads);
+    // The running process started without the record, so it started again.
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), launches + 1);
+}
+
+#[test]
+fn reinstall_replaces_a_folder_holding_more_than_the_release_before_verifying_it() {
+    let github = FakeGitHub::default();
+    let mut harness = installed_before_the_record("migrate-extra", &github);
+    let extra = harness.folder(ID).join("bin").join("planted.dll");
+    std::fs::write(&extra, b"not part of the release").unwrap();
+    let downloads = exe_downloads(&github);
+
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert!(!extra.exists());
+    assert_eq!(exe_downloads(&github), downloads + 1);
+    assert!(harness.addons.is_verified(ID));
+}
+
+#[test]
+fn a_version_later_than_the_release_is_left_alone_and_gets_no_record() {
+    let github = FakeGitHub::default();
+    let mut harness = installed_before_the_record("migrate-later", &github);
+    std::fs::write(
+        harness.folder(ID).join("addon.json"),
+        serde_json::to_vec(&Release::new("0.2.0", b"").manifest).unwrap(),
+    )
+    .unwrap();
+
+    harness.installed(ID);
+    assert_eq!(
+        view_of(&harness.addons.views(), ID).notice,
+        Some("upToDate")
+    );
+    assert_eq!(harness.verified_hash(ID), None);
+    assert!(!harness.addons.is_verified(ID));
+    assert!(view_of(&harness.addons.views(), ID).unverified);
+}
+
+#[test]
 fn folders_left_by_an_interrupted_install_are_removed_at_start() {
     let mut harness = Harness::new("leftovers", &[("mine", "soundcloud", hello_only)]);
     for name in [
@@ -1125,6 +1240,6 @@ fn installs_the_real_soundcloud_release() {
     assert!(found[0].manifest.is_ok());
     assert!(matches!(
         Installer::github().prepare(listed, &scratch.0),
-        Ok(super::super::install::Prepared::UpToDate)
+        Ok(super::super::install::Prepared::UpToDate { signed: Some(_) })
     ));
 }

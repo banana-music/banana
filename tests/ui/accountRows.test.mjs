@@ -365,6 +365,25 @@ test('an official add-on whose files changed, or that is off or stopped, can be 
  assert.equal(pickAddonMore('my-addon', 'reinstall', true), false);
 });
 
+test('a working official add-on with no signed-install record offers Reinstall in More', () => {
+ for (const state of ['on', 'starting']) {
+  show([soundcloud({state, unverified: true})]);
+  assert.deepEqual(menuItems(SC), ['reinstall', 'turnOff', 'uninstall'], state);
+  assert.equal(pickAddonMore(SC, 'reinstall', true), true, state);
+  assert.deepEqual(sentOps(), [['installAddon', {id: SC}]], state);
+ }
+ show([soundcloud({unverified: false})]);
+ assert.ok(!menuItems(SC).includes('reinstall'));
+});
+
+test('a saved login that could not be removed is said on every installed row state', () => {
+ const text = /Couldn(?:'|&#39;)t remove your saved login\. Try again\./g;
+ for (const state of ['on', 'starting', 'off', 'changed', 'failed', 'invalid']) {
+  const row = rowOf(show([soundcloud({state, problem: 'sessionNotRemoved'})]), SC);
+  assert.equal(row.match(text)?.length, 1, state);
+ }
+});
+
 test('Uninstall keeps its confirmation: Keep or Remove, and nothing is sent before Remove', () => {
  show([soundcloud(), spotify({state: 'available'})]);
  assert.equal(pickAddonMore(SC, 'uninstall', true), true);

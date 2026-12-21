@@ -215,6 +215,10 @@ pub struct AddonView {
     /// A newer signed release of this official add-on is out, found by the check at launch. The page offers Update.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update: bool,
+    /// This official add-on runs without a record of having been installed from a signed release. The page offers
+    /// Reinstall.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unverified: bool,
     /// The sign-in state of a running add-on that has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountView>,
@@ -275,6 +279,7 @@ pub fn view(
             problem,
             notice: None,
             update: false,
+            unverified: false,
             account: None,
         },
         Err(invalid) => AddonView {
@@ -293,6 +298,7 @@ pub fn view(
             problem: Some(problem.unwrap_or(invalid.code())),
             notice: None,
             update: false,
+            unverified: false,
             account: None,
         },
     }
@@ -320,6 +326,7 @@ pub fn catalog_view(
         problem,
         notice: None,
         update: false,
+        unverified: false,
         account: None,
     }
 }
