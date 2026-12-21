@@ -32,6 +32,9 @@ const MAX_RESULTS = 50;
 const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
 const SEARCH_DEBOUNCE_MS = 250;
+/* Artists and albums are asked for only once typing has paused this long, so a word typed quickly costs no lookups and
+   the songs are not slowed by them. */
+const CATALOG_IDLE_MS = 400;
 const SEARCH_TIMEOUT_MS = 15000;
 /* The host sends one request for artists and albums at a time. This one may first wait out the 15 s of the one before it and
    then has 15 s of its own, so the page gives up only after both, with some room for the host's own clock. */
@@ -744,7 +747,7 @@ function startProviderSearch(source, term, fresh = false) {
   if (ask) hit.found = {...newFound(), state: 'loading'};
   const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
-  if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);
+  if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, CATALOG_IDLE_MS);
   return;
  }
  const entry = {source, term, request: null, tracks: [], found: newFound(), state: 'loading', timer: 0};
@@ -757,7 +760,11 @@ function startProviderSearch(source, term, fresh = false) {
    if (route.name === 'search') renderView({keepFocus: true});
    return;
   }
-  askCatalog(entry);
+  if (canCatalogSearch(source)) {
+   // On its way from here on, so a search without songs does not say "No results" before the rest was asked for.
+   entry.found.state = 'loading';
+   entry.found.timer = setTimeout(() => { if (providerSearches.get(source) === entry) askCatalog(entry); }, CATALOG_IDLE_MS - SEARCH_DEBOUNCE_MS);
+  }
   entry.timer = setTimeout(() => {
    if (providerSearches.get(source) !== entry) return;
    entry.request = null;
