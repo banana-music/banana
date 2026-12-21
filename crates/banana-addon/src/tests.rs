@@ -792,6 +792,88 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
             .contains("sndcdn.com")
     );
 
+    // A page of an artist's tracks: the first request has no cursor, a later one has, and the answer's `next` is bounded.
+    assert_eq!(
+        serde_json::to_value(HostMessage::ArtistTracks {
+            id: 9,
+            target: "https://soundcloud.com/uploader".into(),
+            cursor: None
+        })
+        .unwrap(),
+        json!({"type": "artistTracks", "id": 9, "ref": "https://soundcloud.com/uploader"})
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::ArtistTracks {
+            id: 10,
+            target: "https://soundcloud.com/uploader".into(),
+            cursor: Some("o=1&n=2".into())
+        })
+        .unwrap(),
+        json!({"type": "artistTracks", "id": 10, "ref": "https://soundcloud.com/uploader", "cursor": "o=1&n=2"})
+    );
+    let page = AddonMessage::decode(
+        &serde_json::to_vec(
+            &json!({"type": "artistTracks", "id": 9, "tracks": [], "next": "o=1&n=2"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page.answers(), Some(9));
+    assert!(matches!(
+        page,
+        AddonMessage::ArtistTracks { next: Some(ref next), .. } if next == "o=1&n=2"
+    ));
+    let last = AddonMessage::decode(
+        &serde_json::to_vec(&json!({"type": "artistTracks", "id": 10, "tracks": []})).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        last,
+        AddonMessage::ArtistTracks {
+            next: None,
+            incomplete: false,
+            ..
+        }
+    ));
+    let cut = AddonMessage::decode(
+        &serde_json::to_vec(
+            &json!({"type": "artistTracks", "id": 11, "tracks": [], "incomplete": true}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        cut,
+        AddonMessage::ArtistTracks {
+            next: None,
+            incomplete: true,
+            ..
+        }
+    ));
+    for bad in [
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "next": ""}),
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "next": "has space"}),
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "next": "a".repeat(401)}),
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "extra": 1}),
+        json!({"type": "artistTracks", "tracks": []}),
+    ] {
+        assert_eq!(
+            AddonMessage::decode(&serde_json::to_vec(&bad).unwrap()),
+            Err(FrameError::Malformed),
+            "{bad}"
+        );
+    }
+    let too_many: Vec<serde_json::Value> = (0..=MAX_TRACKS)
+        .map(|n| json!({"id": format!("sc-{n}"), "title": "t", "artist": "a", "permalink": "https://soundcloud.com/a/b"}))
+        .collect();
+    assert_eq!(
+        AddonMessage::decode(
+            &serde_json::to_vec(&json!({"type": "artistTracks", "id": 9, "tracks": too_many}))
+                .unwrap()
+        ),
+        Err(FrameError::Malformed)
+    );
+
     assert!(is_browse_ref("https://soundcloud.com/uploader"));
     assert!(!is_browse_ref(""));
     assert!(!is_browse_ref("https://soundcloud.com/<bad>"));
