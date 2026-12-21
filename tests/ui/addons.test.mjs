@@ -316,7 +316,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   const mark = size => '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '"';
   const card = done.slice(done.indexOf('class="findCard findTop'), done.indexOf('<h2>Songs</h2>'));
   assert.ok(card.includes('<span class="findMeta"><b>Song</b>' + mark(13)));
-  assert.match(card, /<\/svg><\/span><span class="ellipsis">DJ &amp; Co<\/span><\/span>/);
+  assert.match(card, /<\/svg><\/span><span class="ellipsis" data-artist-name="DJ &amp; Co">DJ &amp; Co<\/span><\/span>/, 'the uploader is named once and carries the artist menu');
   assert.doesNotMatch(done, /Uploaded by|Open on SoundCloud|Add to queue|btn ghost|<a /);
   // The same controls as every other song: play, heart and More.
   assert.ok(card.includes('data-act="playTop" data-ctx="search" data-id="' + id + '"'));
@@ -326,31 +326,30 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   const row = done.slice(done.indexOf('<div class="findRow"'));
   assert.match(row, /Night Drive Part 2/);
   assert.ok(row.includes('<span class="findMeta">' + mark(12)));
-  assert.match(row, /<\/svg><\/span><span class="ellipsis">Synth Rider<\/span><\/span>/);
+  // The uploader is a button that searches for the name and carries the artist menu.
+  assert.match(row, /<\/svg><\/span><span class="ellipsis"><button class="textlink" data-act="findArtist" data-id="Synth Rider" data-artist-name="Synth Rider" aria-label="Search for Synth Rider">Synth Rider<\/button><\/span><\/span>/);
   assert.match(row, /3:05/);
   assert.match(row, /class="heart " data-act="like"/);
   assert.match(row, /class="iconbtn" data-act="rowMore"/);
 
-  // Play asks the host for the link and starts the entry it adds, not an older entry of the same song.
+  // Play asks the host to read the link and play it now; the host starts it, so the page never jumps on its own.
   const jumped = [];
   globalThis.window.banana.jump = payload => { jumped.push(payload); return 1; };
   const before = S.up;
   S.up = [{key: 3, song: 'sc.3'}];
   A.playSong(id, {ids: [id], solo: true});
-  assert.deepEqual(addedLinks, [{permalink: link}]);
+  assert.deepEqual(addedLinks, [{permalink: link, placement: 'now'}]);
   assert.match(viewSearch('night drive'), /class="findCard findTop song" aria-busy="true"/);
   const queued = entry => ({id: entry, track: {identity: {soundCloud: link}}});
-  onLinkQueued([queued(3)]);
-  assert.equal(SC.state, 'adding');
   onLinkQueued([queued(9), queued(3)]);
-  assert.deepEqual(jumped, [{entry: 9}]);
-  assert.equal(SC.state, 'idle');
-  // Play next only queues it.
+  assert.equal(SC.state, 'playing');
+  // Play next only puts it next.
   A.queueNext([id]);
+  assert.deepEqual(addedLinks[1], {permalink: link});
   onLinkQueued([queued(12)]);
-  assert.equal(addedLinks.length, 2);
-  assert.equal(jumped.length, 1);
-  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 3).map(x => x.label), ['Play now', 'Play next', 'Like song']);
+  assert.equal(SC.state, 'added');
+  assert.equal(jumped.length, 0);
+  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 4).map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song']);
   S.up = before;
   delete globalThis.window.banana.jump;
 

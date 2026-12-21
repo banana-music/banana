@@ -5,7 +5,7 @@ import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {route} from '../router.js';
 import {Lib, S, album, artist, isLocal, metaOf, position, save, scTrackLink, seekMarker, song, store} from '../state.js';
-import {addLink} from '../soundcloud.js';
+import {playLink, playNextLink} from '../soundcloud.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
@@ -204,7 +204,7 @@ export const A = {
   if (!live) return Sim.now(id);
   cancelQueueJobs();
   const link = scTrackLink(song(id));
-  if (link) return addLink(link, 'play');
+  if (link) return playLink(link);
   const m = metaOf(id);
   if (m) { send('playNow', {track: m, origin: 'pick'}); if (ctx && ctx.solo) wantRelated(id); }
  },
@@ -217,7 +217,7 @@ export const A = {
    return;
   }
   const link = ids.length === 1 && scTrackLink(song(ids[0]));
-  if (link) return addLink(link, 'next');
+  if (link) return playNextLink(link);
   const tracks = ids.map(metaOf).filter(Boolean);
   if (!tracks.length) return;
   const group = tracks.length > 1 ? quiet(tracks.length, 'added', tracks.length + ' songs will play next') : null;

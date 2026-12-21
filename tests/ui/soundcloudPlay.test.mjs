@@ -1,0 +1,255 @@
+// SoundCloud songs play now, play next or go to the end of the queue through the host's link path, the shared song
+// menu offers those plus Open on SoundCloud, Apple Music and Spotify, and artist names have their own menu.
+// All host data here is synthetic.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { installEnv } from './env.mjs';
+
+const env = installEnv();
+globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
+const { onBridge } = await import('../../ui/js/host.js');
+const { S, Lib, loadLibrary, songFromMeta } = await import('../../ui/js/state.js');
+const { DEMO } = await import('../../ui/js/demo.js');
+const { appleTrackId } = await import('../../ui/js/apple.js');
+const { setRoute } = await import('../../ui/js/router.js');
+const sc = await import('../../ui/js/soundcloud.js');
+const { SC, MESSAGES, playLink, playNextLink, queueLink, addLink } = sc;
+const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
+const { artistMenuTarget, artistMenuItems, runArtistPick, openContextMenuFor } = await import('../../ui/js/rowMenus.js');
+const { songInfo, providerLink } = await import('../../ui/js/songInfo.js');
+
+const TRACK = 'https://soundcloud.com/artist/track';
+const OTHER = 'https://soundcloud.com/curator/song';
+const entry = (id, link, extra = {}) => ({
+  entry: { id, track: { identity: { soundCloud: link }, title: 'Title', artist: 'Uploader', album: null, durationMs: null, ...extra }, origin: { soundCloud: {} } },
+  availability: { state: 'confirmed' }
+});
+const snapshot = (current, picks = [], tail = []) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, current, picks, lane: [], tail, playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: picks.length + tail.length > 0, hasHistory: false } });
+const sent = () => env.take();
+const reset = () => { sc.resetLink(); SC.state = 'idle'; SC.later = null; snapshot(null); S.up = []; S.cur = null; sent(); };
+const labelsOf = items => items.filter(x => x !== '-' && !x.heading).map(x => x.label);
+const scSong = (id = 'sc.search.' + TRACK, link = TRACK) => {
+  const s = { id, transient: true, providerSearch: true, providerSource: 'soundcloud', title: 'Night Drive', artistName: 'Uploader', albumName: '', durationMs: 0, identity: { soundCloud: link }, sc: { link, sound: null } };
+  Lib.songs.set(id, s);
+  return s;
+};
+
+test('Play now, Play next and Add to queue send the placement the host reads; Play next keeps the old message', () => {
+  reset();
+  playLink(TRACK);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK, placement: 'now' }]]);
+  assert.equal(SC.state, 'adding');
+  snapshot(entry(21, TRACK));
+  assert.equal(SC.state, 'playing', 'the track is current');
+  assert.equal(MESSAGES[SC.state], 'Playing now.');
+
+  queueLink(TRACK);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK, placement: 'end' }]]);
+  snapshot(entry(21, TRACK), [], [entry(22, TRACK)]);
+  assert.equal(SC.state, 'queued', 'a new entry in the queue tail finishes it');
+  assert.equal(MESSAGES[SC.state], 'Added to the end of the queue.');
+
+  playNextLink(TRACK);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK }]], 'the default placement sends exactly what it always did');
+  snapshot(entry(21, TRACK), [entry(23, TRACK)], [entry(22, TRACK)]);
+  assert.equal(SC.state, 'added');
+  assert.equal(MESSAGES[SC.state], 'Added to Up next.');
+
+  addLink(TRACK, 'sideways');
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK }]], 'an unknown placement is Play next');
+  reset();
+});
+
+test('a copy of the song that was already queued does not finish the request', () => {
+  reset();
+  snapshot(entry(30, 'https://soundcloud.com/a/b'), [entry(31, TRACK)]);
+  assert.ok(S.up.length === 1);
+  queueLink(TRACK); sent();
+  snapshot(entry(30, 'https://soundcloud.com/a/b'), [entry(31, TRACK)]);
+  assert.equal(SC.state, 'adding', 'entry 31 was there before the request');
+  snapshot(entry(30, 'https://soundcloud.com/a/b'), [entry(31, TRACK)], [entry(32, TRACK)]);
+  assert.equal(SC.state, 'queued');
+  reset();
+});
+
+test('Play now finishes when the track becomes current, also when it was the first song up next', () => {
+  reset();
+  snapshot(entry(40, 'https://soundcloud.com/a/b'), [entry(41, TRACK)]);
+  playLink(TRACK); sent();
+  assert.equal(SC.state, 'adding');
+  // The core starts the entry that was waiting at the front, so the id is the one up next had.
+  snapshot(entry(41, TRACK));
+  assert.equal(SC.state, 'playing');
+  // Playing the song that already plays again is a new entry, so it is not mistaken for the old one.
+  playLink(TRACK); sent();
+  snapshot(entry(41, TRACK));
+  assert.equal(SC.state, 'adding');
+  snapshot(entry(42, TRACK));
+  assert.equal(SC.state, 'playing');
+  reset();
+});
+
+test('Play now ends as added when the host kept the link behind a song the listener chose meanwhile', () => {
+  reset();
+  snapshot(entry(70, OTHER));
+  playLink(TRACK); sent();
+  assert.equal(SC.state, 'adding');
+  // Another song was started while the link was read: the host adds the link behind it instead of taking over.
+  snapshot(entry(72, 'https://soundcloud.com/a/new'), [entry(71, TRACK)]);
+  assert.equal(SC.state, 'added');
+  assert.equal(MESSAGES[SC.state], 'Added to Up next.');
+  reset();
+});
+
+test('a different request that arrives while one resolves waits its turn; the same one is dropped', () => {
+  reset();
+  playLink(TRACK); sent();
+  playLink(TRACK);
+  assert.deepEqual(sent(), [], 'the same request again changes nothing');
+  playLink(OTHER);
+  assert.deepEqual(sent(), [], 'the host reads one link at a time');
+  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: OTHER, placement: 'now' }]], 'the newer request goes out once the first is answered');
+  assert.equal(SC.state, 'adding');
+  playLink('https://soundcloud.com/artist');
+  assert.deepEqual(sent(), [], 'text that is no track link never waits');
+  snapshot(entry(50, OTHER));
+  assert.equal(SC.state, 'playing');
+  reset();
+});
+
+test('a SoundCloud song menu plays, queues and opens through the host paths', () => {
+  reset();
+  const s = scSong();
+  const items = songMenuItems(s.id);
+  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud']);
+  for (const hidden of ['lib', 'radio', 'album', 'artist']) assert.equal(items.some(x => x && x.id === hidden), false, hidden);
+  assert.equal(items.some(x => x && String(x.id).startsWith('pl:')), false, 'never a local playlist');
+
+  assert.equal(runSongPick(s.id, 'play'), true);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK, placement: 'now' }]]);
+  snapshot(entry(60, TRACK));
+  assert.equal(runSongPick(s.id, 'next'), true);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK }]]);
+  snapshot(entry(60, TRACK), [entry(61, TRACK)]);
+  assert.equal(runSongPick(s.id, 'queue'), true);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK, placement: 'end' }]]);
+  snapshot(entry(60, TRACK), [entry(61, TRACK)], [entry(62, TRACK)]);
+
+  assert.equal(runSongPick(s.id, 'play', { playable: false }), false, 'an unavailable row plays nothing');
+  assert.deepEqual(sent(), []);
+  assert.equal(labelsOf(songMenuItems(s.id, { playable: false })).includes('Play now'), false);
+
+  // Open on SoundCloud is a new-window request for the track page, which the desktop sends to the default browser.
+  const opened = [];
+  const make = document.createElement;
+  document.createElement = () => ({ click() { opened.push({ href: this.href, target: this.target, rel: this.rel }); } });
+  try {
+    assert.equal(runSongPick(s.id, 'open'), true);
+  } finally { document.createElement = make; }
+  assert.deepEqual(opened, [{ href: TRACK, target: '_blank', rel: 'noopener noreferrer' }]);
+  Lib.songs.delete(s.id);
+  reset();
+});
+
+test('a SoundCloud song with no canonical link offers no play items', () => {
+  reset();
+  const s = scSong('sc.bad', 'https://evil.test/a/b');
+  assert.deepEqual(labelsOf(songMenuItems(s.id)), ['Song info and credits', 'Copy title', 'Copy artist and title', 'Share']);
+  assert.equal(runSongPick(s.id, 'play'), false);
+  assert.deepEqual(sent(), []);
+  Lib.songs.delete(s.id);
+});
+
+test('Apple Music and Spotify songs offer Open only when their page address is known', () => {
+  reset();
+  loadLibrary(DEMO);
+  const apple = appleTrackId({ identity: { catalog: '7001' }, title: 'Hit', artist: 'Singer', album: 'Record', durationMs: 1000 });
+  assert.equal(labelsOf(songMenuItems(apple)).includes('Open on Apple Music'), false, 'no storefront, no invented address');
+  Lib.songs.get(apple).appleStorefront = 'us';
+  assert.deepEqual(providerLink(Lib.songs.get(apple)), { service: 'Apple Music', url: 'https://music.apple.com/us/song/7001' });
+  assert.equal(labelsOf(songMenuItems(apple)).at(-1), 'Open on Apple Music');
+  assert.ok(labelsOf(songMenuItems(apple)).includes('Copy Apple Music link'));
+
+  const id = 'provider.search.spotify.x';
+  const spotify = { id, transient: true, providerSearch: true, providerSource: 'spotify', service: 'spotify', serviceId: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT', title: 'Song', artistName: 'Artist', albumName: '', durationMs: 0, identity: { spotify: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } };
+  Lib.songs.set(id, spotify);
+  assert.deepEqual(songInfo(id).link, { service: 'Spotify', url: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT' });
+  assert.equal(songInfo(id).source, 'Spotify');
+  assert.equal(labelsOf(songMenuItems(id)).at(-1), 'Open on Spotify');
+  for (const identity of [{ spotify: 'spotify:album:4cOdK2wGLETKBW3PvgPWqT' }, { spotify: 'spotify:track:short' }, { spotify: 'https://open.spotify.com.evil.test/track/4cOdK2wGLETKBW3PvgPWqT' }, { spotify: 'spotify:track:4cOdK2wGLETKBW3PvgPW"x' }]) {
+    Object.assign(spotify, { identity, serviceId: identity.spotify });
+    assert.equal(songInfo(id).link, null, identity.spotify);
+    assert.equal(labelsOf(songMenuItems(id)).some(l => l.startsWith('Open on')), false, identity.spotify);
+  }
+  Lib.songs.delete(id);
+
+  // What a playback add-on really sends: the host's add-on identity, through songFromMeta (which sets service, not serviceId).
+  const real = songFromMeta({ identity: { addon: { source: 'spotify', id: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Real', artist: 'Band', album: null, durationMs: 1000 });
+  assert.equal(Lib.songs.get(real).service, 'spotify');
+  assert.equal(Lib.songs.get(real).serviceId, undefined);
+  assert.deepEqual(songInfo(real).link, { service: 'Spotify', url: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT' });
+  assert.equal(songInfo(real).source, 'Spotify');
+  assert.deepEqual(labelsOf(songMenuItems(real)).filter(l => /Spotify/.test(l)), ['Copy Spotify link', 'Open on Spotify']);
+  const other = songFromMeta({ identity: { addon: { source: 'other', id: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Other', artist: 'Band', album: null, durationMs: 1000 });
+  assert.equal(songInfo(other).link, null, 'only a Spotify add-on track names a Spotify page');
+  const bad = songFromMeta({ identity: { addon: { source: 'spotify', id: 'spotify:album:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Album', artist: 'Band', album: null, durationMs: 1000 });
+  assert.equal(songInfo(bad).link, null);
+  for (const key of [real, other, bad]) Lib.songs.delete(key);
+});
+
+const fakeEl = (dataset, parents = {}) => {
+  const el = { dataset, classList: { contains: () => false }, textContent: dataset.title || '', closest: sel => {
+    for (const [pattern, found] of Object.entries(parents)) if (sel.includes(pattern)) return found === 'self' ? el : found;
+    return null;
+  } };
+  return el;
+};
+
+test('an artist name has its own menu: SoundCloud copies or searches, Apple opens the artist', async () => {
+  reset();
+  const s = scSong();
+  const row = fakeEl({ song: s.id });
+  const name = fakeEl({ artistName: '  Night   Owl ' }, { 'data-artist-name': 'self', 'data-song': row });
+  const target = artistMenuTarget(name);
+  assert.deepEqual({ kind: target.kind, source: target.source, name: target.name }, { kind: 'artist', source: 'soundcloud', name: 'Night Owl' });
+  assert.deepEqual(artistMenuItems(target).map(x => x.label), ['Copy artist name', 'Search for artist']);
+  assert.equal(artistMenuTarget(fakeEl({ artistName: '   ' }, { 'data-artist-name': 'self' })), null, 'an empty name has no menu');
+  const local = scSong('local.row');
+  delete local.sc;
+  assert.equal(artistMenuTarget(fakeEl({ artistName: 'X' }, { 'data-artist-name': 'self', 'data-song': fakeEl({ song: 'local.row' }) })), null, 'only SoundCloud names are handled here');
+  assert.equal(artistMenuTarget(fakeEl({ artistName: 'X', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' })).source, 'soundcloud', 'the page can name the source itself');
+
+  // The right-click goes to the artist menu, not the song's.
+  const menu = env.el('#menu');
+  assert.equal(openContextMenuFor(name, { x: 5, y: 5 }), true);
+  assert.match(menu.innerHTML, /data-mi="copyName"/);
+  assert.match(menu.innerHTML, /data-mi="search"/);
+  assert.doesNotMatch(menu.innerHTML, /data-mi="play"/);
+  // The title and the row background still open the song menu.
+  const title = fakeEl({}, { 'data-song': row });
+  assert.equal(openContextMenuFor(title, { x: 5, y: 5 }), true);
+  assert.match(menu.innerHTML, /data-mi="play"/);
+  assert.match(menu.innerHTML, /data-mi="open"/);
+
+  let copied = null;
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async text => { copied = text; } } }, configurable: true, writable: true });
+  try {
+    assert.equal(runArtistPick(target, 'copyName'), true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(copied, 'Night Owl');
+  } finally { if (before) Object.defineProperty(globalThis, 'navigator', before); else delete globalThis.navigator; }
+
+  setRoute({ name: 'home' });
+  env.el('#q').value = '';
+  assert.equal(runArtistPick(target, 'search'), true);
+  assert.equal(env.el('#q').value, 'Night Owl');
+
+  const apple = artistMenuTarget(fakeEl({ id: 'art1', title: 'The Band' }, { 'data-route="appleArtist"': 'self' }));
+  assert.deepEqual({ kind: apple.kind, source: apple.source, id: apple.id }, { kind: 'artist', source: 'apple', id: 'art1' });
+  assert.equal(openContextMenuFor(fakeEl({ id: 'art1', title: 'The Band' }, { 'data-route="appleArtist"': 'self' }), { x: 5, y: 5 }), true);
+  assert.match(menu.innerHTML, /data-mi="open"/);
+  Lib.songs.delete(s.id); Lib.songs.delete('local.row');
+  reset();
+});

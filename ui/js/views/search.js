@@ -347,7 +347,9 @@ function card(x, top = false) {
   : (Array.isArray(cover) && typeof cover[2] === 'string' && /^#[0-9a-f]{6}$/i.test(cover[2]))
    ? cover[2]
    : (coverTint(src) || '#766243');
- const meta = '<span class="ellipsis">' + esc(subtitle(x,top)) + '</span>';
+ // The card is one button, so a SoundCloud uploader here gets the artist menu on right-click rather than a link of its own.
+ const scName = x.kind === 'song' && song(x.id)?.sc ? artistName(song(x.id)) : '';
+ const meta = '<span class="ellipsis"' + (scName ? ' data-artist-name="' + esc(scName) + '"' : '') + '>' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
  const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
@@ -361,6 +363,13 @@ function card(x, top = false) {
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
+/* A SoundCloud uploader has no page in Banana yet: a click searches for the name, and a right-click or More on it opens the
+   artist menu (rowMenus.js reads data-artist-name). */
+function scArtistHtml(s) {
+ const name = artistName(s);
+ if (!name) return '';
+ return '<button class="textlink" data-act="findArtist" data-id="' + esc(name) + '" data-artist-name="' + esc(name) + '" aria-label="Search for ' + esc(name) + '">' + esc(name) + '</button>';
+}
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).
 const versionsAttr = x => x.versions && x.versions.length > 1 ? ` data-versions="${esc(x.versions.map(v => v.id).join(' '))}"` : '';
 function rows(list, full) {
@@ -371,7 +380,7 @@ function rows(list, full) {
   return `<div class="findRow"${scBusy(s) ? ' aria-busy="true"' : ''} data-song="${esc(x.id)}"${versionsAttr(x)}>
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
-   <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? artistLinkHtml(s) : esc(x.artist)}</span></span></div></div>
+   <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? (s.sc ? scArtistHtml(s) : artistLinkHtml(s)) : esc(x.artist)}</span></span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
    ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';
@@ -518,7 +527,7 @@ export function searchAction(act,b) {
    else openList(item.kind+'Tracks',item.ref,item.title||item.name,item.artist||item.owner);
    break;
   }
-  case 'clearQuery': case 'findRecent':
+  case 'clearQuery': case 'findRecent': case 'findArtist':
    $('#q').value = b.dataset.id || '';
    onSearchInput($('#q').value);
    $('#q').focus();
