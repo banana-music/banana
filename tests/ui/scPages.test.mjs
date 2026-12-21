@@ -11,6 +11,8 @@ const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
 const {SC, onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
 const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
+const {clearListFilter, listFilterKey} = await import('../../ui/js/listActions.js');
+const {resolveShortcut, shortcutContext} = await import('../../ui/js/shortcuts.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
@@ -550,6 +552,70 @@ test('the song list has a filter box that looks through every song, asking for t
   assert.equal(songRows(html), 0);
   clearListQuery('scSongs:' + ref);
   assert.equal(songRows(songsOf(draw())), 30);
+ }, {feed: true});
+});
+
+test('the filter matches the title, ignores case and accents, and counts an uploader only when it is not the artist', async () => {
+ const song = (n, title, artist) => ({...scTrack(n), title, artist});
+ await withArtist({tracks: numbered(1, 2)}, ({ref, draw, answer}) => {
+  draw();
+  answer({tracks: [song(1, 'Café Noir', 'Uploader'), song(2, 'Sunrise', 'Guest Star'), song(3, 'Moonlight', 'Uploader')]});
+  const key = 'scSongs:' + ref;
+  const rowsFor = words => { setListQuery(key, words); return songRows(songsOf(draw())); };
+  assert.equal(rowsFor('CAFE'), 1, 'case and accents do not matter');
+  assert.equal(rowsFor('café'), 1);
+  assert.equal(rowsFor('guest'), 1, 'an uploader that is not the artist is searched');
+  assert.equal(rowsFor('sunrise guest'), 1, 'every word has to match');
+  assert.equal(rowsFor('uploader'), 0, 'the artist\'s own name matches no song: it is on every one');
+  assert.match(songsOf(draw()), /No songs match "uploader"/);
+  assert.equal(rowsFor('  '), 3, 'blank words list everything');
+  clearListQuery(key);
+ }, {feed: true});
+});
+
+test('while words are typed, an add-on that cannot list every song says only the songs it holds are searched', async () => {
+ await withArtist({tracks: numbered(1, 9)}, ({ref, draw}) => {
+  assert.match(songsOf(draw()), /Showing 9 of 76 tracks\./);
+  setListQuery('scSongs:' + ref, 'track 3');
+  const html = songsOf(draw());
+  assert.equal(songRows(html), 1);
+  assert.match(html, /Only 9 of 76 songs can be searched here\./);
+  assert.doesNotMatch(html, /Showing 9 of 76 tracks/);
+  clearListQuery('scSongs:' + ref);
+ });
+});
+
+test('the filter field is a normal field: Tab reaches it, typing in it fires no shortcut, and Esc or the clear button empties it', async () => {
+ await withArtist({tracks: numbered(1, 2)}, ({ref, draw, answer}) => {
+  draw();
+  answer({tracks: numbered(100, 10)});
+  const key = 'scSongs:' + ref;
+  let html = songsOf(draw());
+  const field = /<input class="listq"[^>]*>/.exec(html)[0];
+  assert.doesNotMatch(field, /tabindex/, 'nothing takes it out of the Tab order');
+  assert.match(field, /placeholder="Filter songs"/);
+  assert.doesNotMatch(html, /listclear/, 'no clear button while it is empty');
+
+  // Typing in the field: letters, Space, slash and chords all belong to the field.
+  const input = {tagName: 'INPUT', isContentEditable: false, closest: () => null};
+  const ctx = shortcutContext(input);
+  assert.equal(ctx.editing, true);
+  for (const e of [{key: 'm'}, {key: 'l'}, {key: 'f'}, {key: ' '}, {key: '/'}, {key: 's', ctrlKey: true}, {key: 'k', ctrlKey: true}]) assert.equal(resolveShortcut(e, ctx), null, 'typing ' + JSON.stringify(e.key));
+
+  setListQuery(key, 'track 105');
+  html = songsOf(draw());
+  assert.equal(songRows(html), 1);
+  assert.match(html, /<button class="listclear" data-act="listClearFilter"[^>]*aria-label="Clear filter for songs by Uploader"/);
+  // Esc in the field empties it and lists every song again.
+  let prevented = false;
+  assert.equal(listFilterKey({key: 'Escape', preventDefault() { prevented = true; }}, {dataset: {listFilter: key}}), true);
+  assert.equal(prevented, true);
+  assert.equal(songRows(songsOf(draw())), 10);
+  // The clear button does the same.
+  setListQuery(key, 'nothing like it');
+  assert.match(songsOf(draw()), /No songs match "nothing like it"[\s\S]*data-act="listClearFilter"/);
+  clearListFilter(key);
+  assert.equal(songRows(songsOf(draw())), 10);
  }, {feed: true});
 });
 

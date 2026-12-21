@@ -96,7 +96,9 @@ function songsHtml(entry, a, rows, ref) {
   return list || foot ? section(list, foot) : '';
  }
  if (rows.length <= SC_ARTIST_TOP_ROWS) return '';
- const short = a.trackCount > rows.length ? '<p class="scmsg">Showing ' + rows.length + ' of ' + a.trackCount + ' tracks.</p>' : '';
+ // While words are typed, the list is searched, so it says plainly that only the songs it holds can be.
+ const searching = !!listQueryOf(key).trim();
+ const short = a.trackCount > rows.length ? '<p class="scmsg" role="status">' + (searching ? 'Only ' + rows.length + ' of ' + a.trackCount + ' songs can be searched here.' : 'Showing ' + rows.length + ' of ' + a.trackCount + ' tracks.') + '</p>' : '';
  return section(songListHtml(key, 'songs by ' + a.name, rows, a.name), short);
 }
 

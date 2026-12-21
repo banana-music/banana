@@ -10,6 +10,7 @@ globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
 const {onBridge, songStarts} = await import('../../ui/js/host.js');
 const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
 const {setRoute} = await import('../../ui/js/router.js');
+const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
 const {RUN_LOW, RUN_WINDOW, SC, cancelRun, resetLink} = await import('../../ui/js/soundcloud.js');
 const {playPage} = await import('../../ui/js/scPlay.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
@@ -229,6 +230,85 @@ test('songs the listener already queued play first and do not stop the run from 
  playToTheEnd();
  const page = played.filter(l => l.includes('/track-'));
  assert.deepEqual(page, linksOf(range(1, 40)), 'every page song played once, in order, after the older ones');
+});
+
+/* With words in the page's filter box, Play and Shuffle play the songs that box lists and no others. */
+test('Play with a filter active plays the filtered list, from every page, and not the top songs', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ answer({tracks: range(1, 30), next: 'p2'});
+ setListQuery('scSongs:' + REF, 'track 2');
+ const wanted = n => String(n).includes('2');
+ assert.equal(playPage('artist', REF, false), true);
+ assert.equal(env.calls[0][1].permalink, link(2), 'the first match plays, not the first top song');
+ settleHost();
+ while (asked.length < 2 && current) endSong();
+ assert.equal(asked.length, 2, 'the catalog is searched: the next page is asked for while matches are short');
+ answer({tracks: range(31, 50)});
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 50).filter(t => wanted(+t.title.slice(6)))), 'every match, in list order, each once');
+ assert.ok(!played.includes(link(1)) && !played.includes(link(3)), 'nothing that does not match');
+ clearListQuery('scSongs:' + REF);
+});
+
+test('Shuffle with a filter active mixes only the songs that match', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ let seed = 11;
+ SC.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+ answer({tracks: range(1, 30)});
+ setListQuery('scSongs:' + REF, 'track 1');
+ assert.equal(playPage('artist', REF, true), true);
+ settleHost();
+ playToTheEnd();
+ // "track 1" needs a 1 in the title: 1, 10 to 19 and 21.
+ const matching = linksOf(range(1, 30).filter(t => /1/.test(t.title)));
+ assert.equal(matching.length, 12);
+ assert.deepEqual([...played].sort(), [...matching].sort(), 'the matches, once each');
+ assert.notDeepEqual(played, matching, 'in a mixed order');
+ clearListQuery('scSongs:' + REF);
+});
+
+test('a filter with no match plays nothing, and the artist\'s own name is not a match', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ answer({tracks: range(1, 10)});
+ setListQuery('scSongs:' + REF, 'no such song');
+ assert.equal(playPage('artist', REF, false), false);
+ assert.deepEqual(env.take(), []);
+ setListQuery('scSongs:' + REF, 'uploader');
+ assert.equal(playPage('artist', REF, false), false, 'the uploader is on every song, so it is not searched');
+ assert.deepEqual(env.take(), []);
+ clearListQuery('scSongs:' + REF);
+});
+
+test('the words that were in the filter box when Play was pressed stay with that run', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ answer({tracks: range(1, 30)});
+ setListQuery('scSongs:' + REF, 'track 2');
+ playPage('artist', REF, false);
+ settleHost();
+ clearListQuery('scSongs:' + REF);
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 30).filter(t => /2/.test(t.title))));
+});
+
+test('Play on a release with a filter active plays the matching songs, an uploader counts there', () => {
+ setup({tracks: []});
+ setRoute({name: 'scCollection', id: SET});
+ viewScCollection(SET);
+ const other = n => ({...track(n), artist: 'Guest Star'});
+ onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: request, failed: false, collection: {id: 'soundcloud:playlists:7', title: 'Night EP', kind: 'ep', artist: 'Uploader', permalink: SET, trackCount: 12}, tracks: [...range(1, 9), other(10), other(11), other(12)]}});
+ viewScCollection(SET);
+ setListQuery('scCollection:' + SET, 'guest');
+ assert.equal(playPage('collection', SET, false), true);
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf([track(10), track(11), track(12)]));
+ played = [];
+ setListQuery('scCollection:' + SET, 'track 3');
+ playPage('collection', SET, true);
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, [link(3)]);
+ clearListQuery('scCollection:' + SET);
 });
 
 test('Play pressed before the first page arrives starts with the first song that does', () => {

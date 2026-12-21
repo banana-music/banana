@@ -1,5 +1,6 @@
 import {canProviderBrowse, providerCollectionState, requestProviderCollection} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
+import {normalizeListValue} from '../logic/listTools.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {scLink, scLogoStatic, scSetLink, scUserLink} from '../soundcloud.js';
 import {Lib, S} from '../state.js';
@@ -86,11 +87,15 @@ export function trackRowsHtml(rows, owner, first = 1) {
  return '<div class="findRows full' + (album ? '' : ' noalbum') + '">' + head + body + '</div>';
 }
 
+/* What the filter box looks at in a song: its title, its uploader when that is not the page's own artist (typing the artist's
+   name would otherwise match every song), and its album. Play and Shuffle read the same words, so they play what is listed. */
+export const songFilterText = (title, artist, album, owner) => [title, normalizeListValue(artist) === normalizeListValue(owner) ? '' : artist, album].filter(Boolean).join(' ');
+
 /* The song rows under a filter box, as on an Apple album. The box filters the songs the page holds, by title, uploader and
    album; `key` names this list so its words are kept while the page redraws. */
 export function songListHtml(key, label, rows, owner) {
  if (!rows.length) return trackRowsHtml(rows, owner);
- const info = arrangeListFor(key, rows, {textOf: ({s}) => [s.title, s.artistName, s.albumName].filter(Boolean).join(' ')});
+ const info = arrangeListFor(key, rows, {textOf: ({s}) => songFilterText(s.title, s.artistName, s.albumName, owner)});
  return listToolbarHtml(key, label, info) + (info.items.length ? trackRowsHtml(info.items, owner) : listEmptyHtml(key, info.query, label));
 }
 
