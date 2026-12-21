@@ -8,7 +8,7 @@ import { installEnv } from './env.mjs';
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
 const { onBridge } = await import('../../ui/js/host.js');
-const { S, Lib, loadLibrary } = await import('../../ui/js/state.js');
+const { S, Lib, loadLibrary, songFromMeta } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { setRoute } = await import('../../ui/js/router.js');
@@ -171,6 +171,19 @@ test('Apple Music and Spotify songs offer Open only when their page address is k
     assert.equal(labelsOf(songMenuItems(id)).some(l => l.startsWith('Open on')), false, identity.spotify);
   }
   Lib.songs.delete(id);
+
+  // What a playback add-on really sends: the host's add-on identity, through songFromMeta (which sets service, not serviceId).
+  const real = songFromMeta({ identity: { addon: { source: 'spotify', id: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Real', artist: 'Band', album: null, durationMs: 1000 });
+  assert.equal(Lib.songs.get(real).service, 'spotify');
+  assert.equal(Lib.songs.get(real).serviceId, undefined);
+  assert.deepEqual(songInfo(real).link, { service: 'Spotify', url: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT' });
+  assert.equal(songInfo(real).source, 'Spotify');
+  assert.deepEqual(labelsOf(songMenuItems(real)).filter(l => /Spotify/.test(l)), ['Copy Spotify link', 'Open on Spotify']);
+  const other = songFromMeta({ identity: { addon: { source: 'other', id: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Other', artist: 'Band', album: null, durationMs: 1000 });
+  assert.equal(songInfo(other).link, null, 'only a Spotify add-on track names a Spotify page');
+  const bad = songFromMeta({ identity: { addon: { source: 'spotify', id: 'spotify:album:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Album', artist: 'Band', album: null, durationMs: 1000 });
+  assert.equal(songInfo(bad).link, null);
+  for (const key of [real, other, bad]) Lib.songs.delete(key);
 });
 
 const fakeEl = (dataset, parents = {}) => {

@@ -40,9 +40,13 @@ export function providerLink(s) {
  return null;
 }
 const SPOTIFY_TRACK = /^(?:spotify:track:|https:\/\/open\.spotify\.com\/track\/)([A-Za-z0-9]{22})$/;
+/* The track id of a Spotify song. A song from the Spotify add-on carries {addon: {source: 'spotify', id: 'spotify:track:<id>'}}
+   (what the host sends for an add-on track); a search result also keeps the older {spotify: ...} form and serviceId. */
 function spotifyTrackId(s) {
- const own = s.identity && typeof s.identity === 'object' && typeof s.identity.spotify === 'string' ? s.identity.spotify : s.service === 'spotify' && typeof s.serviceId === 'string' ? s.serviceId : '';
- const m = SPOTIFY_TRACK.exec(own.trim());
+ const identity = s.identity && typeof s.identity === 'object' ? s.identity : {};
+ const addon = identity.addon && typeof identity.addon === 'object' && identity.addon.source === 'spotify' ? identity.addon.id : null;
+ const own = [addon, identity.spotify, s.service === 'spotify' ? s.serviceId : null].find(v => typeof v === 'string' && SPOTIFY_TRACK.test(v.trim()));
+ const m = own ? SPOTIFY_TRACK.exec(own.trim()) : null;
  return m ? m[1] : null;
 }
 /* Opens the song's page at its provider (SoundCloud, Apple Music, Spotify) in the browser. The desktop app turns a
@@ -76,7 +80,7 @@ function localYear(s) {
 
 function sourceName(s) {
  if (s.sc) return 'SoundCloud';
- if (s.service === 'spotify' || (s.identity && typeof s.identity.spotify === 'string')) return 'Spotify';
+ if (s.service === 'spotify' || (s.identity && (typeof s.identity.spotify === 'string' || (s.identity.addon && s.identity.addon.source === 'spotify')))) return 'Spotify';
  if (s.apple || s.service === 'apple' || (s.identity && s.identity.catalog !== undefined)) return 'Apple Music';
  if (s.identity && s.identity.local !== undefined) return 'Local file';
  if (addonSong(s)) return serviceName(s.service) || 'Add-on';
