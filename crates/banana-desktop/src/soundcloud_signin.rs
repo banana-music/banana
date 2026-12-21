@@ -301,6 +301,15 @@ pub fn delete_session() -> io::Result<bool> {
     banana_win32::delete_generic_credential(SESSION_TARGET)
 }
 
+/// Disconnect and Uninstall cleanup: deletes the saved session and removes the sign-in profile folder under
+/// `app_data`. Returns whether a saved session was removed. The credential is deleted first, so a profile folder that
+/// stays behind for a moment cannot leave a usable token in Credential Manager.
+pub fn forget_session(app_data: &Path) -> io::Result<bool> {
+    let removed = delete_session()?;
+    clear_profile_dir(app_data)?;
+    Ok(removed)
+}
+
 /// True when `path` is inside `app_data` and names the sign-in profile folder, so cleanup cannot wander.
 pub fn is_profile_path(app_data: &Path, path: &Path) -> bool {
     path.strip_prefix(app_data).is_ok_and(|inside| {
@@ -408,6 +417,10 @@ mod tests {
         assert!(
             remove_profile_dir(&elsewhere).is_ok(),
             "a missing profile is already clean"
+        );
+        assert!(
+            clear_profile_dir(&elsewhere).is_ok(),
+            "cleanup is a no-op when no profile exists"
         );
     }
 
