@@ -251,3 +251,13 @@ test('applySearchTopGlow sets --glow for hex, rgb, and artist avatar arrays with
  assert.match(html, /class="findCard findTop artist" data-accent="#E0533D"/);
  assert.doesNotMatch(html, /class="findCard findTop[^"]*"[^>]*style=/);
 });
+
+test('artist navigation skips unavailable pages independently of play order', async () => {
+ const {preferredArtistSource} = await import('../../ui/js/views/search.js');
+ const pages = new Map(['local','soundcloud','apple','spotify'].map(id => [id,{id}]));
+ for (const src of ['spotify','apple','soundcloud','local']) {
+  assert.equal(preferredArtistSource(pages),src);
+  pages.set(src,{id:null});
+ }
+ assert.equal(preferredArtistSource(pages),undefined);
+});
