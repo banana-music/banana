@@ -138,8 +138,8 @@ test('Settings Add-ons group renders escaped metadata, always-visible disclaimer
   assert.doesNotMatch(html, /<b>at your own risk<\/b>/);
   assert.match(html, /Unofficial API use &lt;b&gt;at your own risk&lt;\/b&gt;\./);
   assert.doesNotMatch(html, /<details/);
-  assert.match(html, /addonhome"><a class="textlink" href="https:\/\/github\.com\/example\/banana-soundcloud-addon" target="_blank" rel="noopener noreferrer" aria-label="Source code for SoundCloud &lt;unofficial&gt;">Source<\/a><\/div>/);
-  assert.doesNotMatch(html, />https:\/\/github\.com\/example\/banana-soundcloud-addon</);
+  assert.match(html, /addonhome">https:\/\/github\.com\/example\/banana-soundcloud-addon<\/div>/);
+  assert.doesNotMatch(html, /href="https:\/\/github\.com\/example\/banana-soundcloud-addon"/);
   assert.doesNotMatch(html, /javascript:alert/);
   assert.match(html, /This add-on changed since you turned it on\. Turn it on again to use the new version\./);
   assert.match(html, /This add-on needs a newer version of Banana\./);
