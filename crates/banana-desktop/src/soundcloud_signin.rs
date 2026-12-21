@@ -52,6 +52,9 @@ pub const SESSION_TARGET: &str = "Banana.Addon.soundcloud-web.Session";
 const SESSION_COMMENT: &str = "Banana SoundCloud add-on web session";
 const COOKIE_URL: &str = "https://soundcloud.com/";
 const WINDOW_TITLE: &str = "Sign in to SoundCloud - Banana";
+/// Wide enough for SoundCloud's sign-in card next to its header; narrower, the page lays the card out past the edge.
+const WINDOW_SIZE: (f64, f64) = (1000.0, 760.0);
+const WINDOW_MIN: (f64, f64) = (760.0, 600.0);
 const POPUP_TITLE: &str = "Sign in - Banana";
 /// The popup's size when the page asks for none, and the bounds of one it asks for.
 const POPUP_SIZE: (f64, f64) = (500.0, 680.0);
@@ -305,7 +308,8 @@ impl SignInWindow {
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
         let window = WindowBuilder::new()
             .with_title(WINDOW_TITLE)
-            .with_inner_size(LogicalSize::new(540.0, 780.0))
+            .with_inner_size(LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
+            .with_min_inner_size(LogicalSize::new(WINDOW_MIN.0, WINDOW_MIN.1))
             .build(target)
             .map_err(|_| SignInError::Window)?;
         let popup = Rc::new(RefCell::new(Popup {

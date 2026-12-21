@@ -569,7 +569,10 @@ fn deliver(sink: &mut impl FnMut(CoreEvent) -> bool, messages: Vec<Outbound>) ->
 
 /// Tells the main thread what to do with the SoundCloud sign-in window, when the supervisor has something new. False
 /// when the sink is gone.
-fn sync_sign_in_window(supervisor: &mut Addons, sink: &mut impl FnMut(CoreEvent) -> bool) -> bool {
+fn sync_soundcloud_sign_in(
+    supervisor: &mut Addons,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
     supervisor
         .take_sign_in_window()
         .is_none_or(|command| sink(CoreEvent::SoundCloudSignIn(command)))
@@ -836,7 +839,8 @@ fn run(
                 if let Some(supervisor) = addons.as_mut() {
                     let messages = supervisor.event(event, Instant::now());
                     router.allow_addon_tracks(&messages);
-                    if !deliver(&mut sink, messages) || !sync_sign_in_window(supervisor, &mut sink)
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
                     {
                         break;
                     }
@@ -845,7 +849,8 @@ fn run(
             Ok(CoreMsg::SoundCloudSignInToken { id, token }) => {
                 if let Some(supervisor) = addons.as_mut() {
                     let messages = supervisor.sign_in_token(&id, token, Instant::now());
-                    if !deliver(&mut sink, messages) || !sync_sign_in_window(supervisor, &mut sink)
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
                     {
                         break;
                     }
@@ -854,7 +859,8 @@ fn run(
             Ok(CoreMsg::SoundCloudSignInClosed { id, failed }) => {
                 if let Some(supervisor) = addons.as_mut() {
                     let messages = supervisor.sign_in_window_closed(&id, failed);
-                    if !deliver(&mut sink, messages) || !sync_sign_in_window(supervisor, &mut sink)
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
                     {
                         break;
                     }
@@ -889,7 +895,7 @@ fn run(
             if let Some(supervisor) = addons.as_mut() {
                 messages.extend(supervisor.tick(now));
                 // A window sign-in that timed out closes its window.
-                if !sync_sign_in_window(supervisor, &mut sink) {
+                if !sync_soundcloud_sign_in(supervisor, &mut sink) {
                     break;
                 }
             }
@@ -943,7 +949,7 @@ fn run(
             {
                 break;
             }
-            if !sync_sign_in_window(supervisor, &mut sink) {
+            if !sync_soundcloud_sign_in(supervisor, &mut sink) {
                 break;
             }
         }
