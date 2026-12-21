@@ -143,6 +143,8 @@ pub enum Inbound {
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
+    /// What the Discord card shows.
+    SetDiscordCard(DiscordCardChange),
     SetSetting {
         key: SettingKey,
         value: bool,
@@ -279,6 +281,7 @@ impl fmt::Debug for Inbound {
             Self::SetOutputQuality(change) => {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
+            Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -517,6 +520,9 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
+    /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
+    DiscordPreview(serde_json::Value),
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -1816,6 +1822,19 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 ),
             };
             Inbound::SetOutputQuality(change)
+        }
+        SetSetting
+            if payload.get("key").and_then(Value::as_str) == Some(settings::DISCORD_CARD_KEY) =>
+        {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct CardPayload {
+                #[serde(rename = "key")]
+                _key: String,
+                value: DiscordCardChange,
+            }
+            let CardPayload { value, .. } = parse(payload)?;
+            Inbound::SetDiscordCard(value)
         }
         SetSetting if payload.get("key").and_then(Value::as_str) == Some("outputDevice") => {
             #[derive(Deserialize)]

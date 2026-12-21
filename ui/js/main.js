@@ -45,6 +45,7 @@ import {initScrollbars} from './ui/scrollbars.js';
 import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
@@ -105,6 +106,8 @@ document.addEventListener('click', e => {
   case 'showCover': toggleCoverInSidebar(true, {focus: keyboardFocus()}); break;
   case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
+  // Playing or Paused only switches the Discord preview in Settings; it changes nothing else.
+  case 'discordPreview': setDiscordPreviewMode(b.dataset.val); refreshSettings(); break;
   case 'shortcutHelp': openShortcutSheet(); break;
   case 'closeShortcuts': closeShortcutSheet(); break;
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;

@@ -411,6 +411,15 @@ impl Router {
         snapshot
     }
 
+    /// The public address of a picture of the first artist of an Apple Music song, when Apple named one in an answer Banana
+    /// already had. Nothing is asked for it.
+    pub fn artist_picture(&self, song: &TrackIdentity) -> Option<&str> {
+        let TrackIdentity::Catalog(id) = song else {
+            return None;
+        };
+        self.apple.artist_pictures.get(id).map(String::as_str)
+    }
+
     /// True once a tray Quit or a Shell `quit` arrived. The core loop exits on it.
     pub fn quit_requested(&self) -> bool {
         self.quit
@@ -479,6 +488,7 @@ impl Router {
             prefer_embedded: self.prefs.prefer_embedded_art,
             watch_folders: self.prefs.watch_folders,
             discord: self.discord_available && self.prefs.discord,
+            discord_card: self.prefs.discord_card,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -675,6 +685,18 @@ impl Router {
         vec![Outbound::Settings(self.settings_snapshot())]
     }
 
+    fn set_discord_card(
+        &mut self,
+        change: banana_ipc::settings::DiscordCardChange,
+    ) -> Vec<Outbound> {
+        let card = change.applied_to(self.prefs.discord_card);
+        if self.discord_available && card != self.prefs.discord_card {
+            self.prefs.discord_card = card;
+            self.prefs_dirty = true;
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
+    }
+
     /// The one place Banana's sign-in entry is written, and only because the page's switch asked. Without a control that can
     /// say what Windows does, nothing is written and the setting stays locked. The answer is the real state afterwards, with a
     /// save failure when the system refused.
@@ -851,6 +873,7 @@ impl Router {
             }
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
+            Inbound::SetDiscordCard(change) => return self.set_discord_card(change),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::SetSound(change) => return self.set_sound(change),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps

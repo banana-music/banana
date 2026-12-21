@@ -30,6 +30,8 @@ pub struct SongArtist {
     pub id: CatalogId,
     /// The artist's name, when the response included the artist resource with a usable one.
     pub name: Option<PlainText>,
+    /// The artist's picture, when the response included the artist resource with a usable one.
+    pub artwork: Option<ArtworkTemplate>,
 }
 
 /// The songs of one response, in Apple's order.
@@ -223,15 +225,15 @@ pub(super) fn song_artists(obj: &serde_json::Map<String, Value>) -> Vec<SongArti
         if out.iter().any(|known| known.id == id) {
             continue;
         }
-        let name = a
-            .get("attributes")
-            .and_then(Value::as_object)
+        let attrs = a.get("attributes").and_then(Value::as_object);
+        let name = attrs
             .and_then(|attrs| match text_field(attrs, "name") {
                 Field::Value(s) => Some(clean_text(s)),
                 _ => None,
             })
             .filter(|n| !n.as_str().is_empty() && n.as_str().len() <= MAX_SONG_ARTIST_NAME_BYTES);
-        out.push(SongArtist { id, name });
+        let artwork = attrs.and_then(artwork_of);
+        out.push(SongArtist { id, name, artwork });
     }
     out
 }
