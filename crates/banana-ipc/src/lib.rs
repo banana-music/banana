@@ -648,6 +648,12 @@ pub enum Outbound {
         lyrics: Option<banana_core::lyrics::Lyrics>,
     },
     Snapshot(banana_core::session::QueueSnapshot),
+    /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
+    /// while the seek bar is dragged.
+    Position {
+        entry: banana_core::ids::EntryId,
+        position_ms: u32,
+    },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
     SearchResults {
@@ -1345,6 +1351,9 @@ pub struct AppleBrowseCard {
     /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple's description of a personal mix, at most [`MAX_APPLE_CARD_TEXT_BYTES`]. Catalog playlist cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_line: Option<String>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
