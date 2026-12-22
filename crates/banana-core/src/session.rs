@@ -1028,7 +1028,7 @@ impl Session {
                 if self
                     .queue
                     .waiting()
-                    .all(|entry| entry.origin == Origin::Auto)
+                    .all(|entry| entry.origin.is_banana())
                 {
                     self.pending = None;
                     self.start_collection(pending, false, changes);

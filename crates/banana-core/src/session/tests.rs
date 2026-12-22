@@ -3038,6 +3038,22 @@ fn a_playlist_starts_without_asking_when_only_banana_s_picks_wait_and_one_undo_g
 }
 
 #[test]
+fn a_playlist_starts_without_asking_when_only_related_songs_wait() {
+    let mut s = session();
+    play(&mut s, "A");
+    command(
+        &mut s,
+        Command::AppendAutoplay {
+            track: track("R1"),
+            related: true,
+        },
+    );
+    let effects = start(&mut s, "list", &["P1", "P2"], 0);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Prompt(_))));
+    assert_eq!((now(&s), up(&s)), ("P1", vec!["P2"]));
+}
+
+#[test]
 fn keep_your_queue_counts_only_the_listener_s_songs_and_start_instead_takes_the_picks_out() {
     let mut s = session();
     play(&mut s, "A");
