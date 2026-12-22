@@ -873,7 +873,7 @@ impl AppleEngine {
                 Some(match why {
                     Why::BadDataDir => AppleReason::DataDirUnusable,
                     Why::AnotherInstance => AppleReason::AnotherInstance,
-                    Why::ConfigureFailed => AppleReason::ConfigureFailed,
+                    Why::ConfigureFailed | Why::HelperAltered => AppleReason::ConfigureFailed,
                     Why::TokenFailed => AppleReason::TokenInvalid,
                     Why::HelperFailing => AppleReason::HelperFailing,
                 }),

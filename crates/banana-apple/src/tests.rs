@@ -1,6 +1,7 @@
 //! Crate-level tests: the host gate and its confinement, the state machine, the protocol, and the supervisor against the fake
 //! helper.
 
+use crate::integrity::{HelperFiles, tests::Folder};
 use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
@@ -1788,6 +1789,7 @@ impl Sandbox {
                 electron_exe: fake_exe(),
                 app_dir: self.app(),
                 data_dir: self.root.join("data"),
+                files: None,
             },
             policy,
             app_name: "Banana".into(),
@@ -2083,6 +2085,72 @@ fn stderr_of_a_failing_helper_is_kept_locally_and_scrubbed() {
     handle.shutdown();
 }
 
+/// An installed helper: the fake one as `electron.exe`, with its app folder beside it, and the list packaging would write.
+fn installed() -> (Folder, SupervisorConfig) {
+    let exe = std::fs::read(fake_exe()).expect("fake helper");
+    let folder = Folder::new(&[("electron.exe", &exe), ("app/mode", b"normal")]);
+    let list = folder.list(&["electron.exe", "app/mode"]);
+    let config = SupervisorConfig {
+        spec: SpawnSpec {
+            electron_exe: folder.0.join("electron.exe"),
+            app_dir: folder.0.join("app"),
+            data_dir: folder.0.with_extension("data"),
+            files: Some(HelperFiles::parse(&list).expect("list")),
+        },
+        policy: quick(),
+        app_name: "Banana".into(),
+        app_build: "0.0.0".into(),
+        in_flight_expiry: secs(15),
+    };
+    (folder, config)
+}
+
+#[cfg(windows)]
+#[test]
+fn an_installed_helper_with_the_right_files_starts_and_cannot_be_changed_while_it_runs() {
+    let (folder, config) = installed();
+    let handle = start_unchecked(config, Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    let mode = folder.0.join("app/mode");
+    assert!(std::fs::write(&mode, "exit4").is_err(), "locked");
+    handle.shutdown();
+    assert!(std::fs::write(&mode, "exit4").is_ok(), "let go");
+}
+
+#[test]
+fn an_altered_helper_is_never_started_and_starts_after_a_repair() {
+    let (folder, config) = installed();
+    let planted = folder.0.join("version.dll");
+    std::fs::write(&planted, b"x").expect("plant");
+    let handle = start_unchecked(config, Tokens::ok()).expect("start");
+    let altered = Status::Unavailable(UnavailableReason::HelperAltered);
+    wait_status(&handle, altered);
+    assert_eq!(handle.processes_started(), 0, "not even once");
+    assert_eq!(
+        handle.diagnostics(),
+        ["apple-helper: the installed helper was not started: version.dll does not belong there"]
+    );
+    std::fs::remove_file(planted).expect("repair");
+    handle.retry();
+    wait_status(&handle, Status::Ready);
+    handle.shutdown();
+}
+
+#[test]
+fn a_checked_helper_must_have_its_app_in_the_checked_folder() {
+    let (folder, mut config) = installed();
+    let outside = Folder::new(&[("mode", b"normal")]);
+    config.spec.app_dir.clone_from(&outside.0);
+    let handle = start_unchecked(config, Tokens::ok()).expect("start");
+    wait_status(
+        &handle,
+        Status::Unavailable(UnavailableReason::HelperAltered),
+    );
+    assert_eq!(handle.processes_started(), 0);
+    handle.shutdown();
+    drop(folder);
+}
+
 #[test]
 fn a_planned_shutdown_leaves_no_diagnostics() {
     let sb = Sandbox::new("normal");
@@ -2223,6 +2291,7 @@ fn w1_live_helper_readiness() {
             electron_exe,
             app_dir,
             data_dir,
+            files: None,
         },
         Arc::new(move |event| {
             let _ = send.try_send(event);

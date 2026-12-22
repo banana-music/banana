@@ -446,7 +446,7 @@ fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
     harness.until(has_account(AccountState::SignedOut));
     assert_eq!(
         hello_of(&harness),
-        json!({"type": "hello", "protocol": 1, "banana": "0.0.0", "signInWindow": true})
+        json!({"type": "hello", "protocol": 1, "banana": env!("CARGO_PKG_VERSION"), "signInWindow": true})
     );
 
     // A SoundCloud release from before gets the hello it always did, and a window answer from it is a failed sign-in.
@@ -454,7 +454,7 @@ fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
     harness.until(has_account(AccountState::SignedOut));
     assert_eq!(
         hello_of(&harness),
-        json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+        json!({"type": "hello", "protocol": 1, "banana": env!("CARGO_PKG_VERSION")})
     );
     let out = sign_in(&mut harness, ADDON);
     let account = account_for(&out, ADDON).unwrap();
@@ -473,7 +473,7 @@ fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
     }
     assert_eq!(
         hello_of(&harness),
-        json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+        json!({"type": "hello", "protocol": 1, "banana": env!("CARGO_PKG_VERSION")})
     );
 }
 
