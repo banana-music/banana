@@ -8,14 +8,13 @@
 
 use std::collections::VecDeque;
 
-use banana_addon::LibraryList;
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
     session::Input,
     track::TrackMeta,
 };
-use banana_ipc::Outbound;
+use banana_ipc::{LibraryList, Outbound};
 
 use crate::Router;
 

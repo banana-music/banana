@@ -233,6 +233,13 @@ test('a sign-out that failed brings the library back, and another account starts
  assert.deepEqual(asked.at(-1), {source: 'soundcloud', list: 'playlists'});
  playlistsArrive();
  assert.match(sidebar(), /Mix 1/);
+ // Trying again hides it at the click too, though the account still carries the first try's problem.
+ addonSignOut(ID);
+ assert.equal(SCL.key, null);
+ assert.doesNotMatch(sidebar(), /Mix/);
+ show({...NATE, problem: 'signOutFailed'});
+ playlistsArrive();
+ assert.match(sidebar(), /Mix 1/);
  show({state: 'signedIn', display: 'Someone else'});
  assert.doesNotMatch(sidebar(), /Mix/);
  assert.deepEqual(asked.at(-1), {source: 'soundcloud', list: 'playlists'});

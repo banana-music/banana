@@ -1,5 +1,6 @@
 //! Bounded v1 messages from the desktop relay.
 
+pub use banana_addon::LibraryList;
 use banana_core::{secret::Secret, session::Command};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -259,7 +260,7 @@ pub enum Inbound {
     /// as in `ProviderArtistTracks`. Answered by `providerLibrary`.
     ProviderLibrary {
         source: String,
-        list: banana_addon::LibraryList,
+        list: LibraryList,
         cursor: Option<String>,
     },
     /// The user turned an add-on on or off in Settings.
@@ -678,7 +679,7 @@ pub enum Outbound {
     ProviderLibrary {
         source: String,
         query_id: u32,
-        list: banana_addon::LibraryList,
+        list: LibraryList,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1730,7 +1731,7 @@ struct ProviderBrowsePayload {
 #[serde(deny_unknown_fields)]
 struct ProviderLibraryPayload {
     source: String,
-    list: banana_addon::LibraryList,
+    list: LibraryList,
     #[serde(default)]
     cursor: Option<String>,
 }

@@ -63,10 +63,11 @@ function clearLibrary() {
 }
 
 /* Follows the account after every `addons` message. Rows of the account before are gone before anything is drawn again. */
-export function syncScLibrary() {
+export function syncScLibrary(clicked = false) {
  const addon = scLibraryAddon(), account = addon && addon.account;
- // Disconnect hides the library at the click. It comes back only when the host says the sign-out did not work.
- if (SCL.leaving && (!account || account.state !== 'signedIn' || account.problem)) SCL.leaving = false;
+ // Disconnect hides the library at the click. It comes back only when the host says the sign-out did not work. At the click
+ // itself the account can still carry the problem of an earlier try.
+ if (!clicked && SCL.leaving && (!account || account.state !== 'signedIn' || account.problem)) SCL.leaving = false;
  const key = account && account.state === 'signedIn' && !SCL.leaving ? addon.id + '\u0000' + account.display : null;
  const status = scLibraryStatus();
  if (key === SCL.key) { if (status !== SCL.status) { SCL.status = status; redraw(); } return; }
@@ -79,7 +80,7 @@ export function syncScLibrary() {
  redraw();
  runBus.wake();
 }
-export function leaveScLibrary() { SCL.leaving = true; syncScLibrary(); }
+export function leaveScLibrary() { SCL.leaving = true; syncScLibrary(true); }
 export function resetScLibrary() { clearLibrary(); SCL.key = null; SCL.leaving = false; SCL.status = 'off'; syncSidebar(); }
 
 function redraw() {

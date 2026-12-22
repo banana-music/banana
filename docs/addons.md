@@ -168,7 +168,7 @@ The add-on to Banana:
 | `collection` | `id`, `collection`, `tracks` (at most 50) |
 | `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode`, or `signInWindow: true` |
 | `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
-| `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported`, `failed`, or `signedOut` (only in answer to `library`); optional `retryAfterMs` |
+| `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported`, `failed`, or `signedOut` (only in answer to `library`, or to `collection` and `artistTracks` for a playlist that `library` listed); optional `retryAfterMs` |
 
 #### Optional fields
 
