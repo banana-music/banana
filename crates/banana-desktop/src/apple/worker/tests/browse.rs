@@ -316,14 +316,14 @@ fn recommendations_shelves_and_recent_cards_open_through_opaque_references() {
             .contains(&("recommendations".to_string(), 2, 2))
     );
 
-    // Favorites has no verified read route: closed refusal, nothing sent.
-    let sent_before = rig.browse_sent().len();
+    // Favorites are one read of the helper, paged like any track list.
     let out = rig.browse(93, req(AppleBrowseView::Favorites));
-    assert_eq!(
-        failure_for(&out, 93).expect("favorites refused").4,
-        AppleBrowseFailure::FavoritesUnavailable
+    let favorites = page_for(&out, 93).expect("favorites page");
+    assert_eq!(favorites.4.len(), 1);
+    assert!(
+        rig.browse_sent()
+            .contains(&("favoriteTracks".to_string(), 25, 0))
     );
-    assert_eq!(rig.browse_sent().len(), sent_before);
 
     // Recent returns typed album and playlist cards; each card's reference opens its own detail view.
     let out = rig.browse(94, req(AppleBrowseView::Recent));

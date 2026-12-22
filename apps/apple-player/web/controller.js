@@ -108,6 +108,7 @@
     catalogAlbumTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogArtistAlbums: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogPlaylistTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
+    favoriteTracks: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 100, defaultLimit: 25 },
     genres: { keys: ['shape', 'storefront', 'limit', 'offset', 'language'], storefront: true, maxLimit: 20, defaultLimit: 20 },
     charts: { keys: ['shape', 'storefront', 'genre', 'limit', 'offset', 'language'], storefront: true, maxLimit: 200, defaultLimit: 10 },
   };
@@ -178,6 +179,10 @@
       case 'libraryPlaylists':
         path = '/v1/me/library/playlists';
         break;
+      case 'favoriteTracks':
+        // The path holds an id the helper has to look up first (see favoritesPlaylist).
+        path = null;
+        break;
       case 'libraryPlaylistTracks':
         path = '/v1/me/library/playlists/' + p.id + '/tracks';
         break;
@@ -223,6 +228,19 @@
       return /^editorial[A-Za-z]+$/.test(name);
     });
     return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
+  }
+
+  // Apple's Favorite Songs playlist has a different name in every language. The web player tells it apart by the
+  // "favorited" tag, which it only gets when it asks for tags, so the helper does the same.
+  var FAVORITES_PAGE = 100;
+  var FAVORITES_MAX_PAGES = 10;
+
+  // The HTTP status of a failed call. MusicKit keeps the response in the `data` of its error.
+  function failedStatus(e) {
+    var found = [e && e.status, e && e.data && e.data.status].filter(function (v) {
+      return Number.isInteger(v) && v >= 100 && v <= 599;
+    });
+    return found.length ? found[0] : undefined;
   }
 
   function createController(deps) {
@@ -331,6 +349,7 @@
         sendTime(false);
       });
       on('authorizationStatusDidChange', function () {
+        favoritesId = null;
         sendAuth();
       });
       on('mediaPlaybackError', function (e) {
@@ -371,7 +390,55 @@
 
     // One MusicKit API read, shared by the legacy typed-limit apiRequest and the closed browseRequest list. Only the body
     // comes back; the request path, query and credentials never appear in an event.
-    async function sendApiRead(id, path, params) {
+    var favoritesId = null;
+
+    async function playlistsWithTags(offset) {
+      var path = '/v1/me/library/playlists';
+      var params = { limit: FAVORITES_PAGE, offset: offset, 'extend[library-playlists]': 'tags' };
+      try {
+        return await music.api.music(path, params, { url: EDITORIAL_HOST + path });
+      } catch (e) {
+        return music.api.music(path, params);
+      }
+    }
+
+    // The id of the account's Favorite Songs playlist, or null when no playlist carries the tag.
+    async function favoritesPlaylist() {
+      for (var page = 0; page < FAVORITES_MAX_PAGES; page += 1) {
+        var res = await playlistsWithTags(page * FAVORITES_PAGE);
+        var body = res && res.data;
+        var list = body && Array.isArray(body.data) ? body.data : [];
+        for (var i = 0; i < list.length; i += 1) {
+          var tags = list[i] && list[i].attributes && list[i].attributes.tags;
+          if (Array.isArray(tags) && tags.indexOf('favorited') !== -1 && browseIdValid(list[i].id)) return list[i].id;
+        }
+        if (!body || !body.next) break;
+      }
+      return null;
+    }
+
+    // A page of the favorite songs, in the order Apple keeps the playlist. The first page looks the playlist up again.
+    async function sendFavoriteTracks(id, params) {
+      try {
+        var playlist = params.offset > 0 ? favoritesId : null;
+        if (!playlist) playlist = await favoritesPlaylist();
+        favoritesId = playlist;
+        if (!playlist) {
+          send('apiResult', { ok: false, code: 'api-failed', status: 404 }, id);
+          return;
+        }
+      } catch (e) {
+        var out = { ok: false, code: 'api-failed' };
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
+        send('apiResult', out, id);
+        return;
+      }
+      // Apple answers 404 for the songs of a playlist that has none.
+      await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, true);
+    }
+
+    async function sendApiRead(id, path, params, emptyOn404) {
       try {
         var options = readOptions(path, params);
         var res = options ? await music.api.music(path, params, options) : await music.api.music(path, params || {});
@@ -384,6 +451,10 @@
           send('apiResult', okResult, id);
         }
       } catch (e) {
+        if (emptyOn404 && params.offset === 0 && failedStatus(e) === 404) {
+          send('apiResult', { ok: true, data: { data: [] } }, id);
+          return;
+        }
         var status = e && typeof e.status === 'number' ? e.status : undefined;
         var out = { ok: false, code: 'api-failed' };
         if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
@@ -474,6 +545,7 @@
           case 'signOut':
             if (!needMusic(id)) return;
             await music.unauthorize();
+            favoritesId = null;
             sendAuth();
             return;
           case 'setQueue': {
@@ -548,7 +620,8 @@
               send('error', { code: 'bad-payload', message: 'unsupported browse request' }, id);
               return;
             }
-            await sendApiRead(id, browse.path, browse.params);
+            if (browse.path === null) await sendFavoriteTracks(id, browse.params);
+            else await sendApiRead(id, browse.path, browse.params);
             return;
           }
           default:

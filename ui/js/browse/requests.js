@@ -1,5 +1,6 @@
 // Request scheduling, sidebar refreshes and recovery when the host retires a reference.
 
+import {song} from '../state.js';
 import {AP, appleConnected} from '../apple.js';
 import {live, send} from '../host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, sectionsFor, sidebarAppleRows} from '../logic/appleLibrary.js';
@@ -175,6 +176,7 @@ export function request(entry, mode = 'first', cursor = null, {quiet = false} = 
  }
  const gen = AB.gen;
  entry.reqId = id;
+ if (mode !== 'more') entry.askedAt = Date.now();
  if (mode === 'more') { entry.more = 'loading'; entry.moreError = null; } else { entry.state = 'loading'; entry.error = null; }
  AB.pending.set(id, {entry, gen, mode, quiet});
  entry.timer = setTimeout(() => { if (AB.pending.has(id) && AB.pending.get(id).entry === entry) fail(entry, mode, 'timeout'); }, BROWSE_TIMEOUT_MS);
@@ -430,6 +432,18 @@ export function ensureLiked(filter = 'all') {
  const had = colOf('favorites');
  const e = ensureCol('favorites');
  if (!had && e && e.state === 'loading') announceLoading('liked');
+}
+/* Is this catalog song one of the account's Apple Music Favorites, as far as the pages read so far say? Banana's own likes
+   are a separate list: a heart is filled when the song is in either. */
+export function isAppleFavorite(catalog) {
+ const e = colOf('favorites');
+ return !!catalog && !!e && e.items.some(it => { const s = it.kind === 'song' && it.sid ? song(it.sid) : null; return !!s && !!s.identity && s.identity.catalog === catalog; });
+}
+/* Coming to Liked songs reads the Favorites again, unless they were asked for less than a minute ago. */
+export const FAVORITES_FRESH_MS = 60000;
+export function refreshLiked() {
+ const e = colOf('favorites');
+ if (e && e.reqId === null && e.state !== 'idle' && Date.now() - (e.askedAt || 0) >= FAVORITES_FRESH_MS) request(e, 'refresh');
 }
 /* Library and Liked first loads quietly follow cursors until enough rows are loaded for the initial view. The host cooldown
    is respected through followLater; the page bound mirrors the sidebar follow. */

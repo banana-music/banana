@@ -127,6 +127,8 @@ Banana displays its interface, the SoundCloud widget and the SoundCloud and Spot
 
 The Apple Music integration is on. When the helper is installed next to the app, Banana starts it at startup; without the helper, the Apple side reports that it is not installed. The helper is a hidden Electron window that loads Apple's MusicKit JS and talks to Apple's music hosts. It uses the developer token that Apple's own web player sends to visitors, and falls back to a token stored in Windows Credential Manager if one was saved.
 
+While you are signed in, opening Liked songs reads the songs in your Apple Music Favorite Songs playlist. To find that playlist, Banana reads the list of your library playlists. Banana keeps these songs in memory and does not write to your Apple Music favorites.
+
 When you search, browse, sign in to Apple Music or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Apple also receives normal network request information such as your IP address and client details. Apple covers stay in memory in the art store. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
 
 A separate command-line tool, `banana-musickit-token`, lets a developer store an Apple developer token in Windows Credential Manager. Running it with `--remove` deletes the token. The Apple helper uses a stored token only as a fallback for Apple's web player token.

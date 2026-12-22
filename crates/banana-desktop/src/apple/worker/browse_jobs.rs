@@ -235,6 +235,10 @@ impl<P: HelperPort> Worker<P> {
                 .catalog
                 .library_playlists(limit, offset, None)
                 .map(BrowsePending::LibraryPlaylists),
+            BrowseCollectionKey::Favorites => self
+                .catalog
+                .favorite_tracks(limit, offset, None)
+                .map(BrowsePending::Tracks),
             BrowseCollectionKey::Tracks(target) => match target {
                 DetailTarget::LibraryPlaylist(id) => {
                     let id =
@@ -440,7 +444,14 @@ impl<P: HelperPort> Worker<P> {
             error_name(error),
             job.attempt
         )));
-        self.emit_browse_failures(job, map_browse_error(error), out);
+        // The helper answers "not found" when no playlist is marked as the account's favorites.
+        let code = match (&job.key, error) {
+            (BrowseCollectionKey::Favorites, CatalogError::NotFound) => {
+                AppleBrowseFailure::FavoritesUnavailable
+            }
+            _ => map_browse_error(error),
+        };
+        self.emit_browse_failures(job, code, out);
     }
 }
 
@@ -476,6 +487,7 @@ pub(super) fn browse_key_name(key: &BrowseCollectionKey) -> &'static str {
         BrowseCollectionKey::LibraryAlbums => "library albums",
         BrowseCollectionKey::LibraryArtists => "library artists",
         BrowseCollectionKey::LibraryPlaylists => "library playlists",
+        BrowseCollectionKey::Favorites => "favorites",
         BrowseCollectionKey::Tracks(_) => "tracks",
         BrowseCollectionKey::Search(_) => "search",
         BrowseCollectionKey::Genres => "genres",
@@ -496,7 +508,9 @@ pub(super) fn browse_limit(key: &BrowseCollectionKey) -> u8 {
         BrowseCollectionKey::LibraryAlbums => apple_json::LIBRARY_ALBUMS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryArtists => apple_json::LIBRARY_ARTISTS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryPlaylists => apple_json::LIBRARY_PLAYLISTS_LIMIT.min(rows),
-        BrowseCollectionKey::Tracks(_) => apple_json::TRACKS_DEFAULT_LIMIT.min(rows),
+        BrowseCollectionKey::Favorites | BrowseCollectionKey::Tracks(_) => {
+            apple_json::TRACKS_DEFAULT_LIMIT.min(rows)
+        }
         BrowseCollectionKey::Search(_) => apple_json::SEARCH_LIMIT,
         BrowseCollectionKey::Genres => apple_json::GENRES_LIMIT.min(rows),
         BrowseCollectionKey::Charts(_) => apple_json::CHARTS_MAX_LIMIT.min(rows),

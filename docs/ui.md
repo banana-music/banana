@@ -22,7 +22,7 @@ Views draw by building HTML strings and replacing the view's content. Clicks and
 
 Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. From the keyboard, use Ctrl+Space to toggle a row, Shift+Up or Shift+Down to extend the range, and Tab to reach the actions. Ctrl+A selects the current list, including rows that Up next has yet to draw. Escape clears the selection.
 
-`selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only.
+`selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only. Liked songs reads them when you open it, at most once a minute, and lists a favorite that is also a Banana like only once under All.
 
 ## Dragging songs
 

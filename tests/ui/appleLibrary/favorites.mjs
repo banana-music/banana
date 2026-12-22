@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {
   env, song, AB, browseAct, SIDEBAR, router, setRoute, backStack, renderView, viewLiked, localLikedIds,
   view, sentLog, browses, lastId, ALL, status, songRow, page, failed, el, tableOf, titlesOf,
-  connectApple, openLiked
+  connectApple, openLiked, browse
 } from './fixture.mjs';
+const { toggleLike } = await import('../../../ui/js/actions.js');
 
 // ---------- Liked songs and Apple Music Favorites ----------
 
@@ -138,4 +139,30 @@ test('Favorites states: empty, a host answering favoritesUnavailable, offline fa
  assert.doesNotMatch(html, /Song 51|data-act="like"[^>]*data-id="x/, 'no favorite rows survive');
  assert.match(html, /id="like-pc"[^]*?data-act="like"/, 'local likes stay usable');
  assert.equal(SIDEBAR.apple.connected, false);
+});
+
+test('a favorite that is also a Banana like is listed once, fills either heart test, and Liked songs reads again on return', () => {
+ connectApple({ ...ALL, favorites: true });
+ openLiked('all');
+ page(lastId('favorites'), 'favorites', [songRow(61, { pos: 0, key: 'd0' }), songRow(62, { pos: 1, key: 'd1' })]);
+ assert.equal(browse.isAppleFavorite('c61'), true);
+ assert.equal(browse.isAppleFavorite('c99'), false);
+ toggleLike(AB.cols.get('favorites').items[0].sid);
+ renderView({ keepFocus: true });
+ let parts = view().split('id="like-apple"');
+ assert.deepEqual(titlesOf(parts[1]), ['Song 62'], 'the liked favorite is not listed a second time');
+ assert.ok(parts[0].includes('Song 61'));
+ setRoute({ name: 'liked', filter: 'apple' });
+ renderView({ keepFocus: true });
+ assert.deepEqual(titlesOf(view()), ['Song 61', 'Song 62'], 'the Apple Music filter shows everything Apple has');
+ // Coming back soon asks nothing; coming back later reads again.
+ router.go({ name: 'home' });
+ env.take();
+ router.go({ name: 'liked', filter: 'all' });
+ assert.deepEqual(browses(), []);
+ router.go({ name: 'home' });
+ AB.cols.get('favorites').askedAt -= browse.FAVORITES_FRESH_MS;
+ env.take();
+ router.go({ name: 'liked', filter: 'all' });
+ assert.deepEqual(browses(), [{ view: 'favorites', refresh: true }]);
 });

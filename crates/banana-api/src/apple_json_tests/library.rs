@@ -606,3 +606,24 @@ fn an_apple_wordmark_template_that_ends_in_jpg_resolves_to_the_transparent_png()
         Some("https://is1-ssl.mzstatic.com/image/thumb/aBannerId/1200x420bb.jpg")
     );
 }
+
+#[test]
+fn favorite_tracks_follow_the_next_route_of_whichever_playlist_the_helper_found() {
+    let song = |next: &str| json!({"data": [], "next": next});
+    let next = |next: &str| {
+        parse_favorite_tracks(&song(next), 25, 0, None)
+            .expect("parses")
+            .next_offset
+    };
+    assert_eq!(
+        next("/v1/me/library/playlists/p.fav/tracks?offset=25"),
+        Some(25)
+    );
+    for bad in [
+        "/v1/me/library/playlists/../tracks?offset=25",
+        "/v1/me/library/songs?offset=25",
+        "https://example.com/v1/me/library/playlists/p.fav/tracks?offset=25",
+    ] {
+        assert_eq!(next(bad), None, "{bad}");
+    }
+}

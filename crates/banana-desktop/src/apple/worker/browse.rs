@@ -247,6 +247,7 @@ impl<P: HelperPort> Worker<P> {
             (AppleBrowseView::LibraryAlbums, None) => BrowseCollectionKey::LibraryAlbums,
             (AppleBrowseView::LibraryArtists, None) => BrowseCollectionKey::LibraryArtists,
             (AppleBrowseView::LibraryPlaylists, None) => BrowseCollectionKey::LibraryPlaylists,
+            (AppleBrowseView::Favorites, None) => BrowseCollectionKey::Favorites,
             (AppleBrowseView::Genres, None) => BrowseCollectionKey::Genres,
             (AppleBrowseView::Charts, None) => BrowseCollectionKey::Charts(None),
             (AppleBrowseView::Charts, Some(DetailTarget::Genre(id))) => {

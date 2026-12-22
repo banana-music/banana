@@ -458,6 +458,30 @@ pub fn parse_library_playlist_tracks(
     parse_track_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
+/// A page of the Favorite Songs playlist. The helper looked the playlist up, so its id is read from `next`.
+pub fn parse_favorite_tracks(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<TrackPage, AppleJsonError> {
+    let playlist_id = value
+        .get("next")
+        .and_then(Value::as_str)
+        .and_then(|next| next.strip_prefix("/v1/me/library/playlists/"))
+        .and_then(|rest| rest.split_once("/tracks"))
+        .map(|(id, _)| id)
+        .filter(|id| {
+            !id.is_empty()
+                && !id.contains("..")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+        .unwrap_or_default();
+    parse_library_playlist_tracks(value, playlist_id, limit, offset, language)
+}
+
 /// `GET /v1/me/library/albums/{id}/tracks`.
 pub fn parse_library_album_tracks(
     value: &Value,

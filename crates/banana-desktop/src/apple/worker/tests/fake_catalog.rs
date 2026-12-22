@@ -74,6 +74,7 @@ fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
         BrowseRequest::LibraryAlbums(page) => ("libraryAlbums", page),
         BrowseRequest::LibraryArtists(page) => ("libraryArtists", page),
         BrowseRequest::LibraryPlaylists(page) => ("libraryPlaylists", page),
+        BrowseRequest::FavoriteTracks(page) => ("favoriteTracks", page),
         BrowseRequest::LibraryPlaylistTracks { page, .. } => ("libraryPlaylistTracks", page),
         BrowseRequest::LibraryAlbumTracks { page, .. } => ("libraryAlbumTracks", page),
         BrowseRequest::LibraryArtistAlbums { page, .. } => ("libraryArtistAlbums", page),
@@ -240,6 +241,13 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
                 json!({"data": data})
             }
         }
+        BrowseRequest::FavoriteTracks(page) if page.offset == 0 => json!({
+            "next": "/v1/me/library/playlists/p.fav/tracks?offset=25",
+            "data": [lib_song("i.f1", "Loved track", Some("401"))]
+        }),
+        BrowseRequest::FavoriteTracks(_) => json!({
+            "data": [lib_song("i.f2", "Older loved track", Some("402"))]
+        }),
         BrowseRequest::LibraryPlaylistTracks { id, .. } if id == "p.lib1" => json!({
             "data": [
                 with_browse_art(lib_song("i.t1", "First track", Some("201")), "browse-i.t1", art),
