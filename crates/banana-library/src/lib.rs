@@ -202,7 +202,10 @@ pub fn scan_with(
                 .records
                 .get(&path)
                 .filter(|record| stamp.modified.is_some() && record.stamp == stamp);
-            let track = reusable
+            // Earlier builds dropped Opus files as unsupported. Read them again so they reach the list.
+            let cached =
+                reusable.filter(|record| !(media::is_opus(&path) && record.track.is_err()));
+            let track = cached
                 .map(|record| record.track.clone())
                 .unwrap_or_else(|| {
                     catch_unwind(|| media::read(&path))
@@ -224,7 +227,7 @@ pub fn scan_with(
                     let has_embedded = track
                         .embedded_art
                         .as_deref()
-                        .is_some_and(|route| reusable.is_none() || old_art.get(route).is_some());
+                        .is_some_and(|route| cached.is_none() || old_art.get(route).is_some());
                     // With embedded artwork preferred, the folder picture is only read for a song with no cover of its
                     // own; otherwise it is read for every folder, because it comes first.
                     if (!has_embedded || !options.prefer_embedded)

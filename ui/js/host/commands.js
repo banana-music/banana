@@ -159,9 +159,20 @@ export const A = {
   const wholeAlbum = al && al.collection === true && ids.length === al.songIds.length && ids.every((id, index) => id === al.songIds[index]);
   if (wholeAlbum) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
   // A local library host fills an artist from its albums in library order, each album in track order.
-  // Play starts at the top of that order; a picked song starts at its own place in it.
+  // Play starts at the top of that order; a picked song starts at its own place in it. An artist with
+  // an unplayable file plays the playable ones explicitly, so the host collection never queues it.
   const ar = src && src.kind === 'artist' && isLocal() ? artist(src.id) : null;
-  if (ar) { const order = hostArtistOrder(Lib, ar.id); const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0; send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt}); return; }
+  if (ar) {
+   const order = hostArtistOrder(Lib, ar.id), playableOrder = order.filter(id => isSongPlayable(null, song(id)));
+   if (!playableOrder.length) return;
+   if (playableOrder.length === order.length) {
+    const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0;
+    send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt});
+    return;
+   }
+   at = shuffle ? Math.floor(Math.random() * playableOrder.length) : pick ? Math.max(0, playableOrder.indexOf(ids[at])) : 0;
+   ids = playableOrder;
+  }
   // A local library host plays the whole library in its own order, up to its first HOST_COLLECTION_CAP
   // songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random song
   // inside the cap. A filtered or reordered view sends its visible tracks instead.

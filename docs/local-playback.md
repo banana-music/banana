@@ -37,7 +37,7 @@ flowchart TD
     worker -->|PlayerReport| router
 ```
 
-- **Decoding** uses Symphonia with FLAC, ALAC, PCM and WAV, AIFF, MP3, AAC in MP4, and Ogg Vorbis. `decode.rs` refuses `.opus` files, so the scanner lists them but they play as unavailable.
+- **Decoding** uses Symphonia with FLAC, ALAC, PCM and WAV, AIFF, MP3, AAC in MP4, and Ogg Vorbis. `decode.rs` refuses `.opus` files. The scanner still lists them with title, tags and length (from Lofty's Opus properties), marks them unplayable, and the page greys their rows with "Opus files can't play yet"; Play all, Shuffle, Play next and the queue skip them until a decoder is added.
 - **Output** goes through cpal, in shared mode by default. The listener can pick a device and turn on WASAPI exclusive mode with a chosen sample rate, bit depth and resampler quality. `pcm.rs` converts samples to the format the device takes in exclusive mode. The worker holds an exclusive device only while a song plays: when it is paused, stopped at the end of the queue or loaded paused at start-up, `release_idle_exclusive` in `worker.rs` closes the stream, and Play opens it again at the same second.
 - **Ids, not paths.** The engine resolves a song id to a path through the shared indexes, so paths never pass through the page.
 

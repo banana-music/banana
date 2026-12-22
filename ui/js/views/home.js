@@ -26,7 +26,7 @@ function localSections(h) {
   const by = artists.slice(0, 3).join(', ') + (artists.length > 3 ? ' and more' : '');
   out.push('<section class="sec"><div class="hero"><div class="copy"><div class="eyebrow">Your playlist</div><' + hero + '>' + esc(feat.title) + '</' + hero + '><div class="meta">' + [plural(feat.songIds.length, 'song', 'songs'), fmtTotal(totalMs(feat.songIds)), by].filter(Boolean).map(esc).join(' · ') + '</div><div class="acts"><button class="btn primary" data-act="playPlaylist" data-id="' + esc(feat.id) + '">' + icon('play') + 'Play</button><button class="btn ghost" data-act="go" data-route="playlist" data-id="' + esc(feat.id) + '">Open playlist</button></div></div>' + artHtml({cover: feat.cover, art: feat.art}, '', {stretch: true}) + '</div></section>');
  }
- const recent = store.recent.filter(id => song(id)).slice(0, shelfCols);
+ const recent = store.recent.filter(id => song(id) && !song(id).unplayable).slice(0, shelfCols);
  if (recent.length) out.push('<section class="sec"><div class="sechead"><' + h + '>Jump back in</' + h + '><button class="linkbtn" data-act="go" data-route="library">Show library</button></div><div class="shelf" data-cols="' + shelfCols + '">' + recent.map(songCard).join('') + '</div></section>');
  const genres = localGenreRowHtml(h);
  if (genres) out.push(genres);

@@ -38,7 +38,7 @@ const shuffleInPlace = (list, rng) => {
 export function localMix(seedId, opts = {}) {
  const songs = toMap(opts.songs);
  const seed = songs.get(seedId);
- if (!seed || seed.sc || seed.apple || seed.identity?.addon) return [];
+ if (!seed || seed.sc || seed.apple || seed.identity?.addon || seed.unplayable) return [];
  const albumMap = typeof opts.albumOf === 'function' ? null : toMap(opts.albums);
  const albumOf = typeof opts.albumOf === 'function' ? opts.albumOf : id => (id ? albumMap.get(id) : null);
  const likes = likeSet(opts.likes);
@@ -54,7 +54,7 @@ export function localMix(seedId, opts = {}) {
  const seedGenre = genreOf(seed) || norm(seed.genre);
  const groups = new Map();
  for (const s of songs.values()) {
-  if (!s || typeof s.id !== 'string' || s.id === seed.id || s.sc || s.apple || s.identity?.addon) continue;
+  if (!s || typeof s.id !== 'string' || s.id === seed.id || s.sc || s.apple || s.identity?.addon || s.unplayable) continue;
   const sameArtist = !!(seed.artistId && s.artistId && s.artistId === seed.artistId);
   const candidateGenre = genreOf(s) || norm(s.genre);
   const sameGenre = !!(seedGenre && candidateGenre === seedGenre);

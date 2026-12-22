@@ -42,6 +42,7 @@ mod wave5_local {
                     album_id: if i % 2 == 0 { A } else { B }.into(),
                     duration_ms: 120_000,
                     identity: TrackIdentity::Local(id),
+                    unplayable: None,
                 }
             })
             .collect();

@@ -140,3 +140,35 @@ test('a paged library replaces the current library only after its last page', t 
   assert.deepEqual([...Lib.albums.keys()], ['al.new']);
   assert.deepEqual(localLibraryIds(Lib), [localId(1), localId(2)]);
 });
+
+test('Opus songs never start or join the queue, and an artist with one plays its other songs explicitly', () => {
+ const raw = localLibrary([{ id: 'al.a', size: 3 }]);
+ raw.songs[0].unplayable = 'opus';
+ loadLibrary(cleanLibrary(raw)); env.take();
+ const ids = localLibraryIds(Lib), opus = raw.songs[0].id;
+ assert.equal(Lib.songs.get(opus).unplayable, 'opus');
+ const plays = calls => calls.filter(([op]) => ['playNow', 'playNext', 'addToEnd'].includes(op)).map(([op, p]) => [op, p.track.identity.local]);
+ A.playList(ids, 0, LIBRARY);
+ const sent = env.take();
+ assert.ok(!sent.some(([op]) => op === 'startCollection'), 'no host collection that could include the Opus file');
+ assert.deepEqual(plays(sent), [['playNow', localId(2)], ['playNext', localId(3)]]);
+ S.shuffle = false;
+ withRandom(0.5, () => A.playList(ids, 0, LIBRARY, true));
+ const shuffled = env.take();
+ assert.ok(!shuffled.some(([op]) => op === 'startCollection'));
+ assert.deepEqual(plays(shuffled).map(([, id]) => id).sort(), [localId(2), localId(3)].sort());
+ A.queueNext([opus, localId(2)]);
+ assert.deepEqual(plays(env.take()), [['playNext', localId(2)]]);
+ A.addToQueue([opus]);
+ assert.deepEqual(env.take(), []);
+ A.playSong(opus);
+ assert.deepEqual(env.take(), []);
+ // An artist with an Opus song plays its other songs explicitly instead of starting the host collection.
+ const raw2 = localLibrary([{ id: 'al.a', size: 2 }, { id: 'al.b', size: 2 }]);
+ raw2.songs[0].unplayable = 'opus';
+ loadLibrary(cleanLibrary(raw2)); env.take();
+ A.playList(localLibraryIds(Lib), 0, { kind: 'artist', id: 'ar.one', title: 'Artist One' });
+ const artistSent = env.take();
+ assert.ok(!artistSent.some(([op]) => op === 'startCollection'));
+ assert.deepEqual(plays(artistSent).map(([, id]) => id).sort(), [localId(2), localId(3), localId(4)].sort());
+});

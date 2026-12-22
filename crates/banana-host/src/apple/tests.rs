@@ -100,6 +100,7 @@ fn library() -> LocalLibrary {
             album_id: ALBUM.into(),
             duration_ms: 60_000,
             identity: TrackIdentity::Local(local_id(n)),
+            unplayable: None,
         })
         .collect();
     let ids: Vec<String> = songs.iter().map(|song| song.id.clone()).collect();

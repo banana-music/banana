@@ -103,6 +103,7 @@ export function cleanLibrary(raw) {
    const genre = s.genreNames[0];
    if (typeof genre === 'string' && genre.length <= 96) song.genre = str(genre);
   }
+  if (identity.local !== undefined && s.unplayable === 'opus') song.unplayable = s.unplayable;
   if (service) song.service = service;
   const serviceId = typeof s.serviceId === 'string' && PROVIDER_ITEM_ID.test(s.serviceId) ? s.serviceId
    : identity.spotify !== undefined ? identity.spotify : identity.soundcloud !== undefined ? identity.soundcloud : undefined;

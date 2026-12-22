@@ -206,6 +206,7 @@ pub(super) fn snapshot() -> LibrarySnapshot {
                         identity: TrackIdentity::Catalog(
                             CatalogId::new(song_id).expect("static demo song id is valid"),
                         ),
+                        unplayable: None,
                     });
                     song_id.into()
                 })

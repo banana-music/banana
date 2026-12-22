@@ -254,6 +254,63 @@ fn a_file_held_locked_by_another_program_is_busy_not_cached_and_found_once_relea
 }
 
 #[test]
+fn opus_files_stay_listed_as_unplayable_and_old_skips_are_read_again() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/good");
+    fs::copy(fixtures.join("tone.wav"), music.join("tone.wav")).unwrap();
+    fs::copy(fixtures.join("tone.opus"), music.join("tone.opus")).unwrap();
+    let roots = [music];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(first.skipped.unsupported, 0, "Opus is listed, not skipped");
+    assert_eq!(first.library.songs.len(), 2);
+    let opus_path = first
+        .cache
+        .records
+        .keys()
+        .find(|path| path.extension().is_some_and(|ext| ext == "opus"))
+        .cloned()
+        .expect("Opus record in cache");
+    let opus_id = first
+        .paths
+        .0
+        .iter()
+        .find(|(_, path)| **path == opus_path)
+        .map(|(id, _)| id.clone())
+        .expect("Opus path is indexed");
+    let opus = first.library.song(&opus_id).expect("Opus song is listed");
+    assert_eq!(opus.title.as_str(), "440 Hz Tone");
+    assert_eq!(opus.unplayable.as_deref(), Some("opus"));
+    assert!(
+        opus.duration_ms.abs_diff(1000) <= 50,
+        "duration {}",
+        opus.duration_ms
+    );
+    let playable = first
+        .library
+        .songs
+        .iter()
+        .find(|song| song.id != opus_id)
+        .unwrap();
+    assert_eq!(playable.unplayable, None);
+    assert_eq!(
+        first.cache.snapshot(&roots, &art).unwrap().0,
+        first.library,
+        "a cache snapshot lists the same Opus song as unplayable"
+    );
+
+    // A cache from a build that skipped Opus stored it as unsupported; the next scan tries it again.
+    let mut old = first.cache.clone();
+    old.records.get_mut(&opus_path).unwrap().track = Err(Failure::Unsupported);
+    let upgraded = scan(&roots, &old, &art, &cancel, |_| {});
+    assert_eq!(upgraded.library, first.library);
+    assert_eq!(upgraded.skipped.unsupported, 0);
+}
+
+#[test]
 fn progress_can_cancel_between_files() {
     let temp = TempDir::new();
     for name in ["first.wav", "second.wav"] {
