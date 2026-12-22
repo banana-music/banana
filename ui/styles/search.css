@@ -230,3 +230,12 @@
 @media(prefers-reduced-motion:reduce){.qsuggest.fresh,.fmenu.fresh{animation:none}.fpill,.frm{transition:none}}
 .reduce-motion .qsuggest.fresh,.reduce-motion .fmenu.fresh{animation:none}
 .reduce-motion .fpill,.reduce-motion .frm{transition:none}
+/* New results are laid out here, out of sight and without adding to the scroll height, until their covers are there
+   (views/resultHold.js). It has the place and the width of the page. */
+.findstage{position:absolute;top:76px;left:0;right:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none}
+.findstage .view{animation:none}
+/* The waiting line shows only when the wait is long enough to notice. */
+.findwait{animation:libloading-in .2s .25s both}
+/* A late cover: the placeholder lies on top of it and fades away. */
+.find .art>.under{position:absolute;inset:0;width:100%;height:100%;animation:coverout .24s .06s ease-out both;pointer-events:none}
+@keyframes coverout{to{opacity:0}}
