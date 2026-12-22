@@ -765,13 +765,29 @@ mod desktop {
         let diag = DiagLog::new(&app_dir);
         diag.write(SystemTime::now(), "banana started");
         // A crash or a cleanup that failed can leave the SoundCloud sign-in profile behind, still signed in. It goes
-        // before any window opens. This is the only Banana running, so nothing uses the folder.
-        if let Err(error) = soundcloud_signin::clear_profile_dir(&app_dir) {
+        // before any window opens. One a web view is using, in another Windows session, stays.
+        if let Err(error) = soundcloud_signin::clear_leftover_at_start(&app_dir) {
             log(&format!(
                 "soundcloud sign-in leftover cleanup failed kind={:?}",
                 error.kind()
             ));
         }
+        // The Spotify one goes too, on a thread so the start does not wait. Opening a Spotify sign-in window waits for
+        // this thread, so it can never delete the profile that window makes.
+        let mut spotify_cleanup = {
+            let app_dir = app_dir.clone();
+            std::thread::Builder::new()
+                .name("spotify-signin-cleanup".into())
+                .spawn(move || {
+                    if let Err(error) = spotify_signin::clear_leftover_at_start(&app_dir) {
+                        log(&format!(
+                            "spotify sign-in leftover cleanup failed kind={:?}",
+                            error.kind()
+                        ));
+                    }
+                })
+                .ok()
+        };
         let prefs_store = FileBackend::new(app_dir.join(config::PREFS_FILE));
         let (prefs, prefs_warning) = load_prefs(&prefs_store);
         if prefs_warning.is_some() {
@@ -1290,6 +1306,9 @@ mod desktop {
                 Event::UserEvent(UserEvent::SignInWindow(window)) => {
                     match window {
                         Some(info) if sign_in_window.is_none() => {
+                            if let Some(cleanup) = spotify_cleanup.take() {
+                                let _ = cleanup.join();
+                            }
                             match spotify_signin::SignInWindow::open(
                                 target,
                                 &app_dir,
