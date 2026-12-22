@@ -13,6 +13,9 @@ const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
 /// for the network answers. The page gives itself 12 seconds to load and 12 to start, and says so when it gives up, so
 /// this only ends a player that no longer answers. Counting ticks and not time keeps a PC that slept from ending it.
 const QUIET_TICKS: u8 = 10;
+/// A player that answers but plays nothing for this many ticks, five minutes, counts as lost as well: its song may never
+/// go on by itself.
+const SILENT_TICKS: u8 = 150;
 
 /// The hidden view that plays, as far as the transport needs it.
 pub trait Player {
@@ -46,7 +49,10 @@ pub struct WidgetTransport<V = WidgetView> {
     view: Option<V>,
     /// Numbers the views, so a late word from one that is gone is not taken for the new one's.
     view_id: u32,
+    /// Ticks since the player's last word.
     quiet_ticks: u8,
+    /// Ticks since its last word other than that it is there.
+    silent_ticks: u8,
     bridge_ready: bool,
     bridge_deadline: Option<Instant>,
     last_id: u32,
@@ -61,6 +67,7 @@ impl<V: Player> WidgetTransport<V> {
             view: None,
             view_id: 0,
             quiet_ticks: 0,
+            silent_ticks: 0,
             bridge_ready: false,
             bridge_deadline: None,
             last_id: 0,
@@ -140,6 +147,7 @@ impl<V: Player> WidgetTransport<V> {
                 load.playing = true;
                 load.ended = false;
                 self.quiet_ticks = 0;
+                self.silent_ticks = 0;
                 WidgetCommand::Play
             }
             PlayerCommand::Pause => {
@@ -176,6 +184,9 @@ impl<V: Player> WidgetTransport<V> {
             return None;
         }
         self.quiet_ticks = 0;
+        if !matches!(event, WidgetEvent::Alive { .. }) {
+            self.silent_ticks = 0;
+        }
         if event == (WidgetEvent::BridgeReady {}) {
             self.bridge_ready = true;
             self.bridge_deadline = None;
@@ -248,8 +259,10 @@ impl<V: Player> WidgetTransport<V> {
             .is_some_and(|load| load.sent && load.playing && !load.ended)
         {
             self.quiet_ticks = self.quiet_ticks.saturating_add(1);
+            self.silent_ticks = self.silent_ticks.saturating_add(1);
             // A playing song spoke since the last tick, so only from the second one is there something to ask.
             if self.quiet_ticks >= QUIET_TICKS
+                || self.silent_ticks >= SILENT_TICKS
                 || (self.quiet_ticks > 1 && !self.send(&WidgetCommand::Check))
             {
                 return self.start_again(open);
@@ -306,6 +319,7 @@ impl<V: Player> WidgetTransport<V> {
         if loaded && let Some(load) = &mut self.current {
             load.sent = true;
             self.quiet_ticks = 0;
+            self.silent_ticks = 0;
         }
         loaded
     }
@@ -509,6 +523,29 @@ mod tests {
         }
         assert_eq!(views.count(), 2, "it stopped answering");
         start(&mut t, &views, 1);
+    }
+
+    #[test]
+    fn a_player_that_answers_but_never_plays_on_is_replaced_once_and_then_fails() {
+        let (mut t, views) = playing();
+        // The player says each time that it is there. Returns the first report, or None when a new player was opened.
+        let wait = |t: &mut Transport, ticks: u8| {
+            let view = views.count();
+            (0..ticks).find_map(|_| {
+                let report = t.tick(Instant::now(), |id| views.open(id));
+                t.event(view, WidgetEvent::Alive { load_id: 1 });
+                report
+            })
+        };
+        assert_eq!(wait(&mut t, SILENT_TICKS - 1), None);
+        t.event(1, progress(1, 61_000));
+        assert_eq!(wait(&mut t, SILENT_TICKS - 1), None);
+        assert_eq!(views.count(), 1, "a song that goes on starts the wait anew");
+        assert_eq!(wait(&mut t, 1), None);
+        assert_eq!(views.count(), 2);
+        start(&mut t, &views, 1);
+        assert_eq!(wait(&mut t, SILENT_TICKS), failed(1));
+        assert_eq!(views.count(), 2);
     }
 
     #[test]

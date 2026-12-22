@@ -83,8 +83,9 @@
       publish("error", { reason });
     };
     player.fail = fail;
-    player.check = () => widget.isPaused(() => {
-      if (current === player) publish("alive");
+    // A song that waits for the network is not paused. One that stopped by itself is, and counts as quiet.
+    player.check = () => widget.isPaused(paused => {
+      if (current === player && paused === false) publish("alive");
     });
     player.timeout = setTimeout(() => fail("widgetTimeout"), 12000);
     let lastProgress = -Infinity;

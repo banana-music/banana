@@ -98,7 +98,7 @@ pub enum WidgetEvent {
         load_id: u32,
         reason: WidgetError,
     },
-    /// The player answered [`WidgetCommand::Check`]: it works, also when the song waits for the network.
+    /// The player answered [`WidgetCommand::Check`]: it works and is not paused, also when the song waits for the network.
     Alive {
         load_id: u32,
     },

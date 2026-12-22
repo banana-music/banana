@@ -34,7 +34,7 @@ function page({ widgetAvailable = true, location = "https://banana-soundcloud.lo
       pause: () => calls.push(["pause"]),
       seekTo: position => calls.push(["seek", position]),
       setVolume: percent => calls.push(["volume", percent]),
-      isPaused: callback => { widget.answer = () => callback(false); },
+      isPaused: callback => { widget.answer = (paused = false) => callback(paused); },
       emit: (name, data) => handlers.get(name)?.(data),
     };
     widgets.push(widget);
@@ -155,6 +155,9 @@ test("SoundCloud says it is alive only when the loaded player itself answers", (
   assert.deepEqual(host.messages, []);
   widget.answer();
   assert.deepEqual(host.messages, [{ type: "alive", loadId: 1 }]);
+  host.send({ type: "check" });
+  widget.answer(true);
+  assert.equal(host.messages.length, 1, "a player that stopped by itself does not count as playing");
   host.send({ type: "check" });
   host.send({ type: "load", loadId: 2, permalink, volume: 0 });
   widget.answer();
