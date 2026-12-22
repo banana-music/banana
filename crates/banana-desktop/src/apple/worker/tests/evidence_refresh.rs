@@ -212,3 +212,41 @@ fn a_restarted_helper_has_to_report_its_windows_again() {
         assert_eq!(announce(&mut rig, &["i.two"]), expected);
     }
 }
+
+/// The player can take over what happened in the window only after it closed. A confirming read sent before that report still
+/// answers for the account before it, so it is read again after the report.
+#[test]
+fn a_report_during_the_confirming_read_makes_it_start_again() {
+    for changed in [false, true] {
+        let mut rig = new_rig(&[]);
+        library(&rig, &["i.one"]);
+        rig.send(window(SignInWindow::Open));
+        rig.send(auth(AuthState::SignedIn));
+        rig.until(|seen| evidence_events(seen) == 1);
+        rig.link.0.lock().unwrap().hold_library = true;
+        rig.send(window(SignInWindow::Closed));
+        let link = rig.link.clone();
+        rig.until(|_| !link.0.lock().unwrap().held.is_empty());
+        if changed {
+            library(&rig, &["i.other"]);
+        }
+        rig.send(auth(AuthState::SignedIn));
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_library = false;
+            let late: Vec<_> = a.held.drain(..).collect();
+            a.inbox.extend(late);
+        }
+        rig.drain(Duration::from_millis(150));
+        let expected = if changed {
+            Vec::new()
+        } else {
+            vec![fingerprint(&["i.two"])]
+        };
+        assert_eq!(
+            announce(&mut rig, &["i.two"]),
+            expected,
+            "changed {changed}"
+        );
+    }
+}

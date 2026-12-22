@@ -89,6 +89,8 @@ impl Refresh {
     /// The helper said something about the account. One sign-in is reported more than once, so that counts from the moment
     /// there is permission.
     pub(super) fn account_reported(&mut self) {
+        // A read under way may answer for the account before the report. A confirming one starts again.
+        self.read = None;
         if self.permission == Permission::Given {
             self.end();
         }
