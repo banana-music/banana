@@ -492,6 +492,9 @@ pub struct LibraryRuntime {
     watch_failed: bool,
     #[cfg(windows)]
     watch_exclusion: PathBuf,
+    /// With watching off, looks only for the folders that could not be reached, so their return is still noticed.
+    #[cfg(windows)]
+    return_watch: Option<(Vec<String>, FolderWatcher)>,
     /// Files another program held locked in the last scan: when to look again, and how many times it has been tried.
     #[cfg(windows)]
     busy_retry: BusyRetry,
@@ -560,6 +563,8 @@ impl LibraryRuntime {
             #[cfg(windows)]
             watch_exclusion,
             #[cfg(windows)]
+            return_watch: None,
+            #[cfg(windows)]
             busy_retry: BusyRetry::default(),
             scan_options,
             initial,
@@ -594,6 +599,16 @@ impl LibraryRuntime {
 
     pub fn indexes(&self) -> &Arc<Indexes> {
         &self.indexes
+    }
+
+    /// The saved folders the last scan could not reach.
+    pub fn missing_folders(&self) -> Vec<String> {
+        let missing = self.cache.missing();
+        self.roots
+            .iter()
+            .filter(|root| missing.iter().any(|path| path == Path::new(root)))
+            .cloned()
+            .collect()
     }
 
     /// Adds a folder the main thread already validated. A repeat or a full list is ignored.
@@ -672,8 +687,9 @@ impl LibraryRuntime {
             self.watch = None;
             self.watch_failed = false;
             self.busy_retry = BusyRetry::default();
-            return false;
+            return self.watch_for_return();
         }
+        self.return_watch = None;
         if self.watch.is_none() && !self.watch_failed {
             match FolderWatcher::start(&self.roots, &self.watch_exclusion) {
                 Ok(watch) => self.watch = Some(watch),
@@ -701,6 +717,35 @@ impl LibraryRuntime {
         true
     }
 
+    /// With watching off, a folder that could not be reached still brings its songs up to date when it returns.
+    #[cfg(windows)]
+    fn watch_for_return(&mut self) -> bool {
+        let missing = self.missing_folders();
+        if missing.is_empty() {
+            self.return_watch = None;
+            return false;
+        }
+        if self
+            .return_watch
+            .as_ref()
+            .is_none_or(|(watched, _)| *watched != missing)
+        {
+            // A new watcher reports a folder it could open, so a return just before this is not lost.
+            self.return_watch = FolderWatcher::start(&missing, &self.watch_exclusion)
+                .ok()
+                .map(|watcher| (missing, watcher));
+        }
+        let returned = self.active_scan.is_none()
+            && self
+                .return_watch
+                .as_ref()
+                .is_some_and(|(_, watcher)| watcher.take_changed());
+        if returned {
+            self.rescan();
+        }
+        returned
+    }
+
     /// The choices the next scan starts with. A change does not start a scan by itself.
     pub fn set_scan_options(&mut self, options: ScanOptions) {
         self.scan_options = options;
@@ -711,7 +756,7 @@ impl LibraryRuntime {
     pub fn clear_art(&mut self) -> io::Result<()> {
         let cleared = clear_art_dir(&self.art_dir);
         self.indexes.clear_art();
-        self.cache = ScanCache::default();
+        self.cache = self.cache.without_art();
         self.rescan();
         cleared
     }

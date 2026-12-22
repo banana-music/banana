@@ -87,6 +87,11 @@ pub fn scan_done(router: &mut Router, library: LocalLibrary, skipped: Skipped) -
     messages
 }
 
+/// The saved folders the finished scan could not reach. Call before [`scan_done`], which sends the settings.
+pub fn missing_folders(router: &mut Router, folders: &[String]) {
+    router.set_missing_folders(labels(folders));
+}
+
 /// A scan is running and has found this many playable files so far.
 pub fn scan_progress(router: &mut Router, found: u32) -> Vec<Outbound> {
     router.set_scan_status(ScanStatus::Scanning { found })
