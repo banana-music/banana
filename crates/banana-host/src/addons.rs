@@ -18,7 +18,7 @@ use banana_core::{
     session::{EntryView, Input, QueueSnapshot},
     track::TrackMeta,
 };
-use banana_ipc::{Outbound, ProviderCover};
+use banana_ipc::{LibraryList, Outbound, ProviderCover};
 
 use crate::{Router, apple::is_art_path};
 
@@ -59,6 +59,13 @@ pub enum AddonRequest {
         query_id: u32,
         source: String,
         target: String,
+        cursor: Option<String>,
+    },
+    /// Load one page of a list of the signed-in account from an add-on with `library`. Answered by `providerLibrary`.
+    Library {
+        query_id: u32,
+        source: String,
+        list: LibraryList,
         cursor: Option<String>,
     },
     /// Turn an add-on on or off.
@@ -308,6 +315,9 @@ impl Router {
                     query_id, tracks, ..
                 }
                 | Outbound::ProviderArtistTracks {
+                    query_id, tracks, ..
+                }
+                | Outbound::ProviderLibrary {
                     query_id, tracks, ..
                 } => (*query_id, true, tracks),
                 Outbound::ProviderSearchArt {

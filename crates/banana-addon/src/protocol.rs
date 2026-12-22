@@ -31,7 +31,8 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 ///
 /// - `artists`: `artists` on a track, a collection summary and a collection.
 /// - `releaseDate`: `releaseDate` on a collection summary and a collection.
-pub const FEATURES: &str = "artists releaseDate";
+/// - `trackDates`: `releaseDate` and `uploadDate` on a track.
+pub const FEATURES: &str = "artists releaseDate trackDates";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -184,6 +185,14 @@ pub enum HostMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
     },
+    /// One page of a list of the signed-in account. Only for an add-on whose `hello` listed `library`, and only while its
+    /// account is signed in. `cursor` works as in `artistTracks`.
+    Library {
+        id: u32,
+        list: LibraryList,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
     Account {
         id: u32,
         action: AccountAction,
@@ -227,6 +236,20 @@ pub enum AccountAction {
     Status,
     SignIn,
     SignOut,
+}
+
+/// A list of the signed-in account's own library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryList {
+    /// Liked songs.
+    Likes,
+    /// The account's own playlists and albums.
+    Playlists,
+    /// Liked playlists and albums of others.
+    LikedPlaylists,
+    /// Followed artists.
+    Following,
 }
 
 /// The add-on to Banana.
@@ -273,6 +296,21 @@ pub enum AddonMessage {
         #[serde(default)]
         next: Option<String>,
         /// True when the list goes on past what the add-on could reach, so a missing `next` is not the end.
+        #[serde(default)]
+        incomplete: bool,
+    },
+    /// A page of an account list. `next` and `incomplete` are as in `ArtistTracks`. `likes` fills `tracks`, `following` fills
+    /// `artists`, the others fill `collections`; a list that is not the one asked for is left out.
+    Library {
+        id: u32,
+        #[serde(default)]
+        tracks: Vec<AddonTrack>,
+        #[serde(default)]
+        collections: Vec<AddonCollectionSummary>,
+        #[serde(default)]
+        artists: Vec<AddonArtist>,
+        #[serde(default)]
+        next: Option<String>,
         #[serde(default)]
         incomplete: bool,
     },
@@ -334,6 +372,8 @@ pub enum ErrorCode {
     NotFound,
     Unsupported,
     Failed,
+    /// Nobody is signed in, or the service no longer takes the sign-in. Only in answer to `library`.
+    SignedOut,
 }
 
 fn credits_fit(tracks: &[AddonTrack], collections: &[AddonCollectionSummary]) -> bool {
@@ -383,6 +423,19 @@ impl AddonMessage {
                     && credits_fit(tracks, &[])
                     && next.as_deref().is_none_or(is_cursor)
             }
+            Self::Library {
+                tracks,
+                collections,
+                artists,
+                next,
+                ..
+            } => {
+                tracks.len() <= MAX_TRACKS
+                    && collections.len() <= MAX_COLLECTIONS
+                    && artists.len() <= MAX_COLLECTIONS
+                    && credits_fit(tracks, collections)
+                    && next.as_deref().is_none_or(is_cursor)
+            }
             Self::Account {
                 signed_in,
                 display,
@@ -427,6 +480,7 @@ impl AddonMessage {
             | Self::Artist { id, .. }
             | Self::Collection { id, .. }
             | Self::ArtistTracks { id, .. }
+            | Self::Library { id, .. }
             | Self::Account { id, .. }
             | Self::Error { id, .. } => Some(*id),
         }
