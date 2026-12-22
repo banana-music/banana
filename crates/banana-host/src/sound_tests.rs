@@ -222,8 +222,16 @@ fn the_choices_are_refused_while_soundcloud_plays_and_the_page_is_told_why() {
 }
 
 #[test]
-fn the_choices_are_refused_while_apple_music_plays() {
+fn the_choices_are_refused_while_apple_music_plays_and_the_listener_said_no() {
     let (mut router, shared) = router();
+    router.set_preferences(Preferences {
+        sound: SoundSettings {
+            apple_eq: AppleEqualizer::Off,
+            ..SoundSettings::default()
+        },
+        ..Preferences::default()
+    });
+    let before = shared.lock().unwrap().sound.len();
     router.apple.active = Some(EntryId::from_raw(2));
     let answer = set(&mut router, rock());
     assert!(matches!(
@@ -234,7 +242,7 @@ fn the_choices_are_refused_while_apple_music_plays() {
     ));
     assert_eq!(sound_of(&answer).lock, Some(SoundLock::Apple));
     assert!(router.take_prefs_to_save().is_none());
-    assert!(shared.lock().unwrap().sound.is_empty());
+    assert_eq!(shared.lock().unwrap().sound.len(), before);
 }
 
 #[test]
