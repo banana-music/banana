@@ -78,6 +78,7 @@ mod browse_state;
 mod helper;
 mod hires;
 mod mix;
+mod motion;
 mod page_art;
 mod playlist_counts;
 mod queue_art;
@@ -102,10 +103,10 @@ pub(crate) const MAX_BACKGROUND_ART_QUEUE: usize = 320;
 const ART_FAIR_TURN: u32 = 4;
 /// The side of a cover, in pixels. The same as the player's now playing art, so one download serves both.
 const THUMB_EDGE: u16 = 300;
-/// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a wide JPEG banner for the
-/// header band and a transparent PNG wordmark whose width fits the heading. Templates that cannot supply those
+/// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a JPEG banner that fills
+/// the artist header and a transparent PNG wordmark whose width fits the heading. Templates that cannot supply those
 /// renditions safely are left to the plain avatar and visible name fallback.
-const EDITORIAL_BANNER_BOX: (u16, u16) = (1200, 420);
+const EDITORIAL_BANNER_BOX: (u16, u16) = (2400, 1350);
 const EDITORIAL_LOGO_BOX: (u16, u16) = (800, 240);
 /// The largest cover kept for search rows, artist pages and browse pages. Playback art has its own larger limit.
 pub(crate) const COVER_MAX_BYTES: u64 = 256 * 1024;
@@ -132,6 +133,13 @@ pub(crate) enum WorkerMsg {
     },
     /// A high-resolution cover download finished.
     HiRes(HiResDone),
+    /// A part of a motion header arrived, or it cannot be had.
+    Motion {
+        request: u32,
+        ticket: u64,
+        still: Option<String>,
+        video: Option<String>,
+    },
     /// An artist picture for the Discord preview was downloaded, or could not be.
     PreviewPicture {
         address: String,
@@ -291,6 +299,8 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_play_read: Option<(u32, ArtistPlayRead)>,
     artist_play_ready: Duration,
     artist_play_seeds: VecDeque<(CatalogId, ArtistRecordings, usize)>,
+    /// The motion headers of the last artist pages that went out, by artist.
+    artist_motion: VecDeque<(CatalogId, apple_json::AppleArtistMotion)>,
     pub(crate) artist_policy: ArtistPolicy,
     /// High-resolution covers: one downloads at a time, and at most one more waits (the newest asked); a waiting one that
     /// is pushed out ends its requests at once. Each source maps to the page requests that wait for it, with the path the
@@ -390,6 +400,7 @@ impl<P: HelperPort> Worker<P> {
             artist_play_read: None,
             artist_play_ready: Duration::ZERO,
             artist_play_seeds: VecDeque::new(),
+            artist_motion: VecDeque::new(),
             artist_policy: ArtistPolicy::default(),
             hires_running: None,
             hires_queued: None,
@@ -475,6 +486,21 @@ impl<P: HelperPort> Worker<P> {
                 self.start_background_art(out);
             }
             WorkerMsg::HiRes(done) => self.hires_done(done, out),
+            WorkerMsg::Motion {
+                request,
+                ticket,
+                still,
+                video,
+            } => {
+                // A header dropped while it downloaded is not told.
+                if self.art.store.motion_wanted(ticket) {
+                    out.push(WorkerOut::Event(AppleEvent::ArtistMotion {
+                        request,
+                        still,
+                        video,
+                    }));
+                }
+            }
             WorkerMsg::PreviewPicture { address, path } => {
                 out.push(WorkerOut::Event(AppleEvent::PreviewPicture {
                     address,
@@ -561,6 +587,15 @@ impl<P: HelperPort> Worker<P> {
                 self.start_artist_play(request, artist, out);
             }
             AppleRequest::CancelArtistPlay => self.artist_play = None,
+            AppleRequest::ArtistMotion {
+                request,
+                artist,
+                wide,
+                still_only,
+            } => self.start_artist_motion(request, artist, wide, still_only, out),
+            AppleRequest::CancelArtistMotion => {
+                self.art.store.begin_motion();
+            }
             AppleRequest::Mix { request, artist } => {
                 if self.mix.is_some() {
                     out.push(WorkerOut::Log("apple mix not started: busy".into()));

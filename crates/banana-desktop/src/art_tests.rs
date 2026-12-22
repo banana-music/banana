@@ -970,3 +970,86 @@ fn an_account_reset_purges_apple_images_from_the_main_list_and_keeps_soundcloud_
     }
     assert!(memory.find_source("playing").is_none());
 }
+
+#[test]
+fn the_motion_header_holds_one_still_and_one_clip_until_it_is_dropped() {
+    let memory = Arc::new(MemoryArt::default());
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let first = memory.begin_motion();
+    let still = memory
+        .put_motion_still(first, ArtKind::Jpeg, vec![1; 4])
+        .expect("held");
+    let video = memory.put_motion_clip(first, vec![2; 8]).expect("held");
+    let (still_key, kind) = parse_path(&still).expect("an art path");
+    assert_eq!(
+        sources.bytes(&still_key, kind).as_deref(),
+        Some(&[1; 4][..])
+    );
+    let uri = format!("banana://localhost{video}");
+    let key = match_media_request("GET", &uri).expect("a media address");
+    assert_eq!(sources.clip(&key).as_deref(), Some(&[2; 8][..]));
+    for bad in [
+        format!("{uri}?x"),
+        format!("{uri}/.."),
+        uri.replace(".mp4", ".jpg"),
+        uri.replace("/media/", "/art/"),
+    ] {
+        assert_eq!(match_media_request("GET", &bad), None, "{bad}");
+    }
+    assert_eq!(match_media_request("HEAD", &uri), None);
+
+    // The next header drops this one, and a late download of it stores nothing.
+    let second = memory.begin_motion();
+    assert!(!memory.motion_wanted(first) && memory.motion_wanted(second));
+    assert_eq!(sources.clip(&key), None);
+    assert_eq!(sources.bytes(&still_key, kind), None);
+    assert_eq!(memory.put_motion_clip(first, vec![3]), None);
+    assert_eq!(memory.put_motion_still(first, ArtKind::Jpeg, vec![3]), None);
+
+    // An account reset drops it too.
+    memory.put_motion_clip(second, vec![4]).expect("held");
+    memory.clear_thumbs();
+    assert!(!memory.motion_wanted(second));
+}
+
+#[test]
+fn a_clip_is_served_whole_or_one_range_at_a_time() {
+    let clip: Vec<u8> = (0..10).collect();
+    let whole = serve_clip(&clip, None);
+    assert_eq!(
+        (whole.status, whole.range, whole.bytes),
+        (200, None, clip.clone())
+    );
+    for (asked, range, bytes) in [
+        ("bytes=0-", "bytes 0-9/10", &clip[..]),
+        ("bytes=2-4", "bytes 2-4/10", &clip[2..=4]),
+        ("bytes=8-99", "bytes 8-9/10", &clip[8..]),
+        ("bytes=-3", "bytes 7-9/10", &clip[7..]),
+    ] {
+        let part = serve_clip(&clip, Some(asked));
+        assert_eq!(part.status, 206, "{asked}");
+        assert_eq!(part.range.as_deref(), Some(range), "{asked}");
+        assert_eq!(part.bytes, bytes, "{asked}");
+    }
+    for asked in [
+        "bytes=10-",
+        "bytes=5-2",
+        "bytes=-0",
+        "bytes=0-1,4-5",
+        "items=0-1",
+        "bytes=a-",
+    ] {
+        let refused = serve_clip(&clip, Some(asked));
+        assert_eq!(
+            (refused.status, refused.range.as_deref()),
+            (416, Some("bytes */10")),
+            "{asked}"
+        );
+        assert!(refused.bytes.is_empty());
+    }
+    let long = vec![7; MAX_RANGE_BYTES + 5];
+    assert_eq!(
+        serve_clip(&long, Some("bytes=0-")).bytes.len(),
+        MAX_RANGE_BYTES
+    );
+}

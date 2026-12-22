@@ -9,6 +9,7 @@
 //! serves the bytes from [`ArtStore::get`].
 
 use crate::protocol::ArtworkUrl;
+use banana_api::apple_json::MotionUrl;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::Read;
@@ -234,6 +235,9 @@ pub enum ArtError {
     NotAnImage,
 }
 
+/// A motion clip is up to 75 seconds of 1080p video, so it gets longer than a picture.
+const MOTION_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// Recognises JPEG and PNG by signature. The server's `Content-Type` is not trusted.
 pub fn sniff(bytes: &[u8]) -> Option<ArtKind> {
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -283,11 +287,23 @@ pub trait ArtFetcher: Send + Sync {
     fn fetch_hires(&self, url: &ArtworkUrl) -> Result<Vec<u8>, ArtError> {
         self.fetch(url)
     }
+
+    /// One motion artwork playlist or clip, at most `cap` bytes. The read stops early once `wanted` says nobody waits
+    /// for it any more. A fetcher without a motion path has none to give.
+    fn fetch_motion(
+        &self,
+        _url: &MotionUrl,
+        _cap: u64,
+        _wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, ArtError> {
+        Err(ArtError::Fetch)
+    }
 }
 
 pub struct HttpFetcher {
     agent: ureq::Agent,
     hires: ureq::Agent,
+    motion: ureq::Agent,
 }
 
 impl std::fmt::Debug for HttpFetcher {
@@ -340,6 +356,7 @@ impl HttpFetcher {
         Self {
             agent: art_agent(TIMEOUT),
             hires: art_agent(HIRES_TIMEOUT),
+            motion: art_agent(MOTION_TIMEOUT),
         }
     }
 }
@@ -357,6 +374,49 @@ impl ArtFetcher for HttpFetcher {
 
     fn fetch_hires(&self, url: &ArtworkUrl) -> Result<Vec<u8>, ArtError> {
         read_capped(&self.hires, url, MAX_HIRES_ART_BYTES)
+    }
+
+    fn fetch_motion(
+        &self,
+        url: &MotionUrl,
+        cap: u64,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, ArtError> {
+        let response = self
+            .motion
+            .get(url.as_str())
+            .call()
+            .map_err(|_| ArtError::Fetch)?;
+        if response.status().as_u16() != 200 {
+            return Err(ArtError::Fetch);
+        }
+        if response
+            .body()
+            .content_length()
+            .is_some_and(|len| len > cap)
+        {
+            return Err(ArtError::TooLarge);
+        }
+        let mut reader = response
+            .into_body()
+            .into_with_config()
+            .limit(cap + 1)
+            .reader();
+        let mut bytes = Vec::new();
+        let mut block = vec![0; 64 * 1024];
+        loop {
+            if !wanted() {
+                return Err(ArtError::Fetch);
+            }
+            let read = reader.read(&mut block).map_err(|_| ArtError::Fetch)?;
+            if read == 0 {
+                return Ok(bytes);
+            }
+            bytes.extend_from_slice(&block[..read]);
+            if bytes.len() as u64 > cap {
+                return Err(ArtError::TooLarge);
+            }
+        }
     }
 }
 

@@ -6,6 +6,7 @@ installEnv();
 const {
  ADDONS,
  addonRowsHtml,
+ addonSignOut,
  canCatalogSearch,
  canProviderBrowse,
  canProviderSearch,
@@ -1153,4 +1154,23 @@ test('Add-on songs play and queue from the standard results, and take the length
   selectSource('all');
   resetAddons();
  }
+});
+
+test('Settings can forget a SoundCloud session that failed to restore', async () => {
+ resetAddons();
+ const sent = [];
+ const addon = {id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud',
+  enabled: true, official: true, state: 'on', capabilities: ['search', 'account']};
+ await withBridge({addonAccount: payload => sent.push(payload)}, () => {
+  for (const problem of ['sessionRestoreFailed', 'signOutFailed']) {
+   onAddons({addons: [{...addon, account: {state: 'signedOut', problem}}]});
+   assert.match(sectionHtml('accounts'), /Forget saved sign-in/);
+   assert.equal(addonSignOut(addon.id), true);
+  }
+  onAddons({addons: [{...addon, account: {state: 'signedOut'}}]});
+  assert.doesNotMatch(sectionHtml('accounts'), /Forget saved sign-in/);
+  assert.equal(addonSignOut(addon.id), false);
+ });
+ assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));
+ resetAddons();
 });

@@ -8,6 +8,7 @@ use crate::apple::art_registry::{
 use crate::apple::catalog::{HelperLink, LinkRecv};
 use crate::art::THUMB_ART_CAP;
 use banana_api::apple_json::ArtworkTemplate;
+use banana_api::apple_json::MotionUrl;
 use banana_apple::art::ArtError;
 use banana_apple::machine::UnavailableReason as Why;
 use banana_apple::protocol::{
@@ -124,6 +125,8 @@ struct Answers {
     artist_editorial: bool,
     /// The status an artist read that carries `extend=editorialArtwork` answers with, when Apple refuses it.
     artist_editorial_status: Option<u16>,
+    /// The optional extras read carries a motion header.
+    artist_motion: bool,
     /// Library artist cards carry catalog relationship artwork when not None.
     browse_artist_art: Art,
     /// The answer to the optional views read waits until a test lets it go.
@@ -259,6 +262,28 @@ struct Fetcher {
 }
 
 impl ArtFetcher for Fetcher {
+    fn fetch_motion(
+        &self,
+        url: &MotionUrl,
+        _: u64,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, ArtError> {
+        self.urls.lock().unwrap().push(url.as_str().to_owned());
+        let name = url.as_str().rsplit('/').next().unwrap_or_default();
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(ArtError::Fetch);
+        }
+        Ok(match name {
+            "master.m3u8" => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9,CODECS=\"avc1.1\",RESOLUTION=1920x1080\nwide.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5,CODECS=\"avc1.1\",RESOLUTION=1280x720\nsmall.m3u8\n".to_vec(),
+            "wide.m3u8" | "small.m3u8" => {
+                let file = name.replace("m3u8", "mp4");
+                format!("#EXTM3U\n#EXT-X-MAP:URI=\"{file}\",BYTERANGE=\"8@0\"\n#EXTINF:4,\n{file}\n")
+                    .into_bytes()
+            }
+            _ => b"\0\0\0\x18ftypiso5".to_vec(),
+        })
+    }
+
     fn fetch(&self, url: &ArtworkUrl) -> Result<Vec<u8>, ArtError> {
         self.count.fetch_add(1, Ordering::SeqCst);
         self.urls.lock().unwrap().push(url.as_str().to_owned());

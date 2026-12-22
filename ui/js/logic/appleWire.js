@@ -15,21 +15,26 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
      appleArtist {artist}                      artist is the catalog id of an artist the host named in appleTrackArtists or on an
                                                artist page; the host refuses any other with notAllowed
      appleTrackArtists {tracks: [{id, artist}]}   the first artist of songs the page already has (id is the song's catalog id)
-     appleArtistPage {request, artist, name, songs, albums, latest?, similar?, years?}   request is the id of the appleArtist
+     appleArtistPage {request, artist, name, songs, albums, latest?, similar?, years?, motion?, banner?}   request is the id of the appleArtist
                                                message; at most 20 songs (track metadata) and 24 albums ({id, name, year?,
                                                released?, trackCount?, reference?}); latest is one more album, the artist's latest release;
                                                similar at most 10 {id, name} artists the page may open; years the release year of
-                                               some songs ({id, year}). The last three may be absent
+                                               some songs ({id, year}). latest, similar and years may be absent. motion is true
+                                               when Apple has a motion header for the artist
      appleArtistFailed {request, code}         code appleUnavailable, appleBusy, notFound or notListed (the host no longer holds
-                                               the artist) */
+                                               the artist)
+     appleArtistMotion {artist?, wide, still}  asks for the motion header of the artist on screen (wide: the large rendition;
+                                               still: the still frame only). Without artist the host drops what it holds
+     appleArtistMotion {request, still?, video?}   request is the id of the appleArtistMotion message: the still frame's art
+                                               path, then again with the clip's media path. Neither means there is none */
 export const ARTIST_FAILURES = ['appleUnavailable', 'appleBusy', 'notFound', 'notListed'];
 export const ARTIST_ART_KINDS = ['artist', 'album', 'song', 'similar', 'banner', 'logo'];
 export const MAX_ARTIST_SONGS = 20;
@@ -162,8 +167,17 @@ export function cleanArtistPage(p) {
   if (record(y) && isAppleId(y.id) && have.has(y.id) && !years.has(y.id) && cleanYear(y.year) !== null) years.set(y.id, y.year);
  }
  const result = {request: p.request, artist: p.artist, name, songs, albums, latest, similar, years};
+ if (p.motion === true) result.motion = true;
+ if (p.banner === true) result.banner = true;
  if (Array.isArray(p.play_excluded)) result.playExcluded = new Set(p.play_excluded.slice(0, MAX_ARTIST_SONGS).filter(id => have.has(id)));
  return result;
+}
+
+/* The motion header so far: only the app's own art and media paths are kept. */
+const MEDIA_URL = /^\/media\/[0-9a-f]{32}\.mp4$/;
+export function cleanArtistMotion(p) {
+ if (!record(p) || !u32(p.request)) return null;
+ return {request: p.request, still: artUrl(p.still), video: typeof p.video === 'string' && MEDIA_URL.test(p.video) ? p.video : undefined};
 }
 
 /* A failed artist page: the request it answers and a known code. An unknown code still ends the request, as unavailable. */

@@ -69,7 +69,8 @@ const NOTICE_TEXT = {
 
 const ACCOUNT_PROBLEM_TEXT = {
  signInFailed: 'Sign-in did not work. Try again.',
- signOutFailed: 'Sign-out did not work. Try again.'
+ signOutFailed: 'Sign-out did not work. Try again.',
+ sessionRestoreFailed: 'The saved SoundCloud sign-in could not be restored.'
 };
 
 // `canCheck` is true only when the host is a debug build, which has the manual update button.
@@ -363,12 +364,17 @@ export function addonSignIn(id, trusted) {
  return true;
 }
 
+function canForgetSession(addon) {
+ return addon?.id === OFFICIAL_ID.soundcloud && addon.account?.state === 'signedOut'
+  && ['sessionRestoreFailed', 'signOutFailed'].includes(addon.account.problem);
+}
+
 // Also cancels a sign-in that is waiting for the user.
 export function addonSignOut(id) {
  if (!hasOp('addonAccount')) return false;
  const addon = ADDONS.list.find(a => a.id === id);
  const state = addon?.account?.state;
- if (state !== 'signingIn' && state !== 'signedIn') return false;
+ if (state !== 'signingIn' && state !== 'signedIn' && !canForgetSession(addon)) return false;
  send('addonAccount', {id: addon.id, action: 'signOut'});
  return true;
 }
@@ -376,7 +382,7 @@ export function addonSignOut(id) {
 export function openAddonSignIn(id, trusted) {
  if (trusted !== true || !hasOp('openAddonSignIn')) return false;
  const addon = ADDONS.list.find(a => a.id === id);
- if (!addon?.account?.url) return false;
+ if (!addon?.account?.url && addon?.account?.window !== true) return false;
  send('openAddonSignIn', {id: addon.id});
  return true;
 }
@@ -512,7 +518,9 @@ function signingInPart(addon, label) {
   if (account.code) lines.push('<div class="ld">Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>');
  }
  let main = '';
- if (!inWindow && account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
+ // Banana's own SoundCloud window can end up behind other windows: the same message brings it forward.
+ if (account.window === true && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Show window', addon.id);
+ else if (!inWindow && account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
  main += rowBtn('addonSignOut', 'Cancel', addon.id, {disabled: !hasOp('addonAccount')});
  return {status, lines, main};
 }
@@ -597,11 +605,16 @@ function rowModel(addon, label) {
   model.status = account.problem ? ACCOUNT_PROBLEM_TEXT[account.problem] : 'Not connected';
   accountMain = rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct});
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
+  if (canAct && canForgetSession(addon)) {
+   accountMain += rowBtn('addonSignOut', 'Forget saved sign-in', id);
+  }
  }
  if (update) {
   model.status += ' \u00b7 Update available';
   model.main = mainUpdate;
-  model.menu = moreItems(addon, accountItem ? [accountItem] : []);
+  const actions = accountItem ? [accountItem] : [];
+  if (canAct && canForgetSession(addon)) actions.push({id: 'disconnect', label: 'Forget saved sign-in'});
+  model.menu = moreItems(addon, actions);
  } else {
   model.main = accountMain;
   model.menu = moreItems(addon);

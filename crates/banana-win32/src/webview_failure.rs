@@ -10,7 +10,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, ICoreWebView2,
     ICoreWebView2ProcessFailedEventArgs2,
 };
-use webview2_com::ProcessFailedEventHandler;
+use webview2_com::{ProcessFailedEventHandler, WindowCloseRequestedEventHandler};
 use windows::core::Interface as _;
 
 /// Which WebView2 process failed.
@@ -94,4 +94,22 @@ pub fn on_process_failed(
     // SAFETY: `webview` is a live ICoreWebView2 on this thread, `handler` is a COM object WebView2 keeps a reference
     // to, and `token` is a valid place for the registration number the call writes.
     unsafe { webview.add_ProcessFailed(&handler, &mut token) }
+}
+
+/// Calls `on_close` on the window thread when the page in `webview` calls `window.close()`, as a sign-in popup does
+/// once it is done. wry also handles the event by destroying the web view's own container window; this lets the owner
+/// hide its window and drop the web view too. The hook lives as long as the web view.
+#[allow(unsafe_code)]
+pub fn on_window_close_requested(
+    webview: &ICoreWebView2,
+    on_close: impl Fn() + 'static,
+) -> windows::core::Result<()> {
+    let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        on_close();
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: as in `on_process_failed`: a live ICoreWebView2 on this thread, a COM handler WebView2 keeps a reference
+    // to, and a valid place for the registration number.
+    unsafe { webview.add_WindowCloseRequested(&handler, &mut token) }
 }
