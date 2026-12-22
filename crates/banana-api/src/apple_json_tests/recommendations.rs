@@ -418,7 +418,13 @@ fn only_a_personal_mix_keeps_its_description_as_plain_text() {
         .collect();
     assert_eq!(
         lines,
-        [Some("A, B and C & D's"), Some("Only this"), None, None, None]
+        [
+            Some("A, B and C & D's"),
+            Some("Only this"),
+            None,
+            None,
+            None
+        ]
     );
     assert_eq!(parsed.malformed, 0);
 }
