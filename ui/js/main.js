@@ -47,6 +47,7 @@ import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
 import {initAutoTip} from './ui/autoMark.js';
+import {initTitleAlign} from './ui/titleAlign.js';
 import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
@@ -471,6 +472,7 @@ $('#main').addEventListener('scroll', e => { if (e.target.classList && e.target.
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);
 initMotion();
+initTitleAlign($('#view'));
 initSlingshot();
 initHover();
 initScrollbars();
