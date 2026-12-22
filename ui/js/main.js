@@ -42,7 +42,7 @@ import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from 
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
-import {toast} from './ui/toast.js';
+import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
 import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
@@ -446,6 +446,7 @@ document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefau
 bindSettingsDialog();
 bindShortcutSheet();
 initSliders();
+watchDialogs();
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
