@@ -240,3 +240,18 @@ test('a SoundCloud Up next row shows the small cloud, linked, and Skip and Retry
   assert.doesNotMatch(views, /(^|\n)\.mini\{position:fixed/);
   assert.match(views, /html\.mini-mode section\.mini:not\(\[hidden\]\)\{display:flex\}/);
 });
+
+test('SoundCloud songs that left the queue leave the page song list, except the last ones', () => {
+  const link = n => 'https://soundcloud.com/artist/long-' + n;
+  const held = () => [...Lib.songs.keys()].filter(id => /^sc\.\d+$/.test(id));
+  const all = Array.from({ length: 400 }, (_, i) => entry(1000 + i, link(i)));
+  for (let i = 0; i < 400; i++) snapshot(all[i], all.slice(i + 1, i + 31));
+  assert.ok(held().length <= sc.LEFT_KEPT + 1, String(held().length));
+  assert.equal(song(S.cur.song).title, 'Title', 'the queue is never touched');
+  assert.ok(song('sc.1398'), 'the one before it is still there');
+  assert.equal(song('sc.1000'), undefined);
+  // Previous far back: the entry brings its song again.
+  snapshot(all[0], all.slice(1, 31));
+  assert.equal(song('sc.1000').title, 'Title');
+  assert.ok(S.up.every(e => song(e.song)));
+});

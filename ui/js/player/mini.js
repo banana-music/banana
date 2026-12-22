@@ -3,6 +3,7 @@ import {S, artistName, curSong, save, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover} from '../ui/artRegistry.js';
 import {$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
@@ -43,6 +44,9 @@ const part = name => { const r = $('#mini'); return r && typeof r.querySelector 
 export function renderMini() {
  if (!active) return;
  const r = $('#mini'); if (!r) return;
+ keepFocus(r, () => drawMini(r), '[data-ctl="play"]');
+}
+function drawMini(r) {
  const s = curSong();
  const key = JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', S.cur && S.cur.key]), cover = s ? artKey(songCover(s.id).art) : '';
  if (cache.song === key && cache.cover !== cover) {

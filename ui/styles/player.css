@@ -75,6 +75,7 @@
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
+:root.light .fs .npwarn .warn{color:rgba(255,255,255,.78)}
 .now .mini{flex:none}
 .upempty{color:var(--faint);font-size:13px;padding:6px 0}
 /* SoundCloud credit in Now playing, a queue row and the bar */
@@ -82,7 +83,7 @@
 .sclinks{display:flex;align-items:center;gap:8px;margin-left:-6px}
 .sclinks .textlink{font-size:13px;color:var(--text2)}
 /* The small cloud mark starts a queue row's artist line, matching the 12px faint mark in search result rows. */
-.uprow .sclogo-row{display:inline-flex;vertical-align:-2px;padding:0;border-radius:0;color:var(--faint)}
+.uprow .sclogo-row{display:inline-flex;vertical-align:-2px;padding:0;margin-right:5px;border-radius:0;color:var(--faint)}
 .uprow .scmark{display:block;width:12px;height:12px}
 .uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
 .uprow .iconbtn svg{width:15px;height:15px}
