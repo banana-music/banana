@@ -371,10 +371,27 @@
 
     // One MusicKit API read, shared by the legacy typed-limit apiRequest and the closed browseRequest list. Only the body
     // comes back; the request path, query and credentials never appear in an event.
-    async function sendApiRead(id, path, params) {
+    // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
+    // and they are not asked for again in this run.
+    var optionalRefused = false;
+    async function sendApiRead(id, path, params, optional) {
       try {
         var options = readOptions(path, params);
-        var res = options ? await music.api.music(path, params, options) : await music.api.music(path, params || {});
+        var read = function (query) {
+          return options ? music.api.music(path, query, options) : music.api.music(path, query || {});
+        };
+        var res;
+        if (optional && !optionalRefused) {
+          try {
+            res = await read(Object.assign({}, params, optional));
+          } catch (e) {
+            if (!e || (e.status !== 400 && e.status !== 403)) throw e;
+            res = await read(params);
+            optionalRefused = true;
+          }
+        } else {
+          res = await read(params);
+        }
         var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
         // The host refuses an event over its size limit without reading which command it answers, so the size is checked
         // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
@@ -548,7 +565,9 @@
               send('error', { code: 'bad-payload', message: 'unsupported browse request' }, id);
               return;
             }
-            await sendApiRead(id, browse.path, browse.params);
+            // Apple's popular-song value (meta.popularity on each track), which its web player asks for on album pages.
+            var extra = p.shape === 'catalogAlbumTracks' ? { 'meta[albums:tracks]': 'popularity' } : undefined;
+            await sendApiRead(id, browse.path, browse.params, extra);
             return;
           }
           default:
