@@ -17,6 +17,15 @@ test('every START-HERE command parses with a valid payload', () => {
     output: { seq: 1, device: { name: 'Speakers', nth: 0, of: 1 } },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
+    favoriteAdd: { type: 'songs', id: '1440857781' },
+    favoriteRemove: { type: 'songs', id: '1440857781' },
+    playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
+    playlistCreate: { name: 'Road trip', songs: [] },
+    playlistRemoveSong: { id: 'p.abc123', song: 'i.AbC123' },
+    playlistRename: { id: 'p.abc123', name: 'Road trip', description: 'Two\nlines', isPublic: false },
+    playlistDelete: { id: 'p.abc123' },
+    playlistReorder: { id: 'p.abc123', entries: ['i.AbC123', 'i.v'], videos: [1] },
+    libraryAdd: { type: 'albums', ids: ['1440857780'] },
   };
   assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
   for (const [op, payload] of Object.entries(valid)) {
@@ -101,6 +110,69 @@ test('apiRequest is GET-style catalog and library reads only', () => {
   assert.equal(ok('/v1/me/x', { a: 'x\u0000y' }), false);
   assert.equal(ok('/v1/me/x', { a: 'x'.repeat(257) }), false);
   assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
+});
+
+test('the playlist edits take only their own checked fields', () => {
+  const ok = (op, payload) => P.parseCommand(cmd(op, payload)).ok;
+  assert.equal(ok('playlistRename', { id: 'p.a', name: 'A' }), true);
+  for (const id of ['', '.', '..', 'p.a/tracks', 'p.a?x=1', 'a'.repeat(129), 7, null]) {
+    assert.equal(ok('playlistDelete', { id }), false, String(id));
+    assert.equal(ok('playlistRename', { id, name: 'A' }), false, String(id));
+    assert.equal(ok('playlistRemoveSong', { id, song: 'i.1' }), false, String(id));
+    assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: id }), false, String(id));
+  }
+  for (const more of [{ name: ' A' }, { name: '' }, { name: 'a\nb' }, { description: 5 }, { description: 'a\u0000' }, { description: 'a'.repeat(4001) }, { isPublic: 'true' }, { method: 'DELETE' }]) {
+    assert.equal(ok('playlistRename', { id: 'p.a', name: 'A', ...more }), false, JSON.stringify(more).slice(0, 60));
+  }
+  assert.equal(ok('playlistDelete', { id: 'p.a', name: 'A' }), false);
+  assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1,i.2' }), false);
+  assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1', mode: 'first' }), false);
+});
+
+test('a new playlist order is a whole, bounded list', () => {
+  const ok = (more) => P.parseCommand(cmd('playlistReorder', { id: 'p.a', entries: ['i.1', 'i.2', 'i.3'], videos: [], ...more })).ok;
+  assert.equal(ok({}), true);
+  assert.equal(ok({ videos: [0, 2] }), true);
+  assert.equal(ok({ entries: Array(500).fill('i.123456789012345678') }), true);
+  for (const bad of [
+    { id: '..' }, { id: 'p.a/tracks' }, { entries: [] }, { entries: ['i.1'] }, { entries: 'i.1' }, { entries: ['i.1', '../x'] }, { entries: ['i.1', 7] },
+    { entries: Array(501).fill('i.1') }, { videos: [3] }, { videos: [-1] }, { videos: [1, 1] }, { videos: [2, 0] }, { videos: ['1'] }, { videos: [0.5] }, { videos: null }, { mode: 'all' },
+  ]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
+});
+
+for (const op of ['favoriteAdd', 'favoriteRemove']) test(op + ' takes one catalog id of a listed type and nothing else', () => {
+  const ok = (payload) => P.parseCommand(cmd(op, payload)).ok;
+  assert.equal(ok({ type: 'songs', id: '1440857781' }), true);
+  assert.deepEqual(P.FAVORITE_TYPES, ['songs', 'albums', 'playlists', 'artists']);
+  for (const type of P.FAVORITE_TYPES) assert.equal(ok({ type, id: 'pl.u-1' }), true, type);
+  for (const payload of [
+    {}, { type: 'songs' }, { id: '1' }, { type: 'stations', id: '1' }, { type: 'library-songs', id: '1' }, { type: 'toString', id: '1' },
+    { type: ['songs'], id: '1' }, { type: 'songs', id: 1 }, { type: 'songs', id: ['1'] }, { type: 'songs', id: '' },
+    { type: 'songs', id: '1,2' }, { type: 'songs', id: '..' }, { type: 'songs', id: '../1' }, { type: 'songs', id: '1&ids[albums]=2' },
+    { type: 'songs', id: 'a'.repeat(65) }, { type: 'songs', id: '1', method: 'DELETE' }, { type: 'songs', id: '1', path: '/v1/me/library' },
+    { type: 'songs', id: '1', body: {} }, null, [],
+  ]) assert.equal(ok(payload), false, JSON.stringify(payload));
+});
+
+test('the library writes take checked ids, a bounded list and a plain name', () => {
+  const ok = (op, payload) => P.parseCommand(cmd(op, payload)).ok;
+  const ids = (n) => Array.from({ length: n }, (_, i) => String(1440857000 + i));
+  assert.equal(ok('playlistAdd', { id: 'p.a', songs: ids(P.MAX_WRITE_ITEMS) }), true);
+  assert.equal(ok('playlistAdd', { id: 'p.a', songs: ids(P.MAX_WRITE_ITEMS).map((id) => id.padEnd(64, '0')) }), true, 'the longest list fits one line');
+  assert.equal(ok('playlistCreate', { name: 'é'.repeat(P.MAX_PLAYLIST_NAME), songs: ids(P.MAX_WRITE_ITEMS) }), true);
+  for (const id of ['', '..', 'p/a', 'p.a/tracks', 'p.a?x=1', 'a'.repeat(129), 1, null]) assert.equal(ok('playlistAdd', { id, songs: ['1'] }), false, String(id));
+  for (const songs of [[], ids(P.MAX_WRITE_ITEMS + 1), ['1,2'], ['../1'], [1], ['1'.repeat(65)], '1', { 0: '1' }]) assert.equal(ok('playlistAdd', { id: 'p.a', songs }), false, JSON.stringify(songs).slice(0, 40));
+  for (const name of ['', ' ', ' a', 'a ', 'a\nb', 'a\u0000', 'a\u0085', 'a'.repeat(P.MAX_PLAYLIST_NAME + 1), 5, null]) assert.equal(ok('playlistCreate', { name, songs: [] }), false, JSON.stringify(name));
+  assert.deepEqual(P.LIBRARY_TYPES, ['songs', 'albums']);
+  for (const type of ['playlists', 'artists', 'toString', ['songs']]) assert.equal(ok('libraryAdd', { type, ids: ['1'] }), false);
+  for (const list of [[], ids(P.MAX_WRITE_ITEMS + 1), ['1&ids[albums]=2']]) assert.equal(ok('libraryAdd', { type: 'songs', ids: list }), false);
+});
+
+test('no read command takes a method, a body or fetch options', () => {
+  for (const extra of [{ method: 'POST' }, { body: '{}' }, { fetchOptions: { method: 'POST' } }, { options: {} }]) {
+    assert.equal(P.parseCommand(cmd('apiRequest', { path: '/v1/me/favorites', ...extra })).ok, false);
+    assert.equal(P.parseCommand(cmd('browseRequest', { shape: 'librarySongs', ...extra })).ok, false);
+  }
 });
 
 test('browseRequest accepts exactly the closed Home and Library shapes with endpoint limits and defaults', () => {

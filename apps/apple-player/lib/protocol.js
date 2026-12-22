@@ -181,6 +181,42 @@ function browseId(value) {
   return value;
 }
 
+// The closed list of what `favoriteAdd` and `favoriteRemove` can name in the listener's Apple Music favorites. One item per command.
+const FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
+// What `libraryAdd` can save, and the most items any write names.
+const LIBRARY_TYPES = ['songs', 'albums'];
+const MAX_WRITE_ITEMS = 100;
+const MAX_PLAYLIST_NAME = 100;
+const MAX_PLAYLIST_DESCRIPTION = 4000;
+const MAX_PLAYLIST_ORDER = 500;
+
+function favoriteItem(p) {
+  exactKeys(p, ['type', 'id']);
+  const type = oneOf(p.type, FAVORITE_TYPES);
+  const id = browseId(p.id);
+  if (id.length > 64) bad();
+  return { type, id };
+}
+function writeIds(value, min) {
+  if (!Array.isArray(value) || value.length < min || value.length > MAX_WRITE_ITEMS) bad();
+  return value.map((id) => {
+    if (browseId(id).length > 64) bad();
+    return id;
+  });
+}
+function playlistName(value) {
+  if (typeof value !== 'string' || value.trim() !== value || value === '' || /[\u0000-\u001f\u007f-\u009f]/.test(value)) bad();
+  if (Array.from(value).length > MAX_PLAYLIST_NAME) bad();
+  return value;
+}
+
+// The playlist's own text, sent back unchanged with a new name. Line breaks and tabs are part of it.
+function playlistDescription(value) {
+  if (typeof value !== 'string' || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)) bad();
+  if (Array.from(value).length > MAX_PLAYLIST_DESCRIPTION) bad();
+  return value;
+}
+
 // ---------- commands (host -> helper) ----------
 
 const EMPTY_OPS = ['authorize', 'signOut', 'play', 'pause', 'next', 'previous', 'getState', 'retryCdm'];
@@ -275,6 +311,43 @@ const COMMAND_VALIDATORS = {
     clean.offset = out.offset;
     if (out.language !== undefined) clean.language = out.language;
     return clean;
+  },
+  favoriteAdd: favoriteItem,
+  favoriteRemove: favoriteItem,
+  playlistAdd(p) {
+    exactKeys(p, ['id', 'songs']);
+    return { id: browseId(p.id), songs: writeIds(p.songs, 1) };
+  },
+  playlistCreate(p) {
+    exactKeys(p, ['name', 'songs']);
+    return { name: playlistName(p.name), songs: writeIds(p.songs, 0) };
+  },
+  playlistRemoveSong(p) {
+    exactKeys(p, ['id', 'song']);
+    return { id: browseId(p.id), song: browseId(p.song) };
+  },
+  playlistRename(p) {
+    exactKeys(p, ['id', 'name'], ['description', 'isPublic']);
+    const out = { id: browseId(p.id), name: playlistName(p.name) };
+    if (p.description !== undefined) out.description = playlistDescription(p.description);
+    if (p.isPublic !== undefined) out.isPublic = boolean(p.isPublic);
+    return out;
+  },
+  playlistDelete(p) {
+    exactKeys(p, ['id']);
+    return { id: browseId(p.id) };
+  },
+  // The whole playlist in its new order. `videos` are the places of the music videos in it, in rising order.
+  playlistReorder(p) {
+    exactKeys(p, ['id', 'entries', 'videos']);
+    if (!Array.isArray(p.entries) || p.entries.length < 2 || p.entries.length > MAX_PLAYLIST_ORDER) bad();
+    if (!Array.isArray(p.videos) || p.videos.length > p.entries.length) bad();
+    const videos = p.videos.map((at, i) => inRangeInt(at, i ? p.videos[i - 1] + 1 : 0, p.entries.length - 1));
+    return { id: browseId(p.id), entries: p.entries.map(browseId), videos };
+  },
+  libraryAdd(p) {
+    exactKeys(p, ['type', 'ids']);
+    return { type: oneOf(p.type, LIBRARY_TYPES), ids: writeIds(p.ids, 1) };
   },
 };
 for (const op of EMPTY_OPS) {
@@ -526,6 +599,6 @@ function parsePageEvent(raw) {
 
 module.exports = {
   V, MAX_COMMAND_BYTES, MAX_EVENT_BYTES, MAX_IDS, MAX_QUEUE_ITEMS,
-  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES,
+  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES, FAVORITE_TYPES, LIBRARY_TYPES, MAX_WRITE_ITEMS, MAX_PLAYLIST_NAME,
   MAX_BROWSE_OFFSET, parseCommand, peekCommandId, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
 };

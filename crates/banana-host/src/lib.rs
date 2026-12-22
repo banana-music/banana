@@ -1054,6 +1054,8 @@ impl Router {
             | Inbound::AppleArtistPlay { .. }
             | Inbound::AppleArtistMotion { .. }
             | Inbound::AppleMix { .. }
+            | Inbound::AppleFavorite { .. }
+            | Inbound::AppleLibraryWrite(_)
             | Inbound::AppleBrowse(_)
             | Inbound::AppleHiResArt { .. }
             | Inbound::AppleArtDemand(_)
