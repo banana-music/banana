@@ -1,4 +1,5 @@
 import {matchesAllFields, parseSearchQuery} from './searchDiscovery.js';
+import {plain, plainWords as words} from './searchText.js';
 
 export const SEARCH_RULES = {
   exact: 100,        // whole name equals the query
@@ -32,12 +33,8 @@ const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'b
   'it', 'its', 'me', 'my', 'of', 'on', 'or', 'she', 'he', 'the', 'they', 'this', 'that', 'these', 'those', 'to', 'was',
   'we', 'were', 'with', 'you', 'your']);
 
-export function normalize(s) {
-  return String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-}
+export const normalize = plain;
 
-const words = s => normalize(s).split(' ').filter(Boolean);
 /* Partial word matches only count at a word boundary: a query word must be the whole word or its start, never a
    substring hidden inside another word ("in" is not in "Viking", "end" is not in "Friend"). */
 const wordHit = (word, queryWord) => word === queryWord || word.startsWith(queryWord);

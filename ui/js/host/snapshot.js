@@ -1,5 +1,6 @@
 import {field} from '../logic/util.js';
 import {onPlayerChange} from '../player/nowplaying.js';
+import {tickSleep} from '../sleepTimer.js';
 import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
@@ -94,5 +95,7 @@ export function applySnapshot(p) {
  onQueueSnapshot({upKeys: prevUpKeys});
  onPlayerChange();
  trimScQueueSongs();
+ // End of track is judged as soon as the host says the track changed: a minimised page's own timer can be a minute late.
+ tickSleep();
  if (artChanged) refreshSearchArt();
 }

@@ -149,6 +149,8 @@ pub struct SettingsSnapshot {
     /// Folder roots as display text only. Empty until local folders exist.
     pub folders: Vec<PlainText>,
     pub scan: ScanStatus,
+    /// Changes when the local library does. A page asks for the library again after a scan only when it did.
+    pub library_rev: u32,
     pub sound: SoundSnapshot,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_output: Option<AudioOutputSnapshot>,

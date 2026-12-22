@@ -82,7 +82,7 @@
 .sclinks{display:flex;align-items:center;gap:8px;margin-left:-6px}
 .sclinks .textlink{font-size:13px;color:var(--text2)}
 /* The small cloud mark starts a queue row's artist line, matching the 12px faint mark in search result rows. */
-.uprow .sclogo-row{display:inline-flex;vertical-align:-2px;padding:0;border-radius:0;color:var(--faint)}
+.uprow .sclogo-row{display:inline-flex;vertical-align:-2px;padding:0;margin-right:5px;border-radius:0;color:var(--faint)}
 .uprow .scmark{display:block;width:12px;height:12px}
 .uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
 .uprow .iconbtn svg{width:15px;height:15px}

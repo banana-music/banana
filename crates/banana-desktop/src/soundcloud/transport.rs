@@ -5,13 +5,29 @@ use banana_core::{
     soundcloud::Permalink,
     track::PlainText,
 };
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
-use tao::event_loop::EventLoopWindowTarget;
+use std::time::{Duration, Instant};
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// A player that should be playing reports several times a second. After this many [`WidgetTransport::tick`]s without a
+/// word (they come every two seconds) it counts as lost. A quiet player is asked on every tick, and one that only waits
+/// for the network answers. The page gives itself 12 seconds to load and 12 to start, and says so when it gives up, so
+/// this only ends a player that no longer answers. Counting ticks and not time keeps a PC that slept from ending it.
+const QUIET_TICKS: u8 = 10;
+/// A player that answers but plays nothing for this many ticks, five minutes, counts as lost as well: its song may never
+/// go on by itself.
+const SILENT_TICKS: u8 = 150;
+
+/// The hidden view that plays, as far as the transport needs it.
+pub trait Player {
+    /// False when the view did not take the command.
+    fn send(&self, command: &WidgetCommand) -> bool;
+}
+
+impl Player for WidgetView {
+    fn send(&self, command: &WidgetCommand) -> bool {
+        Self::send(self, command).is_ok()
+    }
+}
 
 #[derive(Debug)]
 struct Load {
@@ -22,11 +38,21 @@ struct Load {
     position_ms: u32,
     playing: bool,
     sent: bool,
+    /// The song reached its end: silence is right until Play.
+    ended: bool,
+    /// The player was lost once during this song and started again. A second time ends the song.
+    recovered: bool,
 }
 
-#[derive(Debug, Default)]
-pub struct WidgetTransport {
-    view: Option<WidgetView>,
+#[derive(Debug)]
+pub struct WidgetTransport<V = WidgetView> {
+    view: Option<V>,
+    /// Numbers the views, so a late word from one that is gone is not taken for the new one's.
+    view_id: u32,
+    /// Ticks since the player's last word.
+    quiet_ticks: u8,
+    /// Ticks since its last word other than that it is there.
+    silent_ticks: u8,
     bridge_ready: bool,
     bridge_deadline: Option<Instant>,
     last_id: u32,
@@ -35,25 +61,33 @@ pub struct WidgetTransport {
     volume: u8,
 }
 
-impl WidgetTransport {
+impl<V: Player> WidgetTransport<V> {
     pub fn new(volume: u8, muted: bool) -> Self {
         Self {
+            view: None,
+            view_id: 0,
+            quiet_ticks: 0,
+            silent_ticks: 0,
+            bridge_ready: false,
+            bridge_deadline: None,
+            last_id: 0,
+            current: None,
+            failed_entry: None,
             volume: if muted { 0 } else { volume.min(100) },
-            ..Self::default()
         }
     }
 
-    pub fn command<T>(
+    /// `open` makes the hidden view with the number it is given.
+    pub fn command(
         &mut self,
         command: PlayerCommand,
-        target: &EventLoopWindowTarget<T>,
-        app_data: &Path,
-        deliver: impl Fn(WidgetEvent) + 'static,
+        open: impl FnOnce(u32) -> Option<V>,
     ) -> Option<PlayerReport> {
         let widget_command = match command {
             PlayerCommand::LoadWindow(window) => {
                 let slot = window.current?;
-                if self.failed_entry == Some(slot.entry) {
+                // A window that was on its way when the song failed still wants it to play. Retry asks for it paused.
+                if self.failed_entry == Some(slot.entry) && window.playing {
                     return None;
                 }
                 let TrackIdentity::SoundCloud(permalink) = slot.track.identity else {
@@ -67,6 +101,7 @@ impl WidgetTransport {
                     load.rev = window.rev;
                     return None;
                 }
+                self.failed_entry = None;
                 if let Some(id) = self.last_id.checked_add(1) {
                     self.last_id = id;
                 } else {
@@ -81,16 +116,17 @@ impl WidgetTransport {
                     position_ms: window.position_ms,
                     playing: window.playing,
                     sent: false,
+                    ended: false,
+                    recovered: false,
                 });
                 if self.view.is_none() {
-                    let Ok(view) = WidgetView::new(target, app_data, deliver) else {
-                        return self.fail();
-                    };
-                    self.view = Some(view);
-                    self.bridge_deadline = Some(Instant::now() + BRIDGE_TIMEOUT);
-                    return None;
+                    return self.open_view(open);
                 }
-                return self.send_load();
+                return if self.send_load() {
+                    None
+                } else {
+                    self.start_again(open)
+                };
             }
             PlayerCommand::ResetSession => {
                 self.current = None;
@@ -107,7 +143,11 @@ impl WidgetTransport {
                 }
             }
             PlayerCommand::Play => {
-                self.current.as_mut()?.playing = true;
+                let load = self.current.as_mut()?;
+                load.playing = true;
+                load.ended = false;
+                self.quiet_ticks = 0;
+                self.silent_ticks = 0;
                 WidgetCommand::Play
             }
             PlayerCommand::Pause => {
@@ -122,16 +162,35 @@ impl WidgetTransport {
             }
         };
         if self.current.as_ref().is_some_and(|load| load.sent) && !self.send(&widget_command) {
-            return self.fail();
+            return self.start_again(open);
         }
         None
     }
 
-    pub fn event(&mut self, event: WidgetEvent) -> Option<PlayerReport> {
+    /// The view `view_id` lost a process it needs.
+    pub fn lost(
+        &mut self,
+        view_id: u32,
+        open: impl FnOnce(u32) -> Option<V>,
+    ) -> Option<PlayerReport> {
+        if view_id != self.view_id || self.view.is_none() {
+            return None;
+        }
+        self.start_again(open)
+    }
+
+    pub fn event(&mut self, view_id: u32, event: WidgetEvent) -> Option<PlayerReport> {
+        if view_id != self.view_id || self.view.is_none() {
+            return None;
+        }
+        self.quiet_ticks = 0;
+        if !matches!(event, WidgetEvent::Alive { .. }) {
+            self.silent_ticks = 0;
+        }
         if event == (WidgetEvent::BridgeReady {}) {
             self.bridge_ready = true;
             self.bridge_deadline = None;
-            return self.send_load();
+            return if self.send_load() { None } else { self.fail() };
         }
         let load = self.current.as_mut()?;
         if event.load_id() != Some(load.id) {
@@ -156,7 +215,10 @@ impl WidgetTransport {
                 entry,
                 position_ms: load.position_ms,
             },
-            WidgetEvent::Finish { .. } => PlayerReport::Ended { entry },
+            WidgetEvent::Finish { .. } => {
+                load.ended = true;
+                PlayerReport::Ended { entry }
+            }
             WidgetEvent::Sound {
                 title,
                 uploader,
@@ -183,18 +245,67 @@ impl WidgetTransport {
         })
     }
 
-    pub fn tick(&mut self, now: Instant) -> Option<PlayerReport> {
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        open: impl FnOnce(u32) -> Option<V>,
+    ) -> Option<PlayerReport> {
         if self.bridge_deadline.is_some_and(|deadline| now >= deadline) {
-            self.fail()
-        } else {
-            None
+            return self.fail();
         }
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|load| load.sent && load.playing && !load.ended)
+        {
+            self.quiet_ticks = self.quiet_ticks.saturating_add(1);
+            self.silent_ticks = self.silent_ticks.saturating_add(1);
+            // A playing song spoke since the last tick, so only from the second one is there something to ask.
+            if self.quiet_ticks >= QUIET_TICKS
+                || self.silent_ticks >= SILENT_TICKS
+                || (self.quiet_ticks > 1 && !self.send(&WidgetCommand::Check))
+            {
+                return self.start_again(open);
+            }
+        }
+        None
     }
 
-    fn send_load(&mut self) -> Option<PlayerReport> {
-        let load = self.current.as_ref()?;
+    /// The player is gone. The song goes on in a new one from where it was, once: a song whose player is lost again ends
+    /// with a message, so a player that keeps failing is never started over and over.
+    fn start_again(&mut self, open: impl FnOnce(u32) -> Option<V>) -> Option<PlayerReport> {
+        self.drop_view();
+        let load = self.current.as_mut()?;
+        if load.recovered {
+            return self.fail();
+        }
+        load.recovered = true;
+        load.sent = false;
+        if load.ended {
+            load.ended = false;
+            load.playing = false;
+            load.position_ms = 0;
+        }
+        self.open_view(open)
+    }
+
+    fn open_view(&mut self, open: impl FnOnce(u32) -> Option<V>) -> Option<PlayerReport> {
+        self.view_id = self.view_id.wrapping_add(1);
+        self.view = open(self.view_id);
+        if self.view.is_none() {
+            return self.fail();
+        }
+        self.bridge_deadline = Some(Instant::now() + BRIDGE_TIMEOUT);
+        None
+    }
+
+    /// False when the player did not take the song. True as well when there is nothing to send yet.
+    fn send_load(&mut self) -> bool {
+        let Some(load) = self.current.as_ref() else {
+            return true;
+        };
         if !self.bridge_ready || load.sent {
-            return None;
+            return true;
         }
         let loaded = self.send(&WidgetCommand::Load {
             load_id: load.id,
@@ -205,17 +316,16 @@ impl WidgetTransport {
                 position_ms: load.position_ms,
             }))
             && (!load.playing || self.send(&WidgetCommand::Play));
-        if !loaded {
-            return self.fail();
+        if loaded && let Some(load) = &mut self.current {
+            load.sent = true;
+            self.quiet_ticks = 0;
+            self.silent_ticks = 0;
         }
-        self.current.as_mut()?.sent = true;
-        None
+        loaded
     }
 
     fn send(&self, command: &WidgetCommand) -> bool {
-        self.view
-            .as_ref()
-            .is_some_and(|view| view.send(command).is_ok())
+        self.view.as_ref().is_some_and(|view| view.send(command))
     }
 
     fn drop_view(&mut self) {
@@ -232,5 +342,264 @@ impl WidgetTransport {
             entry,
             reason: UnavailableReason::SoundCloudUnavailable,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use banana_core::{
+        player::{PlayerWindow, WindowSlot},
+        track::TrackMeta,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    /// Every view opened, with what it was sent. A dead view takes nothing.
+    #[derive(Clone, Default)]
+    struct Views(Rc<RefCell<Vec<Vec<WidgetCommand>>>>, Rc<RefCell<bool>>);
+    struct FakeView(Views, usize);
+
+    impl Player for FakeView {
+        fn send(&self, command: &WidgetCommand) -> bool {
+            self.0.0.borrow_mut()[self.1].push(command.clone());
+            !*self.0.1.borrow()
+        }
+    }
+
+    impl Views {
+        fn open(&self, id: u32) -> Option<FakeView> {
+            self.0.borrow_mut().push(Vec::new());
+            assert_eq!(self.0.borrow().len(), id as usize);
+            Some(FakeView(self.clone(), id as usize - 1))
+        }
+        fn count(&self) -> u32 {
+            u32::try_from(self.0.borrow().len()).unwrap()
+        }
+        fn last(&self) -> Vec<WidgetCommand> {
+            self.0.borrow().last().unwrap().clone()
+        }
+    }
+
+    fn window(entry: u64, playing: bool) -> PlayerCommand {
+        PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(1),
+            current: Some(WindowSlot {
+                entry: EntryId::from_raw(entry),
+                track: TrackMeta {
+                    identity: TrackIdentity::SoundCloud(link()),
+                    library_id: None,
+                    title: PlainText::sanitize("Song"),
+                    artist: PlainText::sanitize("Uploader"),
+                    album: None,
+                    duration_ms: None,
+                },
+            }),
+            next: [None, None],
+            playing,
+            position_ms: 0,
+        })
+    }
+
+    fn link() -> Permalink {
+        Permalink::parse("https://soundcloud.com/artist/track").unwrap()
+    }
+
+    type Transport = WidgetTransport<FakeView>;
+
+    /// Song 1 plays in the first view and is at one minute.
+    fn playing() -> (Transport, Views) {
+        let (mut t, views) = (Transport::new(40, false), Views::default());
+        assert_eq!(t.command(window(1, true), |id| views.open(id)), None);
+        start(&mut t, &views, 1);
+        (t, views)
+    }
+
+    /// The newest view answers, loads song `load_id` and plays it to one minute.
+    fn start(t: &mut Transport, views: &Views, load_id: u32) {
+        let view = views.count();
+        assert_eq!(t.event(view, WidgetEvent::BridgeReady {}), None);
+        t.event(view, WidgetEvent::Ready { load_id });
+        assert!(matches!(
+            t.event(view, WidgetEvent::Play { load_id }),
+            Some(PlayerReport::Started { .. })
+        ));
+        t.event(view, progress(load_id, 60_000));
+    }
+
+    fn progress(load_id: u32, position_ms: u32) -> WidgetEvent {
+        WidgetEvent::Progress {
+            load_id,
+            position_ms,
+        }
+    }
+
+    fn failed(entry: u64) -> Option<PlayerReport> {
+        Some(PlayerReport::Failed {
+            entry: EntryId::from_raw(entry),
+            reason: UnavailableReason::SoundCloudUnavailable,
+        })
+    }
+
+    #[test]
+    fn a_lost_player_goes_on_once_from_where_it_was_and_then_fails() {
+        let (mut t, views) = playing();
+        assert_eq!(t.lost(1, |id| views.open(id)), None);
+        assert_eq!(views.count(), 2);
+        // The old view's last words change nothing.
+        assert_eq!(t.event(1, progress(1, 90_000)), None);
+        assert_eq!(t.lost(1, |id| views.open(id)), None);
+        start(&mut t, &views, 1);
+        assert_eq!(
+            views.last(),
+            [
+                WidgetCommand::Load {
+                    load_id: 1,
+                    permalink: link(),
+                    volume: 40
+                },
+                WidgetCommand::Seek {
+                    position_ms: 60_000
+                },
+                WidgetCommand::Play,
+            ]
+        );
+        assert_eq!(t.lost(2, |id| views.open(id)), failed(1));
+        assert_eq!(views.count(), 2, "no third player");
+        // The next song starts with a new player and has its own second chance.
+        assert_eq!(t.command(window(2, true), |id| views.open(id)), None);
+        start(&mut t, &views, 2);
+        assert_eq!(t.lost(3, |id| views.open(id)), None);
+        assert_eq!(views.count(), 4);
+    }
+
+    #[test]
+    fn a_player_that_says_nothing_while_it_should_play_counts_as_lost() {
+        let (mut t, views) = playing();
+        let now = Instant::now();
+        let ticks = |t: &mut Transport, n: u8| {
+            (0..n)
+                .filter_map(|_| t.tick(now, |id| views.open(id)))
+                .last()
+        };
+        ticks(&mut t, QUIET_TICKS - 1);
+        t.event(1, progress(1, 61_000));
+        ticks(&mut t, QUIET_TICKS - 1);
+        assert_eq!(views.count(), 1, "a word in time is enough");
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        ticks(&mut t, 50);
+        assert_eq!(views.count(), 1, "a paused player may be quiet");
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        ticks(&mut t, QUIET_TICKS);
+        assert_eq!(views.count(), 2);
+        start(&mut t, &views, 1);
+        assert_eq!(ticks(&mut t, QUIET_TICKS), failed(1));
+        assert_eq!(views.count(), 2);
+    }
+
+    #[test]
+    fn a_player_that_waits_for_the_network_keeps_its_song_and_its_second_chance() {
+        let (mut t, views) = playing();
+        let now = Instant::now();
+        assert_eq!(t.tick(now, |id| views.open(id)), None);
+        t.event(1, progress(1, 62_000));
+        assert_eq!(t.tick(now, |id| views.open(id)), None);
+        assert_eq!(
+            views.last().last(),
+            Some(&WidgetCommand::Play),
+            "a song that goes on is not asked"
+        );
+        // Three minutes without sound. The player answers each time, and that is nothing to report.
+        for _ in 0..90 {
+            assert_eq!(t.tick(now, |id| views.open(id)), None);
+            if views.last().last() == Some(&WidgetCommand::Check) {
+                assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 1 }), None);
+            }
+        }
+        assert_eq!(views.count(), 1);
+        // An answer from another player does not count for this one.
+        for _ in 0..QUIET_TICKS {
+            t.event(0, WidgetEvent::Alive { load_id: 1 });
+            assert_eq!(t.tick(now, |id| views.open(id)), None);
+        }
+        assert_eq!(views.count(), 2, "it stopped answering");
+        start(&mut t, &views, 1);
+    }
+
+    #[test]
+    fn a_player_that_answers_but_never_plays_on_is_replaced_once_and_then_fails() {
+        let (mut t, views) = playing();
+        // The player says each time that it is there. Returns the first report, or None when a new player was opened.
+        let wait = |t: &mut Transport, ticks: u8| {
+            let view = views.count();
+            (0..ticks).find_map(|_| {
+                let report = t.tick(Instant::now(), |id| views.open(id));
+                t.event(view, WidgetEvent::Alive { load_id: 1 });
+                report
+            })
+        };
+        assert_eq!(wait(&mut t, SILENT_TICKS - 1), None);
+        t.event(1, progress(1, 61_000));
+        assert_eq!(wait(&mut t, SILENT_TICKS - 1), None);
+        assert_eq!(views.count(), 1, "a song that goes on starts the wait anew");
+        assert_eq!(wait(&mut t, 1), None);
+        assert_eq!(views.count(), 2);
+        start(&mut t, &views, 1);
+        assert_eq!(wait(&mut t, SILENT_TICKS), failed(1));
+        assert_eq!(views.count(), 2);
+    }
+
+    #[test]
+    fn a_song_that_ended_is_not_played_again_by_a_lost_player() {
+        let (mut t, views) = playing();
+        t.event(1, WidgetEvent::Finish { load_id: 1 });
+        for _ in 0..50 {
+            assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+        }
+        assert_eq!(views.count(), 1);
+        assert_eq!(t.lost(1, |id| views.open(id)), None);
+        t.event(2, WidgetEvent::BridgeReady {});
+        assert!(matches!(views.last()[..], [WidgetCommand::Load { .. }]));
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        assert_eq!(views.last().last(), Some(&WidgetCommand::Play));
+    }
+
+    #[test]
+    fn a_view_that_takes_no_command_is_replaced_and_an_idle_one_is_only_dropped() {
+        let (mut t, views) = playing();
+        *views.1.borrow_mut() = true;
+        assert_eq!(t.command(PlayerCommand::Pause, |id| views.open(id)), None);
+        *views.1.borrow_mut() = false;
+        assert_eq!(views.count(), 2);
+        t.event(2, WidgetEvent::BridgeReady {});
+        assert_eq!(views.last().len(), 2, "it stays paused where it was");
+        t.command(PlayerCommand::ResetSession, |id| views.open(id));
+        assert_eq!(t.lost(2, |id| views.open(id)), None);
+        assert_eq!(views.count(), 2);
+        t.command(window(2, true), |id| views.open(id));
+        assert_eq!(views.count(), 3);
+    }
+
+    #[test]
+    fn retry_loads_a_failed_song_again_but_a_late_window_does_not() {
+        let (mut t, views) = playing();
+        t.event(
+            1,
+            WidgetEvent::Error {
+                load_id: 1,
+                reason: super::super::WidgetError::WidgetError,
+            },
+        );
+        t.command(window(1, true), |id| views.open(id));
+        assert_eq!(views.last().last(), Some(&WidgetCommand::Clear));
+        t.command(window(1, false), |id| views.open(id));
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        assert!(matches!(
+            views.last()[..],
+            [
+                ..,
+                WidgetCommand::Load { load_id: 2, .. },
+                WidgetCommand::Play
+            ]
+        ));
     }
 }

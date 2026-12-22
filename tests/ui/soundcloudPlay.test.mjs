@@ -7,7 +7,10 @@ import { installEnv } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const { onBridge, send } = await import('../../ui/js/host.js');
+const { LIB, SET, onBridge, send } = await import('../../ui/js/host.js');
+// The fake host never delivers the library or settings, so mark both as already received; bridge messages must not
+// add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { artistLinkHtml } = await import('../../ui/js/ui/links.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { upRowHtml } = await import('../../ui/js/player/nowplaying.js');

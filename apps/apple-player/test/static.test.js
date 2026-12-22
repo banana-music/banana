@@ -299,6 +299,10 @@ test('dist manifest: exact files and bytes pass, anything else is reported', () 
   const bad = distManifest.verifyDist(dir, manifest);
   assert.deepEqual([bad.ok, bad.mismatched, bad.extra, bad.missing], [false, ['locales/en-US.pak'], ['planted.dll'], ['version']]);
 
+  // A file named like something every object inherits is extra too.
+  for (const name of ['constructor', 'toString', '__proto__']) fs.writeFileSync(path.join(dir, name), 'x');
+  assert.deepEqual(distManifest.verifyDist(dir, manifest).extra, ['__proto__', 'constructor', 'planted.dll', 'toString']);
+
   // Packaging may remove default_app: only that listed path may be absent, and only when asked.
   const dir2 = fakeDist(files);
   fs.rmSync(path.join(dir2, 'resources', 'default_app.asar'));

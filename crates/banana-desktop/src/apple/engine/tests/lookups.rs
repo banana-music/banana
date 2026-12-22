@@ -130,3 +130,21 @@ fn leaving_the_apple_item_pauses_it_and_stops_the_target() {
     engine.player(ms(6_000), PlayerCommand::Play, &mut helper);
     assert!(helper.take().is_empty(), "nothing to play");
 }
+
+/// A try that met a restarting helper never reached Apple: it is asked again, however long the restart takes.
+#[test]
+fn a_lookup_that_met_a_restart_does_not_use_up_its_tries() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    let upcoming = window(1, None, [Some(slot(5, "n5")), None], false, 0);
+    engine.player(ms(0), upcoming, &mut helper);
+    engine.notice(ms(100), Notice::Status(Status::Recovering), &mut helper);
+    let asked = |out: &[EngineOut]| out.iter().any(|o| matches!(o, EngineOut::Lookup { .. }));
+    for n in 0..6 {
+        engine.lookup_failed(ms(1_000 + n * 2_000), &[entry(5)]);
+        assert!(
+            asked(&engine.tick(ms(3_000 + n * 2_000), &mut helper)),
+            "try {n}"
+        );
+    }
+}

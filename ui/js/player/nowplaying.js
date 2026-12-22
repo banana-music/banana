@@ -39,7 +39,7 @@ export function mountSonicBrand() {
  sonicBrand = brand;
  sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced});
  // The blue copy uses the ring spin alone. Keep the normal equalizer on the original mark.
- const blueMark = $('.bn-brand__layer--blue .bn-brand__mark', sonicBrand);
+ const blueMark = $('.bn-brand__layer--blue .bn-np', sonicBrand);
  blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'brand-mark');
  syncSonicBrand(curSong());
 }
