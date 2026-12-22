@@ -201,6 +201,7 @@ fn artist_play_caps_large_discographies_and_appends_only_new_credited_songs() {
         .map(BrowseTrack::Catalog)
         .collect(),
         next_offset: Some(20),
+        total: None,
         malformed: 0,
         unsupported: 0,
         unplayable: 0,
@@ -281,6 +282,7 @@ fn artist_play_checks_missing_album_credits_and_keeps_confirmed_tracks_on_lookup
                 .map(BrowseTrack::Catalog)
                 .collect(),
             next_offset: None,
+            total: None,
             unplayable: 0,
             unsupported: 0,
             malformed: 0,

@@ -80,6 +80,7 @@ pub(super) enum BrowseCollectionKey {
     LibraryAlbums,
     LibraryArtists,
     LibraryPlaylists,
+    Favorites,
     Tracks(DetailTarget),
     /// One catalog search, by its normalized term (trimmed, inner whitespace collapsed, lowercased).
     Search(String),

@@ -185,6 +185,9 @@ pub(crate) enum WorkerOut {
 pub(crate) const MAX_BROWSE_COLLECTIONS: usize = 16;
 pub(crate) const MAX_BROWSE_PAGES_PER_COLLECTION: usize = 8;
 pub(crate) const BROWSE_CACHE_BYTES: usize = 512 * 1024;
+/// Liked songs shows the whole list of favorites, so that one collection keeps up to 2,000 rows and is not counted against
+/// [`BROWSE_CACHE_BYTES`]: its own page limit and the bounded row texts hold it.
+pub(crate) const MAX_FAVORITES_PAGES: usize = 80;
 /// Background collection reads use at most two of the four shared catalog slots.
 pub(crate) const MAX_BROWSE_IN_FLIGHT: usize = 2;
 /// Most accepted browse jobs waiting for a slot or coalesced at once.

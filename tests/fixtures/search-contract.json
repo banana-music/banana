@@ -474,7 +474,7 @@
           "artistAlbums": true,
           "artistSingles": true,
           "charts": true,
-          "favorites": false,
+          "favorites": true,
           "genres": true,
           "libraryAlbums": true,
           "libraryArtists": true,

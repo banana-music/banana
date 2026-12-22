@@ -983,6 +983,26 @@ impl Catalog {
         })
     }
 
+    /// One page of the songs in the account's Favorite Songs playlist.
+    pub fn favorite_tracks(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
+        let request = BrowseRequest::FavoriteTracks(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_favorite_tracks(value, limit, offset, language.as_deref())
+        })
+    }
+
     /// One page of a library album's tracks (`GET /v1/me/library/albums/<id>/tracks`).
     pub fn library_album_tracks(
         &self,

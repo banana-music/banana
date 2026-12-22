@@ -126,6 +126,7 @@ export const LIBRARY_LINES = {
  favoritesNote: 'Favorites',
  favoritesUnavailable: 'Apple Music favorites are unavailable in Banana.',
  favoritesEmpty: 'No Apple Music favorites yet.',
+ favoritesAllAbove: 'These favorites are already listed above.',
  favoritesFailed: 'Couldn\'t load Apple Music favorites.',
  emptySongs: 'No songs in your Apple Music library yet.',
  emptyAlbums: 'No albums in your Apple Music library yet.',

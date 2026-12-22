@@ -8,7 +8,6 @@ This policy explains what the Banana app does with information. It describes the
 
 Banana has no public release yet. It plans the changes below. They are not in effect yet, and each one takes effect when its code lands in this repository.
 
-- **Apple Music reading:** opening Liked songs while signed in to Apple Music will read your Favorite Songs playlist and your library playlist list. The songs stay in memory.
 - **SoundCloud account library:** if you connect the SoundCloud add-on and sign in, the add-on will send your SoundCloud session to SoundCloud's own API over HTTPS to read your liked songs, playlists (including private ones), liked playlists and followed artists, and show them in Banana. The lists stay in memory, and nothing is liked, followed or changed on SoundCloud.
 
 ## Who runs Banana
@@ -154,6 +153,8 @@ The Apple Music integration is on. When the helper is installed next to the app,
 Each time the helper starts, it loads Apple's music page and MusicKit and tests that web player token with Apple. Banana remembers in `prefs.json`, as a yes or no, whether somebody may be signed in. If an earlier version of Banana already started the helper, that is not known yet, so Banana starts the helper to find out. Once it knows that nobody is signed in, it does not start the helper until you press Sign in, and until then contacts neither Apple nor Google for it. If Apple ends your sign-in, Banana still starts the helper at each start, because the sign-in may still be there. To stop that, sign in and then sign out in Banana. Apple receives normal request information for these requests, such as your IP address and client details. The helper can also contact Google's Widevine component updater to download or update the playback component.
 
 When you search, browse, sign in to Apple Music, like an Apple Music song or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Apple covers stay in memory in the art store. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
+
+While you are signed in, opening Liked songs reads the songs in your Apple Music Favorite Songs playlist. To find that playlist, Banana reads the list of your library playlists. Banana keeps these songs in memory. Reading them changes nothing in your Apple Music account.
 
 While Apple Music is connected, liking an Apple Music song in Banana also adds it to the favorites of your Apple Music account. Banana sends the song's catalogue ID, only when you like it and only for that song. If Apple's answer does not come, Banana asks Apple once whether the song is in your favorites. Likes you made before are not sent. When you unlike an Apple Music song in Banana, Banana also asks Apple to remove it from those favorites, in the same way: only on your click, only that song, and with one look afterwards if no answer comes. Undoing a like of several songs changes only Banana. Signing out, restarting or losing Banana's data removes nothing from your Apple Music account.
 

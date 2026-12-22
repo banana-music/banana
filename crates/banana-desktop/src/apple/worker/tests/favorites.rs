@@ -44,6 +44,36 @@ fn a_like_is_written_once_and_told() {
     assert_eq!(checks(&rig), 0, "a clear answer needs no second look");
 }
 
+/// Liked songs shows the favorites Apple has, so a like or an unlike makes the page kept here out of date.
+#[test]
+fn the_favorites_are_read_again_after_a_like_or_an_unlike() {
+    let mut rig = signed_in(Duration::from_secs(5));
+    let open = |rig: &mut Rig, id: u32| {
+        rig.browse(id, req(AppleBrowseView::Favorites));
+        let sent = rig.browse_sent();
+        sent.iter()
+            .filter(|read| read.0 == "favoriteTracks")
+            .count()
+    };
+    assert_eq!(open(&mut rig, 201), 1);
+    assert_eq!(open(&mut rig, 202), 1, "the cached page");
+    rig.send(like(7, "101"));
+    rig.until(|seen| !told(seen).is_empty());
+    assert_eq!(open(&mut rig, 203), 2);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+        request: 8,
+        write: banana_ipc::AppleLibraryWrite::UnfavoriteSong {
+            song: "101".to_owned(),
+        },
+    }]));
+    rig.until(|seen| {
+        events(seen)
+            .into_iter()
+            .any(|event| matches!(event, AppleEvent::LibraryWrite { request: 8, .. }))
+    });
+    assert_eq!(open(&mut rig, 204), 3);
+}
+
 #[test]
 fn apples_refusals_are_told_apart_from_a_rate_limit_and_nothing_is_sent_again() {
     for (status, expected) in [
@@ -146,4 +176,58 @@ fn a_like_is_not_sent_without_a_sign_in_or_into_the_next_account() {
         "the waiting like died with its account"
     );
     assert_eq!(checks(&rig), 0);
+}
+
+/// Apple's web player reads this playlist page by page too, but its answers do not always link to the next page. The list must
+/// not end there: a list of more than 800 songs once stopped at 49.
+#[test]
+fn every_favorite_is_read_in_few_requests_and_all_of_them_stay_playable() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let (mut cursor, mut rows, mut total) = (None, Vec::new(), None);
+    for id in 301..320 {
+        let out = rig.browse(
+            id,
+            AppleBrowseRequest {
+                cursor: cursor.take(),
+                ..req(AppleBrowseView::Favorites)
+            },
+        );
+        assert!(
+            retired(&out).is_empty(),
+            "no page is dropped for a later one"
+        );
+        for event in events(&out) {
+            if let AppleEvent::BrowsePage {
+                items,
+                next_cursor,
+                total: told,
+                ..
+            } = event
+            {
+                assert!(items.len() <= MAX_APPLE_BROWSE_ROWS);
+                rows.extend(items.iter().filter_map(|item| match item {
+                    AppleBrowseItem::Song(row) => Some(row.position),
+                    _ => None,
+                }));
+                cursor.clone_from(next_cursor);
+                total = total.or(*told);
+            }
+        }
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut expected = vec![0];
+    expected.extend(25..130);
+    assert_eq!(rows, expected);
+    assert_eq!(total, Some(130));
+    let reads: Vec<_> = rig
+        .browse_sent()
+        .into_iter()
+        .filter(|read| read.0 == "favoriteTracks")
+        .map(|read| (read.1, read.2))
+        .collect();
+    assert_eq!(reads, [(100, 0), (100, 25), (100, 125)]);
 }

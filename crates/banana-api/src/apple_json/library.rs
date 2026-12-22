@@ -619,6 +619,43 @@ pub fn parse_library_playlist_tracks(
     parse_track_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
+/// A page of the Favorite Songs playlist. The helper looked the playlist up, so its id is read from `next`.
+///
+/// Apple can leave the link out, or send one that is not known, in the middle of the list. The host never uses the link itself,
+/// only its offset, so a page without a usable one goes on right behind its last entry. The list ends at Apple's total or, when
+/// Apple gives none, at the first page without entries.
+pub fn parse_favorite_tracks(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<TrackPage, AppleJsonError> {
+    let playlist_id = value
+        .get("next")
+        .and_then(Value::as_str)
+        .and_then(|next| next.strip_prefix("/v1/me/library/playlists/"))
+        .and_then(|rest| rest.split_once("/tracks"))
+        .map(|(id, _)| id)
+        .filter(|id| {
+            !id.is_empty()
+                && !id.contains("..")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+        .unwrap_or_default();
+    let mut page = parse_library_playlist_tracks(value, playlist_id, limit, offset, language)?;
+    page.total = value.as_object().and_then(meta_total);
+    let entries = page.tracks.len() + page.unplayable + page.unsupported + page.malformed;
+    if page.next_offset.is_none() && entries > 0 {
+        page.next_offset = u32::try_from(entries)
+            .ok()
+            .and_then(|entries| offset.checked_add(entries))
+            .filter(|end| page.total.is_none_or(|total| *end < total));
+    }
+    Ok(page)
+}
+
 /// `GET /v1/me/library/albums/{id}/tracks`.
 pub fn parse_library_album_tracks(
     value: &Value,

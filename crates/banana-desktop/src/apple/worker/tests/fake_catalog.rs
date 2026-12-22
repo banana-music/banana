@@ -108,6 +108,7 @@ fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
         BrowseRequest::LibraryAlbums(page) => ("libraryAlbums", page),
         BrowseRequest::LibraryArtists(page) => ("libraryArtists", page),
         BrowseRequest::LibraryPlaylists(page) => ("libraryPlaylists", page),
+        BrowseRequest::FavoriteTracks(page) => ("favoriteTracks", page),
         BrowseRequest::LibraryPlaylistTracks { page, .. } => ("libraryPlaylistTracks", page),
         BrowseRequest::LibraryAlbumTracks { page, .. } => ("libraryAlbumTracks", page),
         BrowseRequest::LibraryArtistAlbums { page, .. } => ("libraryArtistAlbums", page),
@@ -273,6 +274,24 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
             } else {
                 json!({"data": data})
             }
+        }
+        BrowseRequest::FavoriteTracks(page) if page.offset == 0 => json!({
+            "next": "/v1/me/library/playlists/p.fav/tracks?offset=25",
+            "data": [lib_song("i.f1", "Loved track", Some("401"))]
+        }),
+        // Apple's largest page, without a link to the rest: only the total says that more follows.
+        BrowseRequest::FavoriteTracks(page) => {
+            let from = page.offset;
+            let songs: Vec<Value> = (from..130.min(from + u32::from(page.limit)))
+                .map(|n| {
+                    lib_song(
+                        &format!("i.f{n}"),
+                        "Older loved track",
+                        Some(&format!("5{n:03}")),
+                    )
+                })
+                .collect();
+            json!({"data": songs, "meta": {"total": 130}})
         }
         BrowseRequest::LibraryPlaylistTracks { id, .. } if id == "p.lib1" => json!({
             "data": [

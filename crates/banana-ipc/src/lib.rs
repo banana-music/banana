@@ -1531,15 +1531,15 @@ impl AppleBrowseEnabled {
         charts: false,
     };
 
-    /// Connected reads. Apple Favorites stays off because Apple documents no locale-independent enumeration route or
-    /// stable playlist identifier for it; the per-song and per-artist `inFavorites` flags cannot prove a full list.
+    /// Connected reads. Apple documents no favorites list; the helper reads the playlist that Apple's web player marks
+    /// with the "favorited" tag, and says it is unavailable when no playlist has it.
     pub const CONNECTED: Self = Self {
         recommendations: true,
         recent: true,
         library_songs: true,
         library_albums: true,
         library_artists: true,
-        favorites: false,
+        favorites: true,
         library_playlists: true,
         playlist_tracks: true,
         album_tracks: true,
@@ -1684,7 +1684,7 @@ pub enum AppleBrowseFailure {
     Stale,
     /// The collection cannot be read in this build.
     Unavailable,
-    /// Apple Favorites has no documented locale-independent enumeration route or stable playlist identifier, so it is
+    /// No playlist of the account is marked as its Favorite Songs, so it is
     /// withheld rather than inferred from names or per-song flags.
     FavoritesUnavailable,
 }
