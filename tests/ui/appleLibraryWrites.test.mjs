@@ -6,7 +6,7 @@ import {
   env, AB, Lib, browses, card, connectApple, lastId, onBridge, page, ref, sentLog, song, songRow, status, wire
 } from './appleLibrary/fixture.mjs';
 
-const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, appleWritable, applePlaylistItems, createApplePlaylist, editableApplePlaylists, appleFavoriteItem, favoriteOnApple, followOnApple, unfavoriteOnApple, openNewApplePlaylist, resetWrites, saveAppleAlbum, saveToAppleLibrary, setFollow } = await import('../../ui/js/appleLibraryWrites.js');
+const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, appleWritable, applePlaylistItems, createApplePlaylist, editableApplePlaylists, appleFavoriteItem, favoriteOnApple, followOnApple, unfavoriteOnApple, openNewApplePlaylist, resetWrites, saveAppleAlbum, saveToAppleLibrary, setFollow, applePlaylistRights, closeNewApplePlaylist, confirmApplePrompt, openAppleDelete, openAppleRename, removeFromApplePlaylist } = await import('../../ui/js/appleLibraryWrites.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { store } = await import('../../ui/js/state.js');
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
@@ -259,6 +259,155 @@ test('following an Apple artist asks Apple Music once, and so does unfollowing',
  assert.equal(followOnApple('apple.artist.5765', 'Mitski', false), false);
  assert.equal(text(), '', 'other artists, and Follow without a connection, stay as quiet as before');
  assert.equal(sent.length, 6);
+});
+
+const EDITABLE = () => [
+ { ...card('playlist', 'm1', 'Mine', null, { ns: 'library', trackCount: 5 }), canAdd: true, canDelete: true },
+ { ...card('playlist', 'n1', 'Kept', null, { ns: 'library', trackCount: 5 }), canAdd: true },
+ { ...card('playlist', 'o1', 'Old', null, { ns: 'library', trackCount: 5 }), canDelete: true },
+ card('playlist', 's1', 'Shared', null, { ns: 'library', trackCount: 5 })
+];
+const own = id => ref('playlist', id, 'library');
+const dialog = () => env.el('#applePl').innerHTML;
+const titles = () => AB.cols.get('libraryPlaylists').items.map(c => c.title);
+function setupEdit() {
+ setup();
+ AB.cols.delete('libraryPlaylists');
+ connectApple();
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', EDITABLE());
+ closeNewApplePlaylist();
+ env.el('#applePl').innerHTML = '';
+ sent = []; toastEl.innerHTML = '';
+}
+// A loaded playlist page with these catalog songs, each in its own row.
+function openPlaylist(id, songs, cursor = null) {
+ const detail = own(id), key = 'playlistTracks:library.playlist.' + id;
+ const items = songs.map((n, i) => ({ kind: 'song', key: 'w1-1-' + i, position: i, availability: 'playable', sid: apple(n), track: { identity: { catalog: String(n) }, title: 'Song ' + n, artist: 'Band', album: 'Album', durationMs: 1000 } }));
+ const entry = { key, view: 'playlistTracks', detail, state: 'done', items, songs: new Set(), after: [], reqId: null, more: 'idle', follow: 0, cursor };
+ AB.cols.set(key, entry);
+ return entry;
+}
+
+test('what a playlist offers follows what Apple says about it, and nothing else', async () => {
+ setupEdit();
+ const { openApplePlaylistContextMenu } = await import('../../ui/js/appleBrowse.js');
+ const offered = (id, item) => {
+  menu.innerHTML = '';
+  openApplePlaylistContextMenu({ kind: 'playlist', from: 'sidebar', card: item || AB.cols.get('libraryPlaylists').items.find(c => c.ref.id === id), entry: AB.cols.get('libraryPlaylists') }, { x: 1, y: 1 });
+  return ['Rename', 'Delete playlist'].filter(label => menu.innerHTML.includes(label));
+ };
+ assert.deepEqual(offered('m1'), ['Rename', 'Delete playlist']);
+ assert.deepEqual(offered('n1'), ['Rename']);
+ assert.deepEqual(offered('o1'), ['Delete playlist']);
+ assert.deepEqual(offered('s1'), []);
+ assert.equal(openAppleRename(own('o1')), false);
+ assert.equal(openAppleDelete(own('n1')), false);
+ assert.equal(openAppleDelete(ref('playlist', 'm1', 'catalog')), false);
+ status('signedOut');
+ assert.deepEqual(applePlaylistRights(own('m1')), { edit: false, remove: false });
+ assert.deepEqual(sent, []);
+ const items = wire.cleanBrowseItems([{ ...card('playlist', 'a', 'A', null, { ns: 'library' }), canDelete: 'true' }, { ...card('playlist', 'b', 'B', null), canDelete: true }]);
+ assert.deepEqual(items.map(i => i.canDelete), [undefined, undefined]);
+});
+
+test('a playlist is deleted only after a question that names it, and leaves the list when Apple agrees', () => {
+ setupEdit();
+ openAppleDelete(own('m1'));
+ assert.match(dialog(), /Delete Mine\?/);
+ assert.match(dialog(), /can&#39;t be undone|can't be undone/);
+ assert.deepEqual(sent, [], 'not before the answer');
+ closeNewApplePlaylist();
+ assert.equal(confirmApplePrompt(), false, 'a cancelled question cannot be answered later');
+ for (const [result, words] of [['refused', /Mine was not deleted/], ['unconfirmed', /did not confirm that Mine was deleted/], ['appleBusy', /nothing was changed/]]) {
+  openAppleDelete(own('m1'));
+  assert.equal(confirmApplePrompt(), true);
+  answer(result);
+  assert.match(text(), words);
+  assert.ok(titles().includes('Mine'), result);
+ }
+ openAppleDelete(own('m1'));
+ confirmApplePrompt();
+ assert.deepEqual(sent.at(-1), { action: 'deletePlaylist', playlist: own('m1') });
+ assert.ok(titles().includes('Mine'), 'not before Apple answers');
+ answer('removed');
+ assert.match(text(), /Deleted Mine from your Apple Music library/);
+ assert.doesNotMatch(text(), /<button/);
+ assert.equal(titles().includes('Mine'), false);
+ assert.equal(sent.length, 4);
+});
+
+test('a rename sends a clean new name once and shows it when Apple agrees', () => {
+ setupEdit();
+ const name = env.el('#applePlName');
+ openAppleRename(own('m1'));
+ assert.match(dialog(), /value="Mine"/);
+ name.value = '  ';
+ assert.equal(confirmApplePrompt(), false);
+ name.value = 'Mine';
+ assert.equal(confirmApplePrompt(), false);
+ assert.deepEqual(sent, [], 'an empty or unchanged name sends nothing');
+ openAppleRename(own('m1'));
+ name.value = ' Früh\u0007<b> ';
+ confirmApplePrompt();
+ assert.deepEqual(sent, [{ action: 'renamePlaylist', playlist: own('m1'), name: 'Früh <b>' }]);
+ answer('renamed');
+ assert.match(text(), /Renamed Mine to Früh &lt;b&gt; on Apple Music/);
+ assert.ok(titles().includes('Früh <b>'));
+ openAppleRename(own('n1'));
+ name.value = 'Other';
+ confirmApplePrompt();
+ answer('refused');
+ assert.match(text(), /still called Kept/);
+ assert.ok(titles().includes('Kept'));
+});
+
+test('a question from one account cannot be answered in the next', () => {
+ setupEdit();
+ openAppleDelete(own('m1'));
+ status('signedOut');
+ status('connected');
+ assert.equal(confirmApplePrompt(), false);
+ assert.deepEqual(sent, []);
+ assert.match(text(), /Nothing was sent/);
+});
+
+test('a song leaves a playlist by its row; more than one copy, or a list not fully loaded, is asked about first', () => {
+ setupEdit();
+ let entry = openPlaylist('m1', [9001, 9002, 9001, 9003]);
+ const remove = at => removeFromApplePlaylist({ entry, item: entry.items[at] });
+ assert.equal(remove(1), true);
+ assert.deepEqual(sent, [{ action: 'removeFromPlaylist', playlist: own('m1'), row: 'w1-1-1' }]);
+ assert.equal(entry.items.length, 4);
+ answer('removed');
+ assert.match(text(), /Removed Song 9002 from Mine on Apple Music/);
+ assert.deepEqual(entry.items.map(i => i.key), ['w1-1-0', 'w1-1-2', 'w1-1-3']);
+ assert.equal(mine().trackCount, 4);
+ remove(0);
+ assert.equal(sent.length, 1);
+ assert.match(dialog(), /Song 9001 is in Mine 2 times. Apple Music removes every copy/);
+ confirmApplePrompt();
+ answer('removed');
+ assert.deepEqual(entry.items.map(i => i.key), ['w1-1-3']);
+ assert.equal(mine().trackCount, 2);
+ remove(0);
+ answer('refused');
+ assert.match(text(), /Nothing was removed/);
+ assert.equal(entry.items.length, 1);
+ entry = openPlaylist('m1', [9001, 9002], 'next');
+ const count = sent.length;
+ remove(0);
+ assert.match(dialog(), /has not loaded all of Mine/);
+ assert.equal(sent.length, count);
+ closeNewApplePlaylist();
+ entry = openPlaylist('s1', [9001]);
+ assert.equal(remove(0), false, 'Apple does not say this one may be changed');
+ const offered = row => songMenuItems(apple(9001), { appleRow: row }).some(i => i.id === 'appleRemove');
+ assert.equal(offered({ entry, item: entry.items[0] }), false);
+ entry = openPlaylist('m1', [9001]);
+ assert.equal(offered({ entry, item: entry.items[0] }), true);
+ assert.equal(offered({ entry: { ...entry, view: 'albumTracks' }, item: entry.items[0] }), false);
+ assert.equal(offered(null), false);
+ for (const id of ['m1', 's1']) AB.cols.delete('playlistTracks:library.playlist.' + id);
 });
 
 test('a new playlist asks for its name first and sends it clean', () => {

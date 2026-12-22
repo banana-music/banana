@@ -1,5 +1,5 @@
 /* ---------- Changes in the listener's Apple Music library ----------
-   Songs into an Apple playlist, a new Apple playlist, songs or an album saved to the library, and an album, a playlist or an
+   Songs into and out of an Apple playlist, a new, renamed or deleted Apple playlist, songs or an album saved to the library, and an album, a playlist or an
    artist as a favorite or no longer one. Likes of songs are in appleFavorites.js. Each one is sent straight
    from a click and only once. The host tells what became of it. Only a favorite can be taken back, so no other message here
    offers Undo. After an answer that never came the host looks at the end of the playlist itself; the page
@@ -10,6 +10,7 @@ import {likeSession} from './appleFavorites.js';
 import {AB, SIDEBAR_VIEW, colOf, sideItems} from './browse/collections.js';
 import {request, syncAppleSidebar} from './browse/requests.js';
 import {hasOp, send} from './host.js';
+import {go, route} from './router.js';
 import {ARTIST_LINES} from './logic/appleText.js';
 import {WIRE, cleanFavorite, cleanRef, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
 import {plural} from './logic/util.js';
@@ -18,6 +19,7 @@ import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
+import {renderView} from './views/index.js';
 
 /* Longer than the host needs with other changes in front of this one. */
 export const WRITE_TIMEOUT_MS = 90000;
@@ -211,6 +213,129 @@ function tryAgain(text, current, run) {
  else toast(text);
 }
 
+/* ---------- Editing a playlist ----------
+   Apple documents none of these three requests; its own web player sends them. None has Undo: Apple puts a song back only at
+   the end, and a deleted playlist does not come back. After an unclear answer the lists are read again and nothing is sent a
+   second time. */
+const liveCard = ref => {
+ const e = appleLibraryOn() && ref ? colOf(SIDEBAR_VIEW) : null;
+ return e ? sideItems(e).find(it => it.kind === 'card' && sameRef(it.ref, ref)) || null : null;
+};
+/* What the listener may do to this playlist, as Apple marked its card. */
+export function applePlaylistRights(ref) {
+ const card = liveCard(ref);
+ return {edit: !!card && isEditable(card), remove: !!card && card.canDelete === true};
+}
+const sameSong = (a, b) => !!a && !!b && (a.catalog !== undefined ? a.catalog === b.catalog : a.libraryUpload !== undefined && a.libraryUpload === b.libraryUpload);
+/* `row` is {entry, item} of a song row on the playlist's own page. */
+export const appleRowRemovable = row => !!row && !!row.entry && !!row.item && row.item.kind === 'song' && row.entry.view === 'playlistTracks' && applePlaylistRights(row.entry.detail).edit;
+export function removeFromApplePlaylist(row) {
+ if (!appleRowRemovable(row)) return false;
+ const {entry, item} = row, list = liveCard(entry.detail).title, title = item.track.title;
+ const copies = entry.items.filter(it => it.kind === 'song' && sameSong(it.track.identity, item.track.identity)).length;
+ const run = () => sendRemoval(entry, item, list, title);
+ // Apple takes out every copy at once, so more than one, or a list with songs not loaded yet, is asked about first.
+ if (copies < 2 && entry.cursor === null) return run();
+ return openPrompt({
+  title: 'Remove every copy?', action: 'Remove', run,
+  text: (copies > 1 ? title + ' is in ' + list + ' ' + copies + ' times' + (entry.cursor === null ? '. ' : ' or more. ') : 'Banana has not loaded all of ' + list + ', so ' + title + ' may be in it more than once. ') + 'Apple Music removes every copy.'
+ });
+}
+function sendRemoval(entry, item, list, title) {
+ const ref = entry.detail;
+ const sent = ask({action: 'removeFromPlaylist', playlist: ref, row: item.key}, (result, current) => {
+  if (result === 'refused') { toast('Apple Music did not accept the change to ' + list + '. Nothing was removed.'); return; }
+  if (result !== 'removed') {
+   toast('Apple Music did not confirm the change. Look at ' + list + ' to see whether ' + title + ' is still there.');
+   if (current) rereadLater(() => [colOf('playlistTracks', ref), colOf(SIDEBAR_VIEW)]);
+   return;
+  }
+  toast('Removed ' + title + ' from ' + list + ' on Apple Music');
+  if (!current) return;
+  const live = colOf('playlistTracks', ref), card = liveCard(ref);
+  const before = live ? live.items.length : 0;
+  if (live) live.items = live.items.filter(it => it.kind !== 'song' || !sameSong(it.track.identity, item.track.identity));
+  const gone = live ? before - live.items.length : 1;
+  if (card && card.trackCount != null) { card.trackCount = Math.max(0, card.trackCount - gone); syncAppleSidebar(); }
+  if (live && route.name === 'appleList' && route.id === live.key) renderView({keepFocus: true});
+ });
+ if (sent) toast('Removing ' + title + ' from ' + list + ' on Apple Music…');
+ return sent;
+}
+export function openAppleRename(ref) {
+ const card = applePlaylistRights(ref).edit ? liveCard(ref) : null;
+ return !!card && openPrompt({title: 'Rename playlist', text: 'The new name also shows in Apple Music.', action: 'Rename', name: card.title, run: name => {
+  if (name === card.title) return false;
+  const was = card.title;
+  const sent = ask({action: 'renamePlaylist', playlist: ref, name}, (result, current) => {
+   if (result === 'refused') { toast('Apple Music did not accept the new name. The playlist is still called ' + was + '.'); return; }
+   if (result !== 'renamed') {
+    toast('Apple Music did not confirm the new name for ' + was + '.');
+    if (current) rereadLater(() => [colOf(SIDEBAR_VIEW)]);
+    return;
+   }
+   toast('Renamed ' + was + ' to ' + name + ' on Apple Music');
+   const live = current ? liveCard(ref) : null;
+   if (!live) return;
+   live.title = name;
+   syncAppleSidebar();
+   if (route.name === 'appleList' && sameRef(route.ref, ref)) { route.title = name; renderView({keepFocus: true}); }
+  });
+  if (sent) toast('Renaming ' + was + ' on Apple Music…');
+  return sent;
+ }});
+}
+export function openAppleDelete(ref) {
+ const card = applePlaylistRights(ref).remove ? liveCard(ref) : null;
+ if (!card) return false;
+ const title = card.title;
+ return openPrompt({title: 'Delete ' + title + '?', text: 'This deletes the playlist from your Apple Music library on all your devices. It can\'t be undone.', action: 'Delete', run: () => {
+  const sent = ask({action: 'deletePlaylist', playlist: ref}, (result, current) => {
+   if (result === 'refused') { toast('Apple Music did not accept this. ' + title + ' was not deleted.'); return; }
+   if (result !== 'removed') {
+    toast('Apple Music did not confirm that ' + title + ' was deleted. Look for it in your playlists.');
+    if (current) rereadLater(() => [colOf(SIDEBAR_VIEW)]);
+    return;
+   }
+   toast('Deleted ' + title + ' from your Apple Music library');
+   const e = current ? colOf(SIDEBAR_VIEW) : null;
+   if (!e) return;
+   e.items = e.items.filter(it => !sameRef(it.ref, ref));
+   AB.sideLast = AB.sideLast.filter(it => !sameRef(it.ref, ref));
+   syncAppleSidebar();
+   if (route.name === 'appleList' && sameRef(route.ref, ref)) go({name: 'library'});
+  });
+  if (sent) toast('Deleting ' + title + ' from your Apple Music library…');
+  return sent;
+ }});
+}
+/* One question in the Apple playlist dialog: a name to type, or a choice whose safe answer has the focus. The answer counts
+   only while the same account is connected. */
+let prompt = null;
+function openPrompt({title, text, action, run, name = null}) {
+ const d = $('#applePl');
+ if (!d) return false;
+ prompt = {run, named: name !== null, session: likeSession()};
+ d.innerHTML = '<div class="prompt"><h2 id="applePlTitle">' + esc(title) + '</h2><p>' + esc(text) + '</p>' +
+  (name !== null ? '<label class="plfield" for="applePlName"><span>Name</span><input id="applePlName" type="text" maxlength="' + PLAYLIST_NAME_MAX + '" value="' + esc(name) + '" autocomplete="off" spellcheck="false"></label>' : '') +
+  '<div class="acts"><button type="button" class="btn primary" data-act="applePlOk">' + esc(action) + '</button><button type="button" class="btn ghost" data-act="applePlCancel">Cancel</button></div></div>';
+ if (!d.open && typeof d.showModal === 'function') d.showModal();
+ const first = $(name !== null ? '#applePlName' : '#applePl [data-act="applePlCancel"]');
+ first?.focus();
+ if (name !== null) first?.select?.();
+ return true;
+}
+const typedName = field => String(field?.value || '').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+export function confirmApplePrompt() {
+ const p = prompt;
+ if (!p) return false;
+ const field = p.named ? $('#applePlName') : null, name = p.named ? typedName(field) : null;
+ if (p.named && !name) { field?.setAttribute('aria-invalid', 'true'); field?.focus(); return false; }
+ closeNewApplePlaylist();
+ if (p.session !== likeSession()) { toast(ACCOUNT_CHANGED); return false; }
+ return p.run(name);
+}
+
 /* ---------- Choosing a playlist ---------- */
 /* The menu items for the account's playlists, and what a pick of one does. The ids are places in this list, taken when the
    menu opens, so a refresh while it is open cannot turn a pick into another playlist. */
@@ -234,15 +359,16 @@ export function openApplePlaylistMenu(ids, {btn = null, at = null, returnTo = nu
 }
 
 /* ---------- A new playlist ----------
-   Apple documents no request that renames a playlist, so the name is asked for first. */
+   The name is asked for first, so no playlist is made that nobody named. */
 let forSongs = [];
 export function openNewApplePlaylist(ids = []) {
  const d = $('#applePl');
  if (!d || (ids.length && !songsFor(ids))) return false;
+ prompt = null;
  forSongs = ids.slice();
  const n = forSongs.length;
  d.innerHTML = '<div class="prompt"><h2 id="applePlTitle">New Apple Music playlist</h2>' +
-  '<p>' + (n ? 'Banana makes it in your Apple Music library with ' + esc(songWords(n)) + '.' : 'Banana makes it in your Apple Music library.') + ' To rename or delete it later, use Apple Music.</p>' +
+  '<p>' + (n ? 'Banana makes it in your Apple Music library with ' + esc(songWords(n)) + '.' : 'Banana makes it in your Apple Music library.') + '</p>' +
   '<label class="plfield" for="applePlName"><span>Name</span><input id="applePlName" type="text" maxlength="' + PLAYLIST_NAME_MAX + '" autocomplete="off" spellcheck="false"></label>' +
   '<div class="acts"><button type="button" class="btn primary" data-act="applePlCreate">Create</button><button type="button" class="btn ghost" data-act="applePlCancel">Cancel</button></div></div>';
  if (!d.open && typeof d.showModal === 'function') d.showModal();
@@ -250,12 +376,13 @@ export function openNewApplePlaylist(ids = []) {
  return true;
 }
 export function closeNewApplePlaylist() {
+ prompt = null;
  const d = $('#applePl');
  if (d && d.open && typeof d.close === 'function') d.close();
 }
 export function createApplePlaylist() {
  const field = $('#applePlName');
- const name = String(field?.value || '').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+ const name = typedName(field);
  if (!name) { field?.setAttribute('aria-invalid', 'true'); field?.focus(); return false; }
  const songs = forSongs.length ? songsFor(forSongs) : [];
  closeNewApplePlaylist();
@@ -272,6 +399,6 @@ export function createApplePlaylist() {
 const dialog = $('#applePl');
 if (dialog && typeof dialog.addEventListener === 'function') {
  dialog.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.isComposing && e.target && e.target.id === 'applePlName') { e.preventDefault(); createApplePlaylist(); }
+  if (e.key === 'Enter' && !e.isComposing && e.target && e.target.id === 'applePlName') { e.preventDefault(); if (prompt) confirmApplePrompt(); else createApplePlaylist(); }
  });
 }

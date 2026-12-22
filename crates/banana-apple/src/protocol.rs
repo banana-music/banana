@@ -321,6 +321,8 @@ impl LibraryKind {
 pub const MAX_WRITE_ITEMS: usize = 100;
 /// The longest name of a new playlist, in characters.
 pub const MAX_PLAYLIST_NAME: usize = 100;
+/// The longest description that goes back to Apple with a new name, in characters.
+pub const MAX_PLAYLIST_DESCRIPTION: usize = 4000;
 
 fn write_ids(ids: &[String], min: usize) -> bool {
     (min..=MAX_WRITE_ITEMS).contains(&ids.len()) && ids.iter().all(|id| is_catalog_song_id(id))
@@ -335,6 +337,14 @@ pub fn is_playlist_name(name: &str) -> bool {
         && !name.ends_with(space)
         && name.chars().count() <= MAX_PLAYLIST_NAME
         && !name.chars().any(char::is_control)
+}
+
+/// A description the helper takes. Line breaks and tabs are part of the listener's text.
+fn is_playlist_description(text: &str) -> bool {
+    text.chars().count() <= MAX_PLAYLIST_DESCRIPTION
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
 /// Host to helper commands, with the exact names of `PROTOCOL.md`.
@@ -393,6 +403,23 @@ pub enum Command {
     PlaylistCreate {
         name: String,
         songs: Vec<String>,
+    },
+    /// Take every copy of one library song out of a library playlist.
+    PlaylistRemoveSong {
+        id: String,
+        song: String,
+    },
+    /// Give a library playlist a new name. The description and visibility it has go along, because Apple may drop what is
+    /// left out; one that Apple did not name is `None`.
+    PlaylistRename {
+        id: String,
+        name: String,
+        description: Option<String>,
+        is_public: Option<bool>,
+    },
+    /// Delete a library playlist for good.
+    PlaylistDelete {
+        id: String,
     },
     /// Save catalog songs or albums to the listener's library.
     LibraryAdd {
@@ -558,6 +585,9 @@ impl Command {
             Self::FavoriteRemove { .. } => "favoriteRemove",
             Self::PlaylistAdd { .. } => "playlistAdd",
             Self::PlaylistCreate { .. } => "playlistCreate",
+            Self::PlaylistRemoveSong { .. } => "playlistRemoveSong",
+            Self::PlaylistRename { .. } => "playlistRename",
+            Self::PlaylistDelete { .. } => "playlistDelete",
             Self::LibraryAdd { .. } => "libraryAdd",
             Self::RetryCdm => "retryCdm",
         }
@@ -609,6 +639,20 @@ impl Command {
             }
             Self::PlaylistAdd { id, songs } => is_apple_resource_id(id) && write_ids(songs, 1),
             Self::PlaylistCreate { name, songs } => is_playlist_name(name) && write_ids(songs, 0),
+            Self::PlaylistRemoveSong { id, song } => {
+                is_apple_resource_id(id) && is_apple_resource_id(song)
+            }
+            Self::PlaylistRename {
+                id,
+                name,
+                description,
+                ..
+            } => {
+                is_apple_resource_id(id)
+                    && is_playlist_name(name)
+                    && description.as_deref().is_none_or(is_playlist_description)
+            }
+            Self::PlaylistDelete { id } => is_apple_resource_id(id),
             Self::LibraryAdd { ids, .. } => write_ids(ids, 1),
             Self::Authorize
             | Self::SignOut
@@ -720,6 +764,38 @@ impl Command {
                 serde_json::to_writer(&mut *out, name).map_err(|_| ProtocolError::Json)?;
                 out.extend_from_slice(b",\"songs\":");
                 serde_json::to_writer(&mut *out, songs).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistRemoveSong { id, song } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"song\":");
+                serde_json::to_writer(&mut *out, song).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistRename {
+                id,
+                name,
+                description,
+                is_public,
+            } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"name\":");
+                serde_json::to_writer(&mut *out, name).map_err(|_| ProtocolError::Json)?;
+                if let Some(description) = description {
+                    out.extend_from_slice(b",\"description\":");
+                    serde_json::to_writer(&mut *out, description)
+                        .map_err(|_| ProtocolError::Json)?;
+                }
+                if let Some(is_public) = is_public {
+                    out.extend_from_slice(format!(",\"isPublic\":{is_public}").as_bytes());
+                }
+                out.push(b'}');
+            }
+            Self::PlaylistDelete { id } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::LibraryAdd { kind, ids } => {
@@ -1461,6 +1537,59 @@ mod browse_protocol_tests {
             assert!(
                 matches!(favorite(bad).encode(1), Err(ProtocolError::InvalidCommand)),
                 "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn playlist_edits_carry_only_their_own_checked_fields() {
+        let line = |command: Command| {
+            let line = command.encode(7).expect("valid");
+            std::str::from_utf8(line.as_bytes())
+                .expect("utf8")
+                .to_owned()
+        };
+        let rename =
+            |id: &str, name: &str, description: Option<&str>, is_public| Command::PlaylistRename {
+                id: id.into(),
+                name: name.into(),
+                description: description.map(str::to_owned),
+                is_public,
+            };
+        let remove = |id: &str, song: &str| Command::PlaylistRemoveSong {
+            id: id.into(),
+            song: song.into(),
+        };
+        let delete = |id: &str| Command::PlaylistDelete { id: id.into() };
+        assert!(line(remove("p.a", "i.1")).ends_with(
+            "\"op\":\"playlistRemoveSong\",\"payload\":{\"id\":\"p.a\",\"song\":\"i.1\"}}\n"
+        ));
+        assert!(
+            line(delete("p.a"))
+                .ends_with("\"op\":\"playlistDelete\",\"payload\":{\"id\":\"p.a\"}}\n")
+        );
+        assert!(line(rename("p.a", "New", Some("a\n\"b"), Some(true))).ends_with(
+            "\"payload\":{\"id\":\"p.a\",\"name\":\"New\",\"description\":\"a\\n\\\"b\",\"isPublic\":true}}\n"
+        ));
+        assert!(
+            line(rename("p.a", "New", None, None))
+                .ends_with("\"payload\":{\"id\":\"p.a\",\"name\":\"New\"}}\n")
+        );
+        let long = "a".repeat(MAX_PLAYLIST_DESCRIPTION + 1);
+        for bad in [
+            remove("..", "i.1"),
+            remove("p.a", ""),
+            remove("p.a", "i.1,i.2"),
+            delete(""),
+            delete("p.a/tracks"),
+            rename("p.a", " New", None, None),
+            rename("p.a", "New", Some("a\u{0}"), None),
+            rename("p.a", "New", Some(&long), None),
+        ] {
+            assert!(
+                matches!(bad.encode(1), Err(ProtocolError::InvalidCommand)),
+                "{}",
+                bad.op()
             );
         }
     }

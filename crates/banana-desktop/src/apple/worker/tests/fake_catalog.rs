@@ -419,7 +419,7 @@ impl HelperLink for Link {
                                 ("p.mine", "Mine", json!(true)),
                                 ("p.shared", "Shared", json!(false)),
                             ] {
-                                items.push(json!({"id": id, "type": "library-playlists", "attributes": {"name": name, "trackCount": 5, "canEdit": edit}}));
+                                items.push(json!({"id": id, "type": "library-playlists", "attributes": {"name": name, "trackCount": 5, "canEdit": edit, "canDelete": edit}}));
                             }
                         }
                         if let Some(total) = a.browse_total {
@@ -467,6 +467,9 @@ impl HelperLink for Link {
             | Command::FavoriteRemove { .. }
             | Command::PlaylistAdd { .. }
             | Command::PlaylistCreate { .. }
+            | Command::PlaylistRemoveSong { .. }
+            | Command::PlaylistRename { .. }
+            | Command::PlaylistDelete { .. }
             | Command::LibraryAdd { .. } => {
                 a.writes_sent.push(match command {
                     Command::FavoriteAdd { kind, id } => {
@@ -479,6 +482,20 @@ impl HelperLink for Link {
                     Command::PlaylistCreate { name, songs } => {
                         ("create", name.clone(), songs.clone())
                     }
+                    Command::PlaylistRemoveSong { id, song } => {
+                        ("remove", id.clone(), vec![song.clone()])
+                    }
+                    Command::PlaylistRename {
+                        id,
+                        name,
+                        description,
+                        is_public,
+                    } => (
+                        "rename",
+                        id.clone(),
+                        vec![name.clone(), format!("{description:?} {is_public:?}")],
+                    ),
+                    Command::PlaylistDelete { id } => ("delete", id.clone(), Vec::new()),
                     Command::LibraryAdd { kind, ids } => ("save", format!("{kind:?}"), ids.clone()),
                     _ => unreachable!(),
                 });
@@ -506,6 +523,14 @@ impl HelperLink for Link {
                 item["attributes"]["inFavorites"] = json!(kept);
             }
             a.inbox.push_back(answer(id, None, json!({"data": [item]})));
+            return Ok(id);
+        }
+        if let Some(playlist) = path.strip_prefix("/v1/me/library/playlists/") {
+            let (status, attributes) = a.details.clone();
+            let data = json!({"data": [{"id": playlist, "type": "library-playlists", "attributes": attributes}]});
+            if status != Some(1) {
+                a.inbox.push_back(answer(id, status, data));
+            }
             return Ok(id);
         }
         let notice = if path == "/v1/me/storefront" {

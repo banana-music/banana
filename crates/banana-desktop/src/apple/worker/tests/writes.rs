@@ -405,3 +405,133 @@ fn an_unlike_waits_for_the_like_before_it() {
     assert_eq!(told(&out), [(8, Told::Removed)]);
     assert_eq!(sent(&rig).len(), 1);
 }
+
+/// Opens the playlist and gives the row keys of its songs.
+fn rows(rig: &mut Rig, id: u32, playlist: &AppleBrowseCard) -> Vec<String> {
+    let request = AppleBrowseRequest {
+        detail: Some(playlist.reference.clone()),
+        ..req(AppleBrowseView::PlaylistTracks)
+    };
+    let out = read(rig, id, request);
+    let page = page_for(&out, id).expect("tracks");
+    page.4
+        .iter()
+        .filter_map(|item| match item {
+            AppleBrowseItem::Song(song) => Some(song.occurrence_key.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_song_leaves_a_playlist_by_its_row_and_only_from_that_playlist() {
+    let mut rig = signed_in(Duration::from_secs(5), &["1", "101"]);
+    let mine = card(&mut rig, 201, "Mine");
+    let shared = card(&mut rig, 202, "Shared");
+    let remove = |card: &AppleBrowseCard, row: &str| Ask::RemoveFromPlaylist {
+        playlist: card.reference.clone(),
+        row: row.to_owned(),
+    };
+    let out = ask(&mut rig, 6, remove(&mine, "w1-1-0"));
+    assert_eq!(told(&out), [(6, Told::NotListed)], "its page was not read");
+    let keys = rows(&mut rig, 203, &mine);
+    assert_eq!(keys.len(), 2);
+    for (request, write, result) in [
+        (7, remove(&mine, "w999-1-0"), Told::NotListed),
+        (8, remove(&shared, &keys[1]), Told::Refused),
+        (9, remove(&mine, &keys[1]), Told::Removed),
+    ] {
+        assert_eq!(told(&ask(&mut rig, request, write)), [(request, result)]);
+    }
+    rig.drain(Duration::from_millis(60));
+    let sent = sent(&rig);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].0, sent[0].1.as_str()), ("remove", "p.mine"));
+    assert!(
+        sent[0].2[0].starts_with("i."),
+        "the library id, never the catalog id"
+    );
+}
+
+/// Apple's description and visibility go back as they were just read. Without them nothing is sent.
+#[test]
+fn a_rename_reads_the_playlist_first_and_keeps_the_rest_of_it() {
+    let text =
+        json!({"canEdit": true, "isPublic": true, "description": {"standard": "Two\nlines"}});
+    for (status, attributes, result, kept) in [
+        (
+            None,
+            text.clone(),
+            Told::Renamed,
+            Some("Some(\"Two\\nlines\") Some(true)"),
+        ),
+        (None, json!({}), Told::Renamed, Some("None None")),
+        (None, json!({"canEdit": false}), Told::Refused, None),
+        (None, json!({"description": 5}), Told::AppleBusy, None),
+        (Some(403), text.clone(), Told::Refused, None),
+        (Some(500), text.clone(), Told::AppleBusy, None),
+        (Some(1), text, Told::AppleBusy, None),
+    ] {
+        let mut rig = signed_in(Duration::from_millis(200), &["1"]);
+        let mine = card(&mut rig, 201, "Mine");
+        rig.link.0.lock().unwrap().details = (status, attributes);
+        let rename = Ask::RenamePlaylist {
+            playlist: mine.reference,
+            name: "New".into(),
+        };
+        let out = ask(&mut rig, 7, rename);
+        assert_eq!(told(&out), [(7, result)], "{status:?}");
+        rig.drain(Duration::from_millis(60));
+        let expected: Vec<_> = kept
+            .map(|kept| ("rename", "p.mine".to_owned(), names(&["New", kept])))
+            .into_iter()
+            .collect();
+        assert_eq!(sent(&rig), expected, "{status:?}");
+    }
+}
+
+#[test]
+fn only_a_playlist_apple_calls_deletable_is_deleted_and_an_unclear_answer_is_not_repeated() {
+    for (reply, result) in [
+        (None, Told::Removed),
+        (Some(403), Told::Refused),
+        (Some(500), Told::Unconfirmed),
+    ] {
+        let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+        let mine = card(&mut rig, 201, "Mine");
+        let shared = card(&mut rig, 202, "Shared");
+        let trip = card(&mut rig, 203, "Road trip");
+        assert!(mine.can_delete && !shared.can_delete && !trip.can_delete);
+        let delete = |card: &AppleBrowseCard| Ask::DeletePlaylist {
+            playlist: card.reference.clone(),
+        };
+        for (request, card) in [(5, &shared), (6, &trip)] {
+            let out = ask(&mut rig, request, delete(card));
+            assert_eq!(told(&out), [(request, Told::Refused)]);
+        }
+        rig.link.0.lock().unwrap().write_replies.push_back(reply);
+        assert_eq!(told(&ask(&mut rig, 7, delete(&mine))), [(7, result)]);
+        rig.drain(Duration::from_millis(60));
+        assert_eq!(sent(&rig), [("delete", "p.mine".to_owned(), Vec::new())]);
+    }
+}
+
+/// The sign-in goes while a playlist is read for its rename: the new name is never sent.
+#[test]
+fn a_rename_waiting_for_its_reading_dies_with_its_account() {
+    let mut rig = signed_in(Duration::from_millis(300), &["1"]);
+    let mine = card(&mut rig, 201, "Mine");
+    rig.link.0.lock().unwrap().details = (Some(1), json!({}));
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+        request: 7,
+        write: Ask::RenamePlaylist {
+            playlist: mine.reference,
+            name: "New".into(),
+        },
+    }]));
+    rig.send(auth(AuthState::SignedOut));
+    rig.send(auth(AuthState::SignedIn));
+    let out = rig.drain(Duration::from_millis(500));
+    assert!(told(&out).is_empty(), "the host ended the request itself");
+    assert!(sent(&rig).is_empty());
+}

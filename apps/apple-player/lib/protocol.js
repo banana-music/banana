@@ -172,6 +172,7 @@ const FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
 const LIBRARY_TYPES = ['songs', 'albums'];
 const MAX_WRITE_ITEMS = 100;
 const MAX_PLAYLIST_NAME = 100;
+const MAX_PLAYLIST_DESCRIPTION = 4000;
 
 function favoriteItem(p) {
   exactKeys(p, ['type', 'id']);
@@ -190,6 +191,13 @@ function writeIds(value, min) {
 function playlistName(value) {
   if (typeof value !== 'string' || value.trim() !== value || value === '' || /[\u0000-\u001f\u007f-\u009f]/.test(value)) bad();
   if (Array.from(value).length > MAX_PLAYLIST_NAME) bad();
+  return value;
+}
+
+// The playlist's own text, sent back unchanged with a new name. Line breaks and tabs are part of it.
+function playlistDescription(value) {
+  if (typeof value !== 'string' || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)) bad();
+  if (Array.from(value).length > MAX_PLAYLIST_DESCRIPTION) bad();
   return value;
 }
 
@@ -284,6 +292,21 @@ const COMMAND_VALIDATORS = {
   playlistCreate(p) {
     exactKeys(p, ['name', 'songs']);
     return { name: playlistName(p.name), songs: writeIds(p.songs, 0) };
+  },
+  playlistRemoveSong(p) {
+    exactKeys(p, ['id', 'song']);
+    return { id: browseId(p.id), song: browseId(p.song) };
+  },
+  playlistRename(p) {
+    exactKeys(p, ['id', 'name'], ['description', 'isPublic']);
+    const out = { id: browseId(p.id), name: playlistName(p.name) };
+    if (p.description !== undefined) out.description = playlistDescription(p.description);
+    if (p.isPublic !== undefined) out.isPublic = boolean(p.isPublic);
+    return out;
+  },
+  playlistDelete(p) {
+    exactKeys(p, ['id']);
+    return { id: browseId(p.id) };
   },
   libraryAdd(p) {
     exactKeys(p, ['type', 'ids']);

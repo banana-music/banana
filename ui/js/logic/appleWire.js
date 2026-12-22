@@ -217,8 +217,12 @@ export function cleanMixFailed(p) {
      appleLibraryWrite {action: 'favoriteArtist', artist}           the catalog id of an artist the host gave the page
      appleLibraryWrite {action: 'unfavoriteSong', song}             these three take a favorite back, only for a click
      appleLibraryWrite {action: 'unfavorite', item}
-     appleLibraryWrite {action: 'unfavoriteArtist', artist} */
-export const FAVORITE_RESULTS = ['added', 'removed', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
+     appleLibraryWrite {action: 'unfavoriteArtist', artist}
+     appleLibraryWrite {action: 'removeFromPlaylist', playlist, row}  row is the occurrence key of a row in that playlist's page;
+                                                                    every copy of its song goes
+     appleLibraryWrite {action: 'renamePlaylist', playlist, name}
+     appleLibraryWrite {action: 'deletePlaylist', playlist}         a card with canDelete, after a question that names it */
+export const FAVORITE_RESULTS = ['added', 'removed', 'renamed', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
 export function cleanFavorite(p) {
  if (!record(p) || !u32(p.request)) return null;
  return {request: p.request, result: FAVORITE_RESULTS.includes(p.result) ? p.result : 'unconfirmed'};
@@ -240,7 +244,8 @@ export function cleanFavorite(p) {
                                                                 catalog playlist id as non-reference metadata (safe id text,
                                                                 never a host handle or address).
                                                                 A library playlist card has canAdd: true when Apple says the
-                                                                listener may add songs to it.
+                                                                listener may add songs to it, and canDelete: true when they may
+                                                                delete it.
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
    Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names the item in appleArtPage,
    which tells its cover; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
@@ -349,6 +354,7 @@ function cleanCard(c) {
  if (ref.namespace === 'catalog' && ref.kind === 'playlist' && isCatalogId(c.catalogId)) card.catalogId = c.catalogId;
  // Apple says the listener may add songs to this library playlist.
  if (ref.namespace === 'library' && ref.kind === 'playlist' && c.canAdd === true) card.canAdd = true;
+ if (ref.namespace === 'library' && ref.kind === 'playlist' && c.canDelete === true) card.canDelete = true;
  if (handle(c.artKey)) card.artKey = c.artKey;
  return card;
 }

@@ -18,15 +18,17 @@
 //!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
 //! * **The writes are [`Catalog::favorite`], [`Catalog::unfavorite`], [`Catalog::add_to_playlist`],
-//!   [`Catalog::new_playlist`] and [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second time.
+//!   [`Catalog::remove_from_playlist`], [`Catalog::rename_playlist`], [`Catalog::delete_playlist`], [`Catalog::new_playlist`]
+//!   and [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second
+//!   time.
 //!
 //! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
 //! [`CatalogError::Stopped`] and drops the link.
 
 use banana_api::apple_json::{
     self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryAlbumsPage,
-    LibraryArtistsPage, LibraryPlaylistsPage, LibrarySongsPage, RecommendationsPage, SearchPage,
-    SongList, TrackPage, is_catalog_song_id, is_storefront_code,
+    LibraryArtistsPage, LibraryPlaylistDetails, LibraryPlaylistsPage, LibrarySongsPage,
+    RecommendationsPage, SearchPage, SongList, TrackPage, is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::protocol::{
     ApiResult, BrowseRequest, Command, ErrorCode, Event, FavoriteKind, LibraryKind, PageRequest,
@@ -480,6 +482,64 @@ impl Catalog {
             Command::PlaylistCreate {
                 name: name.to_owned(),
                 songs: ids_text(songs),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// What a library playlist holds beside its name (`GET /v1/me/library/playlists/<id>`).
+    pub fn library_playlist_details(
+        &self,
+        playlist: &LibraryId,
+    ) -> Result<Pending<LibraryPlaylistDetails>, CatalogError> {
+        let id = playlist.as_str().to_owned();
+        if !apple_json::is_apple_resource_id(&id) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = format!("/v1/me/library/playlists/{id}");
+        self.submit(path, BTreeMap::new(), move |value| {
+            apple_json::parse_library_playlist_details(value, &id)
+        })
+    }
+
+    /// Takes every copy of one song out of a library playlist. Apple does not document this request or the next two.
+    pub fn remove_from_playlist(
+        &self,
+        playlist: &LibraryId,
+        song: &LibraryId,
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistRemoveSong {
+                id: playlist.as_str().to_owned(),
+                song: song.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Renames a library playlist. `details` were just read from Apple and go back unchanged.
+    pub fn rename_playlist(
+        &self,
+        playlist: &LibraryId,
+        name: &str,
+        details: LibraryPlaylistDetails,
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistRename {
+                id: playlist.as_str().to_owned(),
+                name: name.to_owned(),
+                description: details.description,
+                is_public: details.is_public,
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Deletes a library playlist for good.
+    pub fn delete_playlist(&self, playlist: &LibraryId) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistDelete {
+                id: playlist.as_str().to_owned(),
             },
             |_| Ok(()),
         )

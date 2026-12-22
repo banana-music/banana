@@ -50,11 +50,32 @@ pub struct LibraryPlaylist {
     pub title: PlainText,
     pub curator: Option<PlainText>,
     pub can_edit: Option<bool>,
+    /// Whether the listener may delete it. Apple does not document this flag, so anything but a boolean is `None`.
+    pub can_delete: Option<bool>,
     pub has_catalog: Option<bool>,
     pub is_public: Option<bool>,
     pub date_added: Option<PlainText>,
     pub artwork: Option<ArtworkTemplate>,
     pub track_count: Option<u32>,
+}
+
+/// What a library playlist holds beside its name, read right before a rename so that Apple gets it back unchanged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LibraryPlaylistDetails {
+    pub can_edit: Option<bool>,
+    pub is_public: Option<bool>,
+    /// The whole text as Apple keeps it, with its line breaks.
+    pub description: Option<String>,
+}
+
+/// The description is the listener's own text, so it is left out.
+impl std::fmt::Debug for LibraryPlaylistDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LibraryPlaylistDetails")
+            .field("can_edit", &self.can_edit)
+            .field("is_public", &self.is_public)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One page of the listener's library songs.
@@ -220,6 +241,7 @@ pub(super) fn library_playlist_from(obj: &Map<String, Value>) -> Option<LibraryP
     let title = clean_required(attrs, "name")?;
     let curator = clean_optional(attrs, "curatorName").ok()?;
     let can_edit = optional_bool_field(attrs, "canEdit").ok()?;
+    let can_delete = optional_bool_field(attrs, "canDelete").ok().flatten();
     let has_catalog = optional_bool_field(attrs, "hasCatalog").ok()?;
     let is_public = optional_bool_field(attrs, "isPublic").ok()?;
     let date_added = clean_optional(attrs, "dateAdded").ok()?;
@@ -229,6 +251,7 @@ pub(super) fn library_playlist_from(obj: &Map<String, Value>) -> Option<LibraryP
         title,
         curator,
         can_edit,
+        can_delete,
         has_catalog,
         is_public,
         date_added,
@@ -441,6 +464,40 @@ pub fn parse_library_playlists(
         &filters,
     );
     Ok(page)
+}
+
+/// `GET /v1/me/library/playlists/{id}`. An answer about another playlist, or a field in a form that is not known, is an error:
+/// what cannot be read cannot be sent back unchanged.
+pub fn parse_library_playlist_details(
+    value: &Value,
+    id: &str,
+) -> Result<LibraryPlaylistDetails, AppleJsonError> {
+    let wrong = AppleJsonError::WrongShape;
+    let item = value
+        .get("data")
+        .and_then(Value::as_array)
+        .filter(|data| data.len() == 1)
+        .and_then(|data| data[0].as_object())
+        .filter(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        .ok_or(AppleJsonError::WrongShape)?;
+    let attrs = item
+        .get("attributes")
+        .and_then(Value::as_object)
+        .ok_or(AppleJsonError::WrongShape)?;
+    let flag = |key| optional_bool_field(attrs, key).map_err(|()| AppleJsonError::WrongShape);
+    let description = match attrs.get("description") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(text)) => match text.get("standard") {
+            Some(Value::String(text)) => Some(text.clone()),
+            _ => return Err(wrong),
+        },
+        Some(_) => return Err(wrong),
+    };
+    Ok(LibraryPlaylistDetails {
+        can_edit: flag("canEdit")?,
+        is_public: flag("isPublic")?,
+        description,
+    })
 }
 
 /// `GET /v1/me/library/playlists/{id}/tracks`.

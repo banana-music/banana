@@ -20,6 +20,9 @@ test('every START-HERE command parses with a valid payload', () => {
     favoriteRemove: { type: 'songs', id: '1440857781' },
     playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
     playlistCreate: { name: 'Road trip', songs: [] },
+    playlistRemoveSong: { id: 'p.abc123', song: 'i.AbC123' },
+    playlistRename: { id: 'p.abc123', name: 'Road trip', description: 'Two\nlines', isPublic: false },
+    playlistDelete: { id: 'p.abc123' },
     libraryAdd: { type: 'albums', ids: ['1440857780'] },
   };
   assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
@@ -101,6 +104,23 @@ test('apiRequest is GET-style catalog and library reads only', () => {
   assert.equal(ok('/v1/me/x', { a: 'x\u0000y' }), false);
   assert.equal(ok('/v1/me/x', { a: 'x'.repeat(257) }), false);
   assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
+});
+
+test('the playlist edits take only their own checked fields', () => {
+  const ok = (op, payload) => P.parseCommand(cmd(op, payload)).ok;
+  assert.equal(ok('playlistRename', { id: 'p.a', name: 'A' }), true);
+  for (const id of ['', '.', '..', 'p.a/tracks', 'p.a?x=1', 'a'.repeat(129), 7, null]) {
+    assert.equal(ok('playlistDelete', { id }), false, String(id));
+    assert.equal(ok('playlistRename', { id, name: 'A' }), false, String(id));
+    assert.equal(ok('playlistRemoveSong', { id, song: 'i.1' }), false, String(id));
+    assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: id }), false, String(id));
+  }
+  for (const more of [{ name: ' A' }, { name: '' }, { name: 'a\nb' }, { description: 5 }, { description: 'a\u0000' }, { description: 'a'.repeat(4001) }, { isPublic: 'true' }, { method: 'DELETE' }]) {
+    assert.equal(ok('playlistRename', { id: 'p.a', name: 'A', ...more }), false, JSON.stringify(more).slice(0, 60));
+  }
+  assert.equal(ok('playlistDelete', { id: 'p.a', name: 'A' }), false);
+  assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1,i.2' }), false);
+  assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1', mode: 'first' }), false);
 });
 
 for (const op of ['favoriteAdd', 'favoriteRemove']) test(op + ' takes one catalog id of a listed type and nothing else', () => {

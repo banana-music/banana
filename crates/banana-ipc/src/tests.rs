@@ -1714,6 +1714,9 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "unfavoriteSong", "song": "9001"}),
         json!({"action": "unfavorite", "item": album}),
         json!({"action": "unfavoriteArtist", "artist": "5765"}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "row": "w1-2-3"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "Früh"}),
+        json!({"action": "deletePlaylist", "playlist": playlist}),
     ] {
         assert!(
             matches!(
@@ -1751,6 +1754,15 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "unfavorite", "item": playlist}),
         json!({"action": "unfavorite", "item": "9001"}),
         json!({"action": "unfavoriteArtist", "artist": "../1"}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "row": "i.1/x"}),
+        json!({"action": "removeFromPlaylist", "playlist": album, "row": "w1-2-3"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": " a"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "a".repeat(101)}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "a", "isPublic": true}),
+        json!({"action": "deletePlaylist", "playlist": album}),
+        json!({"action": "deletePlaylist", "playlist": "p.abc"}),
+        json!({"action": "deletePlaylist"}),
     ] {
         assert!(write(payload.clone()).is_err(), "{payload}");
     }
@@ -2015,6 +2027,7 @@ fn apple_outbound_messages_have_exact_json() {
     for (result, wire) in [
         (AppleFavoriteResult::Added, "added"),
         (AppleFavoriteResult::Removed, "removed"),
+        (AppleFavoriteResult::Renamed, "renamed"),
         (AppleFavoriteResult::Refused, "refused"),
         (AppleFavoriteResult::AppleBusy, "appleBusy"),
         (AppleFavoriteResult::AppleUnavailable, "appleUnavailable"),
@@ -2441,6 +2454,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             art_key: art.and_then(key),
             year,
             can_add: false,
+            can_delete: false,
         })
     };
     let shelf = |handle: &str, title: &str, items| {
@@ -2867,6 +2881,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
                 can_add: false,
+                can_delete: false,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
@@ -2877,6 +2892,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 art_key: None,
                 year: None,
                 can_add: false,
+                can_delete: false,
             }),
         ],
         next_cursor: Some("k14".into()),

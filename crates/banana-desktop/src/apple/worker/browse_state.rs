@@ -336,6 +336,8 @@ pub(super) struct Browse {
     pub(super) targets: HashMap<DetailTarget, String>,
     /// The library playlists Apple says the listener may edit, by library id.
     pub(super) editable: HashSet<String>,
+    /// The ones Apple says the listener may delete.
+    pub(super) deletable: HashSet<String>,
     pub(super) jobs: Vec<BrowseJob>,
     /// Bounded background playlist count reads for cards without Apple's count.
     pub(super) counts: Vec<PlaylistCountJob>,
@@ -378,6 +380,7 @@ impl Default for Browse {
             detail_refs: HashMap::new(),
             targets: HashMap::new(),
             editable: HashSet::new(),
+            deletable: HashSet::new(),
             jobs: Vec::new(),
             counts: Vec::new(),
             count_seen: HashSet::new(),

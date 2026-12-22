@@ -20,6 +20,7 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             art_key: None,
             year: None,
             can_add: false,
+            can_delete: false,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Library, ResourceKind::Album, "d8"),
@@ -30,6 +31,7 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             art_key: None,
             year: None,
             can_add: false,
+            can_delete: false,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Playlist, "d9"),
@@ -40,6 +42,7 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             art_key: None,
             year: None,
             can_add: false,
+            can_delete: false,
         }),
     ];
     let page = router.apple_event(AppleEvent::BrowsePage {

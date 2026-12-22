@@ -203,7 +203,8 @@ function sayRemoved(g) {
   else if (result === 'appleUnavailable') toast('Removed from Liked songs in Banana only. Apple Music isn\'t connected.', undo);
   else if (result === 'notListed') toast('Removed from Liked songs in Banana only. If it is an Apple Music favorite, remove it there too.', undo);
   else {
-   const text = result === 'unconfirmed' ? 'Removed from Liked songs in Banana. Apple Music did not confirm it.' : 'Removed from Liked songs in Banana only. Apple Music is busy.';
+   const text = result === 'unconfirmed' ? 'Removed from Liked songs in Banana. Apple Music did not confirm it.'
+    : 'Removed from Liked songs in Banana only. ' + (result === 'notSent' ? 'It was not sent to Apple Music.' : 'Apple Music is busy.');
    if (current) toast(text, again, undefined, 'Try again'); else toast(text);
   }
   return;
@@ -220,7 +221,8 @@ function sayRemoved(g) {
  if (off) lines.push('Apple Music isn\'t connected, so ' + were(off) + ' not removed there.');
  if (unknown) lines.push('Banana could not remove ' + songs(unknown) + ' from Apple Music.');
  if (!lines.length) lines.push(were(removed) + ' removed from your Apple Music favorites too.');
- if (current && (unsure || unsent)) lines.push('To try again, undo and remove them again.');
+ // Songs over the limit would be left out again, so they get no such hint.
+ if (current && (unsure || count('appleBusy', 'notSent'))) lines.push('To try again, undo and remove them again.');
  toast(lead + '. ' + lines.join(' '), undo);
 }
 

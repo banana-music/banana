@@ -1,4 +1,4 @@
-import {closeNewApplePlaylist, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
+import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
@@ -168,6 +168,7 @@ document.addEventListener('click', e => {
   case 'plEditSave': savePlaylistEditor(); break;
   case 'plEditCancel': cancelPlaylistEditor(); break;
   case 'applePlCreate': createApplePlaylist(); break;
+  case 'applePlOk': confirmApplePrompt(); break;
   case 'applePlCancel': closeNewApplePlaylist(); break;
   case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
   case 'plCoverAuto': autoPlaylistCoverInEditor(); break;

@@ -12,7 +12,7 @@ import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
 import {sendLikes, sendUnlikes} from './appleFavorites.js';
-import {appleWritable, openApplePlaylistMenu, saveToAppleLibrary} from './appleLibraryWrites.js';
+import {appleRowRemovable, appleWritable, openApplePlaylistMenu, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
@@ -90,6 +90,7 @@ export function songMenuItems(id, opts = {}) {
   editItems.push({id: 'plremove', label: 'Remove from ' + edit.title, icon: icon('minus')});
   addBlock(items, editItems);
  }
+ if (appleRowRemovable(opts.appleRow)) addBlock(items, [{id: 'appleRemove', label: 'Remove from this playlist', icon: icon('minus')}]);
  const model = songInfo(id, s);
  const extra = [{id: 'info', label: 'Song info and credits', icon: icon('info')}];
  // The info dialog has its own Copy song info button, so a SoundCloud menu keeps to the shorter list.
@@ -129,6 +130,7 @@ export function runSongPick(id, pick, opts = {}) {
  if (pick === 'like') { toggleLike(id); return true; }
  if (pick === 'applePl') return appleWritable(id) && openApplePlaylistMenu([id], opts);
  if (pick === 'appleSave') return saveToAppleLibrary([id]);
+ if (pick === 'appleRemove') return removeFromApplePlaylist(opts.appleRow);
  if (pick === 'lib' && !s.apple && !isLocal()) {
   if (store.library.has(id)) store.library.delete(id); else store.library.add(id);
   save();

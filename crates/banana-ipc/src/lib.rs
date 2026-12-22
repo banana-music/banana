@@ -1113,6 +1113,19 @@ pub enum AppleLibraryWrite {
     UnfavoriteArtist {
         artist: String,
     },
+    /// Every copy of one song leaves the playlist. `row` is the occurrence key of its row in that playlist's own page.
+    RemoveFromPlaylist {
+        playlist: ResourceRef,
+        row: String,
+    },
+    RenamePlaylist {
+        playlist: ResourceRef,
+        name: String,
+    },
+    /// The playlist is gone for good. The page asks first and names it.
+    DeletePlaylist {
+        playlist: ResourceRef,
+    },
 }
 
 /// The name of a playlist is the listener's own text, so it is left out.
@@ -1128,6 +1141,9 @@ impl fmt::Debug for AppleLibraryWrite {
             Self::UnfavoriteSong { .. } => ("UnfavoriteSong", 1),
             Self::Unfavorite { .. } => ("Unfavorite", 0),
             Self::UnfavoriteArtist { .. } => ("UnfavoriteArtist", 0),
+            Self::RemoveFromPlaylist { .. } => ("RemoveFromPlaylist", 1),
+            Self::RenamePlaylist { .. } => ("RenamePlaylist", 0),
+            Self::DeletePlaylist { .. } => ("DeletePlaylist", 0),
         };
         f.debug_struct("AppleLibraryWrite")
             .field("action", &action)
@@ -1147,12 +1163,38 @@ impl AppleLibraryWrite {
             | Self::Favorite { .. }
             | Self::FavoriteArtist { .. }
             | Self::Unfavorite { .. }
-            | Self::UnfavoriteArtist { .. } => &[],
+            | Self::UnfavoriteArtist { .. }
+            | Self::RemoveFromPlaylist { .. }
+            | Self::RenamePlaylist { .. }
+            | Self::DeletePlaylist { .. } => &[],
         }
     }
 
     pub fn validate(&self) -> Result<(), IpcError> {
+        if let Self::NewPlaylist { name, .. } | Self::RenamePlaylist { name, .. } = self {
+            if name.trim() != name || name.is_empty() || name.chars().any(char::is_control) {
+                return Err(IpcError::Schema);
+            }
+            if name.chars().count() > MAX_APPLE_PLAYLIST_NAME_CHARS {
+                return Err(IpcError::Bounds);
+            }
+        }
+        if let Self::RemoveFromPlaylist { row, .. } = self
+            && !is_handle_text(row)
+        {
+            return Err(IpcError::Schema);
+        }
         let (reference, fewest) = match self {
+            Self::RemoveFromPlaylist { playlist, .. }
+            | Self::RenamePlaylist { playlist, .. }
+            | Self::DeletePlaylist { playlist } => (
+                Some((
+                    playlist,
+                    ResourceNamespace::Library,
+                    &[ResourceKind::Playlist][..],
+                )),
+                0,
+            ),
             Self::AddToPlaylist { playlist, .. } => (
                 Some((
                     playlist,
@@ -1161,15 +1203,7 @@ impl AppleLibraryWrite {
                 )),
                 1,
             ),
-            Self::NewPlaylist { name, .. } => {
-                if name.trim() != name || name.is_empty() || name.chars().any(char::is_control) {
-                    return Err(IpcError::Schema);
-                }
-                if name.chars().count() > MAX_APPLE_PLAYLIST_NAME_CHARS {
-                    return Err(IpcError::Bounds);
-                }
-                (None, 0)
-            }
+            Self::NewPlaylist { .. } => (None, 0),
             Self::SaveSongs { .. } | Self::UnfavoriteSong { .. } => (None, 1),
             Self::SaveAlbum { album } => (
                 Some((
@@ -1438,6 +1472,9 @@ pub struct AppleBrowseCard {
     /// Apple does not say it about.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_add: bool,
+    /// The same for deleting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
@@ -1552,8 +1589,10 @@ pub enum AppleMixFailure {
 pub enum AppleFavoriteResult {
     /// Apple took it, or a later look showed that Apple has the like.
     Added,
-    /// The same for a favorite the listener took back.
+    /// The same for a favorite the listener took back, a song that left a playlist and a deleted playlist.
     Removed,
+    /// A playlist has its new name.
+    Renamed,
     /// Apple answered that it did not do it.
     Refused,
     /// Not done: Apple is limiting requests, or too many changes are waiting. The listener may try again.

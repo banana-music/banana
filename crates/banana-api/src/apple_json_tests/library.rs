@@ -167,6 +167,47 @@ fn library_songs_preserve_catalog_mappings_and_upload_only_rows() {
 }
 
 #[test]
+fn playlist_details_keep_the_text_as_it_is_and_refuse_what_they_cannot_read() {
+    let of = |attributes: Value| json!({"data": [{"id": "p.1", "type": "library-playlists", "attributes": attributes}]});
+    let read = |attributes: Value| parse_library_playlist_details(&of(attributes), "p.1");
+    let full = read(json!({
+        "name": "Mine", "canEdit": true, "isPublic": true,
+        "description": {"standard": " Two\nlines <b> "}
+    }))
+    .expect("parses");
+    assert!(!format!("{full:?}").contains("Two"));
+    assert_eq!((full.can_edit, full.is_public), (Some(true), Some(true)));
+    assert_eq!(full.description.as_deref(), Some(" Two\nlines <b> "));
+    let bare = read(json!({"name": "Mine"})).expect("parses");
+    assert!(bare.can_edit.is_none() && bare.is_public.is_none() && bare.description.is_none());
+    for bad in [
+        json!({"description": "text"}),
+        json!({"description": {"short": "text"}}),
+        json!({"description": {"standard": 5}}),
+        json!({"isPublic": "yes"}),
+        json!({"canEdit": 1}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
+    assert!(parse_library_playlist_details(&of(json!({})), "p.2").is_err());
+    assert!(parse_library_playlist_details(&json!({"data": []}), "p.1").is_err());
+}
+
+#[test]
+fn can_delete_is_known_only_from_a_boolean() {
+    let of = |flag: Value| {
+        let mut item = library_playlist_item("p.1", "Mine", true);
+        item["attributes"]["canDelete"] = flag;
+        let page = parse_library_playlists(&browse_page(vec![item], None), 25, 0, None);
+        page.expect("parses").playlists[0].can_delete
+    };
+    assert_eq!(of(json!(true)), Some(true));
+    assert_eq!(of(json!(false)), Some(false));
+    assert_eq!(of(json!("true")), None);
+    assert_eq!(of(Value::Null), None);
+}
+
+#[test]
 fn library_playlists_parse_optional_flags_and_missing_fields() {
     let full = library_playlist_item("p.full", "Full Playlist", true);
     let minimal = library_playlist_item("p.min", "Minimal", false);

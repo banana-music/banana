@@ -266,6 +266,35 @@
     if (p.songs.length) body.relationships = { tracks: { data: trackData(p.songs) } };
     return { method: 'POST', path: '/v1/me/library/playlists', params: {}, body: body };
   }
+  // Apple documents none of these three; its own web player sends the same requests. `mode=all` takes out every copy.
+  function playlistRemoveSongCall(p) {
+    if (!onlyKeys(p, ['id', 'song']) || !browseIdValid(p.id) || !browseIdValid(p.song)) return null;
+    return { method: 'DELETE', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: { 'ids[library-songs]': p.song, mode: 'all' } };
+  }
+  function playlistNameValid(name) {
+    return typeof name === 'string' && name !== '' && name.trim() === name && Array.from(name).length <= MAX_PLAYLIST_NAME && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+  }
+  // The description and visibility go along unchanged. One the host does not know is left out, never made up.
+  function playlistRenameCall(p) {
+    var names = ['id', 'name'];
+    if (p && p.description !== undefined) names.push('description');
+    if (p && p.isPublic !== undefined) names.push('isPublic');
+    if (!onlyKeys(p, names) || !browseIdValid(p.id) || !playlistNameValid(p.name)) return null;
+    var attributes = { name: p.name };
+    if (p.description !== undefined) {
+      if (typeof p.description !== 'string' || Array.from(p.description).length > 4000) return null;
+      attributes.description = p.description;
+    }
+    if (p.isPublic !== undefined) {
+      if (typeof p.isPublic !== 'boolean') return null;
+      attributes.isPublic = p.isPublic;
+    }
+    return { method: 'PATCH', path: '/v1/me/library/playlists/' + p.id, params: p.isPublic === true ? { with: 'shared' } : {}, body: { attributes: attributes } };
+  }
+  function playlistDeleteCall(p) {
+    if (!onlyKeys(p, ['id']) || !browseIdValid(p.id)) return null;
+    return { method: 'DELETE', path: '/v1/me/library/playlists/' + p.id, params: {} };
+  }
   function libraryAddCall(p) {
     if (!onlyKeys(p, ['type', 'ids']) || LIBRARY_TYPES.indexOf(p.type) === -1 || !writeIdsValid(p.ids, 1)) return null;
     var params = {};
@@ -274,10 +303,13 @@
   }
   var WRITES = {
     favoriteAdd: function (p) { return favoriteCall('POST', p); },
-    // The only DELETE. Apple does not document it; its own web player sends the same request.
+    // Apple does not document this DELETE; its own web player sends the same request.
     favoriteRemove: function (p) { return favoriteCall('DELETE', p); },
     playlistAdd: playlistAddCall,
     playlistCreate: playlistCreateCall,
+    playlistRemoveSong: playlistRemoveSongCall,
+    playlistRename: playlistRenameCall,
+    playlistDelete: playlistDeleteCall,
     libraryAdd: libraryAddCall,
   };
 
@@ -636,6 +668,9 @@
           case 'favoriteRemove':
           case 'playlistAdd':
           case 'playlistCreate':
+          case 'playlistRemoveSong':
+          case 'playlistRename':
+          case 'playlistDelete':
           case 'libraryAdd': {
             if (!needMusic(id)) return;
             var write = WRITES[cmd.op](p);

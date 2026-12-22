@@ -1,11 +1,12 @@
-//! The changes in the listener's Apple Music account: likes, other favorites, songs into a playlist, new playlists and saved
-//! songs and albums.
+//! The changes in the listener's Apple Music account: likes, other favorites, songs into and out of a playlist, new, renamed
+//! and deleted playlists, and saved songs and albums.
 //!
 //! One is sent at a time, in the order of the clicks, and each once. Nothing else in the worker sends any. When Apple's answer
 //! does not come, or says nothing certain, a like, an unlike and an addition to a playlist are looked up once; the page is
 //! told that nobody knows when that does not settle it either.
 
 use super::*;
+use banana_api::apple_json::LibraryPlaylistDetails;
 use banana_apple::protocol::{FavoriteKind, LibraryKind};
 use banana_ipc::AppleLibraryWrite;
 
@@ -31,6 +32,16 @@ pub(super) enum Write {
         songs: Vec<CatalogId>,
     },
     Save(LibraryKind, Vec<CatalogId>),
+    RemoveSong {
+        playlist: LibraryId,
+        song: LibraryId,
+    },
+    /// Read first, then sent: see [`WriteCheck::BeforeRename`].
+    Rename {
+        playlist: LibraryId,
+        name: String,
+    },
+    DeletePlaylist(LibraryId),
 }
 
 /// A change that has not been sent: its request id and when it was clicked.
@@ -44,6 +55,12 @@ pub(super) enum WriteCheck {
     Favorite(Pending<Option<bool>>),
     Unfavorite(Pending<Option<bool>>),
     PlaylistEnd(PlaylistEnd),
+    /// The description and visibility of a playlist, read before its new name is sent. Nothing has been sent yet.
+    BeforeRename {
+        playlist: LibraryId,
+        name: String,
+        pending: Pending<LibraryPlaylistDetails>,
+    },
 }
 
 /// Reads a playlist to its end, to see whether the songs sent stand there.
@@ -72,16 +89,23 @@ impl<P: HelperPort> Worker<P> {
             .filter_map(|song| CatalogId::new(song.as_str()).ok())
             .collect();
         let resolved = match write {
-            AppleLibraryWrite::AddToPlaylist { playlist, .. } => match self.write_target(&playlist)
-            {
-                Some(DetailTarget::LibraryPlaylist(id)) if self.browse.editable.contains(id) => {
-                    LibraryId::new(id.clone())
-                        .map(|playlist| Write::AddToPlaylist { playlist, songs })
-                        .map_err(|_| AppleFavoriteResult::Refused)
-                }
-                Some(_) => Err(AppleFavoriteResult::Refused),
-                None => Err(AppleFavoriteResult::NotListed),
-            },
+            AppleLibraryWrite::AddToPlaylist { playlist, .. } => self
+                .own_playlist(&playlist, &self.browse.editable)
+                .map(|playlist| Write::AddToPlaylist { playlist, songs }),
+            AppleLibraryWrite::RemoveFromPlaylist { playlist, row } => self
+                .own_playlist(&playlist, &self.browse.editable)
+                .and_then(|playlist| {
+                    let song = self
+                        .playlist_row(&playlist, &row)
+                        .ok_or(AppleFavoriteResult::NotListed)?;
+                    Ok(Write::RemoveSong { playlist, song })
+                }),
+            AppleLibraryWrite::RenamePlaylist { playlist, name } => self
+                .own_playlist(&playlist, &self.browse.editable)
+                .map(|playlist| Write::Rename { playlist, name }),
+            AppleLibraryWrite::DeletePlaylist { playlist } => self
+                .own_playlist(&playlist, &self.browse.deletable)
+                .map(Write::DeletePlaylist),
             AppleLibraryWrite::NewPlaylist { name, .. } => Ok(Write::NewPlaylist { name, songs }),
             AppleLibraryWrite::SaveSongs { .. } => Ok(Write::Save(LibraryKind::Songs, songs)),
             AppleLibraryWrite::SaveAlbum { album } => match self.write_target(&album) {
@@ -125,6 +149,38 @@ impl<P: HelperPort> Worker<P> {
             .then_some(&record.target)
     }
 
+    /// The library playlist a card's reference points at, when Apple said that the listener may do this to it.
+    fn own_playlist(
+        &self,
+        playlist: &ResourceRef,
+        allowed: &HashSet<String>,
+    ) -> Result<LibraryId, AppleFavoriteResult> {
+        match self.write_target(playlist) {
+            Some(DetailTarget::LibraryPlaylist(id)) if allowed.contains(id) => {
+                LibraryId::new(id.clone()).map_err(|_| AppleFavoriteResult::Refused)
+            }
+            Some(_) => Err(AppleFavoriteResult::Refused),
+            None => Err(AppleFavoriteResult::NotListed),
+        }
+    }
+
+    /// The library id of the song in this row of the playlist's own page. The page names only the row it shows.
+    fn playlist_row(&self, playlist: &LibraryId, row: &str) -> Option<LibraryId> {
+        let target = DetailTarget::LibraryPlaylist(playlist.as_str().to_owned());
+        self.browse
+            .collections
+            .get(&BrowseCollectionKey::Tracks(target))?
+            .pages
+            .iter()
+            .flat_map(|page| &page.items)
+            .find_map(|item| match item {
+                AppleBrowseItem::Song(song) if song.occurrence_key == row => {
+                    song.track.library_id.clone()
+                }
+                _ => None,
+            })
+    }
+
     /// The catalog album or playlist a card's reference points at.
     fn favorite_target(
         &self,
@@ -154,7 +210,7 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// Sends the next change once the one before it has settled and the catalog has room. The long look at the end of a playlist
-    /// holds back only further additions to playlists, because those would change the end it looks at.
+    /// holds back only further changes to playlists, because those would change the end it looks at.
     pub(super) fn drive_writes(&mut self, out: &mut Vec<WorkerOut>) {
         self.writes.retain(|queued| {
             let late = queued.asked.elapsed() >= WRITE_WAIT;
@@ -174,10 +230,33 @@ impl<P: HelperPort> Worker<P> {
                 }
             }
             let next = self.writes.iter().position(|queued| {
-                !(reading_end && matches!(queued.write, Write::AddToPlaylist { .. }))
+                !(reading_end
+                    && matches!(
+                        queued.write,
+                        Write::AddToPlaylist { .. }
+                            | Write::RemoveSong { .. }
+                            | Write::Rename { .. }
+                            | Write::DeletePlaylist(_)
+                    ))
             });
             let Some(at) = next else { return };
             let next = &self.writes[at];
+            if let Write::Rename { playlist, name } = &next.write {
+                match self.catalog.library_playlist_details(playlist) {
+                    Ok(pending) => {
+                        let check = WriteCheck::BeforeRename {
+                            playlist: playlist.clone(),
+                            name: name.clone(),
+                            pending,
+                        };
+                        self.waiting.push(Waiting::WriteCheck(next.request, check));
+                    }
+                    Err(CatalogError::TooManyInFlight) => return,
+                    Err(error) => out.extend(failed(next.request, &next.write, &error)),
+                }
+                self.writes.remove(at);
+                continue;
+            }
             let sent = match &next.write {
                 Write::Favorite(song) => self.catalog.favorite_song(song),
                 Write::FavoriteItem(kind, id) => self.catalog.favorite(*kind, id),
@@ -187,6 +266,11 @@ impl<P: HelperPort> Worker<P> {
                 }
                 Write::NewPlaylist { name, songs } => self.catalog.new_playlist(name, songs),
                 Write::Save(kind, ids) => self.catalog.save_to_library(*kind, ids),
+                Write::RemoveSong { playlist, song } => {
+                    self.catalog.remove_from_playlist(playlist, song)
+                }
+                Write::DeletePlaylist(playlist) => self.catalog.delete_playlist(playlist),
+                Write::Rename { .. } => unreachable!("handled above"),
             };
             match sent {
                 Ok(pending) => {
@@ -213,7 +297,10 @@ impl<P: HelperPort> Worker<P> {
             Some(Ok(())) => {
                 self.mark_changed(&write);
                 let done = match write {
-                    Write::Unfavorite(..) => AppleFavoriteResult::Removed,
+                    Write::Unfavorite(..) | Write::RemoveSong { .. } | Write::DeletePlaylist(_) => {
+                        AppleFavoriteResult::Removed
+                    }
+                    Write::Rename { .. } => AppleFavoriteResult::Renamed,
                     _ => AppleFavoriteResult::Added,
                 };
                 out.push(told(request, &write, done));
@@ -235,7 +322,8 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// Starts the look at whether Apple made a change. A new playlist has none, because two playlists can share a name, and a
-    /// saved song or a favorite album needs none, because asking for it again changes nothing.
+    /// saved song or a favorite album needs none, because asking for it again changes nothing. After an edit of a playlist the
+    /// page reads the list again and shows what is there.
     fn check(&self, write: &Write) -> Option<WriteCheck> {
         match write {
             Write::Favorite(song) => self.look_up_favorite(song).map(WriteCheck::Favorite),
@@ -256,7 +344,10 @@ impl<P: HelperPort> Worker<P> {
             Write::FavoriteItem(..)
             | Write::Unfavorite(..)
             | Write::NewPlaylist { .. }
-            | Write::Save(..) => None,
+            | Write::Save(..)
+            | Write::RemoveSong { .. }
+            | Write::Rename { .. }
+            | Write::DeletePlaylist(_) => None,
         }
     }
 
@@ -306,6 +397,40 @@ impl<P: HelperPort> Worker<P> {
                     request,
                     result,
                 }));
+            }
+            WriteCheck::BeforeRename {
+                playlist,
+                name,
+                pending,
+            } => {
+                let write = Write::Rename {
+                    playlist: playlist.clone(),
+                    name: name.clone(),
+                };
+                let result = match pending.try_result() {
+                    None => {
+                        let check = WriteCheck::BeforeRename {
+                            playlist,
+                            name,
+                            pending,
+                        };
+                        self.waiting.push(Waiting::WriteCheck(request, check));
+                        return;
+                    }
+                    Some(Ok(details)) if details.can_edit == Some(false) => {
+                        Err(CatalogError::Refused)
+                    }
+                    Some(Ok(details)) => self.catalog.rename_playlist(&playlist, &name, details),
+                    // Nothing was sent, so a missing answer here is not an unknown outcome.
+                    Some(Err(error)) if outcome(&error) == AppleFavoriteResult::Unconfirmed => {
+                        Err(CatalogError::Busy)
+                    }
+                    Some(Err(error)) => Err(error),
+                };
+                match result {
+                    Ok(pending) => self.waiting.push(Waiting::Write(request, write, pending)),
+                    Err(error) => out.extend(failed(request, &write, &error)),
+                }
             }
             WriteCheck::PlaylistEnd(mut end) => {
                 let result = match end.pending.try_result() {
@@ -358,7 +483,9 @@ impl<P: HelperPort> Worker<P> {
                 FavoriteKind::Playlist => vec![BrowseCollectionKey::LibraryPlaylists],
                 FavoriteKind::Artist => vec![BrowseCollectionKey::LibraryArtists],
             },
-            Write::AddToPlaylist { playlist, .. } => {
+            Write::AddToPlaylist { playlist, .. }
+            | Write::RemoveSong { playlist, .. }
+            | Write::DeletePlaylist(playlist) => {
                 let id = playlist.as_str();
                 let count = playlist_count_key(self.browse.generation, id);
                 self.browse.count_values.remove(&count);
@@ -368,7 +495,9 @@ impl<P: HelperPort> Worker<P> {
                     BrowseCollectionKey::LibraryPlaylists,
                 ]
             }
-            Write::NewPlaylist { .. } => vec![BrowseCollectionKey::LibraryPlaylists],
+            Write::NewPlaylist { .. } | Write::Rename { .. } => {
+                vec![BrowseCollectionKey::LibraryPlaylists]
+            }
             Write::Save(..) => vec![
                 BrowseCollectionKey::LibrarySongs,
                 BrowseCollectionKey::LibraryAlbums,
@@ -426,6 +555,9 @@ impl Write {
             Self::AddToPlaylist { .. } => "playlist add",
             Self::NewPlaylist { .. } => "new playlist",
             Self::Save(..) => "library save",
+            Self::RemoveSong { .. } => "playlist removal",
+            Self::Rename { .. } => "playlist rename",
+            Self::DeletePlaylist(_) => "playlist deletion",
         }
     }
 }

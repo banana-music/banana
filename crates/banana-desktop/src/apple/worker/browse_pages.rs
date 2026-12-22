@@ -383,10 +383,11 @@ impl<P: HelperPort> Worker<P> {
             art_key,
             year: None,
             can_add: false,
+            can_delete: false,
         })
     }
 
-    /// The card of a library playlist. A missing `canEdit` counts as not editable.
+    /// The card of a library playlist. A missing `canEdit` or `canDelete` counts as no.
     fn library_playlist_card(
         &mut self,
         job: &BrowseJob,
@@ -400,6 +401,12 @@ impl<P: HelperPort> Worker<P> {
         } else {
             self.browse.editable.remove(id);
         }
+        let deletable = playlist.can_delete == Some(true);
+        if deletable {
+            self.browse.deletable.insert(id.to_owned());
+        } else {
+            self.browse.deletable.remove(id);
+        }
         let mut item = self.browse_card(
             job,
             art,
@@ -412,6 +419,7 @@ impl<P: HelperPort> Worker<P> {
         );
         if let AppleBrowseItem::Card(card) = &mut item {
             card.can_add = editable;
+            card.can_delete = deletable;
         }
         item
     }

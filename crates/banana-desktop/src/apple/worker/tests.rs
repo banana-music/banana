@@ -186,6 +186,8 @@ struct Answers {
     write_replies: VecDeque<Option<u16>>,
     /// No library change is answered.
     write_silent: bool,
+    /// What a read of one library playlist answers: a status (1 stands for no answer) and its attributes.
+    details: (Option<u16>, Value),
     /// The catalog ids a read of the `p.mine` playlist returns, in order.
     mine: Vec<String>,
 }

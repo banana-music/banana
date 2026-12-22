@@ -61,7 +61,35 @@ test('each library write is one POST that the helper builds itself', async () =>
   }
 });
 
-test('favoriteRemove is the only DELETE, one item at a time, and never sent again', async () => {
+test('the playlist edits are one request each, built from checked fields, and a rename keeps the rest', async () => {
+  const list = '/v1/me/library/playlists/p.a';
+  for (const [op, payload, method, path, params, body] of [
+    ['playlistRemoveSong', { id: 'p.a', song: 'i.1' }, 'DELETE', list + '/tracks', { 'ids[library-songs]': 'i.1', mode: 'all' }, null],
+    ['playlistDelete', { id: 'p.a' }, 'DELETE', list, {}, null],
+    ['playlistRename', { id: 'p.a', name: 'New', description: 'Two\nlines', isPublic: true }, 'PATCH', list, { with: 'shared' }, { attributes: { name: 'New', description: 'Two\nlines', isPublic: true } }],
+    ['playlistRename', { id: 'p.a', name: 'New', isPublic: false }, 'PATCH', list, {}, { attributes: { name: 'New', isPublic: false } }],
+    ['playlistRename', { id: 'p.a', name: 'New' }, 'PATCH', list, {}, { attributes: { name: 'New' } }],
+  ]) {
+    const t = await writer(() => ({ data: undefined }));
+    await t.ctl.handleCommand({ id: 9, op, payload });
+    assert.equal(t.api.length, 1, op);
+    const [sentPath, sentParams, { fetchOptions }] = t.api[0];
+    assert.deepEqual([sentPath, sentParams, fetchOptions.method], [path, params, method]);
+    assert.deepEqual(fetchOptions.body === undefined ? null : JSON.parse(fetchOptions.body), body);
+    assert.deepEqual(t.sent, [{ op: 'apiResult', payload: { ok: true, data: {} }, replyTo: 9 }]);
+    for (const bad of [{ ...payload, id: '..' }, { ...payload, id: '' }, { ...payload, method: 'POST' }, {}, null]) {
+      const no = await writer(() => ({}));
+      await no.ctl.handleCommand({ id: 9, op, payload: bad });
+      assert.equal(no.sent.at(-1).payload.code, 'bad-payload');
+      assert.equal(no.api.length, 0);
+    }
+    const failing = await writer(() => { throw new TypeError('Failed to fetch'); });
+    await failing.ctl.handleCommand({ id: 9, op, payload });
+    assert.equal(failing.api.length, 1, 'never sent again');
+  }
+});
+
+test('favoriteRemove takes out one item at a time, and never sent again', async () => {
   for (const [type, id] of [['songs', '1440857781'], ['albums', '9'], ['playlists', 'pl.u-1'], ['artists', '5765']]) {
     const t = await writer(() => ({ data: undefined }));
     await t.ctl.handleCommand({ id: 9, op: 'favoriteRemove', payload: { type, id } });
