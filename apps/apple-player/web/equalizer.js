@@ -34,7 +34,8 @@
     var context = null;
     var preamp = null;
     var filters = [];
-    var sources = []; // [element, node]; an element can be connected only once in its life
+    var nodes = new WeakMap(); // element -> its node; an element can be connected only once in its life
+    var sources = []; // [element, node] of the elements that still count
     var through = false; // the sources lead through the filters, and not past them
     var past = null; // the timer that leads them past
     var rest = null; // the timer that lets the audio device go
@@ -140,7 +141,14 @@
         // silence for the sound of another site.
         if (flat() || !/^blob:/.test(media.currentSrc || '')) return false;
         if (!context) build();
-        var node = context.createMediaElementSource(media);
+        // Elements that MusicKit took out of the page would otherwise pile up over a long day.
+        sources = sources.filter(function (entry) {
+          if (entry[0].isConnected || !entry[0].paused) return true;
+          entry[1].disconnect();
+          return false;
+        });
+        var node = nodes.get(media) || context.createMediaElementSource(media);
+        nodes.set(media, node);
         sources.push([media, node]);
         lead(node);
         apply();

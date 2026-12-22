@@ -17,7 +17,7 @@ function graph() {
   const wait = () => { const due = timers; timers = []; for (const t of due) t.run(); };
   const param = (value) => ({ value, setTargetAtTime(v) { this.value = v; } });
   const node = (kind, extra) => ({ kind, to: [], connect(n) { this.to.push(n); return n; }, disconnect() { this.to = []; }, ...extra });
-  const media = { currentSrc: 'blob:banana-apple://player/1' };
+  const media = { currentSrc: 'blob:banana-apple://player/1', isConnected: true };
   const page = { media, context: null };
   const context = () => {
     log.contexts += 1;
@@ -101,10 +101,19 @@ test('a curve set before any song waits for the first one, and a new element is 
   page.media = first;
   assert.equal(eq.follow(), true);
   eq.follow();
-  const second = (page.media = { currentSrc: 'blob:2' });
+  const firstNode = page.source;
+  const second = (page.media = { currentSrc: 'blob:2', isConnected: true });
   eq.follow();
   assert.deepEqual(log.connected, [first, second]);
   assert.equal(log.contexts, 1);
+  assert.equal(firstNode.to.length, 1, 'an element that is still in the page keeps its way out');
+  Object.assign(first, { isConnected: false, paused: true });
+  page.media = { currentSrc: 'blob:3', isConnected: true };
+  eq.follow();
+  assert.equal(firstNode.to.length, 0, 'one that left the page is let go');
+  page.media = first;
+  assert.equal(eq.follow(), true, 'and can still come back');
+  assert.deepEqual([firstNode.to.length, log.connected.length], [1, 3]);
 });
 
 test('a preview from another site is left alone, because the browser would make it silent', () => {
