@@ -83,9 +83,7 @@ pub fn parse(text: &str) -> Option<LyricsText> {
         }
     }
     let sung = || lines.iter().filter(|(_, line)| !line.text.is_empty());
-    if sung().next().is_none() {
-        return None;
-    }
+    sung().next()?;
     if sung().any(|(begin, _)| begin.is_none()) {
         return plain_lines(lines.into_iter().map(|(_, line)| line.text).collect());
     }
