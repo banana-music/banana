@@ -9,8 +9,8 @@ export let uid = 0;
 export function viewArtist(id) {
  const a = artist(id); if (!a) return notFound();
  const byTitle = (x, y) => String(x.title).localeCompare(String(y.title), undefined, {sensitivity: 'base', numeric: true});
- const albums = artistAlbums(id), top = artistSongs(id).sort((x, y) => songPlays(y.id) - songPlays(x.id) || byTitle(x, y)).slice(0, 6).map(s => s.id);
- const ctx = {key: 'artist:' + id, ids: top.length ? top : artistSongs(id).map(s => s.id), src: {kind: 'artist', id, title: a.name}};
+ const albums = artistAlbums(id), top = artistSongs(id).filter(x => !x.unplayable).sort((x, y) => songPlays(y.id) - songPlays(x.id) || byTitle(x, y)).slice(0, 6).map(s => s.id);
+ const ctx = {key: 'artist:' + id, ids: top.length ? top : artistSongs(id).filter(x => !x.unplayable).map(s => s.id), src: {kind: 'artist', id, title: a.name}};
  ctxs.set(ctx.key, ctx);
  const following = store.follows.has(id);
  const follow = '<button class="btn ghost" data-act="follow" data-id="' + esc(id) + '" aria-pressed="' + following + '">' + (following ? 'Following' : 'Follow') + '</button>';

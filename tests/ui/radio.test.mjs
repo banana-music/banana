@@ -482,3 +482,15 @@ test('a SoundCloud link picked in search plays on its own and nothing is invente
  assert.equal(toastEl.hidden, true, 'no unavailable line when Autoplay is off');
  Lib.songs.delete(sc.id);
 });
+
+test('local radio skips unplayable songs and a seed that cannot play', () => {
+ const songs = new Map([
+  ['seed', { id: 'seed', artistId: 'a', albumId: 'al' }],
+  ['good', { id: 'good', artistId: 'a', albumId: 'al' }],
+  ['opus', { id: 'opus', artistId: 'a', albumId: 'al', unplayable: 'opus' }],
+ ]);
+ const albums = new Map([['al', { id: 'al', genre: 'Rock' }]]);
+ assert.deepEqual(localMix('seed', { songs, albums, rng: () => 0.5 }), ['seed', 'good']);
+ assert.deepEqual(localMix('opus', { songs, albums, rng: () => 0.5 }), []);
+ assert.deepEqual(localMix('seed', { songs, albums, includeSeed: false, rng: () => 0.5 }), ['good']);
+});

@@ -203,7 +203,9 @@ pub fn scan_with(
                 .get(&path)
                 .filter(|record| stamp.modified.is_some() && record.stamp == stamp);
             let current = reusable
-                .filter(|record| record.tags_read >= cache::TAGS_READ || record.track.is_err());
+                .filter(|record| record.tags_read >= cache::TAGS_READ || record.track.is_err())
+                // Earlier builds dropped Opus files as unsupported. Read them again so they reach the list.
+                .filter(|record| !(media::is_opus(&path) && record.track.is_err()));
             let mut tags_read = cache::TAGS_READ;
             let track = current
                 .map(|record| record.track.clone())
