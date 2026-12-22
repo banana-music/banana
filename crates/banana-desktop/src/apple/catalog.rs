@@ -1165,7 +1165,8 @@ impl Shared {
     }
 
     /// The helper that had the waiting requests is gone or being replaced, so none of them is answered any more. They end
-    /// now instead of holding their slots until they time out: the next helper's first reads need the slots.
+    /// now instead of holding their slots until they time out: the next helper's first reads need the slots. They end
+    /// as a timeout, not as "not ready": they were sent, and Apple may have got them.
     fn helper_lost(&self) {
         let waiting: Vec<Waiter> = {
             let mut state = lock(&self.state);
@@ -1178,7 +1179,7 @@ impl Shared {
                 .collect()
         };
         for waiter in waiting {
-            (waiter.complete)(Err(CatalogError::NotReady));
+            (waiter.complete)(Err(CatalogError::Timeout));
         }
     }
 
