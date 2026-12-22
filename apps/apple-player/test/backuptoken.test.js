@@ -162,6 +162,15 @@ test("with the server's token the page leaves the editorial extensions out inste
   assert.deepEqual(reads.at(-1), [artist, { extend: 'artistBio' }]);
 });
 
+test("with the server's token the favorite songs playlist is looked up on MusicKit's host only", async () => {
+  const reads = [];
+  const t = setup({ api: { async music(...args) { reads.push(args); return { data: { data: [] } }; } } });
+  await t.ctl.handleCommand({ id: 1, op: 'configure', payload: { developerToken: BACKUP, appName: 'Banana', appBuild: '1', editorial: false } });
+  await t.ctl.handleCommand({ id: 3, op: 'authorize', payload: {} });
+  await t.ctl.handleCommand({ id: 4, op: 'browseRequest', payload: { shape: 'favoriteTracks', limit: 25, offset: 0 } });
+  assert.deepEqual(reads.map((args) => [args[0], args.length]), [['/v1/me/library/playlists', 2]]);
+});
+
 test("main.js keeps the real Origin for the server's token and passes the server only to the token session", () => {
   const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(main, /tokens\.inUse\.source === 'server'\) return callback\(\{ requestHeaders: details\.requestHeaders \}\);/);

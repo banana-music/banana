@@ -515,11 +515,14 @@
     async function playlistsWithTags(offset) {
       var path = '/v1/me/library/playlists';
       var params = { limit: FAVORITES_PAGE, offset: offset, 'extend[library-playlists]': 'tags' };
-      try {
-        return await music.api.music(path, params, { url: EDITORIAL_HOST + path });
-      } catch (e) {
-        return music.api.music(path, params);
+      if (editorialReads) {
+        try {
+          return await music.api.music(path, params, { url: EDITORIAL_HOST + path });
+        } catch (e) {
+          // Read it again from MusicKit's host.
+        }
       }
+      return music.api.music(path, params);
     }
 
     // The id of the account's Favorite Songs playlist, or null when no playlist carries the tag.
