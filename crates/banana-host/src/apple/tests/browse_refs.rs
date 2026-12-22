@@ -9,6 +9,7 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
     router.take_apple_requests();
     let row = |scope: u64| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            genre_names: Vec::new(),
             occurrence_key: format!("w1-{scope}-0"),
             position: 0,
             track: apple("601", "Browse one"),
@@ -18,6 +19,7 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
     };
     // Page scope 11 allows the row.
     router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 50,
         generation: 1,
         scope: 11,
@@ -44,6 +46,7 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
     router.relay_with_id(51, Inbound::AppleBrowse(request.clone()));
     router.take_apple_requests();
     router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 51,
         generation: 1,
         scope: 12,
@@ -74,6 +77,7 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
     ));
     // A page tagged with the retired generation is dropped without touching the allowlist.
     let stale = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 52,
         generation: 1,
         scope: 13,
@@ -92,6 +96,7 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
     router.relay_with_id(53, Inbound::AppleBrowse(request.clone()));
     router.take_apple_requests();
     router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 53,
         generation: 2,
         scope: 14,
@@ -265,6 +270,7 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         year: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 110,
         generation: 1,
         scope: 50,
@@ -302,6 +308,7 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         year: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 111,
         generation: 1,
         scope: 51,
@@ -326,6 +333,7 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         year: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 112,
         generation: 1,
         scope: 52,

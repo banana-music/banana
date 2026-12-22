@@ -1,6 +1,7 @@
 import {hasOp, live, send, songStarts} from './host.js';
 import {SC_LINK, artPath, scLink} from './logic/clean.js';
 import {route} from './router.js';
+import {runBus} from './scRunBus.js';
 import {Lib, S, scTrackLink, song} from './state.js';
 import {esc} from './ui/dom.js';
 import {SERVICE_PATHS} from './ui/icons.js';
@@ -103,7 +104,7 @@ const DONE = new Set(Object.values(PLACEMENTS));
 /* One link at a time: the host also refuses a second while one resolves. A request that arrives while one resolves waits
    its turn (the newest one wins), so a second click on a song is not lost. `state` is idle, adding, failed, or what
    the finished request did: added (next), queued (end) or playing (now), and MESSAGES has a line for each. */
-export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null, batch: []};
+export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null, batch: [], run: null, queue: {cur: null, ahead: 0, links: []}, random: Math.random};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
 /* What a song row says when its song could not be had. The other words fit a row as they are. */
 const ROW_MESSAGES = {...MESSAGES, lookup: 'Couldn\'t get that song from SoundCloud. It may be private or removed.'};
@@ -115,7 +116,8 @@ const panelShows = link => {
 function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
  const later = SC.later; SC.later = null;
- if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) SC.batch.length = 0;
+ if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) { SC.batch.length = 0; adds.length = 0; }
+ dropStaleAdds();
  const nextBatch = !later && SC.batch.length ? SC.batch.shift() : null;
  // A song row or menu asked: no panel shows the failure, so it is said once in a toast.
  if (state === 'failed' && error && !later && !nextBatch && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
@@ -123,6 +125,7 @@ function settle(state, error = null) {
  // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
  if (later) addLink(later.text, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
  else if (nextBatch) addLink(nextBatch, 'end');
+ else { runSettled(state, error); addsPump(); }
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 /* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
@@ -151,7 +154,8 @@ export function addLink(text, placement = 'next') {
 }
 /* The three things a page can do with a SoundCloud track link (a public https://soundcloud.com/<owner>/<track> address).
    Each reads the link through the host and answers through SC; none works outside the desktop app. */
-export const playLink = text => addLink(text, 'now');
+// Playing a song is a new choice: a Play, Shuffle or Add to queue that is still filling the queue stops.
+export const playLink = text => { cancelRun(); cancelAdds(); addLink(text, 'now'); };
 export const playNextLink = text => addLink(text, 'next');
 export const queueLink = text => addLink(text, 'end');
 /* Queues an ordered list of SoundCloud track links one at a time, preserving collection order. */
@@ -180,13 +184,215 @@ export function onLinkError(code) {
    "added" when it is waiting in the queue: the host does that when the listener started another song while the link was
    being read, so the late link never takes over. */
 export function onLinkQueued(entries) {
- if (SC.state !== 'adding' || !SC.link) return;
+ const ahead = entries.slice(1).filter(Boolean);
+ SC.queue = {cur: entryLink(entries[0]), ahead: ahead.length, links: ahead.map(entryLink)};
+ // The listener started another song while a link is being read: the songs the run has not sent yet are dropped now, so
+ // the end of that lookup does not send the next of them.
+ runCheck();
+ dropStaleAdds();
+ if (SC.state !== 'adding' || !SC.link) { runPump(); return; }
  const holds = e => !!(e && e.track && e.track.identity && e.track.identity.soundCloud === SC.link);
  const now = entries[0];
  // A copy that was waiting up next and is now the song playing has an old id but a new place.
  if (SC.placement === 'now' && holds(now) && now.id !== SC.beforeCurrent) { settle('playing'); return; }
  if (entries.some(e => holds(e) && !SC.before.has(e.id))) settle(SC.placement === 'now' ? 'added' : PLACEMENTS[SC.placement]);
 }
+/* ---------- Play and Shuffle for a whole page ----------
+   The first song plays at once and the rest are added to the end of the queue a few at a time, so a long list never waits on
+   SoundCloud before it starts and the host never holds hundreds of links it may not play. The list may be paged (an
+   artist's songs): the run asks its source for more as its own list runs low, and keeps what was already queued if a page
+   fails. It stops adding the moment something else is playing. `source()` answers {links, state} with every song the page
+   has so far, in order: state is wait (a page is on its way and wakes the run), more (there is more, not asked for yet
+   because the run still has songs waiting), failed, or end. It is given whether the run is short of songs. */
+export const RUN_LOW = 4, RUN_WINDOW = 6, RUN_FAILS = 3;
+const entryLink = e => (e && e.track && e.track.identity && scLink(e.track.identity.soundCloud)) || null;
+
+function shuffled(list) {
+ const out = list.slice();
+ for (let i = out.length - 1; i > 0; i--) {
+  const j = Math.floor(SC.random() * (i + 1));
+  [out[i], out[j]] = [out[j], out[i]];
+ }
+ return out;
+}
+/* New songs join the songs still waiting. Shuffle puts each at a random place among them, so a page that arrives later is
+   mixed into the rest of the list and not tacked on at its end. */
+function takeLinks(run, links) {
+ const fresh = [];
+ for (const raw of links || []) {
+  const link = scLink(raw);
+  if (link && !run.all.has(link)) { run.all.add(link); fresh.push(link); }
+ }
+ if (!run.shuffle) run.pending.push(...fresh);
+ else for (const link of shuffled(fresh)) run.pending.splice(Math.floor(SC.random() * (run.pending.length + 1)), 0, link);
+}
+function pullRun(run) {
+ if (!run.source) return;
+ let res = run.source(false) || {links: [], state: 'end'};
+ takeLinks(run, res.links);
+ // The songs the page holds come first; the next page is asked for only when they are not enough to go on with.
+ if (res.state === 'more' && run.pending.length < RUN_WINDOW) {
+  res = run.source(true) || {links: [], state: 'end'};
+  takeLinks(run, res.links);
+ }
+ run.loading = res.state === 'wait';
+ if (res.state === 'end') run.source = null;
+ else if (res.state === 'failed') { run.source = null; toast('Couldn\'t load the rest of the songs. The ones already added will still play.'); }
+}
+function startRunSong(run) {
+ const link = run.pending.shift();
+ if (!link) return false;
+ run.handed.add(link);
+ run.starting = link;
+ addLink(link, 'now');
+ return true;
+}
+/* Whether the listener has moved on from the run: something that is not one of the run's songs is playing and the listener
+   asked for it (a click, Next, a jump). A song that ended into whatever was queued before the run is not that. */
+function runMovedOn(run) {
+ const cur = SC.queue.cur;
+ if (cur && run.handed.has(cur)) {
+  // A new song of the run is the listener's choice or the run's own: either way it is the run's. A repeat of the same song
+  // (a snapshot that came before the answer to a click) must not hide that click.
+  if (cur !== run.at) { run.at = cur; run.starts = songStarts.n; }
+  return false;
+ }
+ return songStarts.n !== run.starts;
+}
+function runCheck() {
+ const run = SC.run;
+ if (run && !run.starting && runMovedOn(run)) cancelRun();
+}
+export function cancelRun() {
+ const run = SC.run;
+ if (!run) return;
+ SC.run = null;
+ SC.batch = SC.batch.filter(link => !run.handed.has(link));
+}
+export function playRun(source, {shuffle = false} = {}) {
+ cancelRun();
+ const run = {source, shuffle, all: new Set(), pending: [], handed: new Set(), loading: false, starting: null, fails: 0, wantStart: false, starts: songStarts.n, at: null};
+ pullRun(run);
+ if (!run.pending.length) {
+  // The first page is still on its way: the start waits for it, so the press is not lost.
+  if (!run.loading) return false;
+  cancelAdds();
+  run.wantStart = true;
+  SC.run = run;
+  return true;
+ }
+ cancelAdds();
+ SC.run = run;
+ startRunSong(run);
+ return true;
+}
+/* The answer to the song the run started: a first song that cannot be had hands over to the next one, and one the host did
+   not let take over (the listener started something else meanwhile) ends the run. */
+function runSettled(state, error) {
+ const run = SC.run;
+ if (!run) return;
+ if (run.starting) {
+  if (SC.link !== run.starting) return;
+  run.starting = null;
+  if (state === 'failed') {
+   run.fails++;
+   if (error !== 'desktop' && error !== 'unavailable' && run.fails < RUN_FAILS && startRunSong(run)) return;
+   cancelRun();
+   return;
+  }
+  if (state !== 'playing') { cancelRun(); return; }
+  run.starts = songStarts.n; run.at = null;
+ }
+ runPump();
+}
+export function runPump() {
+ const run = SC.run;
+ if (!run || run.starting || run.wantStart || SC.state === 'adding' || SC.later || SC.batch.length) return;
+ // The listener moved on, or nothing of the run is left to play: it ends. Songs the listener queued before it come first and
+ // the run waits behind them, topping up as its own songs are used.
+ const own = SC.queue.links.filter(l => l && run.handed.has(l)).length, cur = SC.queue.cur;
+ if (runMovedOn(run) || !cur || (!run.handed.has(cur) && !own)) { cancelRun(); return; }
+ if (run.source && !run.loading && run.pending.length < RUN_WINDOW) pullRun(run);
+ if (own >= RUN_LOW) return;
+ if (!run.pending.length) {
+  if (!run.source) SC.run = null;
+  return;
+ }
+ const batch = run.pending.splice(0, RUN_WINDOW);
+ for (const link of batch) run.handed.add(link);
+ queueLinks(batch);
+}
+/* A page of the list arrived or failed. */
+export function runWake() {
+ const run = SC.run;
+ if (!run || !run.loading) return;
+ run.loading = false;
+ pullRun(run);
+ if (run.wantStart) {
+  // Play was pressed before any song was known: it starts with the first one that arrives, unless the listener chose
+  // something else meanwhile or nothing playable came.
+  if (songStarts.n !== run.starts) { cancelRun(); return; }
+  if (!run.pending.length) { if (!run.loading) cancelRun(); return; }
+  run.wantStart = false;
+  startRunSong(run);
+  return;
+ }
+ runPump();
+}
+
+/* ---------- Add to queue for a whole page ----------
+   The songs the page holds are added at once and the rest as its pages arrive, in order. Moving about the queue does not
+   stop it; starting something else does (a Play or Shuffle, another song or list). A second Add to queue waits for the
+   first, so each release stays together. A page that fails keeps what was already added. */
+const adds = [];
+function dropAdds(stale) {
+ if (!stale.length) return;
+ for (const add of stale) adds.splice(adds.indexOf(add), 1);
+ SC.batch = SC.batch.filter(link => !stale.some(add => add.handed.has(link)));
+}
+export const cancelAdds = () => dropAdds(adds.slice());
+const dropStaleAdds = () => dropAdds(adds.filter(add => add.chosen !== songStarts.chosen));
+/* The songs of `links` this add has not sent yet, each once. */
+function unsent(add, links) {
+ const fresh = [];
+ for (const raw of links || []) {
+  const link = scLink(raw);
+  if (link && !add.handed.has(link)) { add.handed.add(link); fresh.push(link); }
+ }
+ return fresh;
+}
+/* Sends the next songs of the oldest add once the ones before them have been read. */
+function addsPump() {
+ dropStaleAdds();
+ while (adds.length && SC.state !== 'adding' && !SC.later && !SC.batch.length) {
+  const add = adds[0];
+  if (add.loading) return;
+  let res = add.source(false) || {links: [], state: 'end'};
+  let fresh = unsent(add, res.links);
+  if (!fresh.length && res.state === 'more') {
+   res = add.source(true) || {links: [], state: 'end'};
+   fresh = unsent(add, res.links);
+  }
+  add.loading = res.state === 'wait';
+  const over = res.state === 'end' || res.state === 'failed' || (res.state === 'more' && !fresh.length);
+  if (over) adds.shift();
+  if (res.state === 'failed') toast('Couldn\'t load the rest of the songs. The ones already added will still play.');
+  if (fresh.length) queueLinks(fresh);
+  else if (!over) return;
+ }
+}
+export function queueRun(source) {
+ dropStaleAdds();
+ adds.push({source, handed: new Set(), loading: false, chosen: songStarts.chosen});
+ addsPump();
+}
+function addsWake() {
+ if (!adds.length || !adds[0].loading) return;
+ adds[0].loading = false;
+ addsPump();
+}
+runBus.wake = () => { runWake(); addsWake(); };
+
 /* A song row waits here while its link is read, so it can say so. */
 export const scBusy = s => SC.state === 'adding' && !!SC.link && SC.link === scTrackLink(s);
 

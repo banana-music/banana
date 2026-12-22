@@ -1,0 +1,256 @@
+//! Artist and album pages of a source other than SoundCloud, from a fake Spotify add-on.
+
+use super::*;
+
+const ARTIST: &str = "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF";
+const ALBUM: &str = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy";
+const PORTRAIT: &str = "https://i.scdn.co/image/ab6761610000e5eb00000000000000000000000a";
+const COVER: &str = "https://i.scdn.co/image/ab67616d00001e0200000000000000000000000b";
+
+fn song(last: char, title: &str, cover: &str) -> Value {
+    json!({"id": format!("spotify:track:2TpxZ7JUBn3uw46aR7qd6{last}"), "title": title, "artist": "Band, Guest",
+           "artworkUrl": cover, "artists": [
+               {"id": ARTIST, "name": "Band"},
+               {"id": "spotify:artist:1vCWHaC5f2uS3yhpwWbIA6", "name": "Guest"}]})
+}
+
+fn album() -> Value {
+    json!({"id": ALBUM, "title": "First", "kind": "album", "artist": "Band",
+           "permalink": "https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy", "artworkUrl": COVER,
+           "releaseYear": "2024", "releaseDate": "2024-05-17", "trackCount": 2,
+           "artists": [{"id": ARTIST, "name": "Band"}]})
+}
+
+fn pages(message: &Value) -> Vec<Value> {
+    let id = &message["id"];
+    match message["type"].as_str() {
+        Some("hello") => vec![
+            json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse", "play"]}),
+        ],
+        Some("artist") => vec![json!({"type": "artist", "id": id,
+            "artist": {"id": ARTIST, "name": "Band", "avatarUrl": PORTRAIT,
+                       "permalink": "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF"},
+            "tracks": [
+                song('V', "One", COVER),
+                {"id": "spotify:track:short", "title": "Bad id", "artist": "Band", "artworkUrl": PORTRAIT},
+                song('W', "Two", "https://evil.test/image/ab67616d00001e0200000000000000000000000b"),
+                song('X', "Three", COVER)],
+            "collections": [album()]})],
+        Some("collection") => vec![
+            json!({"type": "collection", "id": id, "collection": album(),
+            "tracks": [song('V', "One", COVER)]}),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Refuses every page. Its account is signed out.
+fn signed_out(message: &Value) -> Vec<Value> {
+    let id = &message["id"];
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["browse", "account"]})]
+        }
+        Some("account") => vec![json!({"type": "account", "id": id, "signedIn": false})],
+        Some("artist") => vec![json!({"type": "error", "id": id, "code": "failed"})],
+        Some("collection") => {
+            vec![json!({"type": "error", "id": id, "code": "rateLimited", "retryAfterMs": 5000})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn started(tag: &str, behavior: Behavior) -> Harness {
+    let mut harness = Harness::new(tag, &[("sp", "spotify", behavior)]);
+    harness.addons.start(harness.now);
+    harness.switch("sp", true);
+    harness.until(has_state("sp", AddonState::On));
+    harness
+}
+
+fn artist(query_id: u32, target: &str) -> AddonRequest {
+    AddonRequest::Artist {
+        query_id,
+        source: "spotify".into(),
+        target: target.into(),
+    }
+}
+
+fn collection(query_id: u32, target: &str) -> AddonRequest {
+    AddonRequest::Collection {
+        query_id,
+        source: "spotify".into(),
+        target: target.into(),
+    }
+}
+
+fn is_page(message: &Outbound) -> bool {
+    matches!(
+        message,
+        Outbound::ProviderArtist { .. } | Outbound::ProviderCollection { .. }
+    )
+}
+
+/// The reason of the failed page among `out`.
+fn problem(out: &[Outbound]) -> Option<BrowseProblem> {
+    match out.iter().find(|message| is_page(message)) {
+        Some(
+            Outbound::ProviderArtist {
+                failed: true,
+                problem,
+                ..
+            }
+            | Outbound::ProviderCollection {
+                failed: true,
+                problem,
+                ..
+            },
+        ) => *problem,
+        other => panic!("not a failed page: {other:?}"),
+    }
+}
+
+/// The pictures of page `query`, by place.
+fn pictures(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderBrowseArt {
+                source,
+                query_id,
+                covers,
+            } if source == "spotify" && *query_id == query => Some(covers),
+            _ => None,
+        })
+        .flatten()
+        .map(|cover| (cover.index, cover.art_url.clone()))
+        .collect()
+}
+
+#[test]
+fn a_spotify_page_brings_credits_and_pictures_from_spotifys_host_only() {
+    let mut harness = started("sp-pages", pages);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(picture(url))
+        }),
+    ));
+    assert!(harness.request(artist(1, ARTIST)).is_empty());
+    let out = harness.until(|out| pictures(out, 1).len() == 4);
+    let Outbound::ProviderArtist {
+        artist: Some(view),
+        tracks,
+        credits,
+        collections,
+        failed: false,
+        problem: None,
+        ..
+    } = &out[0]
+    else {
+        panic!("the page comes first: {out:?}");
+    };
+    assert_eq!(view.id, ARTIST);
+    assert_eq!((tracks.len(), credits.len(), collections.len()), (3, 3, 1));
+    assert!(
+        credits
+            .iter()
+            .all(|one| one.len() == 2 && one[0].id == ARTIST)
+    );
+    assert_eq!(collections[0].release_date.as_deref(), Some("2024-05-17"));
+    // The portrait, songs 1 and 3, and the album after the songs. Song 2 names a host that is not Spotify's.
+    let shown = pictures(&out, 1);
+    assert_eq!(shown.keys().copied().collect::<Vec<_>>(), [0, 1, 3, 4]);
+    assert!(shown[&1] == shown[&4] && shown[&0] != shown[&1]);
+    let mut urls = asked.lock().unwrap().clone();
+    urls.sort();
+    assert_eq!(urls, [PORTRAIT, COVER], "one download for each picture");
+
+    // The album page has the same cover, which is held already.
+    harness.request(collection(2, ALBUM));
+    let out = harness.until(|out| pictures(out, 2).len() == 2);
+    assert!(matches!(
+        &out[0],
+        Outbound::ProviderCollection { collection: Some(view), credits, .. }
+            if view.artists.len() == 1 && credits.len() == 1
+    ));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_reference_that_is_not_a_spotify_id_never_reaches_the_add_on() {
+    let mut harness = started("sp-refs", pages);
+    for request in [
+        artist(1, ALBUM),
+        artist(2, "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF"),
+        collection(3, ARTIST),
+        collection(4, "spotify:album:short"),
+    ] {
+        let out = harness.request(request);
+        assert_eq!(problem(&out), Some(BrowseProblem::NotFound));
+    }
+}
+
+#[test]
+fn a_failed_page_says_why() {
+    let mut harness = started("sp-why", signed_out);
+    harness.until(|out| {
+        out.iter().any(|message| {
+            serde_json::to_string(message)
+                .unwrap()
+                .contains("\"signedOut\"")
+        })
+    });
+    harness.request(artist(1, ARTIST));
+    let out = harness.until(|out| out.iter().any(is_page));
+    assert_eq!(problem(&out), Some(BrowseProblem::SignedOut));
+    // A reason the add-on gives itself is kept.
+    harness.request(collection(2, ALBUM));
+    let out = harness.until(|out| out.iter().any(is_page));
+    assert_eq!(problem(&out), Some(BrowseProblem::RateLimited));
+
+    harness.switch("sp", false);
+    let out = harness.request(artist(3, ARTIST));
+    assert_eq!(problem(&out), Some(BrowseProblem::Off));
+
+    let mut slow = started("sp-slow", browse_silent);
+    slow.request(artist(4, ARTIST));
+    let out = slow.addons.tick(slow.now + REQUEST_TIMEOUT);
+    assert_eq!(problem(&out), Some(BrowseProblem::TimedOut));
+    slow.request(artist(5, ARTIST));
+    let out = slow.switch("sp", false);
+    assert_eq!(problem(&out), Some(BrowseProblem::Off));
+}
+
+/// The new fields are left out where there is nothing to say, so SoundCloud's pages read as they did before.
+#[test]
+fn a_soundcloud_page_message_has_no_new_fields() {
+    let mut harness = Harness::new("sc-same", &[("sc", "soundcloud", hello_browse)]);
+    harness.addons.start(harness.now);
+    harness.switch("sc", true);
+    harness.until(has_state("sc", AddonState::On));
+    harness.request(AddonRequest::Artist {
+        query_id: 1,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    let out = harness.until(|out| out.iter().any(is_page));
+    let sent = serde_json::to_value(&out[0]).unwrap();
+    assert_eq!(
+        sent["payload"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        [
+            "artist",
+            "collections",
+            "failed",
+            "query_id",
+            "source",
+            "tracks"
+        ]
+    );
+}

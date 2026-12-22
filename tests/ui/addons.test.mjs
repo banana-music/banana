@@ -6,6 +6,7 @@ installEnv();
 const {
  ADDONS,
  addonRowsHtml,
+ addonSignOut,
  canCatalogSearch,
  canProviderBrowse,
  canProviderSearch,
@@ -186,7 +187,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   const mark = size => '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '"';
   const card = done.slice(done.indexOf('class="findCard findTop'), done.indexOf('<h2>Songs</h2>'));
   assert.ok(card.includes('<span class="findMeta"><b>Song</b>' + mark(13)));
-  assert.match(card, /<\/svg><\/span><span class="ellipsis" data-artist-name="DJ &amp; Co">DJ &amp; Co<\/span><\/span>/, 'the uploader is named once and carries the artist menu');
+  assert.match(card, /<\/svg><\/span><span class="ellipsis"><button class="textlink"[^>]* data-artist-name="DJ &amp; Co"[^>]*>DJ &amp; Co<\/button><\/span>/, 'the uploader is named once and carries the artist menu');
   assert.doesNotMatch(done, /Uploaded by|Open on SoundCloud|Add to queue|btn ghost|<a /);
   // The same controls as every other song: play, heart and More.
   assert.ok(card.includes('data-act="playTop" data-ctx="search" data-id="' + id + '"'));
@@ -1150,4 +1151,23 @@ test('Add-on songs play and queue from the standard results, and take the length
   selectSource('all');
   resetAddons();
  }
+});
+
+test('Settings can forget a SoundCloud session that failed to restore', async () => {
+ resetAddons();
+ const sent = [];
+ const addon = {id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud',
+  enabled: true, official: true, state: 'on', capabilities: ['search', 'account']};
+ await withBridge({addonAccount: payload => sent.push(payload)}, () => {
+  for (const problem of ['sessionRestoreFailed', 'signOutFailed']) {
+   onAddons({addons: [{...addon, account: {state: 'signedOut', problem}}]});
+   assert.match(sectionHtml('accounts'), /Forget saved sign-in/);
+   assert.equal(addonSignOut(addon.id), true);
+  }
+  onAddons({addons: [{...addon, account: {state: 'signedOut'}}]});
+  assert.doesNotMatch(sectionHtml('accounts'), /Forget saved sign-in/);
+  assert.equal(addonSignOut(addon.id), false);
+ });
+ assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));
+ resetAddons();
 });

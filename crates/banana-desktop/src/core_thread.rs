@@ -29,12 +29,12 @@ use std::{
 };
 
 use crate::{
-    addons::{AddonEvent, Addons, EventSink},
+    addons::{AddonEvent, Addons, EventSink, SignInWindowCommand},
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
     discord_rpc::{
-        DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot, preview_payload,
-        unix_now_ms,
+        ArtistPicture, DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot,
+        preview_payload, unix_now_ms,
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
@@ -55,13 +55,19 @@ pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
 
 /// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
 /// together with the helper gate in the Apple helper crate, in one commit; the Apple module's tests pair the two.
-pub(crate) const APPLE_ROUTE_READY: bool = false;
+pub(crate) const APPLE_ROUTE_READY: bool = true;
+
+/// The Apple side for [`CoreHandle::spawn_desktop_with_apple`], or `None` while either gate is off (then nothing about
+/// Apple Music is read or started). `local_app_data` is `%LOCALAPPDATA%`; `art` is the store served on the art route.
+pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Option<AppleStart> {
+    crate::apple::wiring::starter(local_app_data.to_path_buf(), art)
+}
 
 /// The Apple side as the core thread sees it: the worker that plays Apple items and reads the catalog. The desktop's Apple
-/// module builds it; nothing does while [`APPLE_ROUTE_READY`] is off.
+/// module builds it.
 pub trait AppleSide: Send {
     /// The helper starts this run, so the app starts in Local mode even with no folders. Otherwise the route only shows
-    /// the Apple status, and only in Local mode.
+    /// the Apple status, in Demo mode too.
     fn wants_local(&self) -> bool;
     /// Work the router queued for the Apple worker, in order.
     fn send(&mut self, requests: Vec<AppleRequest>);
@@ -79,6 +85,7 @@ struct DiscordPreview {
     kept: Option<Preview>,
     current: Option<Preview>,
     shown: Option<(Option<Preview>, Instant)>,
+    picture: ArtistPicture,
 }
 
 impl DiscordPreview {
@@ -130,6 +137,11 @@ pub enum CoreMsg {
     Startup(StartupControl),
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
+    /// The artist picture for the Discord preview was downloaded, or could not be.
+    PreviewPicture {
+        address: String,
+        path: Option<String>,
+    },
     SoundCloudReport(PlayerReport),
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
@@ -155,6 +167,20 @@ pub enum CoreMsg {
     Addons(Box<Addons>),
     /// From an add-on's reader thread.
     Addon(AddonEvent),
+    /// The SoundCloud sign-in window captured a web session for add-on `id`. The token never prints in `Debug`.
+    SoundCloudSignInToken {
+        id: String,
+        token: banana_addon::AccountToken,
+    },
+    /// The SoundCloud sign-in window of add-on `id` closed without a session: the user closed it, or (`failed`) it
+    /// could not open.
+    SoundCloudSignInClosed {
+        id: String,
+        failed: bool,
+    },
+    /// The shell closed the SoundCloud sign-in window after `SignInWindowCommand::Close` and cleared its profile, or
+    /// tried to (nothing was open is fine too).
+    SoundCloudSignInCleared,
     /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
     SignInWindowClosed,
     Stop,
@@ -177,6 +203,8 @@ pub enum CoreEvent {
     },
     /// Open an add-on's sign-in link in the user's browser, on the main thread. Sent only after they asked.
     OpenSignIn(String),
+    /// Open, bring forward or close the SoundCloud sign-in window on the main thread.
+    SoundCloudSignIn(SignInWindowCommand),
     /// Open (Some) or close (None) the Spotify add-on's own sign-in window on the main thread. Sent once per change.
     SignInWindow(Option<SignInWindowInfo>),
     Quit,
@@ -584,6 +612,17 @@ fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
     })
 }
 
+/// A SoundCloud artist picture for the Discord preview in Settings, with the same hosts, checks and size limit as
+/// covers. `url` passed [`soundcloud::cover_url`].
+fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
+    let picture = soundcloud::artwork(&HttpOEmbed::new(), url).ok()?;
+    let kind = match picture.kind {
+        ArtworkKind::Jpeg => ArtKind::Jpeg,
+        ArtworkKind::Png => ArtKind::Png,
+    };
+    Some((kind, picture.bytes))
+}
+
 /// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
 /// both are quiet. False when the sink is gone.
 fn pump_addons(
@@ -615,6 +654,17 @@ fn pump_addons(
 /// Delivers messages to the page. False when the sink is gone.
 fn deliver(sink: &mut impl FnMut(CoreEvent) -> bool, messages: Vec<Outbound>) -> bool {
     messages.is_empty() || sink(CoreEvent::Deliver(messages))
+}
+
+/// Tells the main thread what to do with the SoundCloud sign-in window, when the supervisor has something new. False
+/// when the sink is gone.
+fn sync_soundcloud_sign_in(
+    supervisor: &mut Addons,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    supervisor
+        .take_sign_in_window()
+        .is_none_or(|command| sink(CoreEvent::SoundCloudSignIn(command)))
 }
 
 /// Tells the main thread when the Spotify sign-in window should open or close, once per change. False when the sink
@@ -861,6 +911,9 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::PreviewPicture { address, path }) => {
+                preview.picture.arrived(&address, path);
+            }
             Ok(CoreMsg::SoundCloudReport(report)) => {
                 if !deliver(&mut sink, router.report_soundcloud(report)) {
                     break;
@@ -888,6 +941,9 @@ fn run(
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
+            Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
+                preview.picture.arrived(&address, path);
+            }
             Ok(CoreMsg::Apple(event)) => {
                 let messages = router.apple_event(event);
                 drain_log(&mut router);
@@ -917,7 +973,9 @@ fn run(
                 if let Some(supervisor) = addons.as_mut() {
                     let messages = supervisor.event(event, Instant::now());
                     router.allow_addon_tracks(&messages);
-                    if !deliver(&mut sink, messages) {
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
                         break;
                     }
                     if !sync_sign_in_window(
@@ -925,6 +983,36 @@ fn run(
                         &mut sign_in_window,
                         &mut sink,
                     ) {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SoundCloudSignInToken { id, token }) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.sign_in_token(&id, token, Instant::now());
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SoundCloudSignInClosed { id, failed }) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.sign_in_window_closed(&id, failed, Instant::now());
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SoundCloudSignInCleared) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.sign_in_window_cleared(Instant::now());
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
                         break;
                     }
                 }
@@ -977,6 +1065,10 @@ fn run(
             let mut messages = router.tick(now_ms);
             if let Some(supervisor) = addons.as_mut() {
                 messages.extend(supervisor.tick(now));
+                // A window sign-in that timed out closes its window.
+                if !sync_soundcloud_sign_in(supervisor, &mut sink) {
+                    break;
+                }
             }
             drain_log(&mut router);
             on_tick(now_ms);
@@ -1010,6 +1102,33 @@ fn run(
                                 .clone()
                                 .unwrap_or_else(|| Preview::sample(card)),
                         );
+                        // The page draws only Banana's own pictures, so the artist's is downloaded off this thread: a
+                        // SoundCloud one here, an Apple one by the Apple side.
+                        if let Some(current) = &mut preview.current
+                            && let Some((art, tx)) = &soundcloud
+                        {
+                            let held = |path: &str| art.holds(path);
+                            if let Some(address) =
+                                preview.picture.wanted(current.artist_address(), held)
+                            {
+                                if let Some(url) = soundcloud::cover_url(&address) {
+                                    let (art, tx) = (Arc::clone(art), tx.clone());
+                                    // A thread that cannot start leaves the drawn figure.
+                                    let _ = thread::Builder::new()
+                                        .name("banana-preview-art".into())
+                                        .spawn(move || {
+                                            let path = fetch_soundcloud_picture(&url).map(
+                                                |(kind, bytes)| art.insert(&address, kind, bytes),
+                                            );
+                                            let _ =
+                                                tx.send(CoreMsg::PreviewPicture { address, path });
+                                        });
+                                } else if let Some(side) = apple.as_mut() {
+                                    side.send(vec![AppleRequest::PreviewPicture { address }]);
+                                }
+                            }
+                            preview.picture.attach(current);
+                        }
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }
@@ -1077,6 +1196,9 @@ fn run(
             if let Some(link) = supervisor.take_sign_in_link()
                 && !sink(CoreEvent::OpenSignIn(link))
             {
+                break;
+            }
+            if !sync_soundcloud_sign_in(supervisor, &mut sink) {
                 break;
             }
         }

@@ -89,6 +89,28 @@
 .findTop .findArt{width:112px;margin:0!important}
 .findTop strong{font:700 32px/1.2 var(--display);margin:18px 0 8px}
 .findTop .findMeta{font-size:14px;gap:8px}
+.findTop:has(>.findMeta){display:flex;flex-direction:column;justify-content:center;padding:24px 92px 24px 24px}
+.findTop:has(>.findMeta) .findOpen{height:auto;padding:0}
+/* Stretch the card target underneath the credits, leaving only artist names above it. */
+.findTop:has(>.findMeta) .findOpen::after{content:"";position:absolute;inset:0}
+.findTop .findMeta .textlink{position:relative;color:var(--text);vertical-align:top}
+.findTop .findMeta .textlink:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+/* Each logo paints to the end of the shared byline. Only the buttons take clicks. */
+.artistChip{position:relative;isolation:isolate;display:flex;align-items:center;min-width:0;padding-right:8px;pointer-events:none}
+.artistChip button{pointer-events:auto}
+.artistChip .findLogos{order:-1;gap:0;margin:-4px 0 -4px -4px}
+.artistChip .findLogos>*{display:grid;place-items:center;width:24px;height:24px;border-radius:50%}
+.artistChip .textlink{vertical-align:top}
+.artistYear{margin-left:-2px;white-space:nowrap}
+.artistSource:nth-child(2){--start:20px}
+.artistSource:nth-child(3){--start:44px}
+.artistSource:nth-child(4){--start:68px}
+.artistSource::before{content:"";position:absolute;pointer-events:none;z-index:-1;left:var(--start,-4px);right:0;top:50%;height:24px;border-radius:12px;background:var(--hover2);opacity:0;transform:translateY(-50%) scaleX(0);transform-origin:left;transition:transform var(--t-fast) var(--ease),opacity var(--t-fast)}
+.artistChip .artistSource:is(:hover,:focus-visible),.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred{color:var(--text);background:var(--hover2)}
+.artistSource:is(:hover,:focus-visible)::before,.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred::before{opacity:1;transform:translateY(-50%) scaleX(1)}
+.artistChip .artistSource:is(:hover,:focus-visible)~*:not(:hover,:focus-visible),
+.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred~*:not(:hover,:focus-visible){opacity:.38}
+.artistChip button:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .findTop .findMeta>b{font-weight:700}
 .findTop .findPlay{width:52px;height:52px;top:auto;right:24px;bottom:24px}
 .findTop .findHeart{position:absolute;top:22px;right:22px;width:36px;height:36px;background:var(--hover);z-index:1}
@@ -96,6 +118,8 @@
 .findCard .findPlay:hover{transform:scale(1.06)}
 .findRow{display:grid;grid-template-columns:40px minmax(0,1fr) 44px 68px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:14px;font-variant-numeric:tabular-nums}
 .full .findRow{grid-template-columns:48px minmax(0,1fr) minmax(0,.8fr) 54px 68px}
+/* A SoundCloud release or artist list without an Album column. */
+.full.noalbum .findRow{grid-template-columns:48px minmax(0,1fr) 54px 68px}
 .findRow .heart{justify-self:center}
 .findRow .findacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
 .findRow .findacts .iconbtn{width:28px;height:28px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
@@ -128,7 +152,7 @@
 .findRow[aria-busy="true"] .findNum span{display:none}
 @keyframes findBusy{to{opacity:.35}}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
-@container (max-width:600px){.findAlbum{display:none}.full .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
+@container (max-width:600px){.findAlbum{display:none}.full .findRow,.full.noalbum .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
 @container main (max-width:760px){.topbar .search{width:auto;flex:1;min-width:0}}
 @container main (max-width:560px){.srcpill .srcname{display:none}}
 @media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:none}}

@@ -37,8 +37,16 @@
   }
 
   function safeMessage(e) {
-    var m = e && typeof e.message === 'string' ? e.message : String(e);
-    return m.slice(0, 200);
+    // Keep the host's failure categories without forwarding arbitrary SDK text.
+    var m = typeof e === 'string' ? e : e && typeof e.message === 'string' ? e.message : '';
+    if (/subscription/i.test(m)) return 'subscription';
+    if (/authoriz|unauthenticated|not signed in/i.test(m)) return 'authorization';
+    if (/restrict|explicit|parental/i.test(m)) return 'restricted';
+    if (/network|connection|offline|timed out|timeout/i.test(m)) return 'network';
+    if (/not available in|storefront|region/i.test(m)) return 'storefront';
+    var names = ['AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError'];
+    var name = e && e.name;
+    return names.includes(name) ? name : 'unknown';
   }
 
   // MusicKit's own reason code of an error (MKError.errorCode / reason, for example CONTENT_RESTRICTED), when it has one
@@ -206,6 +214,17 @@
     return { path: path, params: params };
   }
 
+  // Apple's artist logos, banners and motion videos. api.music.apple.com answers a read that asks for them with HTTP 400
+  // whatever the token; the web player reads them from its own API host. Every other read stays on MusicKit's host.
+  var EDITORIAL_HOST = 'https://amp-api.music.apple.com';
+  function readOptions(path, params) {
+    var extend = params && typeof params.extend === 'string' ? params.extend.split(',') : [];
+    var editorial = extend.some(function (name) {
+      return /^editorial[A-Za-z]+$/.test(name);
+    });
+    return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
+  }
+
   function createController(deps) {
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
@@ -354,7 +373,8 @@
     // comes back; the request path, query and credentials never appear in an event.
     async function sendApiRead(id, path, params) {
       try {
-        var res = await music.api.music(path, params || {});
+        var options = readOptions(path, params);
+        var res = options ? await music.api.music(path, params, options) : await music.api.music(path, params || {});
         var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
         // The host refuses an event over its size limit without reading which command it answers, so the size is checked
         // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
@@ -541,13 +561,17 @@
 
     function reportViolation(directive, blockedUri) {
       var what = typeof blockedUri === 'string' ? blockedUri : '';
-      var host = what;
+      var host = ['inline', 'eval', 'wasm-eval', 'blob', 'data'].includes(what) ? what : 'unknown';
       try {
-        host = new URL(what).host || what;
+        var url = new URL(what);
+        if (url.protocol === 'https:' || url.protocol === 'http:') host = url.hostname;
+        else if (url.protocol === 'blob:' || url.protocol === 'data:') host = url.protocol.slice(0, -1);
       } catch (_) {
-        /* keyword such as inline or eval */
+        // Never fall back to the raw URI.
       }
-      send('error', { code: 'csp-violation', message: (text(directive) + ' ' + host).slice(0, 200) });
+      var rule = typeof directive === 'string' ? directive.split(/\s/)[0] : '';
+      if (!/^(?:[a-z]+-src(?:-elem|-attr)?|base-uri|form-action|frame-ancestors)$/.test(rule)) rule = 'unknown';
+      send('error', { code: 'csp-violation', message: (rule + ' ' + host).slice(0, 200) });
     }
 
     return { handleCommand: handleCommand, reportViolation: reportViolation, mapItem: mapItem };

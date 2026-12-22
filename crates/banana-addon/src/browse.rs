@@ -1,7 +1,8 @@
 //! Add-on artist and album/playlist (collection) browse types and validation.
 //!
 //! Nothing an add-on sends reaches the page until checked and cleaned here: text is sanitized with [`PlainText`],
-//! SoundCloud user and set permalinks are canonicalized, and raw remote artwork URLs are not passed to the page.
+//! every known source has its own rule for ids and permalinks (see [`browse_ref`]), and raw remote artwork URLs are not
+//! passed to the page: the host downloads those pictures and names them by its own local paths (`providerBrowseArt`).
 
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,13 @@ const MAX_TEXT_BYTES: usize = 512;
 const MAX_DESCRIPTION_BYTES: usize = 1000;
 const MAX_PERMALINK_BYTES: usize = 512;
 pub const MAX_REF_BYTES: usize = 500;
+/// The longest cursor for the next page of an artist's tracks, in bytes.
+pub const MAX_CURSOR_BYTES: usize = 400;
 pub const MAX_COLLECTIONS: usize = 50;
+/// The most credited artists one track or collection may name.
+pub const MAX_CREDITS: usize = 20;
+/// A Spotify id is always this many letters and digits.
+const SPOTIFY_ID_CHARS: usize = 22;
 
 const RESERVED_OWNERS: [&str; 9] = [
     "discover", "search", "you", "pages", "settings", "upload", "stream", "charts", "stations",
@@ -25,6 +32,22 @@ pub enum CollectionKind {
     Ep,
     Single,
     Playlist,
+}
+
+/// The two kinds of page an add-on with `browse` serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowseKind {
+    Artist,
+    Collection,
+}
+
+/// One credited artist of a track or collection as an add-on sends it: the reference that opens the artist's page, and the
+/// name as credited.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddonCredit {
+    pub id: String,
+    pub name: String,
 }
 
 /// Public profile metadata for an artist as an add-on sends it.
@@ -63,8 +86,14 @@ pub struct AddonCollectionSummary {
     pub artwork_url: Option<String>,
     #[serde(default)]
     pub release_year: Option<String>,
+    /// The day it came out: `YYYY-MM-DD`, or only the month or year. Needs `releaseDate` in [`crate::FEATURES`].
+    #[serde(default)]
+    pub release_date: Option<String>,
     #[serde(default)]
     pub track_count: Option<u32>,
+    /// The credited artists. Needs `artists` in [`crate::FEATURES`].
+    #[serde(default)]
+    pub artists: Vec<AddonCredit>,
 }
 
 /// Full album or playlist metadata as an add-on sends it.
@@ -84,8 +113,21 @@ pub struct AddonCollection {
     pub description: Option<String>,
     #[serde(default)]
     pub release_year: Option<String>,
+    /// The day it came out: `YYYY-MM-DD`, or only the month or year. Needs `releaseDate` in [`crate::FEATURES`].
+    #[serde(default)]
+    pub release_date: Option<String>,
     #[serde(default)]
     pub track_count: Option<u32>,
+    /// The credited artists. Needs `artists` in [`crate::FEATURES`].
+    #[serde(default)]
+    pub artists: Vec<AddonCredit>,
+}
+
+/// A credited artist sent to the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderCredit {
+    pub id: String,
+    pub name: PlainText,
 }
 
 /// Sanitized artist view sent to the page.
@@ -121,7 +163,11 @@ pub struct ProviderCollectionSummaryView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_year: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<ProviderCredit>,
 }
 
 /// Sanitized collection metadata sent to the page.
@@ -140,7 +186,21 @@ pub struct ProviderCollectionView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_year: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<ProviderCredit>,
+}
+
+/// Whether `value` may stand for where the next page of an artist's tracks starts: a word of the add-on's own that the page
+/// hands back unchanged (`artistTracks`). Printable ASCII without quotes or angle brackets, so it can travel in any
+/// message.
+pub fn is_cursor(value: &str) -> bool {
+    (1..=MAX_CURSOR_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"' | b'\''))
 }
 
 /// Whether `value` is a syntactically valid browse reference (permalink or provider id) from the page.
@@ -150,6 +210,71 @@ pub fn is_browse_ref(value: &str) -> bool {
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"' | b'\''))
+}
+
+/// The 22 character id in `spotify:<kind>:<id>`, or `None` for anything else.
+pub(crate) fn spotify_id<'a>(uri: &'a str, kind: &str) -> Option<&'a str> {
+    let id = uri
+        .strip_prefix("spotify:")?
+        .strip_prefix(kind)?
+        .strip_prefix(':')?;
+    (id.len() == SPOTIFY_ID_CHARS && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(id)
+}
+
+/// The page reference `value` in the form an add-on of `source` is asked with, or `None` when it cannot name a page of that
+/// source. Spotify pages are named by `spotify:artist:<id>` and `spotify:album:<id>` only. The other sources keep the
+/// check every reference has passed already ([`is_browse_ref`]).
+pub fn browse_ref(source: &str, kind: BrowseKind, value: &str) -> Option<String> {
+    let value = value.trim();
+    let ok = match (source, kind) {
+        ("spotify", BrowseKind::Artist) => spotify_id(value, "artist").is_some(),
+        ("spotify", BrowseKind::Collection) => spotify_id(value, "album").is_some(),
+        _ => is_browse_ref(value),
+    };
+    ok.then(|| value.to_owned())
+}
+
+/// The permalink to show for an artist of `source`. For Spotify it has to be the public page of that very `id`.
+fn artist_permalink(source: &str, id: &str, raw: &str) -> Option<String> {
+    match source {
+        "soundcloud" => canonical_soundcloud_user(raw),
+        "spotify" => spotify_page("artist", id, raw),
+        _ => generic_https_permalink(raw),
+    }
+}
+
+/// The same for an album or playlist. Spotify has albums only: EPs and singles are albums there too.
+fn collection_permalink(source: &str, id: &str, raw: &str) -> Option<String> {
+    match source {
+        "soundcloud" => canonical_soundcloud_set(raw),
+        "spotify" => spotify_page("album", id, raw),
+        _ => generic_https_permalink(raw),
+    }
+}
+
+fn spotify_page(kind: &str, uri: &str, raw: &str) -> Option<String> {
+    let page = format!("https://open.spotify.com/{kind}/{}", spotify_id(uri, kind)?);
+    (raw == page).then_some(page)
+}
+
+/// The credits of a track or collection that name an artist page of `source`, in the add-on's order. SoundCloud's page is
+/// found from the permalink, so it has none.
+pub fn to_credits(source: &str, credits: &[AddonCredit]) -> Vec<ProviderCredit> {
+    credits
+        .iter()
+        .filter_map(|credit| {
+            let ok = match source {
+                "soundcloud" => false,
+                "spotify" => spotify_id(&credit.id, "artist").is_some(),
+                _ => item_id(&credit.id),
+            };
+            let name = clean_text(&credit.name, MAX_TEXT_BYTES).filter(|_| ok)?;
+            Some(ProviderCredit {
+                id: credit.id.clone(),
+                name,
+            })
+        })
+        .collect()
 }
 
 fn item_id(value: &str) -> bool {
@@ -178,6 +303,34 @@ fn clean_year(value: &str) -> Option<String> {
         return Some(trimmed.to_owned());
     }
     None
+}
+
+/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, when that day exists.
+fn clean_date(value: &str) -> Option<String> {
+    let mut parts = value.split('-');
+    let year = clean_year(parts.next()?)?;
+    let mut number = |max: u32| match parts.next() {
+        None => Some(None),
+        Some(part) if part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit()) => part
+            .parse()
+            .ok()
+            .filter(|n| (1..=max).contains(n))
+            .map(Some),
+        Some(_) => None,
+    };
+    let (month, day) = (number(12)?, number(31)?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let year_number: u32 = year.parse().ok()?;
+    let leap = year_number % 4 == 0 && (year_number % 100 != 0 || year_number % 400 == 0);
+    let days = match month {
+        Some(4 | 6 | 9 | 11) => 30,
+        Some(2) if leap => 29,
+        Some(2) => 28,
+        _ => 31,
+    };
+    (value.len() <= 10 && day.is_none_or(|day| day <= days)).then(|| value.to_owned())
 }
 
 fn is_slug(part: &str) -> bool {
@@ -266,10 +419,7 @@ pub fn to_artist_view(source: &str, artist: &AddonArtist) -> Option<ProviderArti
         return None;
     }
     let name = clean_text(&artist.name, MAX_TEXT_BYTES)?;
-    let permalink = match source {
-        "soundcloud" => canonical_soundcloud_user(&artist.permalink)?,
-        _ => generic_https_permalink(&artist.permalink)?,
-    };
+    let permalink = artist_permalink(source, &artist.id, &artist.permalink)?;
     Some(ProviderArtistView {
         id: artist.id.clone(),
         name,
@@ -299,10 +449,7 @@ pub fn to_collection_summary_view(
     }
     let title = clean_text(&summary.title, MAX_TEXT_BYTES)?;
     let artist = clean_text(&summary.artist, MAX_TEXT_BYTES)?;
-    let permalink = match source {
-        "soundcloud" => canonical_soundcloud_set(&summary.permalink)?,
-        _ => generic_https_permalink(&summary.permalink)?,
-    };
+    let permalink = collection_permalink(source, &summary.id, &summary.permalink)?;
     Some(ProviderCollectionSummaryView {
         id: summary.id.clone(),
         title,
@@ -310,7 +457,9 @@ pub fn to_collection_summary_view(
         artist,
         permalink,
         release_year: summary.release_year.as_deref().and_then(clean_year),
+        release_date: summary.release_date.as_deref().and_then(clean_date),
         track_count: summary.track_count,
+        artists: to_credits(source, &summary.artists),
     })
 }
 
@@ -324,17 +473,13 @@ pub fn to_collection_view(
     }
     let title = clean_text(&collection.title, MAX_TEXT_BYTES)?;
     let artist = clean_text(&collection.artist, MAX_TEXT_BYTES)?;
-    let permalink = match source {
-        "soundcloud" => canonical_soundcloud_set(&collection.permalink)?,
-        _ => generic_https_permalink(&collection.permalink)?,
-    };
-    let artist_permalink = collection
-        .artist_permalink
-        .as_deref()
-        .and_then(|raw| match source {
-            "soundcloud" => canonical_soundcloud_user(raw),
-            _ => generic_https_permalink(raw),
-        });
+    let permalink = collection_permalink(source, &collection.id, &collection.permalink)?;
+    let artists = to_credits(source, &collection.artists);
+    let artist_permalink = collection.artist_permalink.as_deref().and_then(|raw| {
+        // The link has to be the page of the first credited artist where the source names pages by id.
+        let id = artists.first().map_or("", |credit| credit.id.as_str());
+        artist_permalink(source, id, raw)
+    });
     Some(ProviderCollectionView {
         id: collection.id.clone(),
         title,
@@ -347,6 +492,8 @@ pub fn to_collection_view(
             .as_deref()
             .and_then(|s| clean_text(s, MAX_DESCRIPTION_BYTES)),
         release_year: collection.release_year.as_deref().and_then(clean_year),
+        release_date: collection.release_date.as_deref().and_then(clean_date),
         track_count: collection.track_count,
+        artists,
     })
 }

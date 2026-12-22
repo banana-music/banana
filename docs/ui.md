@@ -10,7 +10,7 @@ The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`,
 |---|---|
 | top level | `main.js`, `state.js` (shared state), `router.js` (the current view), `host.js` (the only link to the app), feature modules such as `actions.js`, `radio.js`, `shortcuts.js` and `sleepTimer.js` |
 | `host/` | `commands.js` sends commands, `snapshot.js` applies the app's queue snapshots, `preview.js` simulates playback when there is no app |
-| `views/` | One module per screen, such as `home.js`, `library.js`, `album.js`, `artist.js`, `playlist.js`, `search.js`, `settings.js` and `sidebar.js`, plus the Apple pages. `views/index.js` picks the view for the route and draws it |
+| `views/` | One module per screen, such as `home.js`, `library.js`, `album.js`, `artist.js`, `playlist.js`, `search.js`, `settings.js` and `sidebar.js`, plus the Apple, SoundCloud and Spotify pages. `views/index.js` picks the view for the route and draws it |
 | `player/` | The player bar, Now playing, the mini and fullscreen players, sliders and the song change animation |
 | `logic/` | Pure functions with no DOM: cleaning data from the app, search ranking, playlists, colors, settings |
 | `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, and `art.js` and `artRegistry.js` for covers |
@@ -23,6 +23,12 @@ Views draw by building HTML strings and replacing the view's content. Clicks and
 Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. From the keyboard, use Ctrl+Space to toggle a row, Shift+Up or Shift+Down to extend the range, and Tab to reach the actions. Ctrl+A selects the current list, including rows that Up next has yet to draw. Escape clears the selection.
 
 `selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only.
+
+## Dragging songs
+
+Drag a song, selection, album or playlist card onto a local playlist, the New playlist button or the line in Up next. Drag a queue or local playlist row vertically to reorder it. Drag it sideways out of the list to copy songs elsewhere. Sorted playlists need Original order for reordering.
+
+With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to choose a destination. Arrow keys move through the menu, Enter adds the songs and Escape cancels. Alt+Up and Alt+Down reorder rows within their list. Queue moves stay within the same source.
 
 ## Talking to the host
 
@@ -42,11 +48,11 @@ The app serves every file with this Content Security Policy, set in `crates/bana
 
 ```
 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self';
-connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none';
+connect-src 'none'; media-src 'self'; object-src 'none'; frame-src 'none'; worker-src 'none';
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 ```
 
-So the page has no inline scripts or styles, no `style` or event handler attributes, no remote files and no network requests. Covers come from the app's own `/art/` route. `tests/ui/static.test.mjs` checks the shipped files for these rules.
+So the page has no inline scripts or styles, no `style` or event handler attributes, no remote files and no network requests. Covers come from the app's own `/art/` route. An artist page's motion header comes from the `/media/` route: the app downloads Apple's clip into memory and drops it when the page is left. `tests/ui/static.test.mjs` checks the shipped files for these rules.
 
 ## Adding a file
 

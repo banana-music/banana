@@ -9,10 +9,11 @@ pub const WINDOW_TITLE: &str = "Banana";
 
 /// The one policy for the page. It is sent as a header on every UI response and
 /// is not repeated in a `<meta>` tag. Scripts and styles come only from the
-/// app's own files: no inline script or style, no eval, no `data:` or `blob:`.
+/// app's own files: no inline script or style, no eval, no `data:` or `blob:`. The
+/// only media is an artist page's motion header, served from memory at `/media/`.
 pub const CSP_HEADER: &str = concat!(
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; ",
-    "connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; ",
+    "connect-src 'none'; media-src 'self'; object-src 'none'; frame-src 'none'; worker-src 'none'; ",
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 );
 
@@ -101,10 +102,11 @@ pub const SOUNDCLOUD_HOME: &str = "https://soundcloud.com/";
 
 /// A link the page may open in the user's browser (never in a Banana window):
 /// the SoundCloud home page, a public track or playlist page in the exact
-/// canonical form the host uses, or the page of one Apple Music or Spotify
-/// song in the exact form the page builds. Everything else returns `None`.
+/// canonical form the host uses, the page of one Apple Music song, or of one
+/// Spotify song, artist or album, in the exact form the page builds. Everything
+/// else returns `None`.
 pub fn external_link(uri: &str) -> Option<&str> {
-    if uri == SOUNDCLOUD_HOME || is_song_page(uri) {
+    if uri == SOUNDCLOUD_HOME || is_service_page(uri) {
         return Some(uri);
     }
     if banana_addon::canonical_soundcloud_user(uri).as_deref() == Some(uri) {
@@ -115,9 +117,9 @@ pub fn external_link(uri: &str) -> Option<&str> {
 }
 
 /// `https://music.apple.com/<storefront>/song/<catalog id>` or
-/// `https://open.spotify.com/track/<22-character id>`: the plain ASCII forms a
-/// song's own page uses, with no query, fragment or extra segment.
-fn is_song_page(uri: &str) -> bool {
+/// `https://open.spotify.com/<track, artist or album>/<22-character id>`: the
+/// plain ASCII forms those pages use, with no query, fragment or extra segment.
+fn is_service_page(uri: &str) -> bool {
     if let Some(rest) = uri.strip_prefix("https://music.apple.com/") {
         let mut parts = rest.split('/');
         return matches!(
@@ -128,8 +130,13 @@ fn is_song_page(uri: &str) -> bool {
                     && banana_ipc::is_apple_path_id(id)
         );
     }
-    uri.strip_prefix("https://open.spotify.com/track/")
-        .is_some_and(|id| id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    uri.strip_prefix("https://open.spotify.com/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(kind, id)| {
+            matches!(kind, "track" | "artist" | "album")
+                && id.len() == 22
+                && id.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
 }
 
 pub fn browser_arguments() -> String {

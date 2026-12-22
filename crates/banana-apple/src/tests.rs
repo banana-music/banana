@@ -1,11 +1,12 @@
-//! Crate-level tests: the dormant gate, the state machine, the protocol, and the supervisor against the fake helper.
+//! Crate-level tests: the host gate and its confinement, the state machine, the protocol, and the supervisor against the fake
+//! helper.
 
 use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
 use crate::supervisor::{
-    CommandError, DropReason, IssuedToken, Notice, StartError, SupervisorConfig, TokenError,
-    TokenSource, start, start_unchecked,
+    CommandError, DropReason, IssuedToken, Notice, SupervisorConfig, TokenError, TokenSource,
+    start_unchecked,
 };
 use banana_core::secret::Secret;
 use banana_core::track::PlainText;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-// ---------- dormant gate ----------
+// ---------- host gate ----------
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(read) = std::fs::read_dir(dir) else {
@@ -34,11 +35,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Keep the host gate off and constrain desktop references to its Apple module.
+/// Keep the host gate on and constrain every reference to this crate to the desktop's Apple module.
 #[test]
-fn dormant() {
+fn apple_host_is_on_and_references_stay_confined() {
     let enabled = std::hint::black_box(crate::APPLE_HOST_ENABLED);
-    assert!(!enabled, "flip this test together with the gate");
+    assert!(enabled, "the Apple host gate is on for every build");
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates dir");
@@ -77,17 +78,19 @@ fn dormant() {
     desktop_reaches_its_apple_module_only_through_the_allowlist(&crates.join("banana-desktop"));
 }
 
-/// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), and only the
-/// token importer names it, as `apple::token`. The router or core thread file is added here by full path in the change that
-/// flips the gates.
+/// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), only the
+/// token importer names it as `apple::token`, and the core thread names it once as `apple::wiring::starter(`, the builder
+/// of the Apple side (it returns nothing while a gate is off).
 fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     let mut files = Vec::new();
     walk(desktop, &mut files);
     let module = desktop.join("src").join("apple");
     let lib = desktop.join("src").join("lib.rs");
     let importer = desktop.join("src").join("bin").join("musickit_token.rs");
+    let core_thread = desktop.join("src").join("core_thread.rs");
     let mut declared = 0;
     let mut named = 0;
+    let mut wired = 0;
     for file in files
         .iter()
         .filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.starts_with(&module))
@@ -104,6 +107,10 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
             declared += 1;
         }
         for (at, _) in text.match_indices("apple::") {
+            if file == &core_thread && text[at..].starts_with("apple::wiring::starter(") {
+                wired += 1;
+                continue;
+            }
             assert!(
                 file == &importer && text[at..].starts_with("apple::token::"),
                 "{} names the apple module",
@@ -114,24 +121,9 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     }
     assert_eq!(declared, 1, "lib.rs declares the module once");
     assert_eq!(named, 1, "only the importer names apple::token");
-}
-
-#[test]
-fn start_refuses_while_disabled() {
-    let config = SupervisorConfig {
-        spec: SpawnSpec {
-            electron_exe: std::env::temp_dir(),
-            app_dir: std::env::temp_dir(),
-            data_dir: std::env::temp_dir(),
-        },
-        policy: Policy::default(),
-        app_name: "Banana".into(),
-        app_build: "0".into(),
-        in_flight_expiry: Duration::from_secs(15),
-    };
     assert_eq!(
-        start(config, Tokens::ok()).unwrap_err(),
-        StartError::Disabled
+        wired, 1,
+        "only the core thread names apple::wiring::starter, once"
     );
 }
 
@@ -228,7 +220,7 @@ fn every_command_encodes_with_its_exact_wire_shape() {
         );
     }
     let configure = Command::Configure {
-        developer_token: jwt(),
+        developer_token: Some(jwt()),
         app_name: "Banana".into(),
         app_build: "1.2.3".into(),
     }
@@ -310,22 +302,22 @@ fn out_of_range_commands_are_refused_before_they_are_sent() {
             params: BTreeMap::new(),
         },
         Command::Configure {
-            developer_token: Secret::new("not-a-jwt".into()),
+            developer_token: Some(Secret::new("not-a-jwt".into())),
             app_name: "Banana".into(),
             app_build: "1".into(),
         },
         Command::Configure {
-            developer_token: jwt(),
+            developer_token: Some(jwt()),
             app_name: "Ban\nana".into(),
             app_build: "1".into(),
         },
         Command::Configure {
-            developer_token: Secret::new(format!(
+            developer_token: Some(Secret::new(format!(
                 "{}.{}.{}",
                 "a".repeat(2000),
                 "b".repeat(2000),
                 "c".repeat(200)
-            )),
+            ))),
             app_name: "B".into(),
             app_build: "1".into(),
         },
@@ -387,7 +379,7 @@ fn queue_of_300_ids_fits_the_command_limit() {
 fn the_token_never_shows_in_debug_output() {
     let secret = jwt();
     let command = Command::Configure {
-        developer_token: secret,
+        developer_token: Some(secret),
         app_name: "Banana".into(),
         app_build: "1".into(),
     };
@@ -446,6 +438,24 @@ fn valid_events_parse() {
     assert!(matches!(n.event, Event::NowPlaying(NowPlaying::Item(ref t)) if t.artwork.is_none()));
     let c = parse_event(&line("nowPlaying", r#"{"id":null}"#)).expect("cleared");
     assert_eq!(c.event, Event::NowPlaying(NowPlaying::Cleared));
+    let t = parse_event(&line("token", r#"{"source":"web","expiresInS":4567000}"#)).expect("token");
+    assert_eq!(
+        t.event,
+        Event::Token(TokenInUse {
+            origin: TokenOrigin::Web,
+            expires_in: Some(secs(4_567_000)),
+        })
+    );
+    parse_event(&line("token", r#"{"source":"stored"}"#)).expect("token");
+    for bad in [
+        r#"{"source":"web"}"#,
+        r#"{"source":"other","expiresInS":5}"#,
+        r#"{"source":"web","expiresInS":-1}"#,
+        r#"{"source":"web","expiresInS":99999999}"#,
+        r#"{"source":"web","expiresInS":5,"developerToken":"x"}"#,
+    ] {
+        assert!(parse_event(&line("token", bad)).is_err(), "{bad}");
+    }
     parse_event(&line("time", r#"{"s":1.5,"durationS":200}"#)).expect("time");
     parse_event(&line("time", r#"{"s":1.5}"#)).expect("time");
     let q = parse_event(&line(
@@ -1132,6 +1142,80 @@ fn token_is_renewed_by_a_planned_restart_while_idle() {
     assert_eq!(m.restarts(), 0);
 }
 
+fn token_rejected() -> Event {
+    Event::Error(HelperError {
+        code: ErrorCode::TokenRejected,
+        message: "refused".into(),
+    })
+}
+
+/// The web player's token replaces the stored one that was sent, and its expiry decides when the token is renewed.
+#[test]
+fn the_token_the_helper_found_sets_the_renewal_time() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    m.step(secs(2), Input::Event(good_ready()));
+    m.step(
+        secs(2),
+        Input::TokenIssued {
+            expires_in: secs(3 * 3600),
+        },
+    );
+    let web = TokenInUse {
+        origin: TokenOrigin::Web,
+        expires_in: Some(secs(50 * 86_400)),
+    };
+    m.step(secs(3), Input::Event(Event::Token(web)));
+    m.step(secs(4), Input::Event(configured()));
+    assert_eq!(
+        m.next_deadline(secs(5)),
+        Some(secs(3 + 50 * 86_400 - 3600)),
+        "the stored token's three hours no longer count"
+    );
+}
+
+/// A token Apple refuses is renewed once, at a quiet moment, and a second refusal soon after does not restart again.
+#[test]
+fn a_refused_token_is_renewed_once_and_does_not_loop() {
+    let mut m = ready_machine(secs(50 * 86_400));
+    m.step(secs(10), Input::Event(playback(Playback::Playing)));
+    m.step(secs(20), Input::Event(token_rejected()));
+    assert!(
+        !closes(&m.step(secs(60), Input::Tick)),
+        "a playing track is not cut off"
+    );
+    m.step(secs(90), Input::Event(playback(Playback::Paused)));
+    assert!(closes(&m.step(secs(95), Input::Tick)));
+    assert!(spawns(&m.step(secs(96), Input::Exited(Some(0)))));
+    assert_eq!(m.restarts(), 0, "not a failure");
+    m.step(secs(96), Input::Spawned);
+    m.step(secs(97), Input::Event(good_ready()));
+    m.step(
+        secs(97),
+        Input::TokenIssued {
+            expires_in: secs(50 * 86_400),
+        },
+    );
+    m.step(secs(98), Input::Event(configured()));
+    // The new token is refused as well.
+    m.step(secs(100), Input::Event(token_rejected()));
+    assert!(!closes(&m.step(secs(3600), Input::Tick)));
+    // An hour after the first refusal one more renewal is allowed.
+    m.step(secs(3700), Input::Event(token_rejected()));
+    assert!(closes(&m.step(secs(3701), Input::Tick)));
+}
+
+/// Music that never pauses is interrupted at a track boundary, or after ten minutes at the latest.
+#[test]
+fn a_refused_token_waits_for_a_track_boundary_at_most_ten_minutes() {
+    let mut m = ready_machine(secs(50 * 86_400));
+    m.step(secs(10), Input::Event(playback(Playback::Playing)));
+    m.step(secs(20), Input::Event(token_rejected()));
+    assert!(!closes(&m.step(secs(619), Input::Tick)));
+    assert!(closes(&m.step(secs(620), Input::Tick)));
+}
+
 #[test]
 fn token_is_renewed_even_while_playing_at_the_hard_margin() {
     let ttl = secs(4 * 3600);
@@ -1800,7 +1884,7 @@ fn supervised_helper_reaches_ready_and_takes_commands() {
     assert_eq!(
         handle
             .send(&Command::Configure {
-                developer_token: jwt(),
+                developer_token: Some(jwt()),
                 app_name: "B".into(),
                 app_build: "1".into()
             })
@@ -2058,9 +2142,23 @@ fn cdm_unavailable_waits_for_retry_and_then_recovers() {
     handle.shutdown();
 }
 
+/// Without a stored token the helper can still find the web player's, so the configure goes out without one.
 #[test]
-fn a_failed_token_mint_is_final() {
+fn a_failed_token_mint_still_configures_the_helper() {
     let sb = Sandbox::new("normal");
+    let tokens = Tokens {
+        minted: Arc::new(AtomicU32::new(0)),
+        fail: true,
+    };
+    let handle = start_unchecked(sb.config(quick()), tokens).expect("start");
+    wait_status(&handle, Status::Ready);
+    assert!(sb.read("received.log").contains("configure tokenlen=0"));
+    handle.shutdown();
+}
+
+#[test]
+fn a_helper_with_no_token_at_all_is_final() {
+    let sb = Sandbox::new("no-token");
     let tokens = Tokens {
         minted: Arc::new(AtomicU32::new(0)),
         fail: true,

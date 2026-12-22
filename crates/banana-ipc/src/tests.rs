@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound watchLevels requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -664,6 +664,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::PlayNext,
         OpName::PlayNextRun,
         OpName::AddToEnd,
+        OpName::InsertBefore,
         OpName::AppendArtistTrack,
         OpName::PlayNow,
         OpName::StartCollection,
@@ -690,6 +691,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestDiagnostics,
         OpName::RequestLibrary,
         OpName::RequestSettings,
+        OpName::RequestPlaylistGenre,
+        OpName::SetPlaylistGenre,
         OpName::SetSetting,
         OpName::SetSound,
         OpName::WindowTheme,
@@ -706,6 +709,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleSearch,
         OpName::AppleArtist,
         OpName::AppleArtistPlay,
+        OpName::AppleArtistMotion,
         OpName::AppleMix,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
@@ -715,6 +719,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::ProviderSearchCatalog,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
+        OpName::ProviderArtistTracks,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -745,6 +750,33 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
 }
 
 #[test]
+fn playlist_genre_operations_accept_only_exact_ui_payloads() {
+    let key = format!("apple:{}", "a".repeat(64));
+    let read = |sender, payload| input(&envelope(sender, "requestPlaylistGenre", payload));
+    let write = |payload| input(&envelope("ui", "setPlaylistGenre", payload));
+    assert!(matches!(
+        decode(&read("ui", json!({"key": key})), Sender::Ui),
+        Ok((7, Inbound::RequestPlaylistGenre(saved_key))) if saved_key == key
+    ));
+    assert!(matches!(
+        decode(&write(json!({"key": key, "genre": null})), Sender::Ui),
+        Ok((7, Inbound::SetPlaylistGenre { key: saved_key, genre: None })) if saved_key == key
+    ));
+    assert_eq!(
+        decode(&write(json!({"key": key})), Sender::Ui).unwrap_err(),
+        IpcError::Schema
+    );
+    assert_eq!(
+        decode(&read("shell", json!({"key": key})), Sender::Shell).unwrap_err(),
+        IpcError::NotAllowed
+    );
+    assert_eq!(
+        decode(&read("ui", json!({"key": "a".repeat(257)})), Sender::Ui).unwrap_err(),
+        IpcError::Bounds
+    );
+}
+
+#[test]
 fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() {
     use banana_core::{ids::EntryId, queue::MoveDirection};
     let track = json!({
@@ -757,6 +789,16 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
     });
     let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
 
+    let (_, message) = run("insertBefore", json!({"tracks":[track,track],"before":77})).unwrap();
+    assert!(
+        matches!(message, Inbound::Command(Command::InsertBefore { tracks, before: Some(id) }) if tracks.len()==2 && id.get()==77)
+    );
+    let mut forged = track.clone();
+    forged["origin"] = json!("pick");
+    assert_eq!(
+        run("insertBefore", json!({"tracks":[track,forged]})).unwrap_err(),
+        IpcError::Schema
+    );
     let (_, message) = run("addToEnd", json!({"track": track.clone()})).unwrap();
     match message {
         Inbound::Command(Command::AddToEnd { track }) => {
@@ -1632,6 +1674,31 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         decode(&request("ui", "appleArtist", json!({"artist": "5765.a_b-c"})), Sender::Ui),
         Ok((7, Inbound::AppleArtist { artist })) if artist.as_str() == "5765.a_b-c"
     ));
+    // The motion header names an artist, or nothing when the page leaves it.
+    assert!(matches!(
+        decode(&request("ui", "appleArtistMotion", json!({"artist": "5765", "wide": true})), Sender::Ui),
+        Ok((7, Inbound::AppleArtistMotion { artist: Some(artist), wide: true, still: false })) if artist.as_str() == "5765"
+    ));
+    assert!(matches!(
+        decode(
+            &request(
+                "ui",
+                "appleArtistMotion",
+                json!({"wide": false, "still": false})
+            ),
+            Sender::Ui
+        ),
+        Ok((7, Inbound::AppleArtistMotion { artist: None, .. }))
+    ));
+    for bad in [
+        json!({"artist": "../x"}),
+        json!({"url": "https://mvod.itunes.apple.com/a"}),
+    ] {
+        assert!(
+            decode(&request("ui", "appleArtistMotion", bad.clone()), Sender::Ui).is_err(),
+            "{bad}"
+        );
+    }
     assert!(matches!(
         decode(
             &request(
@@ -1922,6 +1989,8 @@ fn apple_outbound_messages_have_exact_json() {
     let cid = |id: &str| banana_core::ids::CatalogId::new(id).unwrap();
     let page = Outbound::AppleArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
+        banner: false,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1962,6 +2031,8 @@ fn apple_outbound_messages_have_exact_json() {
     );
     let full = Outbound::AppleArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
+        banner: true,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1986,7 +2057,7 @@ fn apple_outbound_messages_have_exact_json() {
     };
     assert_eq!(
         serde_json::to_value(&full).unwrap(),
-        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "songs": [], "albums": [],
+        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "banner": true, "songs": [], "albums": [],
             "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
             "similar": [{"id": "77", "name": "Other"}],
             "years": [{"id": "301", "year": 2018}]}})
@@ -2292,6 +2363,7 @@ fn search_contract_fixture_matches_the_wire_types() {
     };
     let song = |position: u32, id: &str, title: &str, artist: &str, album: &str, ms: u32| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            genre_names: Vec::new(),
             occurrence_key: format!("w2-9-{position}"),
             position,
             track: TrackMeta {
@@ -2724,6 +2796,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
         collection: collection.clone(),
         items: vec![
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: "w3-7-0".into(),
                 position: 0,
                 track: track.clone(),
@@ -2731,6 +2804,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 art_key: AppleBrowseArtKey::new("b7-0"),
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: "w3-7-1".into(),
                 position: 1,
                 track: track.clone(),
@@ -2944,6 +3018,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
     let rows: Vec<AppleBrowseItem> = (0..MAX_APPLE_BROWSE_ROWS)
         .map(|n| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: format!("w3-7-{n}"),
                 position: n as u32,
                 track: TrackMeta {
@@ -3349,6 +3424,47 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         IpcError::Schema
     );
 
+    // A page of an artist's tracks: the first has no cursor, a later one hands back the cursor it was given.
+    let (_, message) = run(
+        "providerArtistTracks",
+        json!({"source": "soundcloud", "ref": " https://soundcloud.com/uploader "}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::ProviderArtistTracks { ref source, ref target, cursor: None }
+            if source == "soundcloud" && target == "https://soundcloud.com/uploader"
+    ));
+    let (_, message) = run(
+        "providerArtistTracks",
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": "o=1234&n=2"}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::ProviderArtistTracks { cursor: Some(ref cursor), .. } if cursor == "o=1234&n=2"
+    ));
+    for bad in [
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": ""}),
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": "a b"}),
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "cursor": "a".repeat(401)}),
+        json!({"source": "soundcloud", "ref": "https://soundcloud.com/<bad>"}),
+        json!({"source": "S", "ref": "https://soundcloud.com/uploader"}),
+    ] {
+        assert_eq!(
+            run("providerArtistTracks", bad).unwrap_err(),
+            IpcError::Bounds
+        );
+    }
+    assert_eq!(
+        run(
+            "providerArtistTracks",
+            json!({"source": "soundcloud", "ref": "https://soundcloud.com/uploader", "extra": 1})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
+
     let (_, message) = run(
         "setAddonEnabled",
         json!({"id": "soundcloud-web", "enabled": true}),
@@ -3447,6 +3563,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         OpName::ProviderSearchCatalog,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
+        OpName::ProviderArtistTracks,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3466,6 +3583,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         source: "soundcloud".into(),
         query_id: 4,
         tracks: Vec::new(),
+        credits: vec![Vec::new()],
         failed: true,
     };
     assert_eq!(
@@ -3488,6 +3606,69 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .unwrap(),
     )
     .unwrap();
+    // What a page answer carries beside its tracks: who is credited, why it failed, and later its pictures.
+    let credited = Outbound::ProviderArtist {
+        source: "spotify".into(),
+        query_id: 6,
+        artist: None,
+        tracks: Vec::new(),
+        credits: banana_addon::to_credits(
+            "spotify",
+            &serde_json::from_value::<Vec<banana_addon::AddonCredit>>(
+                json!([{"id": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF", "name": "Band"}]),
+            )
+            .unwrap(),
+        )
+        .into_iter()
+        .map(|credit| vec![credit])
+        .collect(),
+        collections: Vec::new(),
+        failed: true,
+        problem: Some(BrowseProblem::RateLimited),
+    };
+    assert_eq!(
+        serde_json::to_value(&credited).unwrap(),
+        json!({"op": "providerArtist", "payload": {"source": "spotify", "query_id": 6, "tracks": [],
+            "credits": [[{"id": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF", "name": "Band"}]],
+            "collections": [], "failed": true, "problem": "rateLimited"}})
+    );
+    for (problem, word) in [
+        (BrowseProblem::Offline, "offline"),
+        (BrowseProblem::NotFound, "notFound"),
+        (BrowseProblem::SignedOut, "signedOut"),
+        (BrowseProblem::TimedOut, "timedOut"),
+        (BrowseProblem::Off, "off"),
+    ] {
+        assert_eq!(serde_json::to_value(problem).unwrap(), json!(word));
+    }
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderCollection {
+            source: "soundcloud".into(),
+            query_id: 7,
+            collection: None,
+            tracks: Vec::new(),
+            credits: Vec::new(),
+            failed: true,
+            problem: None,
+        })
+        .unwrap(),
+        json!({"op": "providerCollection",
+            "payload": {"source": "soundcloud", "query_id": 7, "tracks": [], "failed": true}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderBrowseArt {
+            source: "spotify".into(),
+            query_id: 6,
+            covers: vec![crate::ProviderCover {
+                index: 0,
+                art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+                of: None,
+            }],
+        })
+        .unwrap(),
+        json!({"op": "providerBrowseArt", "payload": {"source": "spotify", "query_id": 6,
+            "covers": [{"index": 0, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
+    );
     let catalog = Outbound::ProviderSearchCatalog {
         source: "soundcloud".into(),
         query_id: 5,
@@ -3533,6 +3714,52 @@ fn addons_and_provider_results_have_stable_wire_names() {
                 {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"},
                 {"index": 0, "art_url": "/art/fedcba9876543210fedcba9876543210.jpg", "of": "artist"},
                 {"index": 1, "art_url": "/art/00112233445566778899aabbccddeeff.png", "of": "collection"}]}})
+    );
+    let pictures = Outbound::ProviderBrowseArt {
+        source: "soundcloud".into(),
+        query_id: 5,
+        covers: vec![crate::ProviderCover {
+            index: 0,
+            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+            of: None,
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&pictures).unwrap(),
+        json!({"op": "providerBrowseArt",
+            "payload": {"source": "soundcloud", "query_id": 5, "covers": [
+                {"index": 0, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
+    );
+    let tracks = |next: Option<&str>, failed: bool| Outbound::ProviderArtistTracks {
+        source: "soundcloud".into(),
+        query_id: 6,
+        tracks: Vec::new(),
+        next: next.map(str::to_owned),
+        partial: false,
+        failed,
+    };
+    assert_eq!(
+        serde_json::to_value(tracks(Some("o=9"), false)).unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "next": "o=9", "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderArtistTracks {
+            source: "soundcloud".into(),
+            query_id: 6,
+            tracks: Vec::new(),
+            next: None,
+            partial: true,
+            failed: false,
+        })
+        .unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "partial": true, "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(tracks(None, true)).unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "failed": true}})
     );
     assert_eq!(
         serde_json::to_value(Outbound::Addons {

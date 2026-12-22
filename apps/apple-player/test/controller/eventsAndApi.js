@@ -70,6 +70,25 @@ test('apiRequest returns data or a bounded failure, always tied to the command i
   assert.deepEqual(t.sent[1], { op: 'apiResult', payload: { ok: false, code: 'api-failed', status: 403 }, replyTo: 9 });
 });
 
+test('only editorial reads of the catalog go to the web player API host, and MusicKit still sends them', async () => {
+  const urls = [];
+  const t = setup({ api: { async music(...args) { urls.push(args); return { data: { data: [] } }; } } });
+  await configure(t.ctl);
+  const read = async (path, params) => {
+    await t.ctl.handleCommand({ id: 30, op: 'apiRequest', payload: { path, params } });
+    return urls.at(-1);
+  };
+  const artist = '/v1/catalog/br/artists/159260351';
+  for (const extend of ['editorialArtwork', 'editorialVideo', 'artistBio,editorialArtwork']) {
+    const params = { views: 'latest-release', extend };
+    assert.deepEqual(await read(artist, params), [artist, params, { url: 'https://amp-api.music.apple.com' + artist }]);
+  }
+  for (const [path, params] of [
+    [artist, { views: 'latest-release' }], [artist, { extend: 'artistBio' }], [artist, { extend: true }], [artist, { extend: 'x-editorialArtwork' }],
+    ['/v1/me/library/artists', { extend: 'editorialArtwork' }], ['/v1/catalog/br/search', { term: 'editorialArtwork' }],
+  ]) assert.deepEqual(await read(path, params), [path, params]);
+});
+
 test('an apiRequest answer the host would refuse for its size is a small refusal that carries the command id', async () => {
   // 100000 euro signs are 100000 characters (under the preload's character check) but 300000 UTF-8 bytes (over the host's limit).
   const answers = { huge: 'x'.repeat(400000), multibyte: '\u20ac'.repeat(100000), fine: 'ab '.repeat(70000), cyclic: null };
@@ -123,4 +142,23 @@ test('CSP violations report the directive and host only', async () => {
   assert.equal(t.sent[0].payload.message, 'connect-src evil.example');
   t.ctl.reportViolation('script-src', 'inline');
   assert.equal(t.sent[1].payload.message, 'script-src inline');
+});
+
+test('CSP reports discard opaque and malformed URI contents', () => {
+  const t = setup();
+  for (const [uri, label] of [['data:text/plain,private', 'data'], ['blob:https://example.org/private', 'blob'],
+    ['/private', 'unknown'], ['https://example.org:1234/private', 'example.org']]) {
+    t.ctl.reportViolation('media-src private', uri);
+    assert.equal(t.sent.at(-1).payload.message, 'media-src ' + label);
+  }
+});
+
+test('playback errors carry only known labels', async () => {
+  const t = setup();
+  await t.ctl.handleCommand({ id: 1, op: 'configure', payload: { developerToken: 'test' } });
+  for (const [name, message, label] of [['NotAllowedError', 'private', 'NotAllowedError'],
+    ['private', 'private', 'unknown'], ['Error', 'offline private', 'network']]) {
+    t.fire('mediaPlaybackError', { name, message });
+    assert.equal(t.sent.at(-1).payload.message, label);
+  }
 });

@@ -69,6 +69,7 @@ pub(super) fn write_message(
         | Outbound::LibraryBegin { .. }
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
+        | Outbound::PlaylistGenre { .. }
         | Outbound::SettingsSaveFailed
         | Outbound::DiscordPreview(_)
         | Outbound::AudioLevels(_)
@@ -79,11 +80,13 @@ pub(super) fn write_message(
         | Outbound::AppleArtistPage { .. }
         | Outbound::AppleArtistFailed { .. }
         | Outbound::AppleArtistPlay { .. }
+        | Outbound::AppleArtistMotion { .. }
         | Outbound::AppleMix { .. }
         | Outbound::AppleMixFailed { .. }
         | Outbound::AppleTrackArtists { .. }
         | Outbound::AppleBrowseState { .. }
         | Outbound::AppleBrowsePage { .. }
+        | Outbound::ApplePlaylistGenreKey { .. }
         | Outbound::AppleBrowseFailed { .. }
         | Outbound::AppleBrowseMeta { .. }
         | Outbound::AppleHiResArt { .. }
@@ -94,8 +97,10 @@ pub(super) fn write_message(
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }
         | Outbound::ProviderSearchArt { .. }
+        | Outbound::ProviderBrowseArt { .. }
         | Outbound::ProviderArtist { .. }
         | Outbound::ProviderCollection { .. }
+        | Outbound::ProviderArtistTracks { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

@@ -39,6 +39,7 @@ pub enum OpName {
     PlayNext,
     PlayNextRun,
     AddToEnd,
+    InsertBefore,
     AppendArtistTrack,
     AddSoundCloudLink,
     PlayNow,
@@ -66,6 +67,8 @@ pub enum OpName {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre,
+    SetPlaylistGenre,
     SetSetting,
     /// The equalizer and loudness normalization for local playback.
     SetSound,
@@ -86,6 +89,7 @@ pub enum OpName {
     AppleSearch,
     AppleArtist,
     AppleArtistPlay,
+    AppleArtistMotion,
     AppleMix,
     AppleBrowse,
     AppleHiResArt,
@@ -95,6 +99,7 @@ pub enum OpName {
     ProviderSearchCatalog,
     ProviderArtist,
     ProviderCollection,
+    ProviderArtistTracks,
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
@@ -144,6 +149,11 @@ pub enum Inbound {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre(String),
+    SetPlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
@@ -203,6 +213,13 @@ pub enum Inbound {
     AppleArtistPlay {
         artist: banana_core::ids::CatalogId,
     },
+    /// The page wants the motion header of the artist it shows, or, without `artist`, no longer shows any: the host then
+    /// drops the clip it holds. `wide` asks for the 1080p rendition, and `still` for the still frame alone (reduced motion).
+    AppleArtistMotion {
+        artist: Option<banana_core::ids::CatalogId>,
+        wide: bool,
+        still: bool,
+    },
     /// A Banana-built "Similar artists mix": the seed song's catalog id and its credited artist. Both must be ids the host
     /// already gave the page.
     AppleMix {
@@ -241,6 +258,13 @@ pub enum Inbound {
     ProviderCollection {
         source: String,
         target: String,
+    },
+    /// One page of all an artist's tracks, for an add-on whose hello listed `browseTracks`. `cursor` is absent for the first
+    /// page and otherwise the `next` of the page before. Answered by `providerArtistTracks`.
+    ProviderArtistTracks {
+        source: String,
+        target: String,
+        cursor: Option<String>,
     },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
@@ -293,6 +317,8 @@ impl fmt::Debug for Inbound {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
             Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
+            Self::RequestPlaylistGenre(_) => f.write_str("RequestPlaylistGenre"),
+            Self::SetPlaylistGenre { .. } => f.write_str("SetPlaylistGenre"),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -337,6 +363,7 @@ impl fmt::Debug for Inbound {
                 .field("artist", artist)
                 .finish(),
             Self::AppleArtistPlay { .. } => f.write_str("AppleArtistPlay"),
+            Self::AppleArtistMotion { .. } => f.write_str("AppleArtistMotion"),
             Self::AppleMix { seed, artist } => f
                 .debug_struct("AppleMix")
                 .field("seed", seed)
@@ -378,6 +405,16 @@ impl fmt::Debug for Inbound {
                 .debug_struct("ProviderCollection")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .finish(),
+            Self::ProviderArtistTracks {
+                source,
+                target,
+                cursor,
+            } => f
+                .debug_struct("ProviderArtistTracks")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .field("has_cursor", &cursor.is_some())
                 .finish(),
             Self::SetAddonEnabled { id, enabled } => f
                 .debug_struct("SetAddonEnabled")
@@ -533,6 +570,10 @@ pub enum Outbound {
     },
     /// The authoritative settings. The reply to `requestSettings` and `setSetting`.
     Settings(SettingsSnapshot),
+    PlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
@@ -564,10 +605,13 @@ pub enum Outbound {
         can_check_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
+    /// `credits` holds the credited artists of each track, in the order of `tracks`, and is left out when no track has any.
     ProviderSearchResults {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         failed: bool,
     },
     /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
@@ -586,23 +630,55 @@ pub enum Outbound {
         query_id: u32,
         covers: Vec<ProviderCover>,
     },
-    /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded.
+    /// Pictures of a `providerArtist` or `providerCollection` sent before, as they arrive. A cover's `index` names what it
+    /// is for: 0 is the page's own picture (the avatar, or the release's cover), then come the `tracks` in order, then an
+    /// artist's `collections` in order.
+    ProviderBrowseArt {
+        source: String,
+        query_id: u32,
+        covers: Vec<ProviderCover>,
+    },
+    /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded, and `problem` then says why
+    /// when that is known. `credits` is as in `providerSearchResults`.
     ProviderArtist {
         source: String,
         query_id: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         artist: Option<banana_addon::ProviderArtistView>,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
-    /// The answer to `providerCollection`. `failed` is true when the collection could not be loaded.
+    /// The answer to `providerCollection`. `failed`, `problem` and `credits` are as in `providerArtist`.
     ProviderCollection {
         source: String,
         query_id: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         collection: Option<banana_addon::ProviderCollectionView>,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
+    },
+    /// The answer to `providerArtistTracks`: one page of the artist's tracks, newest first. `next` is the `cursor` that asks
+    /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
+    /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
+    /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
+    /// fill: such a page has no `next`. It is left out when false.
+    ProviderArtistTracks {
+        source: String,
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
         failed: bool,
     },
     Player(banana_core::player::PlayerCommand),
@@ -642,6 +718,21 @@ pub enum Outbound {
         years: Vec<AppleSongYear>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         play_excluded: Vec<banana_core::ids::CatalogId>,
+        /// Apple has a motion header for this artist: the page may ask for it with `appleArtistMotion`.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        motion: bool,
+        /// A banner picture follows for this artist, so the page draws its wide header at once.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        banner: bool,
+    },
+    /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
+    /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
+    AppleArtistMotion {
+        request: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        still: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        video: Option<String>,
     },
     AppleArtistPlay {
         request: u32,
@@ -699,6 +790,12 @@ pub enum Outbound {
         /// Apple's own `meta.total` for a library page when the response carried one.
         #[serde(skip_serializing_if = "Option::is_none")]
         total: Option<u32>,
+    },
+    /// Optional private metadata sent immediately before the library playlist page for this request.
+    ApplePlaylistGenreKey {
+        id: u32,
+        generation: u64,
+        key: String,
     },
     /// An `appleBrowse` that produced no page, with one of the closed [`AppleBrowseFailure`] codes.
     AppleBrowseFailed {
@@ -886,6 +983,27 @@ fn is_art_key_text(text: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid Apple browse art key")]
 pub struct AppleBrowseArtKeyError;
+
+fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
+    credits.iter().all(Vec::is_empty)
+}
+
+/// Why an artist or album page of an add-on could not be loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowseProblem {
+    /// The add-on could not reach its service.
+    Offline,
+    /// The service asked to wait.
+    RateLimited,
+    NotFound,
+    /// The add-on has an account and nobody is signed in to it.
+    SignedOut,
+    /// The add-on did not answer in time.
+    TimedOut,
+    /// No running add-on serves pages for the source.
+    Off,
+}
 
 /// The cover of one add-on search result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1132,6 +1250,8 @@ pub enum AppleRowAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseSongRow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre_names: Vec<banana_core::track::PlainText>,
     pub occurrence_key: String,
     pub position: u32,
     pub track: banana_core::track::TrackMeta,
@@ -1364,6 +1484,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | PlayNext
                 | PlayNextRun
                 | AddToEnd
+                | InsertBefore
                 | AppendArtistTrack
                 | AddSoundCloudLink
                 | PlayNow
@@ -1391,6 +1512,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestDiagnostics
                 | RequestLibrary
                 | RequestSettings
+                | RequestPlaylistGenre
+                | SetPlaylistGenre
                 | SetSetting
                 | SetSound
                 | WindowTheme
@@ -1407,6 +1530,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleSearch
                 | AppleArtist
                 | AppleArtistPlay
+                | AppleArtistMotion
                 | AppleMix
                 | AppleBrowse
                 | AppleHiResArt
@@ -1416,6 +1540,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderSearchCatalog
                 | ProviderArtist
                 | ProviderCollection
+                | ProviderArtistTracks
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
@@ -1574,6 +1699,17 @@ struct AppleArtistPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AppleArtistMotionPayload {
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    wide: bool,
+    #[serde(default)]
+    still: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleMixPayload {
     seed: String,
     artist: String,
@@ -1592,6 +1728,16 @@ struct ProviderBrowsePayload {
     source: String,
     #[serde(rename = "ref")]
     target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderArtistTracksPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1674,6 +1820,26 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::AppleArtist { artist }
             }
         }
+        AppleArtistMotion => {
+            let AppleArtistMotionPayload {
+                artist,
+                wide,
+                still,
+            } = parse(payload)?;
+            let artist = artist
+                .map(|artist| {
+                    if !is_apple_path_id(&artist) {
+                        return Err(IpcError::Bounds);
+                    }
+                    banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)
+                })
+                .transpose()?;
+            Inbound::AppleArtistMotion {
+                artist,
+                wide,
+                still,
+            }
+        }
         AppleMix => {
             let AppleMixPayload { seed, artist } = parse(payload)?;
             if !is_apple_path_id(&seed) || !is_apple_path_id(&artist) {
@@ -1731,6 +1897,24 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::ProviderArtist { source, target }
             } else {
                 Inbound::ProviderCollection { source, target }
+            }
+        }
+        ProviderArtistTracks => {
+            let ProviderArtistTracksPayload {
+                source,
+                target,
+                cursor,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source)
+                || !banana_addon::is_browse_ref(&target)
+                || !cursor.as_deref().is_none_or(banana_addon::is_cursor)
+            {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderArtistTracks {
+                source,
+                target: target.trim().to_owned(),
+                cursor,
             }
         }
         SetAddonEnabled => {
@@ -1824,6 +2008,33 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::RequestLibrary
+        }
+        RequestPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreKey {
+                key: String,
+            }
+            let GenreKey { key } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::RequestPlaylistGenre(key)
+        }
+        SetPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreChange {
+                key: String,
+                genre: Value,
+            }
+            let GenreChange { key, genre } = parse(payload)?;
+            let genre: Option<String> =
+                serde_json::from_value(genre).map_err(|_| IpcError::Schema)?;
+            if key.len() > 256 || genre.as_ref().is_some_and(|name| name.len() > 384) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetPlaylistGenre { key, genre }
         }
         RequestSettings => {
             match payload {
@@ -1999,7 +2210,18 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
     {
         return Err(IpcError::Schema);
     }
-    if let Some(track) = payload.get("track").and_then(Value::as_object) {
+    for track in payload
+        .get("track")
+        .into_iter()
+        .chain(
+            payload
+                .get("tracks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(Value::as_object)
+    {
         if track.keys().any(|key| {
             !matches!(
                 key.as_str(),

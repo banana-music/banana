@@ -1,143 +1,153 @@
-import {canProviderBrowse, providerArtistState, requestProviderArtist} from '../addons.js';
+import {canBrowseTracks, canProviderBrowse, feedHasMore, providerArtistState, requestProviderArtist, requestProviderArtistTracks} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
+import {listQueryOf} from '../logic/listTools.js';
 import {fmt, plural} from '../logic/util.js';
-import {scLink, scUserLink} from '../soundcloud.js';
-import {Lib, S, store} from '../state.js';
+import {scLogoStatic, scUserLink} from '../soundcloud.js';
+import {S} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
-import {SERVICE_PATHS, icon} from '../ui/icons.js';
+import {icon} from '../ui/icons.js';
+import {feedRowsOf, kindLabel, pagedFootHtml, registerBrowseTrack, songListHtml} from './scCollection.js';
 import {heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
 
 /* ---------- SoundCloud artist page ----------
-   Reuses the artist page layout (.arthead, .artgrid, .latest, .topsongs, .shelf). Shows the artist's name once with
-   the SoundCloud mark; no repeated "Uploaded by" and no visible "Open on SoundCloud" link ("Open on SoundCloud" lives
-   in the More / right-click context menu only). */
+   Laid out like the Apple Music artist page: a soft glow from the artist picture, the round avatar, the name and the play
+   button; then the latest release beside the top songs in two columns of big rows; then albums and playlists, and last every
+   song the artist uploaded, newest first, a page at a time (a song need not be on any release, so this is the only place
+   that shows them all). SoundCloud's own logo and the profile's facts sit on one quiet line under the name. No repeated
+   "Uploaded by" and no visible "Open on SoundCloud" link ("Open on SoundCloud" lives in the More / right-click context menu
+   only). There is no Follow button: following needs a connected SoundCloud account.
+   Pictures come from the host after the answer (`providerBrowseArt`). `data-scart` numbers each place for one, as the host
+   counts: 0 is the avatar, then the tracks, then the releases. A page of the song list names its places `p<query>.<n>`. */
 
 export const SC_ARTIST_TOP_ROWS = 6;
 const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
-export const scFollowKey = ref => 'sc.artist.' + ref;
+const avatarSource = (entry, ref) => ({cover: personCover(entry.artist.id || ref), art: entry.art?.[0]});
 
-function scMarkHtml(size = 14) {
- return '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" fill="currentColor" aria-hidden="true"><path d="' + SERVICE_PATHS.soundcloud + '"/></svg></span>';
+function head(message, extra = '') {
+ setTint(null);
+ return '<div class="pagehead"><div><h1>SoundCloud artist</h1></div></div><div class="empty"><p role="status">' + message + '</p>' + extra + '</div>';
 }
 
-function registerBrowseTrack(track) {
- const link = scLink(track?.identity?.soundCloud);
- const title = typeof track?.title === 'string' ? track.title.trim() : '';
- const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
- if (!link || !title || !artist) return null;
- const id = 'sc.browse.' + link;
- const s = Lib.songs.get(id) || {id, transient: true};
- Object.assign(s, {
-  transient: true,
-  providerSearch: true,
-  providerSource: 'soundcloud',
-  title,
-  artistName: artist,
-  albumName: typeof track.album === 'string' ? track.album.trim() : '',
-  durationMs: Number.isFinite(+(track.durationMs ?? track.duration_ms)) ? Math.max(0, Math.round(+(track.durationMs ?? track.duration_ms))) : 0,
-  identity: {soundCloud: link},
-  art: s.art || null,
-  sc: {link, sound: null}
- });
- Lib.songs.set(id, s);
- return s;
-}
-
-function kindLabel(kind) {
- if (kind === 'album') return 'Album';
- if (kind === 'ep') return 'EP';
- if (kind === 'single') return 'Single';
- return 'Playlist';
-}
-
-function topRowHtml(s) {
+/* The big rows of Top songs, as on the Apple page. */
+function topRowHtml({s, at}) {
  const playing = S.cur && S.cur.song === s.id;
  const heart = likeableSong(s) ? heartBtn(s.id, 'topheart') : '';
  const more = overflowBtn(s.title, 'topmore', ' data-song="' + esc(s.id) + '"');
- const sub = s.albumName || '';
+ const sub = s.albumName || s.artistName;
  return '<div class="toprow' + (heart ? ' hearted' : '') + '" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '" data-song="' + esc(s.id) + '" aria-label="Play ' + esc(s.title) + '">' +
-  '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
-  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span>' + (sub ? '<span class="ar ellipsis db">' + esc(sub) + '</span>' : '') + '</span><span class="tm">' + esc(s.durationMs ? fmt(s.durationMs) : '') + '</span></button><span class="topacts">' + heart + more + '</span></div>';
+  '<span class="bcov" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
+  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + esc(s.durationMs ? fmt(s.durationMs) : '') + '</span></button><span class="topacts">' + heart + more + '</span></div>';
 }
+
+const openAttrs = col => ' data-act="go" data-route="scCollection" data-id="' + esc(col.permalink) + '"';
+const releaseArt = col => artHtml({cover: fallbackCover(col.id), art: col.art});
 
 function collectionCardHtml(col) {
  const sub = [kindLabel(col.kind), col.releaseYear, col.trackCount ? plural(col.trackCount, 'song', 'songs') : ''].filter(Boolean).join(' · ');
- return '<div class="card"><button class="open" data-act="go" data-route="scCollection" data-id="' + esc(col.permalink) + '" data-fk="sc-col-' + esc(col.permalink) + '" aria-label="Open ' + esc(col.title) + '">' + artHtml({cover: fallbackCover(col.id)}) + '</button>' +
-  '<button class="t" data-act="go" data-route="scCollection" data-id="' + esc(col.permalink) + '" tabindex="-1">' + esc(col.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
+ return '<div class="card"><button class="open" data-scart="' + col.at + '"' + openAttrs(col) + ' data-fk="sc-col-' + esc(col.permalink) + '" aria-label="Open ' + esc(col.title) + '">' + releaseArt(col) + '</button>' +
+  '<button class="t"' + openAttrs(col) + ' tabindex="-1">' + esc(col.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
 }
 
+/* The newest album, EP or single. A playlist stands in only for a profile with no tracks and no releases, and says so. */
 function latestHtml(col) {
- const meta = [kindLabel(col.kind), col.releaseYear].filter(Boolean).join(' · ');
+ const playlist = col.kind === 'playlist';
+ const heading = playlist ? 'Playlist' : 'Latest release';
+ const meta = playlist ? '' : [kindLabel(col.kind), col.releaseYear].filter(Boolean).join(' · ');
  const count = col.trackCount ? '<div class="s">' + esc(plural(col.trackCount, 'song', 'songs')) + '</div>' : '';
- return '<section class="latest" aria-label="Latest release"><div class="sechead"><h2>Latest release</h2></div>' +
-  '<button class="open" data-act="go" data-route="scCollection" data-id="' + esc(col.permalink) + '" data-fk="sc-latest-' + esc(col.permalink) + '" aria-label="Open ' + esc(col.title) + '">' + artHtml({cover: fallbackCover(col.id)}) + '</button>' +
+ return '<section class="latest" aria-label="' + heading + '"><div class="sechead"><h2>' + heading + '</h2></div>' +
+  '<button class="open" data-scart="' + col.at + '"' + openAttrs(col) + ' data-fk="sc-latest-' + esc(col.permalink) + '" aria-label="Open ' + esc(col.title) + '">' + releaseArt(col) + '</button>' +
   (meta ? '<div class="d">' + esc(meta) + '</div>' : '') +
-  '<button class="t" data-act="go" data-route="scCollection" data-id="' + esc(col.permalink) + '" tabindex="-1">' + esc(col.title) + '</button>' + count + '</section>';
+  '<button class="t"' + openAttrs(col) + ' tabindex="-1">' + esc(col.title) + '</button>' + count + '</section>';
+}
+
+const shelf = (title, list) => list.length
+ ? '<section class="sec" aria-label="' + title + '"><div class="sechead"><h2>' + title + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + list.map(collectionCardHtml).join('') + '</div></section>'
+ : '';
+
+/* The songs below the releases. An add-on that can list every track (`browseTracks`) fills it a page at a time, and the first page
+   is asked for as the page opens. One that cannot (an older release), or whose first page failed, shows the tracks its artist
+   answer held, which may be only some of them, and says so. */
+function songsHtml(entry, a, rows, ref) {
+ const feed = canBrowseTracks('soundcloud') ? entry.feed : null;
+ const key = 'scSongs:' + ref;
+ const section = (list, foot) => '<section class="sec scall" aria-label="Songs"><div class="sechead"><h2>Songs</h2></div>' + list + foot + '</section>';
+ if (feed) {
+  const feedRows = feedRowsOf(feed);
+  // A first page that failed leaves the artist answer's own tracks, so the list is never empty because of a failure alone.
+  const shown = feedRows.length ? feedRows : feed.state === 'failed' && rows.length > SC_ARTIST_TOP_ROWS ? rows : [];
+  const more = feedHasMore(feed);
+  // The filter looks through the whole list, so while words are typed the rest of the pages are asked for as well.
+  if (more && feed.state === 'ready' && listQueryOf(key).trim()) requestProviderArtistTracks('soundcloud', ref);
+  const list = shown.length ? songListHtml(key, 'songs by ' + a.name, shown, a.name) : '';
+  const foot = pagedFootHtml({feed, count: shown.length, have: feedRows.length, total: a.trackCount || 0, ref, unit: 'tracks'});
+  return list || foot ? section(list, foot) : '';
+ }
+ if (rows.length <= SC_ARTIST_TOP_ROWS) return '';
+ // While words are typed, the list is searched, so it says plainly that only the songs it holds can be.
+ const searching = !!listQueryOf(key).trim();
+ const short = a.trackCount > rows.length ? '<p class="scmsg" role="status">' + (searching ? 'Only ' + rows.length + ' of ' + a.trackCount + ' songs can be searched here.' : 'Showing ' + rows.length + ' of ' + a.trackCount + ' tracks.') + '</p>' : '';
+ return section(songListHtml(key, 'songs by ' + a.name, rows, a.name), short);
+}
+
+/* The glow takes its colour from the avatar once the picture has been read, which is after the page was drawn. */
+export function tintScArtist(rawRef) {
+ const ref = scUserLink(rawRef);
+ const entry = ref && providerArtistState('soundcloud', ref);
+ if (entry && entry.state === 'done' && entry.artist) setTint(coverTint(avatarSource(entry, ref)), 'glow');
 }
 
 export function viewScArtist(rawRef) {
  const ref = scUserLink(rawRef);
- if (!ref) {
-  setTint(null);
-  return '<div class="pagehead"><div><h1>SoundCloud artist</h1></div></div><div class="empty"><p role="status">That SoundCloud artist link isn\'t valid.</p></div>';
- }
- if (!canProviderBrowse('soundcloud')) {
-  setTint(null);
-  return '<div class="pagehead"><div><h1>SoundCloud artist</h1></div></div><div class="empty"><p role="status">Turn on the SoundCloud add-on in Settings to open SoundCloud artist pages.</p></div>';
- }
+ if (!ref) return head('That SoundCloud artist link isn\'t valid.');
+ if (!canProviderBrowse('soundcloud')) return head('Turn on the SoundCloud add-on in Settings to open SoundCloud artist pages.');
  const entry = providerArtistState('soundcloud', ref) || requestProviderArtist('soundcloud', ref);
- if (!entry || entry.state === 'loading') {
-  setTint(null);
-  return '<div class="pagehead"><div><h1>SoundCloud artist</h1></div></div><div class="empty"><p role="status">Loading SoundCloud artist...</p></div>';
- }
- if (entry.state === 'failed' || !entry.artist) {
-  setTint(null);
-  return '<div class="pagehead"><div><h1>SoundCloud artist</h1></div></div><div class="empty"><p role="status">Could not load this SoundCloud artist.</p><button class="btn ghost" data-act="scArtistRetry" data-id="' + esc(ref) + '">Try again</button></div>';
- }
- const a = entry.artist;
- const tracks = (entry.tracks || []).map(registerBrowseTrack).filter(Boolean);
- const collections = Array.isArray(entry.collections) ? entry.collections : [];
- const releases = collections.filter(c => c.kind !== 'playlist');
- const playlists = collections.filter(c => c.kind === 'playlist');
- const latest = releases[0] || collections[0] || null;
+ if (!entry || entry.state === 'loading') return head('Loading SoundCloud artist...');
+ if (entry.state === 'failed' || !entry.artist) return head('Could not load this SoundCloud artist.', '<button class="btn ghost" data-act="scArtistRetry" data-id="' + esc(ref) + '">Try again</button>');
 
- const cover = {cover: personCover(a.id || ref)};
- setTint(coverTint(cover), 'glow');
- const fKey = scFollowKey(ref);
- const following = store.follows.has(fKey);
- const playBtn = tracks.length
-  ? '<button class="roundbtn play" data-act="scBrowsePlay" data-link="' + esc(tracks[0].sc.link) + '" aria-label="Play ' + esc(a.name) + '">' + icon('play') + '</button>'
+ const a = entry.artist;
+ const list = entry.tracks || [];
+ const rows = list.map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i]), at: 1 + i})).filter(row => row.s);
+ const collections = (entry.collections || []).map((col, i) => ({...col, at: 1 + list.length + i, art: entry.art?.[1 + list.length + i]}));
+ const releases = collections.filter(c => c.kind !== 'playlist').sort((x, y) => (+y.releaseYear || 0) - (+x.releaseYear || 0));
+ const playlists = collections.filter(c => c.kind === 'playlist');
+ const latest = releases[0] || (rows.length ? null : playlists[0] || null);
+
+ const avatar = avatarSource(entry, ref);
+ setTint(coverTint(avatar), 'glow');
+ // The song list is asked for here, before anything else decides the page is empty: an artist may have releases and a song list
+ // and no top songs. The first page is asked for once, as the page opens; the button asks for each page after it.
+ if (!entry.feed) requestProviderArtistTracks('soundcloud', ref);
+ // Play queues the top songs and then every song; Shuffle mixes them. Either needs a song to start from.
+ const playable = rows.length > 0 || !!entry.feed;
+ const playBtn = playable
+  ? '<button class="roundbtn" data-act="scRun" data-kind="artist" data-id="' + esc(ref) + '" data-shuffle="1" aria-label="Shuffle ' + esc(a.name) + '">' + icon('shuffle') + '</button>' +
+   '<button class="roundbtn play" data-act="scRun" data-kind="artist" data-id="' + esc(ref) + '" aria-label="Play ' + esc(a.name) + '">' + icon('play') + '</button>'
   : '';
- const followBtn = '<button class="btn ghost" data-act="follow" data-id="' + esc(fKey) + '" aria-pressed="' + following + '">' + (following ? 'Following' : 'Follow') + '</button>';
  const moreBtn = '<button class="roundbtn" data-act="scArtistMore" data-id="' + esc(ref) + '" data-name="' + esc(a.name) + '" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(a.name) + '">' + icon('more') + '</button>';
- const chips = [
-  a.location || '',
+ const facts = [
   a.trackCount ? plural(a.trackCount, 'track', 'tracks') : '',
-  a.followersCount ? a.followersCount.toLocaleString('en-US') + ' followers' : ''
- ].filter(Boolean);
- const chipsHtml = chips.length ? '<div class="chips">' + chips.map(t => '<span class="chip">' + esc(t) + '</span>').join('') + '</div>' : '';
+  a.followersCount ? a.followersCount.toLocaleString('en-US') + ' followers' : '',
+  a.location || ''
+ ].filter(Boolean).join(' · ');
 
  let html = '<div class="arthead" data-artist-name="' + esc(a.name) + '" data-artist-ref="' + esc(ref) + '" data-artist-source="soundcloud">' +
-  artHtml(cover, 'avatar') +
-  '<div><div class="kind">' + scMarkHtml(13) + ' SoundCloud</div><h1>' + esc(a.name) + '</h1>' + chipsHtml + '</div>' +
-  '<div class="artacts">' + playBtn + followBtn + moreBtn + '</div></div>';
+  '<span class="scart" data-scart="0">' + artHtml(avatar, 'avatar') + '</span>' +
+  '<h1>' + esc(a.name) + '</h1>' +
+  '<div class="artmeta">' + scLogoStatic() + (facts ? '<span>' + esc(facts) + '</span>' : '') + '</div>' +
+  '<div class="artacts">' + playBtn + moreBtn + '</div></div>';
 
- if (tracks.length || latest) {
-  const top = tracks.slice(0, SC_ARTIST_TOP_ROWS);
-  html += '<div class="artgrid">' + (latest ? latestHtml(latest) : '<div></div>') +
-   '<section><div class="sechead"><h2>Top songs</h2></div>' +
-   (top.length ? '<div class="topsongs" role="list">' + top.map(topRowHtml).join('') + '</div>' : '<div class="empty"><p>No public tracks found.</p></div>') +
-   '</section></div>';
- } else {
-  html += '<div class="empty"><p>No public tracks or releases found for this artist.</p></div>';
+ const songs = songsHtml(entry, a, rows, ref);
+ if (!rows.length && !collections.length && !songs) return html + '<div class="empty"><p>No public tracks or releases found for this artist.</p></div>';
+
+ // Top songs shows six big rows, like the Apple page. Every song is in the list below the releases.
+ if (rows.length || latest) {
+  const top = rows.length
+   ? '<section aria-label="Top songs"><div class="sechead"><h2>Top songs</h2></div><div class="topsongs" role="list">' + rows.slice(0, SC_ARTIST_TOP_ROWS).map(topRowHtml).join('') + '</div></section>'
+   : '';
+  html += '<div class="artgrid' + (latest && top ? '' : ' solo') + '">' + (latest ? latestHtml(latest) : '') + top + '</div>';
  }
 
- if (releases.length) {
-  html += '<section class="sec"><div class="sechead"><h2>Albums and EPs</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + releases.map(collectionCardHtml).join('') + '</div></section>';
- }
- if (playlists.length) {
-  html += '<section class="sec"><div class="sechead"><h2>Playlists</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + playlists.map(collectionCardHtml).join('') + '</div></section>';
- }
- return html;
+ // The playlist standing in as the latest release is not listed a second time.
+ return html + shelf('Albums and EPs', releases) + shelf('Playlists', playlists.filter(c => c !== latest)) + songs;
 }

@@ -5,7 +5,7 @@
 //   stderr  short diagnostics: codes and host names only, never tokens, headers, URLs with query or storage
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, components, ipcMain, protocol, session } = require('electron');
+const { app, BrowserWindow, components, ipcMain, nativeImage, protocol, session } = require('electron');
 
 const pkg = require('./package.json');
 const policy = require('./lib/allowlist');
@@ -15,6 +15,7 @@ const proto = require('./lib/protocol');
 const { LineSplitter } = require('./lib/ndjson');
 const { RateLimiter } = require('./lib/ratelimit');
 const { waitForCdm } = require('./lib/cdm');
+const { TokenKeeper } = require('./lib/webtoken');
 
 const WEB_DIR = path.join(__dirname, 'web');
 const POPUP_MAX_MS = 10 * 60 * 1000;
@@ -80,6 +81,9 @@ let playerWin = null;
 let popupWin = null;
 let popupTimer = null;
 let crashes = 0;
+let tokens = null; // the TokenKeeper, once the app is ready
+let configureSeq = 0;
+let signingOut = false;
 const blockedSeen = new Set();
 
 function emitReady() {
@@ -113,8 +117,96 @@ async function checkCdm() {
   }
 }
 
+// ---------- developer token ----------
+// The token session: in memory, no window ever uses it, and only the requests of lib/webtoken.js pass.
+function createTokenKeeper() {
+  const s = session.fromPartition(policy.TOKEN_PARTITION);
+  s.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: !policy.decideTokenRequest({ url: details.url, fromPage: !!details.webContentsId }).allow });
+  });
+  guard.denyDownloads(s, () => slog('download cancelled'));
+  return new TokenKeeper({ fetch: (url, options) => s.fetch(url, { ...options, credentials: 'omit', cache: 'no-store' }) });
+}
+
+// Configures the page with the web player's token, or with the host's when there is no web token Apple accepts. The token
+// passes through here inside the payload; it is not kept or logged by this file.
+async function configurePlayer(cmd) {
+  const seq = ++configureSeq;
+  const win = playerWin;
+  const prepared = await tokens.prepare(cmd.payload);
+  // A newer configure, or a page that went away meanwhile: the host waits for the new page and configures that one.
+  if (seq !== configureSeq || win !== playerWin || win.isDestroyed()) return;
+  if (!prepared) {
+    slog('no developer token: none from the web player and none stored');
+    emitError('no-token', 'no developer token', cmd.id);
+    return;
+  }
+  slog('developer token:', prepared.info.source);
+  emit('token', prepared.info);
+  win.webContents.send('banana:command', JSON.stringify({ id: cmd.id, op: cmd.op, payload: prepared.payload }));
+}
+
+// An Apple API answer of 401 or 403 to the player may mean that Apple dropped the token. The host is told only when Apple
+// refuses the token by itself, and then renews it by restarting the helper at a quiet moment.
+function watchTokenRefusals(s) {
+  s.webRequest.onCompleted((details) => {
+    if (details.statusCode !== 401 && details.statusCode !== 403) return;
+    if (!isPlayerRequest(details) || !policy.isApiUrl(details.url)) return;
+    tokens.onRefusal().then((refused) => {
+      if (refused) emitError('token-rejected', 'Apple refused the developer token');
+    });
+  });
+}
+
+// MusicKit files the sign in under the issuer of the developer token, so a sign in made with the other token can be left over.
+// A sign out ends that one too.
+function forgetOtherSignIns() {
+  ses.clearStorageData({ origin: policy.PLAYER_ORIGIN, storages: ['localstorage'] }).catch(() => slog('storage not cleared'));
+}
+
+// ---------- web player origin ----------
+// One guard for both listeners: only requests of the hidden player window, never a frame navigation, and nothing when the
+// web contents id is missing. The sign in popup is a different web contents, so its pages and fetches pass through unchanged.
+function isPlayerRequest(details) {
+  return !!playerWin && !playerWin.isDestroyed() && Number.isInteger(details.webContentsId)
+    && details.webContentsId === playerWin.webContents.id;
+}
+function rewriteWebOrigin(details) {
+  return policy.wantsWebOrigin(details.url, details.resourceType, isPlayerRequest(details));
+}
+
+// Replaces the named headers whatever their letter case, so there is never a second copy.
+function withHeaders(headers, replacements) {
+  const drop = new Set(Object.keys(replacements).map((k) => k.toLowerCase()));
+  const out = {};
+  for (const [name, value] of Object.entries(headers || {})) {
+    if (!drop.has(name.toLowerCase())) out[name] = value;
+  }
+  return { ...out, ...replacements };
+}
+
+function installWebOrigin(s) {
+  s.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (!rewriteWebOrigin(details)) return callback({ requestHeaders: details.requestHeaders });
+    return callback({
+      requestHeaders: withHeaders(details.requestHeaders, { Origin: policy.WEB_PLAYER_ORIGIN, Referer: `${policy.WEB_PLAYER_ORIGIN}/` }),
+    });
+  });
+  s.webRequest.onHeadersReceived((details, callback) => {
+    if (!rewriteWebOrigin(details)) return callback({ responseHeaders: details.responseHeaders });
+    return callback({
+      responseHeaders: withHeaders(details.responseHeaders, {
+        'access-control-allow-origin': [policy.PLAYER_ORIGIN],
+        'access-control-allow-credentials': ['true'],
+      }),
+    });
+  });
+}
+
 // ---------- session policy ----------
 function installSessionPolicy(s) {
+  installWebOrigin(s);
+  watchTokenRefusals(s);
   s.webRequest.onBeforeRequest((details, callback) => {
     const decision = policy.decideRequest({
       url: details.url,
@@ -160,10 +252,26 @@ function lockNavigation(wc, role) {
   guard.lockNavigation(wc, role, { onDeny: (r) => slog('navigation denied', r) });
 }
 
+// The sign in popup wears Banana's own icon (the yellow one the desktop app uses, banana.rc resource 1) instead of Electron's.
+// It is the 32 px picture, the one Windows gives Banana's own window (resource 1 at its default size), so the two look the same
+// in the title bar and on the taskbar. The .ico file alone would hand the popup the larger drawing that fits a scaled screen.
+// Resolved from the repo layout; a helper without the repo assets keeps the default icon.
+const POPUP_ICON = (() => {
+  const file = path.join(__dirname, '..', '..', 'assets', 'brand', 'app-icons', 'png', 'yellow', 'icon-yellow-32.png');
+  try {
+    if (!fs.existsSync(file)) return undefined;
+    const image = nativeImage.createFromPath(file);
+    return image.isEmpty() ? undefined : image;
+  } catch (_) {
+    return undefined;
+  }
+})();
+
 function openAuthPopup() {
   return {
     action: 'allow',
     overrideBrowserWindowOptions: {
+      ...(POPUP_ICON ? { icon: POPUP_ICON } : {}),
       show: true,
       width: 520,
       height: 760,
@@ -182,7 +290,9 @@ function openAuthPopup() {
         webviewTag: false,
         enableWebSQL: false,
         navigateOnDragDrop: false,
-        // no preload, and no partition: the popup shares the player's persistent session.
+        // Only popup-preload.js (it exposes nothing and sets one sessionStorage key on Apple's authorize page), and no
+        // partition: the popup shares the player's persistent session.
+        preload: path.join(__dirname, 'popup-preload.js'),
       },
     },
   };
@@ -233,6 +343,7 @@ function createPlayerWindow() {
   });
   wc.on('did-create-window', (child) => {
     popupWin = child;
+    if (POPUP_ICON) child.setIcon(POPUP_ICON);
     guard.bringToFront(child);
     const cwc = child.webContents;
     cwc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -282,6 +393,10 @@ ipcMain.on('banana:event', (event, json) => {
     state.musickitVersion = r.payload.version;
     return emitReady();
   }
+  if (signingOut && r.op === 'authStatus') {
+    signingOut = false;
+    if (r.payload && r.payload.state === 'signedOut') forgetOtherSignIns();
+  }
   return emit(r.op, r.payload, r.replyTo);
 });
 
@@ -305,7 +420,11 @@ function handleLine(line) {
   if (!playerWin || playerWin.isDestroyed() || !state.pageLoaded) {
     return emitError('player-not-ready', 'player page is not loaded', cmd.id);
   }
-  // The developer token lives only in this one forwarded message. It is not kept or logged here.
+  if (cmd.op === 'configure') {
+    configurePlayer(cmd).catch(() => emitError('internal', 'configure failed', cmd.id));
+    return undefined;
+  }
+  signingOut = signingOut || cmd.op === 'signOut';
   playerWin.webContents.send('banana:command', JSON.stringify({ id: cmd.id, op: cmd.op, payload: cmd.payload }));
   return undefined;
 }
@@ -347,6 +466,8 @@ app.on('web-contents-created', (_e, wc) => {
 });
 
 app.whenReady().then(async () => {
+  tokens = createTokenKeeper();
+  tokens.prefetch();
   ses = session.fromPartition(policy.PARTITION);
   installSessionPolicy(ses);
   // The helper has no download feature: cancel every download, on its own session and on the default one.

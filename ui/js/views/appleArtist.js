@@ -1,12 +1,13 @@
 import {appleConnected, appleOn} from '../apple.js';
 import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
+import {AM, showsMotion} from '../appleArtistMotion.js';
 import {reg} from '../appleBrowse.js';
 import {ARTIST_LINES} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, longDate, plural} from '../logic/util.js';
 import {S, Lib, store} from '../state.js';
-import {artBroken, artHtml, coverTint} from '../ui/art.js';
+import {artBroken, artHtml, coverTint, goneArt} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleCard} from './appleBrowse.js';
@@ -30,18 +31,18 @@ function head(title) { setTint(null); return '<div class="pagehead"><div><h1>' +
 const note = (text, cls = '') => '<div class="empty"><p' + (cls ? ' class="' + cls + '"' : '') + ' role="status">' + esc(text) + '</p></div>';
 
 /* The picture drawn for an artist until Apple's arrives, and for one that has none: a person, in colours taken from the id. */
-const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
+export const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
 
 /* The local key of a followed Apple artist. */
 export const followKey = id => 'apple.artist.' + id;
 
-function followButton(id) {
- const on = store.follows.has(followKey(id));
- return '<button class="btn ghost" data-act="follow" data-id="' + esc(followKey(id)) + '" aria-pressed="' + on + '">' + esc(on ? ARTIST_LINES.following : ARTIST_LINES.follow) + '</button>';
+export function followButton(key) {
+ const on = store.follows.has(key);
+ return '<button class="btn ghost" data-act="follow" data-id="' + esc(key) + '" aria-pressed="' + on + '">' + esc(on ? ARTIST_LINES.following : ARTIST_LINES.follow) + '</button>';
 }
 
-/* One big row of Top songs: the whole row plays the song. */
-function topRow(sid, ctx, years) {
+/* One big row of Top songs: the whole row plays the song. The Spotify artist page draws its songs with it too. */
+export function topRow(sid, ctx, years) {
  const s = Lib.songs.get(sid);
  if (!s) return '';
  const year = years.get(s.identity && s.identity.catalog);
@@ -79,11 +80,25 @@ function albumCardHtml(a, artist, key) {
  return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art, token: a.artToken}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>';
 }
 
+/* The wide header holds Apple's motion artwork, else Apple's banner. The page knows from the start that a banner is coming,
+   so it never draws the round picture first; a banner that cannot be had or drawn gives the centred page back. */
+const showsBanner = e => !showsMotion(e) && !!(e.hasBanner || e.banner) && !(e.banner && artBroken(e.banner)) && !goneArt.has(e.bannerToken);
+
+/* The motion artwork: the still frame at once, and over it the place the video element is put (appleArtistMotion.js). */
+function motionMedia(e) {
+ const still = AM.artist === e.key && AM.still ? '<img alt="" src="' + esc(AM.still) + '">' : '';
+ return '<div class="heromedia" aria-hidden="true">' + still + '<div class="motionslot"></div></div>';
+}
+function bannerMedia(e) {
+ const picture = e.banner ? artHtml({art: e.banner, token: e.bannerToken}, 'heroart', {tint: false}) : '';
+ return '<div class="heromedia" aria-hidden="true">' + picture + '</div>';
+}
+
 /* The glow takes its colour from the artist's picture once the picture has been read, which is after the page was drawn: this
    paints it then, without drawing the page again. */
 export function tintAppleArtist(id) {
  const e = appleArtistOf(id);
- if (e && e.state === 'done') setTint(coverTint({cover: personCover(id), art: e.art}), 'glow');
+ if (e && e.state === 'done' && !showsMotion(e) && !showsBanner(e)) setTint(coverTint({cover: personCover(id), art: e.art}), 'glow');
 }
 
 export function viewAppleArtist(id) {
@@ -98,23 +113,27 @@ export function viewAppleArtist(id) {
   return head(ARTIST_LINES.title) + '<div class="empty"><p class="warn" role="status">' + esc(text) + '</p>' + retry + '</div>';
  }
  const src = {cover: personCover(id), art: e.art, token: e.artToken};
- setTint(coverTint(src), 'glow');
+ // With motion artwork or a banner the header is wide and the picture fills it: no glow and no round picture.
+ const motion = showsMotion(e), banner = showsBanner(e), hero = motion || banner;
+ setTint(hero ? null : coverTint(src), 'glow');
  const ids = e.songs;
  const ctx = {key: 'appleArtist:' + id, ids, src: ids.length ? {kind: SOURCE_KIND, id, title: e.name} : null};
  ctx.playIds = e.playSongs || ids;
  ctxs.set(ctx.key, ctx);
  const shuffle = ids.length ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button>' : '';
  const play = ctx.playIds.length ? '<button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button>' : '';
- // Apple's editorial banner replaces the glow behind the header when supplied; the wordmark replaces the typed name
- // only inside a heading that still carries the name for assistive technology. A picture whose local path failed to
- // load falls back to the plain avatar and the visible artist name, never a placeholder in place of the name.
- const bannerOk = !!e.banner && !artBroken(e.banner);
+ // Apple's wordmark replaces the typed name only inside a heading that still carries the name for assistive technology.
+ // One whose local path failed to load gives way to the visible artist name, never a placeholder in place of the name.
  const logoOk = !!e.logo && !artBroken(e.logo);
- const banner = bannerOk ? artHtml({art: e.banner, token: e.bannerToken}, 'artistbanner') : '';
  const title = logoOk
   ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo, token: e.logoToken}) + '</span>'
   : esc(e.name);
- let html = '<div class="arthead' + (bannerOk ? ' hasbanner' : '') + '">' + banner + artHtml(src, 'avatar') + '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(id) + '</div>' + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
+ const named = '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(followKey(id)) + '</div>';
+ // In the wide header the buttons sit beside the name; in the centred one they sit under it.
+ const top = motion ? motionMedia(e) + '<div class="heroline">' + named + '</div>'
+  : banner ? bannerMedia(e) + '<div class="heroline">' + named + '</div>'
+  : artHtml(src, 'avatar') + named;
+ let html = '<div class="arthead' + (hero ? ' hero' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';

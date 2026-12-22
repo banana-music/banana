@@ -1,6 +1,7 @@
 import {ensureAppleSearch} from '../apple.js';
 import {clearReg, ensureHome, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
+import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
@@ -8,6 +9,7 @@ import {sampleImage} from '../ui/art.js';
 import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
+import {afterPlaylistGenreRender, beginPlaylistGenreRender} from '../ui/playlistGenre.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {tintAppleList, viewAppleList} from './appleBrowse.js';
@@ -16,8 +18,9 @@ import {afterGenreRender, viewGenreGrid} from './genreTiles.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
-import {viewScArtist} from './scArtist.js';
-import {viewScCollection} from './scCollection.js';
+import {tintScArtist, viewScArtist} from './scArtist.js';
+import {tintScCollection, viewScCollection} from './scCollection.js';
+import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist} from './spotify.js';
 import {allowsApple, applySearchTopGlow, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
@@ -55,6 +58,7 @@ export function renderView(opts = {}) {
  if (composing !== active || !opts.keepFocus) composing = null;
  deferredView = null;
  ctxs.clear(); clearReg(); measureCols();
+ beginPlaylistGenreRender();
  // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
  cancelWithin(v);
  const fk = fkOf(v);
@@ -71,6 +75,8 @@ export function renderView(opts = {}) {
   case 'appleArtist': ensureAppleArtist(route.id, !opts.keepFocus); html = viewAppleArtist(route.id); break;
   case 'scArtist': html = viewScArtist(route.id); break;
   case 'scCollection': html = viewScCollection(route.id); break;
+  case 'spotifyArtist': html = viewSpotifyArtist(route.id); break;
+  case 'spotifyAlbum': html = viewSpotifyAlbum(route.id); break;
   case 'search': if (allowsApple() && !opts.typing && !viewOn('search')) ensureAppleSearch(route.q, !opts.keepFocus);
    if (!opts.keepFocus) {
     $('#q').value = route.q || '';
@@ -89,7 +95,9 @@ export function renderView(opts = {}) {
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  afterGenreRender(v);
+ afterPlaylistGenreRender(v);
  restoreShelves(v);
+ syncArtistMotion(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  $$('img[data-tint-src]', v).forEach(watchCover);
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;
@@ -106,6 +114,9 @@ function sampled(img) {
  sampleImage(img);
  if (route.name === 'appleArtist') tintAppleArtist(route.id);
  else if (route.name === 'appleList') tintAppleList(route);
+ else if (route.name === 'scArtist') tintScArtist(route.id);
+ else if (route.name === 'scCollection') tintScCollection(route.id);
+ else if (route.name === 'spotifyArtist' || route.name === 'spotifyAlbum') tintSpotify(route);
  else if (route.name === 'search') applySearchTopGlow($('#view'));
 }
 export function watchCover(img) {

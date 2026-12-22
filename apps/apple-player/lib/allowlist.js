@@ -12,6 +12,10 @@ const SCHEME = 'banana-apple';
 const PLAYER_HOST = 'player';
 const PLAYER_ORIGIN = `${SCHEME}://${PLAYER_HOST}`;
 const PARTITION = 'persist:apple';
+// The session that reads the web player's token (lib/webtoken.js). Without "persist:" it lives in memory only, so neither the
+// page nor the script with the token reaches the disk cache, and it holds no cookies of the listener's sign in.
+const TOKEN_PARTITION = 'apple-token';
+const WEB_PLAYER_ORIGIN = 'https://music.apple.com';
 
 // Local player files served by the scheme handler. Explicit map: no path walking.
 const PLAYER_FILES = Object.freeze({
@@ -25,9 +29,22 @@ const FRAME_TYPES = ['mainFrame', 'subFrame'];
 
 const HOSTS = Object.freeze([
   { host: 'js-cdn.music.apple.com', role: 'musickit', types: ['script', 'xhr', 'other'], pathPrefix: '/musickit/', status: 'recorded-p0' },
+  // MusicKit 3 loads its HLS player and stream reporter at play time from //js-cdn.music.apple.com/hls.js/<version>/
+  // (getHlsJsCdnConfig in musickit.js). Scripts only; the player builds its worker from a blob.
+  { host: 'js-cdn.music.apple.com', role: 'musickit', types: ['script'], pathPrefix: '/hls.js/', status: 'confirm-p1' },
   // Sign-in popup and the frames it embeds. Hosts from Apple's documented MusicKit auth flow, not yet recorded.
   { host: 'authorize.music.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
   { host: 'idmsa.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
+  // Seen in the personal-build smoke: authorize.music.apple.com sends the popup on to activate.apple.com/mkauth,
+  // which hands over to idmsa.apple.com. www.apple.com only serves the sign-in page's styles and fonts (no navigation).
+  { host: 'activate.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
+  { host: 'www.apple.com', role: 'auth-asset', types: ['stylesheet', 'font'], status: 'confirm-p1' },
+  // Seen in a real sign in (personal build): after the password or passkey the popup goes to
+  // https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken, and without it the popup stays on a spinner.
+  // Only the commerce hosts, never all of *.itunes.apple.com (that entry below stays for licence and media). `p#-` is a shard
+  // prefix: the letter p, one to three digits, then a dash. The types are what a validation page can need: frames, script and fetches.
+  { host: 'buy.itunes.apple.com', role: 'auth', types: [...FRAME_TYPES, 'script', 'xhr', 'other'], status: 'confirm-p1' },
+  { host: 'p#-buy.itunes.apple.com', role: 'auth', types: [...FRAME_TYPES, 'script', 'xhr', 'other'], status: 'confirm-p1' },
   { host: 'appleid.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
   { host: 'appleid.cdn-apple.com', role: 'auth', types: ['script', 'stylesheet', 'image', 'font'], status: 'confirm-p1' },
   // Catalog and library API used by music.api.music(...).
@@ -49,6 +66,11 @@ const COMPONENT_UPDATER_HOSTS = Object.freeze([
 ]);
 
 function hostMatches(host, pattern) {
+  if (pattern.startsWith('p#-')) {
+    // Shard form: p<1 to 3 digits>-<rest>, and nothing before, between or after.
+    const m = /^p\d{1,3}-(.+)$/.exec(host);
+    return !!m && m[1] === pattern.slice(3);
+  }
   if (pattern.startsWith('*.')) {
     const base = pattern.slice(2);
     return host.length > base.length + 1 && host.endsWith('.' + base);
@@ -118,6 +140,39 @@ function decideRequest({ url, resourceType = 'other', fromPage = true }) {
   return { allow: false, reason: 'not-allowlisted', host };
 }
 
+// Apple only accepts the web player's token on requests that carry the web player's origin.
+const WEB_ORIGIN_HOSTS = Object.freeze(['api.music.apple.com', 'amp-api.music.apple.com', '*.itunes.apple.com']);
+
+/**
+ * Whether a request gets the web player's Origin and Referer, and the player page's CORS answer. Only requests the hidden player
+ * window makes (`fromPlayer`, decided by the caller from the web contents id) and never a frame navigation: the sign in popup's own
+ * pages and fetches on these hosts (for example the commerce validation step) keep the origin Apple's sign in expects.
+ * Anything that is not clearly a player request to a plain https Apple host is left alone.
+ */
+function wantsWebOrigin(rawUrl, resourceType, fromPlayer) {
+  if (fromPlayer !== true || typeof resourceType !== 'string') return false;
+  if (resourceType === 'mainFrame' || resourceType === 'subFrame') return false;
+  const u = parseUrl(rawUrl);
+  return !!plainHttps(u) && WEB_ORIGIN_HOSTS.some((h) => hostMatches(u.hostname, h));
+}
+
+/** The Apple Music API: where a 401 or 403 can mean that Apple no longer accepts the developer token. */
+function isApiUrl(rawUrl) {
+  const u = parseUrl(rawUrl);
+  return !!plainHttps(u) && HOSTS.some((h) => h.role === 'api' && hostMatches(u.hostname, h.host));
+}
+
+/**
+ * The whole network policy of the token session: the web player's page and its /assets/ scripts, and Apple's token test.
+ * The player and the sign in popup use another session and can reach none of the web player's pages.
+ */
+function decideTokenRequest({ url, fromPage = true }) {
+  const u = parseUrl(url);
+  if (fromPage || !plainHttps(u)) return { allow: false };
+  if (u.origin === WEB_PLAYER_ORIGIN) return { allow: /^\/(?:[a-z]{2}\/(?:new|browse)|assets\/[A-Za-z0-9~._-]+\.js)$/.test(u.pathname) };
+  return { allow: u.origin === 'https://api.music.apple.com' && u.pathname === '/v1/test' };
+}
+
 /** window.open from the hidden player page: only an Apple auth host, once at a time. */
 function decideWindowOpen({ url, openerUrl, popupOpen = false }) {
   if (!isPlayerUrl(openerUrl)) return { allow: false, reason: 'opener-not-player' };
@@ -153,7 +208,8 @@ function buildCsp() {
     `script-src 'self' https://js-cdn.music.apple.com`,
     `connect-src 'self' ${unique(withType('xhr')).join(' ')}`.trim(),
     `img-src 'self' data: ${unique(withType('image')).join(' ')}`.trim(),
-    "media-src 'self' blob:",
+    // A preview or plain asset plays by giving the audio element an https src, so the media hosts must be here too.
+    `media-src 'self' blob: ${unique(withType('media')).join(' ')}`.trim(),
     "worker-src 'self' blob:",
     "style-src 'self'",
     "font-src 'self'",
@@ -167,5 +223,6 @@ function buildCsp() {
 
 module.exports = {
   SCHEME, PLAYER_HOST, PLAYER_ORIGIN, PARTITION, PLAYER_FILES, HOSTS, COMPONENT_UPDATER_HOSTS,
-  hostMatches, isPlayerUrl, decideRequest, decideWindowOpen, decideNavigation, decidePermission, buildCsp,
+  TOKEN_PARTITION, WEB_PLAYER_ORIGIN, isApiUrl, decideTokenRequest,
+  WEB_ORIGIN_HOSTS, wantsWebOrigin, hostMatches, isPlayerUrl, decideRequest, decideWindowOpen, decideNavigation, decidePermission, buildCsp,
 };

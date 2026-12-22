@@ -2,8 +2,10 @@ import {addSongsToPlaylist, addedText, newPlaylist, playlistableSong, restorePla
 import {A, live} from './host.js';
 import {motionReduced} from './motion.js';
 import {isReorderRow} from './reorder.js';
-import {ROW, isSelected, selectedIds, count} from './selection.js';
-import {Lib, album, artistName, song, store} from './state.js';
+import {ROW, isSelected, selectedRows, selectedEntries} from './selection.js';
+import {isSongPlayable} from './providers.js';
+import {openMenu} from './ui/menu.js';
+import {Lib, S, album, artistName, metaOf, song, store} from './state.js';
 import {zoomFactor} from './shellZoom.js';
 import {artHtml, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
@@ -19,12 +21,9 @@ import {MOTION, edgeScroll} from './views/sidebarMotion.js';
    animation and keeps every action.
    What can be picked up: a song row (the track tables and the search results), a song card, a local playlist card or an
    album card. Several selected rows go together, shown as a stack with a count.
-   Where it can go: a local playlist in the sidebar (adds the songs, skipping ones already there), the New playlist button
-   (creates a playlist holding them), and Up next (the demo player inserts at the line shown; a live host has no insert
-   command, so the songs join the end of the queue with its Add to queue command and the tip says so; the row arrows or a
-   drag reorder them from there). Provider playlists never take songs: the tip says why.
-   The keyboard equivalents are the batch bar (Add to queue, Add to playlist) and the row menus. */
-const SOURCE = ROW + ', .card[data-song], .findCard[data-song], .plcard[data-route="playlist"], .card:not([data-song])';
+   Move a playlist or queue row sideways out of its list to copy it. Keyboard users choose the same destinations
+   with Ctrl+Shift+Enter. In either case, hold onto the queue entry key while the user chooses a position. */
+const SOURCE = ROW + ', .card[data-song], .findCard[data-song], .findCard.album, .findCard.playlist, .plcard[data-route="playlist"], .card:not([data-song])';
 const OWN = '.heart, .rowplay, .findNum, .findPlay, .hoverplay, .textlink, .cardmore, a[href], input, select, textarea, [role=slider], [contenteditable]';
 const zoom = () => zoomFactor(store.settings.zoom) || 1;
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
@@ -35,20 +34,26 @@ let g = null, swallow = false;
 export const isGhostDragging = () => g !== null;
 
 /* What a pick-up carries: the song ids, a label for the ghost, and the elements to dim. */
-export function payloadOf(el) {
- const card = el.closest('.plcard[data-route="playlist"][data-id]');
+export function payloadOf(el, transfer = false) {
+ const up = el.closest('.uprow');
+ if (up) {
+  const key = Number(up.querySelector('.upbtn[data-key]')?.dataset.key);
+  const selected = selectedEntries();
+  const items = selected.some(e => e.key === key) ? selected : S.up.filter(e => e.key === key);
+  return labelled(items.map(e => e.song), [up]);
+ }
+ const card = el.closest('.plcard[data-route="playlist"][data-id]') || el.closest('.findCard.playlist')?.querySelector('.findOpen[data-route="playlist"]');
  if (card) { const p = Lib.playlists.get(card.dataset.id); return p ? {ids: p.songIds.slice(), title: p.title, sub: plural(p.songIds.length, 'song', 'songs'), els: [card]} : null; }
  const row = el.closest(ROW);
  if (row) {
-  if (isReorderRow(row)) return null;
-  const group = isSelected(row) && count() > 1 ? selectedIds() : [row.dataset.song];
-  const els = $$(ROW, $('#view')).filter(r => group.includes(r.dataset.song));
-  return labelled(group, els);
+  if (!transfer && isReorderRow(row)) return null;
+  const els = isSelected(row) ? selectedRows() : [row];
+  return labelled(els.map(r => r.dataset.song), els);
  }
  const songCard = el.closest('.card[data-song], .findCard[data-song]');
  if (songCard) return labelled([songCard.dataset.song], [songCard]);
- const open = el.closest('.card:not([data-song])');
- const a = open && open.querySelector('.open[data-route="album"][data-id]');
+ const open = el.closest('.card:not([data-song]), .findCard.album');
+ const a = open && open.querySelector('[data-route="album"][data-id]');
  const al = a ? album(a.dataset.id) : null;
  return al ? {ids: al.songIds.slice(), title: al.title, sub: plural(al.songIds.length, 'song', 'songs'), els: [open]} : null;
 }
@@ -62,7 +67,8 @@ function labelled(ids, els) {
 function targetAt(x, y) {
  const el = document.elementFromPoint(x, y);
  if (!el || !el.closest) return null;
- const row = el.closest('#pllist .plr[data-id]');
+ const row = el.closest('#pllist .plr[data-id], .plcard[data-route="playlist"][data-id]') ||
+  el.closest('.findCard.playlist')?.querySelector('.findOpen[data-route="playlist"]');
  if (row && !row.classList.contains('gone')) {
   const p = Lib.playlists.get(row.dataset.id);
   return p && p.local ? {kind: 'playlist', id: p.id, title: p.title, el: row} : {kind: 'refuse', el: row};
@@ -73,12 +79,18 @@ function targetAt(x, y) {
  if (np && !store.npLyrics) {
   const rows = $$('#np .uprow'), at = rows.findIndex(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
   const i = at < 0 ? rows.length : at;
-  // A live host has no insert command: the songs go to the end of the queue (Add to queue), so the line sits after the last row.
-  return {kind: 'queue', at: live ? rows.length : i, row: live ? null : rows[i], rows, el: $('#np .uplist') || np};
+  const atIndex = A.canInsert() ? i : S.up.length;
+  const anchor = rows[atIndex]?.querySelector('.upbtn[data-key]');
+  const before = anchor ? Number(anchor.dataset.key) : S.up[atIndex]?.key ?? null;
+  return {kind: 'queue', at: atIndex, before, row: rows[atIndex], rows, el: $('#np .uplist') || np};
  }
  return null;
 }
-export const eligible = (t, ids) => t.kind === 'playlist' || t.kind === 'new' ? ids.filter(playlistableSong) : t.kind === 'queue' ? ids.filter(id => song(id)) : [];
+export function eligible(t, ids) {
+ if (t.kind === 'playlist' || t.kind === 'new') return ids.filter(id => playlistableSong(id) && !song(id).transient);
+ if (t.kind === 'queue') return ids.filter(id => isSongPlayable(null, song(id)) && (!live || metaOf(id)));
+ return [];
+}
 export function tipFor(t, ids) {
  if (!t) return '';
  if (t.kind === 'refuse') return 'Only your own playlists take songs';
@@ -86,7 +98,7 @@ export function tipFor(t, ids) {
  if (!ok.length) return t.kind === 'queue' ? 'Nothing here can play' : 'These songs cannot go in a playlist';
  if (t.kind === 'playlist') return 'Add ' + plural(ok.length, 'song', 'songs') + ' to ' + t.title;
  if (t.kind === 'new') return 'New playlist with ' + plural(ok.length, 'song', 'songs');
- return live ? 'Add ' + plural(ok.length, 'song', 'songs') + ' to the end of the queue' : 'Add ' + plural(ok.length, 'song', 'songs') + ' to the queue here';
+ return live && (!A.canInsert() || t.before === null || t.at >= S.up.length) ? 'Add ' + plural(ok.length, 'song', 'songs') + ' to the end of the queue' : 'Add ' + plural(ok.length, 'song', 'songs') + ' to the queue here';
 }
 export const valid = (t, ids) => !!t && t.kind !== 'refuse' && eligible(t, ids).length > 0;
 
@@ -100,15 +112,16 @@ function build(p) {
  document.body.appendChild(ghost);
  return ghost;
 }
-const place = (ghost, x, y) => { const z = zoom(); ghost.style.transform = 'translate3d(' + (x / z + 14) + 'px,' + (y / z + 14) + 'px,0)'; };
+const place = (ghost, x, y) => { const z = zoom(); ghost.style.transform = 'translate3d(' + Math.max(4, Math.min(x / z + 14, innerWidth / z - 276)) + 'px,' + Math.max(4, Math.min(y / z + 14, innerHeight / z - 136)) + 'px,0)'; };
 function showLine(t) {
  let line = g.line;
  if (!t || t.kind !== 'queue') { if (line) line.hidden = true; return; }
  if (!line) { line = g.line = document.createElement('div'); line.className = 'dd-line'; line.setAttribute('aria-hidden', 'true'); document.body.appendChild(line); }
- const list = $('#np .uplist'), z = zoom();
+ const list = t.el, z = zoom();
  const lr = list ? list.getBoundingClientRect() : {left: 0, width: 200, top: 0};
  const r = t.row ? t.row.getBoundingClientRect() : t.rows.length ? t.rows[t.rows.length - 1].getBoundingClientRect() : lr;
- const yy = t.row ? r.top - 4 : t.rows.length ? r.bottom + 4 : lr.top + 4;
+ const y = t.row ? r.top - 4 : t.rows.length ? r.bottom + 4 : lr.top + 4;
+ const yy = Math.max(lr.top, Math.min(lr.bottom - 2, y));
  line.hidden = false;
  line.style.width = lr.width / z + 'px';
  line.style.transform = 'translate3d(' + lr.left / z + 'px,' + yy / z + 'px,0)';
@@ -137,6 +150,7 @@ function update(x, y) {
 /* ---------- Finish ---------- */
 function cleanup() {
  const d = g; g = null;
+ announce('');
  window.removeEventListener('pointermove', d.move); window.removeEventListener('pointerup', d.up);
  window.removeEventListener('pointercancel', d.cancel); window.removeEventListener('keydown', d.key, true);
  for (const el of d.p.els) el.classList.remove('dd-src');
@@ -162,23 +176,54 @@ function land(d, to) {
 function drop() {
  const d = cleanup(), t = d.target, ids = d.p.ids;
  if (!valid(t, ids)) { land(d, null); if (t && t.kind === 'refuse') toast('Only your own playlists take songs.'); return; }
+ const r = t.el.getBoundingClientRect();
+ land(d, applyDrop(t, ids) ? {x: r.left + r.width / 2, y: r.top + r.height / 2} : null);
+}
+export function applyDrop(t, ids) {
  const ok = eligible(t, ids);
+ if (!ok.length) return false;
  if (t.kind === 'playlist') {
   const r = addSongsToPlaylist(t.id, ok);
-  if (r) { toast(addedText(r), r.added ? () => restorePlaylistSongs(t.id, r.before) : undefined); announce(addedText(r)); }
+  if (!r) { toast('That playlist is no longer available.'); return false; }
+  toast(addedText(r), r.added ? () => restorePlaylistSongs(t.id, r.before) : undefined);
  } else if (t.kind === 'new') {
   const p = newPlaylist(ok); if (p) announce('Created ' + p.title + ' with ' + plural(ok.length, 'song', 'songs'));
  } else {
-  A.queueAt(ok, t.at);
-  announce(live ? plural(ok.length, 'song', 'songs') + ' added to the end of the queue' : plural(ok.length, 'song', 'songs') + ' added to the queue');
+  return A.queueAt(ok, t.at, t.before);
  }
- const r = t.el.getBoundingClientRect();
- land(d, {x: r.left + r.width / 2, y: r.top + r.height / 2});
+ return true;
 }
-function abort() { const d = cleanup(); land(d, null); }
+function chooseDestination(el, ids) {
+ const targets = [];
+ if (eligible({kind: 'playlist'}, ids).length) {
+  targets.push({kind: 'new'});
+  for (const p of store.playlists) targets.push({kind: 'playlist', id: p.id, title: p.title});
+ }
+ if (eligible({kind: 'queue'}, ids).length) {
+  if (A.canInsert()) S.up.forEach((entry, at) => {
+   targets.push({kind: 'queue', at, before: entry.key, label: (at + 1) + '. Before ' + (song(entry.song)?.title || 'song')});
+  });
+  targets.push({kind: 'queue', at: S.up.length, before: null, label: 'End of Up next'});
+ }
+ if (!targets.length) { toast('No songs to add.'); return; }
+ const items = targets.map((t, i) => ({id: String(i), label: t.label || tipFor(t, ids)}));
+ openMenu(el, items, {title: 'Add to a playlist or Up next', onPick: i => applyDrop(targets[i], ids)});
+}
+function keyboardDrop(e) {
+ if (e.key !== 'Enter' || !e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey || g) return;
+ const src = e.target.closest?.(SOURCE + ', #np .uprow');
+ if (!src) return;
+ const p = payloadOf(src, true);
+ if (!p) return;
+ e.preventDefault();
+ e.stopPropagation();
+ chooseDestination(e.target, p.ids);
+}
+function abort() { const d = cleanup(); land(d, null); announce('Drag cancelled.'); }
 
 /* ---------- Pointer wiring ---------- */
 export function initDragDrop() {
+ document.addEventListener('keydown', keyboardDrop, true);
  // The browser's own image drag would cancel the pointer in the middle of a pick-up.
  document.addEventListener('dragstart', e => { if (e.target && e.target.closest && e.target.closest(SOURCE)) e.preventDefault(); }, true);
  document.addEventListener('click', e => { if (swallow) { e.preventDefault(); e.stopPropagation(); } }, true);
@@ -188,12 +233,20 @@ export function initDragDrop() {
   if (!src || e.target.closest(OWN) || e.target.closest('#np, #pllist, #selbar')) return;
   const p = payloadOf(src);
   if (!p || !p.ids.length) return;
+  followPointer(src, p, e);
+ }, true);
+}
+export function transferRow(row, e) {
+ const p = payloadOf(row, true);
+ if (p?.ids.length && !g) followPointer(row, p, e, true);
+}
+function followPointer(src, p, e, immediate = false) {
   const x0 = e.clientX, y0 = e.clientY, b = src.getBoundingClientRect();
   let started = false;
   const state = {p, home: {x: b.left, y: b.top}};
   const move = ev => {
    if (!started) {
-    if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < MOTION.dragThreshold) return;
+    if (!immediate && Math.hypot(ev.clientX - x0, ev.clientY - y0) < MOTION.dragThreshold) return;
     started = true;
     state.ghost = build(p);
     g = Object.assign(state, {move, up, cancel, key, over: null, line: null, target: null});
@@ -213,5 +266,5 @@ export function initDragDrop() {
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', cancel);
   window.addEventListener('keydown', key, true);
- }, true);
+  if (immediate) move(e);
 }
