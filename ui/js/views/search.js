@@ -18,6 +18,7 @@ import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shar
 import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
 import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
+import {purgeLeftSongs} from '../browse/collections.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
 import {appleConnected, appleSearch, appleSearchHtml, appleStarting, searchOf} from '../apple.js';
@@ -131,6 +132,13 @@ function stillMatches(q, ...texts) {
  return fold(appleText(q)).split(' ').every(word => have.includes(' ' + word));
 }
 
+/* Songs of earlier answers go once the results that replace them are on screen: until then a row can still play. */
+let keptSongs = null;
+export function evictLeftSongs() {
+ purgeLeftSongs();
+ if (keptSongs) evictProviderSearchSongs(null, keptSongs);
+ keptSongs = null;
+}
 function catalog(q) {
  const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
  if (L.term === q) for (const id of L.results || []) ids.add(id);
@@ -181,7 +189,7 @@ function catalog(q) {
    });
   }
  }
- evictProviderSearchSongs(null, keepProviderIds);
+ keptSongs = keepProviderIds;
  const appleTerm = clipQuery(appleText(q));
  if (!allowsApple() || !viewOn('search')) {
   loadedAppleArtists(data, q);
@@ -570,6 +578,9 @@ function rows(list, full) {
 const SUGGEST_ROWS = 4;
 // `offers` says this kind of search has suggestions at all, so the panel may open before the first one is found.
 const sug = {rows: [], open: false, active: -1, offers: false, waiting: false, html: ''};
+/* The suggestions on screen, kept while new ones wait for the results they came with (resultHold.js). */
+export const suggestState = () => ({rows: sug.rows, active: sug.active, offers: sug.offers, waiting: sug.waiting});
+export const setSuggestState = s => { Object.assign(sug, s); };
 function suggestRows(data, list, source) {
  const pool = {song: data.songs, album: data.albums, artist: data.artists, playlist: data.playlists};
  const nameOf = (kind, x) => kind === 'song' || kind === 'album' ? x.title : kind === 'artist' ? x.name : x.name ?? x.title;
@@ -798,7 +809,7 @@ export function viewSearch(query) {
 
 function selectTab(t) {
  tab=t;
- renderView({keepFocus:true});
+ renderView({keepFocus:true,now:true});
  $('#main').scrollTop=0;
  $('.find [aria-selected="true"]')?.focus();
 }
@@ -852,7 +863,7 @@ export function searchKeys(e) {
   if (key === 'Escape') {
    const field = pillMenu;
    pillMenu = '';
-   renderView({keepFocus: true});
+   renderView({keepFocus: true, now: true});
    $('[data-fk="pill-' + field + '"]')?.focus();
    return true;
   }
@@ -862,7 +873,7 @@ export function searchKeys(e) {
   return true;
  }
  if (t?.dataset?.act !== 'findTab' || !['ArrowRight','ArrowLeft','Home','End'].includes(key)) return false;
- const enabled = [...document.querySelectorAll('.find [role=tab]:enabled')];
+ const enabled = [...document.querySelectorAll('#view .find [role=tab]:enabled')];
  if (!enabled.includes(t)) return false;
  e.preventDefault();
  const i = enabled.indexOf(t);
@@ -923,7 +934,7 @@ export function searchAction(act,b) {
    const field = b.dataset.id || '';
    pillMenu = pillMenu === field ? '' : field;
    pillFresh = !!pillMenu;
-   renderView({keepFocus: true});
+   renderView({keepFocus: true, now: true});
    pillFresh = false;
    // Focus stays on the pill, which says it is expanded; the arrow keys go down into the menu from there.
    $('[data-fk="pill-' + field + '"]')?.focus();
@@ -933,7 +944,7 @@ export function searchAction(act,b) {
    const field = b.dataset.id || '', value = b.dataset.v || '';
    pills[field] = fold(pills[field]) === fold(value) ? '' : value;
    pillMenu = '';
-   renderView({keepFocus: true});
+   renderView({keepFocus: true, now: true});
    ($('[data-fk="pill-' + field + '"]') || $('.find [aria-selected="true"]'))?.focus();
    break;
   }
@@ -941,7 +952,7 @@ export function searchAction(act,b) {
    const field = b.dataset.id || '';
    pills[field] = '';
    pillMenu = '';
-   renderView({keepFocus: true});
+   renderView({keepFocus: true, now: true});
    ($('[data-fk="pill-' + field + '"]') || $('.find [aria-selected="true"]'))?.focus();
    break;
   }

@@ -9,7 +9,7 @@ import {AA} from '../appleArtist.js';
 import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
 import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
-import {artArrived, artBroken, artHtml, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
+import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
 import {artFailed, watchCover} from '../views/index.js';
 
@@ -209,15 +209,16 @@ export function onArtPage(p) {
 function lay(tokens, named = false) {
  const changed = new Set(tokens);
  let redraw = named;
- for (const el of $$('#view .art[data-art], #view .art[data-art-copy], #pllist .art[data-art]')) {
+ for (const el of $$('#view .art[data-art], #view .art[data-art-copy], .findstage .art[data-art], #qSuggest .art[data-art], #pllist .art[data-art]')) {
   const copy = el.getAttribute('data-art-copy'), token = copy || el.getAttribute('data-art');
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
   if (!path || artBroken(path) || now === path) continue;
   // A genre tile cover is a small picture that takes no tint, so it is not sampled, and neither is a Top picks copy.
-  const plain = !!copy || el.classList.contains('gcart');
+  const plain = !!copy || el.classList.contains('gcart'), old = img ? null : el.cloneNode?.(true);
   if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}, '', {tint: !plain}))) { redraw = true; continue; }
   if (!plain) watchCover(base(el));
+  fadeCover(el, old);
  }
  syncAppleSidebar(true);
  if (redraw) artFailed();
@@ -293,7 +294,7 @@ export function onArtError(e) {
  const path = artPath(t.getAttribute('src'));
  if (!path) return;
  reportMiss(path);
- if (markArtBroken(path) && (t.closest('#view, #pllist') || $$('#view img, #pllist img').some(img => img.getAttribute('src') === path))) artFailed();
+ if (markArtBroken(path) && (t.closest('#view, .findstage, #pllist') || $$('#view img, #pllist img').some(img => img.getAttribute('src') === path))) artFailed();
  redrawWithout();
 }
 
@@ -332,7 +333,7 @@ function onScreen() {
  }
  for (const source of demandSources) for (const token of source()) if (ART.tokens.has(token) && !want.has(token)) want.set(token, 'near');
  for (const token of headerArt()) want.set(token, 'visible');
- for (const root of [$('#view'), $('#pllist')]) {
+ for (const root of [$('#view'), $('.findstage .view'), $('#pllist')]) {
   if (!ART.spots.size || !root || typeof root.querySelectorAll !== 'function') continue;
   const all = root.getBoundingClientRect(), top = Math.max(all.top, 0), bottom = Math.min(all.bottom, innerHeight), height = bottom - top;
   if (!(height > 0)) continue;
