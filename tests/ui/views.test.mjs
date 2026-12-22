@@ -846,6 +846,8 @@ test('resume needs a local host that sends the saved choice', () => {
   settings({ resume: true, mode: 'demo' });
   assert.equal(isLocked('resume'), true, 'only a local library has a queue to bring back');
   settings({ resume: true });
+  // Going from the demo to local music can also ask for the library, depending on how long ago the page last did.
+  env.take();
   assert.equal(isLocked('resume'), false);
   assert.equal(valueOf('resume'), true);
   assert.match(sectionHtml('playback'), /data-set="resume" aria-checked="true"/);

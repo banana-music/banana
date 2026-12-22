@@ -25,7 +25,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 
 | File or folder | What it holds |
 | --- | --- |
-| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord switch and whether the first-run tour was dismissed. |
+| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord switch, whether the first-run tour was dismissed and the genres you set on playlists. |
 | `library.json` | The music folder paths you added, up to 16. |
 | `listener.json` and `listener.backup.json` | What you made in Banana: likes, playlists and playlist folders, followed artists, recently played local songs, play counts, page settings such as theme, accent, zoom and the service songs play from, sort orders and the layout of the window. The second file is an older copy, used if the first is damaged. A damaged file is kept beside them with `.damaged` at the end of its name. |
 | `library-cache.json` | A scan cache: file paths, file sizes and modification times, tags read from your files (title, album, artist, genre, release date, track and disc numbers, duration), cover references and counts of skipped files. |

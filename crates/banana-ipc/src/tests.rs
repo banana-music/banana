@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound watchLevels addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -691,6 +691,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestDiagnostics,
         OpName::RequestLibrary,
         OpName::RequestSettings,
+        OpName::RequestPlaylistGenre,
+        OpName::SetPlaylistGenre,
         OpName::SetSetting,
         OpName::SaveListenerData,
         OpName::SetSound,
@@ -744,6 +746,33 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
             .map(str::to_owned)
             .collect::<std::collections::BTreeSet<_>>(),
         expected
+    );
+}
+
+#[test]
+fn playlist_genre_operations_accept_only_exact_ui_payloads() {
+    let key = format!("apple:{}", "a".repeat(64));
+    let read = |sender, payload| input(&envelope(sender, "requestPlaylistGenre", payload));
+    let write = |payload| input(&envelope("ui", "setPlaylistGenre", payload));
+    assert!(matches!(
+        decode(&read("ui", json!({"key": key})), Sender::Ui),
+        Ok((7, Inbound::RequestPlaylistGenre(saved_key))) if saved_key == key
+    ));
+    assert!(matches!(
+        decode(&write(json!({"key": key, "genre": null})), Sender::Ui),
+        Ok((7, Inbound::SetPlaylistGenre { key: saved_key, genre: None })) if saved_key == key
+    ));
+    assert_eq!(
+        decode(&write(json!({"key": key})), Sender::Ui).unwrap_err(),
+        IpcError::Schema
+    );
+    assert_eq!(
+        decode(&read("shell", json!({"key": key})), Sender::Shell).unwrap_err(),
+        IpcError::NotAllowed
+    );
+    assert_eq!(
+        decode(&read("ui", json!({"key": "a".repeat(257)})), Sender::Ui).unwrap_err(),
+        IpcError::Bounds
     );
 }
 
@@ -2319,6 +2348,7 @@ fn search_contract_fixture_matches_the_wire_types() {
     };
     let song = |position: u32, id: &str, title: &str, artist: &str, album: &str, ms: u32| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            genre_names: Vec::new(),
             occurrence_key: format!("w2-9-{position}"),
             position,
             track: TrackMeta {
@@ -2751,6 +2781,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
         collection: collection.clone(),
         items: vec![
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: "w3-7-0".into(),
                 position: 0,
                 track: track.clone(),
@@ -2758,6 +2789,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 art_key: AppleBrowseArtKey::new("b7-0"),
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: "w3-7-1".into(),
                 position: 1,
                 track: track.clone(),
@@ -2971,6 +3003,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
     let rows: Vec<AppleBrowseItem> = (0..MAX_APPLE_BROWSE_ROWS)
         .map(|n| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                genre_names: Vec::new(),
                 occurrence_key: format!("w3-7-{n}"),
                 position: n as u32,
                 track: TrackMeta {

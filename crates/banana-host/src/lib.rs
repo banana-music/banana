@@ -462,6 +462,11 @@ impl Router {
         }
     }
 
+    fn playlist_genre_reply(&self, key: String) -> Outbound {
+        let genre = self.prefs.playlist_genre(&key).map(str::to_owned);
+        Outbound::PlaylistGenre { key, genre }
+    }
+
     pub fn preferences(&self) -> &Preferences {
         &self.prefs
     }
@@ -837,6 +842,13 @@ impl Router {
                     Err(listener::PartError::TooLarge) => ListenerSave::TooLarge,
                 };
                 return vec![Outbound::ListenerSaved { save, state }];
+            }
+            Inbound::RequestPlaylistGenre(key) => return vec![self.playlist_genre_reply(key)],
+            Inbound::SetPlaylistGenre { key, genre } => {
+                if self.prefs.set_playlist_genre(key.clone(), genre) {
+                    self.prefs_dirty = true;
+                }
+                return vec![self.playlist_genre_reply(key)];
             }
             Inbound::RequestSettings => {
                 if let Some(engine) = &mut self.local_engine {

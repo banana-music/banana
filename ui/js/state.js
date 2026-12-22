@@ -3,6 +3,7 @@ import {APPLE_ID, LOCAL_ID, identKey, scLink} from './logic/clean.js';
 import {accountId, keepKeys, listenerSaver, madeUpId} from './logic/listenerData.js';
 import {cleanListSort, persistentListSort} from './logic/listTools.js';
 import {cleanPlaylistFolders} from './logic/playlistEditing.js';
+import {cleanPlaylistGenres} from './logic/playlistGenres.js';
 import {PLAYLIST_SORTS, SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
 import {SAVED} from './saved.js';
@@ -247,6 +248,7 @@ export const store = (() => {
   songPlays: s.songPlays && typeof s.songPlays === 'object' ? counts(s.songPlays) : {},
   plPlayed: s.plPlayed && typeof s.plPlayed === 'object' ? s.plPlayed : {...seed.plPlayed},
   playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string' && Array.isArray(p.songIds)).map(p => ({...p, songIds: ids(p.songIds)})) : [],
+  playlistGenres: cleanPlaylistGenres(s.playlistGenres),
   plSort: PLAYLIST_SORTS.includes(s.plSort) ? s.plSort : 'custom',
   plOrder: readPlaylistOrder(s.plOrder),
   plFolders: cleanPlaylistFolders(s.plFolders),
@@ -289,12 +291,17 @@ function write(urgent = false) {
  trimAppleLikes(store.scLikes);
  try {
   if (saver) saver.push(JSON.stringify(listenerDocument(id => !madeUpId(id) && !accountId(id))), {urgent});
-  else if (!SAVED) localStorage.setItem(KEY, JSON.stringify({...listenerDocument(id => !madeUpId(id)), resume: store.resume}));
+  else if (!SAVED) localStorage.setItem(KEY, JSON.stringify({...listenerDocument(id => !madeUpId(id)), ...(hostPlaylistGenres ? {} : {playlistGenres: [...store.playlistGenres]}), resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
 // Saves are batched for 150 ms. flushSave writes a pending one at once: settings changes call it, and
 // main.js calls it when the page goes away, so a reload inside the window loses nothing.
+let hostPlaylistGenres = false;
+export function useHostPlaylistGenres() {
+ hostPlaylistGenres = true;
+ store.playlistGenres.clear();
+}
 export function save() {
  clearTimeout(saveTimer);
  saveTimer = setTimeout(() => { saveTimer = 0; write(); }, 150);
