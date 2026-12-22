@@ -154,6 +154,8 @@ pub enum UndoAction {
         prev_neighbor: Option<EntryId>,
         next_neighbor: Option<EntryId>,
         was_last: bool,
+        /// It had played and Previous had put it back in Up next.
+        was_played: bool,
     },
     RestoreSelection {
         picks: RemovedRows,
@@ -174,6 +176,8 @@ pub enum UndoAction {
         picks: Vec<Entry>,
         lane: Vec<Entry>,
         tail: Vec<Entry>,
+        /// Those among them that had played and that Previous had put back in Up next.
+        returned: BTreeSet<EntryId>,
     },
     /// Undo StartInstead: remove every added entry still ahead (including one
     /// returned to the queue by Previous) and restore the old lane and source.
@@ -216,8 +220,29 @@ pub enum UndoUnavailable {
 pub const UNDO_DEPTH: usize = 5;
 
 impl UndoAction {
-    fn can_restore(entry: &Entry, state: &QueueState) -> bool {
-        !state.played.contains(&entry.id) && state.find(entry.id).is_none()
+    fn can_restore(entry: &Entry, returned: &BTreeSet<EntryId>, state: &QueueState) -> bool {
+        (returned.contains(&entry.id) || !state.played.contains(&entry.id))
+            && state.find(entry.id).is_none()
+    }
+
+    /// `id` became the current song, so having been played before this step no longer lets it come back.
+    pub(crate) fn played_now(&mut self, id: EntryId) {
+        match self {
+            Self::Reinsert {
+                entry, was_played, ..
+            } => *was_played &= entry.id != id,
+            Self::RestoreSkipped { returned, .. } => {
+                returned.remove(&id);
+            }
+            Self::RestoreSelection {
+                picks, lane, tail, ..
+            } => {
+                for row in picks.0.iter_mut().chain(&mut lane.0).chain(&mut tail.0) {
+                    row.was_played &= row.entry.id != id;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The neighbour an undone MoveTo goes back before, only while it is still upcoming in the entry's own group and source.
@@ -250,8 +275,10 @@ impl UndoAction {
                     Some(NoEffect)
                 }
             }
-            Self::Reinsert { entry, .. } => {
-                if state.played.contains(&entry.id) {
+            Self::Reinsert {
+                entry, was_played, ..
+            } => {
+                if !was_played && state.played.contains(&entry.id) {
                     Some(AlreadyPlayed)
                 } else if entry
                     .source()
@@ -316,12 +343,17 @@ impl UndoAction {
                     Some(NoEffect)
                 }
             }
-            Self::RestoreSkipped { picks, lane, tail } => {
+            Self::RestoreSkipped {
+                picks,
+                lane,
+                tail,
+                returned,
+            } => {
                 if picks
                     .iter()
                     .chain(lane)
                     .chain(tail)
-                    .any(|entry| Self::can_restore(entry, state))
+                    .any(|entry| Self::can_restore(entry, returned, state))
                 {
                     None
                 } else if picks
@@ -410,6 +442,7 @@ impl UndoAction {
                 prev_neighbor,
                 next_neighbor,
                 was_last,
+                ..
             } => {
                 let entries = state.group_mut(group);
                 // The last song goes back right behind the one it followed, so songs added at the end since stay behind it.
@@ -452,10 +485,11 @@ impl UndoAction {
                 mut picks,
                 mut lane,
                 mut tail,
+                returned,
             } => {
-                picks.retain(|entry| Self::can_restore(entry, state));
-                lane.retain(|entry| Self::can_restore(entry, state));
-                tail.retain(|entry| Self::can_restore(entry, state));
+                picks.retain(|entry| Self::can_restore(entry, &returned, state));
+                lane.retain(|entry| Self::can_restore(entry, &returned, state));
+                tail.retain(|entry| Self::can_restore(entry, &returned, state));
                 state.picks.splice(..0, picks);
                 state.lane.splice(..0, lane);
                 state.tail.splice(..0, tail);
