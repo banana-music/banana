@@ -6,7 +6,6 @@
 use super::*;
 
 /// Every Apple song of the session, with the places they had.
-#[derive(Debug)]
 pub(super) struct AppleSongs {
     current: Option<(Entry, u32)>,
     stand_in: Option<StandIn>,
@@ -43,11 +42,23 @@ impl AppleSongs {
     }
 }
 
-pub(super) fn is_apple(track: &TrackMeta) -> bool {
-    matches!(
-        track.identity,
-        TrackIdentity::Catalog(_) | TrackIdentity::LibraryUpload(_)
-    )
+/// The titles never reach a log.
+impl std::fmt::Debug for AppleSongs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AppleSongs({})", self.shown())
+    }
+}
+
+/// Whether the song belongs to the Apple account. A new kind of song has to be decided here.
+fn of_apple(identity: &TrackIdentity) -> bool {
+    match identity {
+        TrackIdentity::Catalog(_) | TrackIdentity::LibraryUpload(_) => true,
+        TrackIdentity::Local(_) | TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_) => false,
+    }
+}
+
+fn is_apple(track: &TrackMeta) -> bool {
+    of_apple(&track.identity)
 }
 
 impl Session {
@@ -100,12 +111,7 @@ impl Session {
         for window in &mut self.windows {
             window.retain(|entry| !is_apple(&entry.track));
         }
-        self.unavailable.retain(|identity, _| {
-            !matches!(
-                identity,
-                TrackIdentity::Catalog(_) | TrackIdentity::LibraryUpload(_)
-            )
-        });
+        self.unavailable.retain(|identity, _| !of_apple(identity));
         // The labels and the stored rows of these steps can hold Apple songs.
         self.undo.clear();
         self.evicted_through = self.last_undo;

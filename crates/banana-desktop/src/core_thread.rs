@@ -1076,7 +1076,10 @@ fn run(
                             artist_picture,
                         ) {
                             Some(next) => Some(next),
-                            None => preview.kept.take().map(|kept| kept.stopped(card)),
+                            None => preview
+                                .kept
+                                .take()
+                                .and_then(|kept| kept.kept_after(&snapshot, card)),
                         };
                         preview.current = Some(
                             preview

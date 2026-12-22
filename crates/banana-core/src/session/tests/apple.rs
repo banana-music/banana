@@ -323,19 +323,145 @@ fn songs_set_aside_are_gone_after_a_sign_out_or_another_account() {
         AccountEvent::AppleRemoved {
             reason: WipeReason::SignOut,
         },
-        AccountEvent::Reauthorized {
-            result: AccountMatch::Unknown,
+        AccountEvent::AppleRemoved {
+            reason: WipeReason::AccountUnmatched,
         },
-        AccountEvent::Reauthorized {
-            result: AccountMatch::Different,
+        AccountEvent::AppleRemoved {
+            reason: WipeReason::AccountChanged,
         },
+        // The full reset of a mode switch.
+        AccountEvent::SignedOut,
     ] {
         let mut s = mixed("a0");
         event(&mut s, AccountEvent::AppleExpired);
         event(&mut s, last);
+        event(
+            &mut s,
+            AccountEvent::Reauthorized {
+                result: AccountMatch::Confirmed,
+            },
+        );
         event(&mut s, AccountEvent::AppleConfirmed);
         assert!(!format!("{s:?}").contains("Catalog"), "{s:?}");
         command(&mut s, Command::PlayNext { track: song("a9") });
         assert!(shown(&s).contains("a9"), "Apple songs can be added again");
+    }
+}
+
+/// A session with the marker title in every place a title can sit.
+fn everywhere(current: &str) -> Session {
+    let mut s = session();
+    command(
+        &mut s,
+        Command::SetRepeat {
+            mode: RepeatMode::All,
+        },
+    );
+    collection(&mut s, "list", &["amarker", "l1", "amarker", "l2"]);
+    next(&mut s);
+    command(
+        &mut s,
+        Command::PlayNext {
+            track: song("amarker"),
+        },
+    );
+    add(&mut s, "amarker");
+    let removed = s.queue.lane[0].id;
+    command(&mut s, Command::Remove { entry: removed });
+    if current == "amarker" {
+        next(&mut s);
+    }
+    let id = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Failed {
+        entry: id,
+        reason: UnavailableReason::Restricted,
+    }));
+    s.last_prompt += 1;
+    s.pending = Some(PendingCollection {
+        id: PromptId(s.last_prompt),
+        source: source("other"),
+        tracks: vec![song("amarker")],
+        start_at: 0,
+    });
+    s
+}
+
+/// Whatever ends the account, no title of its songs is left in what the page gets, then or after any later command.
+#[test]
+fn no_apple_title_reaches_the_page_after_its_account_is_gone() {
+    let removed = |reason| AccountEvent::AppleRemoved { reason };
+    for ended in [
+        removed(WipeReason::SignOut),
+        removed(WipeReason::AccountChanged),
+        removed(WipeReason::AccountUnmatched),
+        AccountEvent::AppleExpired,
+    ] {
+        for current in ["amarker", "l1"] {
+            let mut s = everywhere(current);
+            let before = serde_json::to_string(&s.snapshot()).unwrap();
+            assert!(before.contains("amarker"));
+            let ids: Vec<_> = s
+                .queue
+                .current
+                .iter()
+                .chain(s.queue.upcoming())
+                .filter(|entry| entry.track.title.as_str() == "amarker")
+                .map(|entry| entry.id)
+                .collect();
+            assert!(!ids.is_empty());
+            let clean = |s: &Session, effects: &[Effect], what: &str| {
+                let page = serde_json::to_string(&s.snapshot()).unwrap();
+                assert!(!page.contains("amarker"), "{ended:?} {what}: {page}");
+                assert!(!format!("{s:?}{effects:?}").contains("amarker"), "{what}");
+            };
+            let effects = event(&mut s, ended.clone());
+            clean(&s, &effects, "at once");
+            for entry in ids {
+                // The same answer as for an id that never was.
+                for command in [
+                    Command::Jump { entry },
+                    Command::Remove { entry },
+                    Command::RetryEntry { entry },
+                ] {
+                    assert_eq!(s.validate(&command), Err(CoreError::UnknownEntry));
+                }
+                for report in [
+                    PlayerReport::Started { entry },
+                    PlayerReport::Position {
+                        entry,
+                        position_ms: 5,
+                    },
+                    PlayerReport::Ended { entry },
+                    PlayerReport::Failed {
+                        entry,
+                        reason: UnavailableReason::Restricted,
+                    },
+                ] {
+                    let before = shown(&s);
+                    let effects = s.handle(Input::Player(report));
+                    clean(&s, &effects, "report");
+                    assert_eq!(shown(&s), before);
+                }
+            }
+            for later in [
+                Command::Undo {
+                    scope: UndoScope::Global,
+                },
+                Command::Previous,
+                Command::Previous,
+                Command::Next,
+                Command::Next,
+                Command::Next,
+                Command::SetShuffle { on: true },
+                Command::ClearQueue,
+                Command::Undo {
+                    scope: UndoScope::Global,
+                },
+            ] {
+                let what = format!("{later:?}");
+                let effects = command(&mut s, later);
+                clean(&s, &effects, &what);
+            }
+        }
     }
 }

@@ -448,7 +448,12 @@ fn a_refresh_that_does_not_fit_the_sign_in_changes_nothing() {
 /// The PC song that plays keeps its engine and its place, and what is saved for the next start holds no Apple song.
 #[test]
 fn a_pc_song_plays_on_when_apple_signs_out_or_expires() {
-    for account in [AppleAccount::SignedOut, AppleAccount::Expired] {
+    for account in [
+        AppleAccount::SignedOut,
+        AppleAccount::Expired,
+        AppleAccount::SignedIn(evidence("us", "bb")),
+        AppleAccount::SignedIn(None),
+    ] {
         let (mut router, engine) = router();
         assert!(sign_in(&mut router, "us", "aa").is_empty());
         found(&mut router, &[apple("1", "One")]);
@@ -476,7 +481,12 @@ fn a_pc_song_plays_on_when_apple_signs_out_or_expires() {
 /// An Apple song that plays stops at once, and the PC song after it waits for Play.
 #[test]
 fn an_apple_song_that_plays_stops_and_the_pc_song_after_it_waits() {
-    for account in [AppleAccount::SignedOut, AppleAccount::Expired] {
+    for account in [
+        AppleAccount::SignedOut,
+        AppleAccount::Expired,
+        AppleAccount::SignedIn(evidence("us", "bb")),
+        AppleAccount::SignedIn(None),
+    ] {
         let (mut router, engine) = router();
         assert!(sign_in(&mut router, "us", "aa").is_empty());
         found(&mut router, &[apple("1", "One")]);
@@ -491,4 +501,27 @@ fn an_apple_song_that_plays_stops_and_the_pc_song_after_it_waits() {
         command(&mut router, Command::TogglePlay);
         assert_eq!(engine.take().last(), Some(&PlayerCommand::Play));
     }
+}
+
+/// The songs set aside come back for the evidence they were taken with, never for a newer one that arrives meanwhile.
+#[test]
+fn songs_set_aside_do_not_follow_a_refreshed_library() {
+    let (mut router, _) = router();
+    assert!(sign_in(&mut router, "us", "aa").is_empty());
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    router.apple_event(AppleEvent::Account(AppleAccount::Expired));
+    refreshed(&mut router, "us", Some("bb"));
+    assert_eq!(
+        sign_in(&mut router, "us", "bb"),
+        [WipeReason::AccountChanged]
+    );
+    assert!(open(&router).0.is_none());
+    // The page's Sign out while they are aside drops them as well.
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    router.apple_event(AppleEvent::Account(AppleAccount::Expired));
+    router.relay(Inbound::AppleSignOut);
+    assert!(sign_in(&mut router, "us", "bb").is_empty());
+    assert!(open(&router).0.is_none());
 }

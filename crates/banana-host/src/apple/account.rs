@@ -25,11 +25,15 @@ impl Router {
                     Vec::new()
                 };
                 self.apple.evidence = evidence;
-                // Another account, or one that cannot be confirmed, still clears the whole session.
-                let event = if result == AccountMatch::Confirmed {
-                    AccountEvent::AppleConfirmed
-                } else {
-                    AccountEvent::Reauthorized { result }
+                // Another account, or one that cannot be confirmed, takes the Apple songs away as a sign-out does.
+                let event = match result {
+                    AccountMatch::Confirmed => AccountEvent::AppleConfirmed,
+                    AccountMatch::Different => AccountEvent::AppleRemoved {
+                        reason: WipeReason::AccountChanged,
+                    },
+                    AccountMatch::Unknown => AccountEvent::AppleRemoved {
+                        reason: WipeReason::AccountUnmatched,
+                    },
                 };
                 outbound.extend(self.apply(Input::Account(event)).0);
                 outbound.push(self.snapshot_message(self.session.snapshot()));
@@ -53,9 +57,11 @@ impl Router {
     }
 
     /// Swaps the remembered evidence and does nothing else: no compare, no resume, no wipe. Without a sign-in, or without
-    /// complete evidence of the same storefront to replace, it is ignored.
+    /// complete evidence of the same storefront to replace, it is ignored. Also while songs are set aside: they come back only
+    /// for the account they were taken from.
     pub(super) fn refresh_apple_evidence(&mut self, newer: AccountEvidence) {
         if self.apple.signed_in
+            && !self.session.apple_set_aside()
             && newer.library_fingerprint.is_some()
             && let Some(known) = &mut self.apple.evidence
             && known.library_fingerprint.is_some()
