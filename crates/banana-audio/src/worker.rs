@@ -444,53 +444,53 @@ impl Worker {
             return;
         }
 
-        // Acknowledge a gapless transition without throwing away its buffered audio.
-        let promoted = current.is_some()
+        // The same song goes on when only the songs after it changed, or when the engine already moved on to it by itself.
+        let continues = self.current_ready
+            && self.window.is_some()
+            && current.is_some()
             && self.current == current
-            && self.window.as_ref().is_some_and(|old| {
-                old.next
-                    .iter()
-                    .flatten()
-                    .any(|slot| Some(slot.entry) == current)
-            })
-            && self.matches_buffered_order(&window);
-        if !promoted {
+            && match self.spans.front() {
+                Some(span) => Some(span.entry) == current,
+                None => self.pending.front().map(|slot| slot.entry) == current,
+            };
+        // Audio already handed to the output cannot be taken back. It stays while it follows the new order.
+        let kept = continues && self.output_follows(&window);
+        let mut waiting = Vec::new();
+        if kept {
+            waiting = self.take_waiting();
+        } else {
+            let started = self.spans.front().is_some_and(|span| span.started);
             self.flush();
             if self.output_settings.is_some() && self.current != current {
                 self.drop_stream();
                 self.clear_switch_failure();
             }
-            self.position_ms = window.position_ms;
+            if continues {
+                // Part of a song that no longer comes next was in the output, so this one starts again where it is.
+                self.continuing = current.filter(|_| started);
+            } else {
+                self.position_ms = window.position_ms;
+            }
         }
         self.current = current;
-        if !promoted {
+        if !kept {
             self.wait_to_resume = false;
         }
         self.playing = window.playing && current.is_some();
 
         for slot in window.current.iter().chain(window.next.iter().flatten()) {
-            let buffered = promoted
-                && (self.spans.iter().any(|span| span.entry == slot.entry)
-                    || self
-                        .pending
-                        .iter()
-                        .any(|pending| pending.entry == slot.entry));
-            let result = if buffered {
+            let is_current = Some(slot.entry) == current;
+            let result = if kept && (is_current || self.in_output(slot.entry)) {
                 Ok(None)
+            } else if let Some(at) = waiting.iter().position(|open| open.entry == slot.entry) {
+                Ok(Some(waiting.swap_remove(at)))
             } else {
-                self.open(
-                    slot,
-                    if Some(slot.entry) == current {
-                        self.position_ms
-                    } else {
-                        0
-                    },
-                )
-                .map(Some)
+                self.open(slot, if is_current { self.position_ms } else { 0 })
+                    .map(Some)
             };
             match result {
                 Ok(opened) => {
-                    if Some(slot.entry) == current {
+                    if is_current {
                         self.current_ready = true;
                     }
                     if let Some(opened) = opened {
@@ -502,7 +502,7 @@ impl Worker {
                     });
                 }
                 Err(reason) => {
-                    if Some(slot.entry) == current {
+                    if is_current {
                         self.playing = false;
                     }
                     self.report(PlayerReport::Rejected {
@@ -524,20 +524,35 @@ impl Worker {
         }
     }
 
-    fn matches_buffered_order(&self, window: &PlayerWindow) -> bool {
-        // While a crossfade runs, the first song of `pending` is only the last of its audio: it has ended.
+    /// Whether some of the song's audio went to the output and has not all been heard.
+    fn in_output(&self, entry: EntryId) -> bool {
+        self.spans.iter().any(|span| span.entry == entry)
+    }
+
+    /// Whether the songs in the output are the first ones of `window`, in its order.
+    fn output_follows(&self, window: &PlayerWindow) -> bool {
+        let mut wanted = window
+            .current
+            .iter()
+            .chain(window.next.iter().flatten())
+            .map(|slot| slot.entry);
+        self.spans
+            .iter()
+            .all(|span| wanted.next() == Some(span.entry))
+    }
+
+    /// Takes the songs that wait behind the one being decoded, none of which has reached the output.
+    fn take_waiting(&mut self) -> Vec<Slot> {
+        // While a crossfade runs, the first song of `pending` is only the last of its audio, and its span may be over.
         let fading = usize::from(self.overlap.is_some());
-        let remaining = self.spans.iter().map(|span| span.entry).chain(
-            self.pending
-                .iter()
-                .skip(fading)
-                .filter(|slot| !self.spans.iter().any(|span| span.entry == slot.entry))
-                .map(|slot| slot.entry),
-        );
-        let desired = window.current.iter().chain(window.next.iter().flatten());
-        let desired: Vec<_> = desired.map(|slot| slot.entry).collect();
-        let remaining: Vec<_> = remaining.collect();
-        !remaining.is_empty() && desired.starts_with(&remaining)
+        let (stay, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .enumerate()
+            .partition(|(index, slot)| {
+                *index < fading || Some(slot.entry) == self.current || self.in_output(slot.entry)
+            });
+        self.pending = stay.into_iter().map(|(_, slot)| slot).collect();
+        waiting.into_iter().map(|(_, slot)| slot).collect()
     }
 
     fn open(&self, slot: &WindowSlot, position_ms: u32) -> Result<Slot, UnavailableReason> {
