@@ -120,7 +120,7 @@ fn a_lookup_answer_that_is_not_about_the_region_does_not_say_so() {
         ));
         // The answers go out in the order of the queue, so nothing about the first song comes after the second.
         let accepted = |e: &&AppleEvent| matches!(e, AppleEvent::Report(PlayerReport::Accepted { entry, .. }) if *entry == EntryId::from_raw(2));
-        let out = rig.until(|seen| events(seen).iter().any(|e| accepted(e)));
+        let out = rig.until(|seen| events(seen).iter().any(accepted));
         let said: Vec<_> = events(&out)
             .into_iter()
             .filter_map(|e| match e {
