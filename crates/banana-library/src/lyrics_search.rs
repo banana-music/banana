@@ -60,6 +60,15 @@ pub struct LyricWords {
     lines: Vec<(usize, Box<str>)>,
 }
 
+/// Prints none of the words, so they cannot reach a log.
+impl std::fmt::Debug for LyricWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LyricWords")
+            .field("lines", &self.lines.len())
+            .finish()
+    }
+}
+
 impl LyricWords {
     pub fn new<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
         let mut found = Self::default();

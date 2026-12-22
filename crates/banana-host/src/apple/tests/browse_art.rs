@@ -301,6 +301,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         availability: AppleRowAvailability::Playable,
         art_key: Some(key("b3d-0")),
         year: None,
+        lyric: None,
     })];
     router.apple_event(AppleEvent::BrowsePage {
         playlist_genre_key: None,

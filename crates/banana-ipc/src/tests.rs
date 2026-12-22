@@ -3330,6 +3330,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new(format!("b7-{n}")),
                 year: Some(2999),
+                lyric: None,
             })
         })
         .collect();
