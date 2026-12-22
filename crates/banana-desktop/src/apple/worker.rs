@@ -92,7 +92,8 @@ use self::{
     queue_art::*, settle::*, storefront::*,
 };
 
-/// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
+/// How often the worker looks at its timers: the engine's scrub seek, retries, cooldowns and deadlines. A catalog answer does
+/// not wait for this, see [`WorkerMsg::Answered`].
 const POLL: Duration = Duration::from_millis(50);
 
 /// How many background cover downloads run at once, whichever page or queue entry needs them.
@@ -118,6 +119,8 @@ pub(crate) enum WorkerMsg {
     Requests(Vec<AppleRequest>),
     /// A notice the catalog did not take (everything but its own answers).
     Notice(Notice),
+    /// A catalog request has got its result: the poll after this message takes it.
+    Answered,
     /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
     /// while it ran.
     Art {
@@ -531,7 +534,7 @@ impl<P: HelperPort> Worker<P> {
                     path,
                 }));
             }
-            WorkerMsg::Stop => {}
+            WorkerMsg::Answered | WorkerMsg::Stop => {}
         }
     }
 

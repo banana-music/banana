@@ -200,8 +200,8 @@ fn a_core_read_the_helper_finds_too_large_falls_back_to_the_top_songs() {
         rig.link.0.lock().unwrap().artist_views_sent,
         [
             "top-songs,full-albums",
-            "top-songs",
-            "latest-release,similar-artists"
+            "latest-release,similar-artists",
+            "top-songs"
         ]
     );
 }
@@ -225,7 +225,11 @@ fn a_page_the_helper_refuses_even_as_top_songs_is_a_calm_failure() {
     ));
     assert_eq!(
         rig.link.0.lock().unwrap().artist_views_sent,
-        ["top-songs,full-albums", "top-songs"],
+        [
+            "top-songs,full-albums",
+            "latest-release,similar-artists",
+            "top-songs"
+        ],
         "one smaller try, never a loop"
     );
 }
@@ -243,17 +247,20 @@ fn the_optional_views_in_flight_at_sign_out_or_a_new_sign_in_are_never_reported(
             a.artist_art = Art::Own;
         }
         rig.send(artist_request(9, "5765"));
+        let core_is_in = |rig: &Rig| {
+            let waiting = &rig.worker.waiting;
+            waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::ArtistExtras(9, ..)))
+        };
         for _ in 0..200 {
-            if rig.link.0.lock().unwrap().artist_views_sent.len() == 2 {
+            if core_is_in(&rig) {
                 break;
             }
             rig.drain(Duration::from_millis(20));
         }
         assert!(
-            rig.worker
-                .waiting
-                .iter()
-                .any(|w| matches!(w, Waiting::ArtistExtras(9, ..))),
+            core_is_in(&rig),
             "the core is in and the extras are waiting"
         );
         if new_sign_in {
@@ -313,6 +320,44 @@ fn a_latest_release_with_no_cover_keeps_the_cover_of_the_album_with_the_same_id(
 }
 
 // ---------- the optional artist views never cost the core page its time ----------
+
+/// The page waits for both reads, so they are sent together: one round trip instead of two, and still one page.
+#[test]
+fn both_reads_of_an_artist_page_are_on_their_way_before_either_answers() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.hold_artist = true;
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_latest = Some("399".into());
+        a.artist_similar = vec!["5801".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    wait_for_request(&mut rig, "/artists/");
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums", "latest-release,similar-artists"]
+    );
+    // The optional views may come first.
+    rig.link.0.lock().unwrap().held.reverse();
+    release(&rig);
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage {
+        songs,
+        latest,
+        similar,
+        ..
+    } = page_event(&first)
+    else {
+        unreachable!()
+    };
+    assert_eq!((songs.len(), similar.len()), (1, 1));
+    assert_eq!(latest.as_ref().map(|a| a.id.as_str()), Some("399"));
+    let late = rig.drain(Duration::from_millis(100));
+    assert_eq!(artist_traffic(&late), 0, "one page: {late:?}");
+    assert_eq!(rig.link.0.lock().unwrap().artist_views_sent.len(), 2);
+}
 
 fn quick_policy(rig: &mut Rig, page_budget_ms: u64, extras_wait_ms: u64) {
     rig.worker.artist_policy = ArtistPolicy {
@@ -428,8 +473,8 @@ fn the_top_songs_fallback_is_bounded_by_the_same_budget() {
         rig.link.0.lock().unwrap().artist_views_sent,
         [
             "top-songs,full-albums",
-            "top-songs",
-            "latest-release,similar-artists"
+            "latest-release,similar-artists",
+            "top-songs"
         ]
     );
     // Out of budget: no smaller read is started, the request ends with a failure that names it.
@@ -478,7 +523,11 @@ fn an_account_change_after_the_deadline_passed_still_reports_nothing_of_the_old_
         }
         rig.send(artist_request(9, "5765"));
         for _ in 0..200 {
-            if rig.link.0.lock().unwrap().artist_views_sent.len() == 2 {
+            let waiting = &rig.worker.waiting;
+            if waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::ArtistExtras(9, ..)))
+            {
                 break;
             }
             rig.drain(Duration::from_millis(10));

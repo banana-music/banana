@@ -229,6 +229,8 @@ struct Shared {
     state: Mutex<State>,
     stop: AtomicBool,
     config: CatalogConfig,
+    /// Called after a request has got its result, so whoever polls the [`Pending`]s can look at once.
+    answered: Arc<dyn Fn() + Send + Sync>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -280,18 +282,21 @@ impl fmt::Debug for Catalog {
 
 impl Catalog {
     /// Starts the drain thread on `link`. `forward` receives every notice that is not the answer to a catalog request, in
-    /// order, on the drain thread: keep it short, or hand the notice on.
+    /// order, on the drain thread: keep it short, or hand the notice on. `answered` is called each time a request has
+    /// got its result, also on the drain thread.
     pub fn new(
         link: impl HelperLink,
         forward: impl FnMut(Notice) + Send + 'static,
+        answered: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, CatalogError> {
-        Self::with_config(link, forward, CatalogConfig::default())
+        Self::with_config(link, forward, answered, CatalogConfig::default())
     }
 
     /// As [`Catalog::new`], with tighter limits (see [`CatalogConfig`]).
     pub fn with_config(
         link: impl HelperLink,
         forward: impl FnMut(Notice) + Send + 'static,
+        answered: impl Fn() + Send + Sync + 'static,
         config: CatalogConfig,
     ) -> Result<Self, CatalogError> {
         let shared = Arc::new(Shared {
@@ -299,6 +304,7 @@ impl Catalog {
             state: Mutex::new(State::default()),
             stop: AtomicBool::new(false),
             config: config.clamped(),
+            answered: Arc::new(answered),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -997,9 +1003,11 @@ impl Catalog {
         parse: impl FnOnce(&Value) -> Result<T, AppleJsonError> + Send + 'static,
     ) -> Result<Pending<T>, CatalogError> {
         let (tx, rx): (SyncSender<Result<T, CatalogError>>, _) = mpsc::sync_channel(1);
+        let answered = Arc::clone(&self.shared.answered);
         let complete: Complete = Box::new(move |outcome| {
             let result = outcome.and_then(|data| parse(data).map_err(|_| CatalogError::Decode));
             let _ = tx.try_send(result);
+            answered();
         });
         // The state stays locked from the cap check until the request is registered, so the drain thread cannot see the
         // answer to a command before the catalog knows it is waiting for it.

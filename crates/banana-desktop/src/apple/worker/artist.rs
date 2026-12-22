@@ -42,14 +42,15 @@ pub(super) fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArti
 }
 
 impl<P: HelperPort> Worker<P> {
-    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the time
-    /// budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
+    /// The core of an artist page has arrived. Its optional views are `sent` already, or they are read next, when a
+    /// catalog slot and the time budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
     /// deadline inside the page's budget, so a slow or lost optional read never costs the core page.
     pub(super) fn artist_core_ready(
         &mut self,
         request: u32,
         started: Instant,
         page: AppleArtist,
+        sent: Option<Pending<AppleArtist>>,
         out: &mut Vec<WorkerOut>,
     ) {
         let now = Instant::now();
@@ -60,6 +61,12 @@ impl<P: HelperPort> Worker<P> {
                 "apple artist extras skipped: out of time".into(),
             ));
             self.emit_artist_page(request, page, out);
+            return;
+        }
+        if let Some(pending) = sent {
+            // Looked at now: the two answers often arrive together, or this one came first.
+            let extras = Waiting::ArtistExtras(request, deadline, Box::new(page), pending, false);
+            self.settle(extras, out);
             return;
         }
         if self.storefront.is_none() {
