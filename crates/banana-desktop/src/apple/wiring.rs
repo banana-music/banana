@@ -291,11 +291,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "apple-dev"))]
-    fn with_default_features_nothing_about_apple_starts() {
-        assert!(!std::hint::black_box(APPLE_ROUTE_READY));
-        assert!(!std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
-        assert!(starter(std::env::temp_dir(), Arc::new(MemoryArt::default())).is_none());
+    fn the_default_build_turns_both_gates_on() {
+        assert!(std::hint::black_box(APPLE_ROUTE_READY));
+        assert!(std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
+        // With both gates on, startup builds the Apple side even when no helper is installed; the plan then shows a status.
+        let started = starter(std::env::temp_dir(), Arc::new(MemoryArt::default()));
+        assert!(
+            started.is_some(),
+            "the route gate is on, so startup builds the Apple side"
+        );
         // Even with a helper, a gate that is off means no plan, so `supervisor::start` is never reached.
         for (route, host) in [(false, false), (true, false), (false, true)] {
             assert!(plan(route, host, Ok(spec())).is_none(), "{route} {host}");
