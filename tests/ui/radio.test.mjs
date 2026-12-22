@@ -382,6 +382,9 @@ test('the add-on names related songs: queued and played ones are left out, and a
  reset(); store.settings.autoplay = true; scAddon('on'); let next = 40;
  window.banana.providerRelated = payload => { env.calls.push(['providerRelated', payload]); return ++next; };
  env.take();
+ // The host shows the entry first and says that it plays a moment later.
+ snapshot({ current: scEntry(801, 1), playing: false });
+ assert.equal(env.take().some(([op]) => op === 'providerRelated'), false);
  snapshot({ current: scEntry(801, 1) });
  const asked = env.take().find(([op]) => op === 'providerRelated');
  assert.deepEqual(asked[1], { source: 'soundcloud', ref: scLinkAt(1) });

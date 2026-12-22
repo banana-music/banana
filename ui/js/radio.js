@@ -115,6 +115,7 @@ export function cancelAutoplay() {
  RADIO.expect.clear();
  RADIO.expectRelated.clear();
  RADIO.related = null;
+ RADIO.held = null;
  const autoplay = dropPending('autoplay'), related = dropPending('related');
  return autoplay || related;
 }
@@ -415,7 +416,12 @@ export function onQueueSnapshot(prev = {}) {
   else if (newEntry && S.cur && (S.cur.song === RADIO.related.song || (link && link === RADIO.related.link))) { RADIO.related = null; related = true; }
  }
  const autoplay = store.settings.autoplay && !PLAY.bounded;
- if (newEntry && nowKey && (S.playing || S.playPending) && !S.up.length && S.repeat === 'off' && (autoplay || related)) {
+ // The host shows a SoundCloud entry before its player says that it plays.
+ const playing = !!(S.playing || S.playPending);
+ if (newEntry) RADIO.held = cur && cur.sc && !playing ? {key: nowKey, related} : null;
+ const held = !newEntry && playing && RADIO.held && RADIO.held.key === nowKey ? RADIO.held : null;
+ if (held) { related = held.related; RADIO.held = null; }
+ if ((newEntry || held) && nowKey && playing && !S.up.length && S.repeat === 'off' && (autoplay || related)) {
   if (cur && cur.sc) {
    const status = relatedStatus('soundcloud');
    if (status === 'ready') startRelatedRequest(S.cur.song, related ? 'related' : 'autoplay');
@@ -444,6 +450,7 @@ export function resetRadioState() {
  RADIO.autos = new Map();
  RADIO.removed = new Set();
  RADIO.related = null;
+ RADIO.held = null;
  RADIO.relatedMarks.clear();
  RADIO.expectRelated.clear();
 }
