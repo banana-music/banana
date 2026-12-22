@@ -1208,6 +1208,7 @@ fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
         (SettingKey::OpenAtStartup, "openAtStartup"),
         (SettingKey::PreferEmbedded, "preferEmbedded"),
         (SettingKey::WatchFolders, "watchFolders"),
+        (SettingKey::OnlineLyrics, "onlineLyrics"),
     ] {
         for value in [true, false] {
             match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
@@ -1336,6 +1337,7 @@ fn lyrics_reach_the_page_escaped() {
     let message = Outbound::Lyrics {
         entry: EntryId::from_raw(7),
         lyrics: Some(lyrics),
+        online: None,
     };
     let script = to_ui_script(&message).unwrap().unwrap();
     assert_eq!(
@@ -1345,10 +1347,20 @@ fn lyrics_reach_the_page_escaped() {
     let none = Outbound::Lyrics {
         entry: EntryId::from_raw(8),
         lyrics: None,
+        online: None,
     };
     assert_eq!(
         to_ui_script(&none).unwrap().unwrap(),
         r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":8,"lyrics":null}});"#
+    );
+    let searching = Outbound::Lyrics {
+        entry: EntryId::from_raw(9),
+        lyrics: None,
+        online: Some(crate::LyricsOnline::Searching),
+    };
+    assert_eq!(
+        to_ui_script(&searching).unwrap().unwrap(),
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":9,"lyrics":null,"online":"searching"}});"#
     );
 }
 
@@ -1610,6 +1622,7 @@ fn settings_serialize_to_the_agreed_json() {
         watch_folders: false,
         discord: false,
         discord_card: banana_core::discord::DiscordCard::default(),
+        online_lyrics: false,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1625,7 +1638,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -1683,6 +1696,7 @@ fn settings_serialize_to_the_agreed_json() {
 fn page_player_reports_cannot_claim_widget_duration_or_credit() {
     for payload in [
         // Well-formed reports (fields keep their Rust names), refused by kind.
+        json!({"type": "crossfade", "entry": 1, "duration_ms": 1000}),
         json!({"type": "duration", "entry": 1, "duration_ms": 1000}),
         json!({
             "type": "sound", "entry": 1, "title": "Spoofed", "uploader": "Someone else",
@@ -3483,6 +3497,45 @@ fn a_full_cover_message_has_the_agreed_shape_and_fits_one_frame() {
         json!({"op": "appleArtState", "payload": {"generation": 4, "items": [
             {"token": "02".repeat(16), "revision": u32::MAX, "state": "failed", "retryMs": 1500}
         ]}})
+    );
+}
+
+#[test]
+fn a_soundcloud_playlist_answer_names_what_was_queued_and_what_was_left_out() {
+    let answer = Outbound::SoundCloudPlaylist {
+        queued: 2,
+        total: 4,
+        skipped: vec![
+            SoundCloudSkipped {
+                position: 3,
+                title: Some(banana_core::track::PlainText::sanitize("Song")),
+                reason: SoundCloudSkipReason::Preview,
+            },
+            SoundCloudSkipped {
+                position: 4,
+                title: None,
+                reason: SoundCloudSkipReason::Credit,
+            },
+        ],
+        omitted: 0,
+        capped: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap(),
+        json!({"op": "soundCloudPlaylist", "payload": {
+            "queued": 2,
+            "total": 4,
+            "skipped": [
+                {"position": 3, "title": "Song", "reason": "preview"},
+                {"position": 4, "reason": "credit"},
+            ],
+            "omitted": 0,
+            "capped": false,
+        }})
+    );
+    assert_eq!(
+        serde_json::to_value(SoundCloudSkipReason::Unavailable).unwrap(),
+        json!("unavailable")
     );
 }
 

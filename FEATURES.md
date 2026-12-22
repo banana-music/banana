@@ -17,6 +17,7 @@
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
+- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open Song info from a song's menu to see its source, duration and available file details.
@@ -24,7 +25,7 @@
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Set the sleep timer to stop after a delay or at the end of the current track.
 - Share a song or open its link on the original service when available.
-- Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics to jump to it. In Now playing the lines slide as the song goes, and the current line fills and moves in a wave.
+- Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
 - Start radio from a local song's menu to hear related music from your library.
@@ -69,7 +70,7 @@
 - Sort the sidebar by name, last played or song count, or drag playlists into a custom order.
 
 ## Sound for local files
-- Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap.
+- Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap. Between songs from your PC, the album cover fades into the next one along with the sound. In full screen the background fades too.
 - Change Crossfade and Volume normalization even while a streaming song plays.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
 - Choose an output device during playback in Settings under Audio quality.
@@ -94,6 +95,7 @@
 
 ## SoundCloud
 - Open the original track on SoundCloud.
+- Paste a public playlist link into Add from SoundCloud to queue its songs.
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
 
 ### Unofficial SoundCloud add-on
@@ -125,6 +127,7 @@ Banana can't install this add-on because it has no published release. If you alr
 ## Appearance and player windows
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
+- Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
 - Hide or show the Now playing panel in Settings under Appearance.
 - Keep the mini player above other windows with Keep on top.
 - Open the mini player from Now playing or full screen. Press Esc to return.
@@ -152,3 +155,4 @@ Banana can't install this add-on because it has no published release. If you alr
 - Pick which buttons appear and where Open Song takes people.
 - Preview the playing and paused cards before sharing.
 - Share what you're playing in Settings under Integrations. This is off by default and needs Discord running with your account signed in and a Banana build with Discord support.
+- Show the line being sung on your Discord card by turning on Live lyrics in Settings under Integrations. It's off by default and the lines can fall out of sync, because Discord limits how often the card can change.

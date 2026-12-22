@@ -11,7 +11,7 @@ mod tests;
 pub use art::{ArtFile, ArtIndex};
 pub use banana_ipc::{LocalLibrary, Skipped};
 pub use cache::{CacheError, ScanCache};
-pub use lyrics::read_lyrics;
+pub use lyrics::{read_lyrics, read_names};
 
 /// What one scan is asked to do beyond reading the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

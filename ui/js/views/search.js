@@ -20,7 +20,7 @@ import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} fr
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
-import {appleConnected, appleSearch, appleSearchHtml, appleStarting} from '../apple.js';
+import {appleConnected, appleSearch, appleSearchHtml, appleStarting, searchOf} from '../apple.js';
 import {appleGenreBrowseHtml} from './appleBrowse.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
@@ -822,10 +822,28 @@ export function searchKeys(e) {
    syncSuggest();
    return true;
   }
-  if (key === 'Enter' && shown) {
-   if (sug.active < 0) { closeSuggest(); return false; }
+  if (key === 'Enter') {
+   const q = t.value.trim();
+   if (e.isComposing || e.keyCode === 229 || !q) return false;
    e.preventDefault();
-   searchAction('findSuggest', {dataset: {id: sug.rows[sug.active].query}});
+   if (route.name === 'search' && shown && sug.active >= 0) {
+    searchAction('findSuggest', {dataset: {id: sug.rows[sug.active].query}});
+    return true;
+   }
+   closeSuggest();
+   if (route.name !== 'search' || route.q !== q) {
+    onSearchInput(t.value);
+    closeSuggest();
+    return true;
+   }
+   // Typing already started this search. Retry only sources that failed for this text.
+   const term = clipQuery(appleText(q)), entry = colOf('search');
+   if (allowsApple() && term) {
+    if (viewOn('search')) {
+     if (entry?.query === term && entry.state === 'failed') searchAction('findRetry');
+    } else if (searchOf(q)?.state === 'failed') appleSearch(q);
+   }
+   retryProviderSearch('', providerText(q), activeProviderSourcesFor(source));
    return true;
   }
  }

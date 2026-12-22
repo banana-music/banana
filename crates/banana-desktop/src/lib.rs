@@ -26,6 +26,7 @@ pub mod listener;
 mod lyrics_worker;
 #[cfg(windows)]
 pub mod media;
+mod online_lyrics;
 pub mod roots;
 pub mod shell;
 #[cfg(windows)]

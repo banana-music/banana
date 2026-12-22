@@ -13,7 +13,8 @@ import {toggleSleepMenu} from './nowplaying.js';
    - Credits card: replaces the built-in card with the real credits Song info holds. Artist, album, year, length and source always
      show when known; label, writers, producers and composers show only when the host supplied them (the dialog says "Not provided"
      for the rest; a card of blanks would only be noise). A link opens the full dialog with copy and share.
-   - Lyrics button (top bar, first): shows the lyrics beside the cover (lyrics.js), the same view as the panel's.
+   - Lyrics button (top bar, first): shows only the line being sung (fullscreenLyrics.js), or the lyrics beside the cover when they
+     have no times (lyrics.js), the same view as the panel's.
  - Song info button (top bar): opens the same dialog the panel's info button opens.
    - Sleep timer button (top bar): the clock, with the countdown or End of track in place of the icon while a timer runs, and the
      same menu as the panel's clock. It follows the panel's updates (nowplaying.js updateSleepButton). */

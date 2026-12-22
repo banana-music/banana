@@ -4,7 +4,7 @@ import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
-import {onLyrics} from './player/lyrics.js';
+import {lyricsSettingChanged, onLyrics} from './player/lyrics.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
 import {SAVED} from './saved.js';
@@ -17,7 +17,7 @@ import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
-import {onLinkError} from './soundcloud.js';
+import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
@@ -152,6 +152,7 @@ export function onLibraryPage(p) {
 export function onSettings(p) {
  const s = cleanSettings(p); if (!s) return;
  const prev = H.settings; H.settings = s; SET.got = true;
+ if (prev && prev.onlineLyrics !== s.onlineLyrics) lyricsSettingChanged();
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
@@ -245,6 +246,7 @@ export function onBridge(m) {
    case WIRE.out.artBindings: onArtBindings(m.payload); break;
    case WIRE.out.artPage: onArtPage(m.payload); break;
    case WIRE.out.artState: onArtState(m.payload); break;
+   case 'soundCloudPlaylist': onPlaylistResult(m.payload); break;
    case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); else if (recentPull()) libraryFailed(); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }

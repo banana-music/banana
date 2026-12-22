@@ -213,7 +213,7 @@ fn duration(file: File) -> Result<u32, Failure> {
     Ok(milliseconds.clamp(0, i128::from(MAX_DURATION_MS)) as u32)
 }
 
-fn field(tag: Option<&Tag>, key: ItemKey) -> Option<PlainText> {
+pub(crate) fn field(tag: Option<&Tag>, key: ItemKey) -> Option<PlainText> {
     display_text(tag?.get_string(key)?)
 }
 

@@ -103,3 +103,77 @@ test('the full screen column fills the grid, which centres its other items', asy
   const css = await readFile(new URL('../../ui/styles/lyrics.css', import.meta.url), 'utf8');
   assert.match(css, /\.fs\.lyr \.fs-lyrics\{[^}]*align-self:stretch/);
 });
+
+test('an online lookup says it is looking, takes the second answer and credits LRCLIB', () => {
+  toggleNPLyrics(false);
+  play(4);
+  env.take();
+  toggleNPLyrics(true);
+  assert.deepEqual(asked(), [4]);
+  onBridge({ op: 'lyrics', payload: { entry: 4, lyrics: null, online: 'searching' } });
+  assert.match(drawn(), /Looking for lyrics on LRCLIB\./);
+  onBridge({ op: 'lyrics', payload: { entry: 4, lyrics: { source: 'lrclib', plain: ['A made up line'] } } });
+  assert.match(drawn(), /A made up line/);
+  assert.match(drawn(), /Lyrics from LRCLIB/);
+});
+
+test('an unreachable LRCLIB is not reported as a song without lyrics, and opening again asks again', () => {
+  toggleNPLyrics(false);
+  play(5);
+  env.take();
+  toggleNPLyrics(true);
+  env.take();
+  onBridge({ op: 'lyrics', payload: { entry: 5, lyrics: null, online: 'unreachable' } });
+  assert.match(drawn(), /reach LRCLIB/);
+  toggleNPLyrics(false);
+  toggleNPLyrics(true);
+  assert.deepEqual(asked(), [5]);
+  toggleNPLyrics(false);
+});
+
+test('a file’s own lyrics carry no credit', () => {
+  assert.equal(lyrics.cleanLyrics({ source: 'file', plain: ['mine'] }).source, undefined);
+});
+
+test('lyrics left open in the tray ask nothing, and a repeated answer is not redrawn', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  toggleNPLyrics(false);
+  play(7);
+  env.take();
+  toggleNPLyrics(true);
+  env.take();
+  onBridge({ op: 'lyrics', payload: { entry: 7, lyrics: null, online: 'searching' } });
+  lyrics.panelLyrics.element.innerHTML = 'untouched';
+  onBridge({ op: 'lyrics', payload: { entry: 7, lyrics: null, online: 'searching' } });
+  assert.equal(drawn(), 'untouched');
+  lyrics.setInTray(true);
+  t.mock.timers.tick(lyrics.PING_MS * 5);
+  assert.deepEqual(asked(), []);
+  lyrics.setInTray(false);
+  t.mock.timers.tick(lyrics.PING_MS);
+  assert.deepEqual(asked(), [7]);
+  toggleNPLyrics(false);
+});
+
+test('while looking, the page asks again only as long as lyrics are on screen', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  toggleNPLyrics(false);
+  play(6);
+  env.take();
+  toggleNPLyrics(true);
+  assert.deepEqual(asked(), [6]);
+  onBridge({ op: 'lyrics', payload: { entry: 6, lyrics: null, online: 'searching' } });
+  t.mock.timers.tick(lyrics.PING_MS);
+  assert.deepEqual(asked(), [6]);
+  toggleNPLyrics(false);
+  env.take();
+  t.mock.timers.tick(lyrics.PING_MS * 5);
+  assert.deepEqual(asked(), [], 'closed lyrics ask nothing, so nothing is looked up');
+  toggleNPLyrics(true);
+  t.mock.timers.tick(lyrics.PING_MS);
+  assert.deepEqual(asked(), [6]);
+  onBridge({ op: 'lyrics', payload: { entry: 6, lyrics: null } });
+  t.mock.timers.tick(lyrics.PING_MS * 5);
+  assert.deepEqual(asked(), [], 'an answer ends the asking');
+  toggleNPLyrics(false);
+});

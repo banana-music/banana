@@ -8,8 +8,6 @@ This policy explains what the Banana app does with information. It describes the
 
 Banana has no public release yet. It plans the changes below. They are not in effect yet, and each one takes effect when its code lands in this repository.
 
-- **Lyrics online:** a new **Find lyrics online** setting, off by default. When you turn it on and lyrics are on screen, Banana will send the song's title, artist, album and length over HTTPS to LRCLIB (`lrclib.net`). LRCLIB will see your IP address, and the request names Banana and its version. No file paths or names are sent, and lyrics stay in memory until Banana closes.
-- **Lyrics on Discord:** a new option to show lyric lines on your Discord profile, off by default. With it and Discord sharing on, the lyric lines will go to Discord as part of the card. With **Find lyrics online** also on, Banana will look up lyrics from LRCLIB for the card even while the lyrics view is closed.
 - **Apple Music account changes:** while Apple Music is connected, liking or unliking, following or unfollowing, saving to your library, adding or removing playlist songs, making, renaming or deleting playlists, and changing favorites will send Apple the catalogue and playlist IDs involved, any name you type, and a playlist's current description and visibility when renaming it. Changing a playlist's order reads the whole playlist and sends Apple its full song list in the new order. These changes will happen only when you choose them.
 - **Apple Music reading:** opening Liked songs while signed in to Apple Music will read your Favorite Songs playlist and your library playlist list. The songs stay in memory.
 - **SoundCloud account library:** if you connect the SoundCloud add-on and sign in, the add-on will send your SoundCloud session to SoundCloud's own API over HTTPS to read your liked songs, playlists (including private ones), liked playlists and followed artists, and show them in Banana. The lists stay in memory, and nothing is liked, followed or changed on SoundCloud.
@@ -26,8 +24,8 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 - Banana runs on your device and has no Banana servers or accounts that collect data. It has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. That includes your likes, playlists and play counts, so they are there the next time you open Banana.
-- Banana contacts other services for its features. With the Apple Music helper installed, every start of Banana loads Apple's music page and MusicKit and tests the web player token with Apple, even before you sign in. Google's Widevine component updater can also be contacted. Other contacts are SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an installed add-on.
-- Discord sharing is off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
+- Banana contacts other services for its features. With the Apple Music helper installed, every start of Banana loads Apple's music page and MusicKit and tests the web player token with Apple, even before you sign in. Google's Widevine component updater can also be contacted. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics if you turn them on, GitHub for optional add-ons, and services you reach through an installed add-on.
+- Discord sharing and online lyrics are off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
 
@@ -35,7 +33,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 
 | File or folder | What it holds |
 | --- | --- |
-| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord switch, whether the first-run tour was dismissed and the genres you set on playlists. |
+| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord and online lyrics switches, whether the first-run tour was dismissed and the genres you set on playlists. |
 | `mini-window.json` | The position and size of the mini player window. |
 | `library.json` | The music folder paths you added, up to 16. |
 | `listener.json` and `listener.backup.json` | What you made in Banana: likes, playlists and playlist folders, followed artists, recently played local songs, play counts, page settings such as theme, accent, zoom and the service songs play from, sort orders and the layout of the window. The second file is an older copy, used if the first is damaged. A damaged file is kept beside them with `.damaged` at the end of its name. |
@@ -65,6 +63,14 @@ Banana only reads your music files. It does not edit them.
 ### Windows media controls
 
 Banana passes the current track's title, artist, album, duration and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them. Banana makes no internet request for this.
+
+### Online lyrics (LRCLIB)
+
+**Find lyrics online** in Settings is off by default. When it is on and lyrics are on screen, or the Discord card shows live lyrics, Banana asks [LRCLIB](https://lrclib.net) about the song that is playing if it has no lyrics of its own. It does so after about two seconds of playback and sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
+
+Turning the switch off before then means nothing is sent. So does closing lyrics, unless the Discord card shows live lyrics; then closing them does not stop the lookup, but turning off Discord status or Live lyrics does. A request already on its way cannot be taken back.
+
+Banana does not send file paths or file names, and does not look up a local file whose tags lack a title or an artist. It does not look up a SoundCloud set, and private SoundCloud links cannot be added to Banana. Lyrics from LRCLIB are kept in memory until Banana closes. They are not written to disk or to the log. LRCLIB's handling of requests is its own; Banana does not control it.
 
 ## How to delete this information
 
@@ -129,7 +135,9 @@ The add-on, not Banana, completes the sign-in and keeps the resulting Spotify si
 
 The Discord switch is optional and off by default. It works only in a build that includes a Discord application ID; otherwise Settings shows it as unavailable.
 
-When the switch is on and Discord is running on the same PC, Banana sends the current song to the Discord app through Discord's local named pipe. The information is the song title, artist, album, whether it is playing or paused, and the playback position and length used to draw a time bar. Banana makes no internet request for this and sends no Banana account, token, library or history. When nothing is playing, or you turn the switch off, Banana clears the activity. This version sends no cover art and no links.
+When the switch is on and Discord is running on the same PC, Banana sends the current song to the Discord app through Discord's local named pipe. The information is the song title, artist, album, whether it is playing or paused, and the playback position and length used to draw a time bar. Depending on your choices under Settings > Integrations, it also includes the public web address of the album cover or artist picture at Apple or SoundCloud, which Discord then downloads, the address of Banana's logo on GitHub, and buttons that link to Banana's page and to the song's public page or a search for its title and artist. Banana makes no internet request of its own for this and sends no Banana account, token, library or history. When nothing is playing, or you turn the switch off, Banana clears the activity.
+
+**Live lyrics** is a further switch, off by default. With it on, lines from timed lyrics of the song playing appear on your Discord profile, where others who can see your activity can read them. If **Find lyrics online** is also on, a song that has no lyrics of its own is then looked up on LRCLIB while it plays, even with lyrics closed in Banana and even when Discord is not running.
 
 Discord receives that information on your PC and may share it according to your Discord activity settings and Discord's privacy policy. Banana does not control what Discord does with it. Turning the switch off stops further updates.
 
@@ -183,6 +191,7 @@ These links open the privacy policies of the services named in this policy. They
 - [Spotify Privacy Policy](https://www.spotify.com/legal/privacy-policy/)
 - [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 - [Discord Privacy Policy](https://discord.com/privacy)
+- [LRCLIB](https://lrclib.net), the lyrics service's own website
 - [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)
 
 ## Changes to this policy
