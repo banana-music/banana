@@ -20,6 +20,7 @@ const WEB_PLAYER_ORIGIN = 'https://music.apple.com';
 // Local player files served by the scheme handler. Explicit map: no path walking.
 const PLAYER_FILES = Object.freeze({
   '/index.html': { name: 'index.html', type: 'text/html; charset=utf-8', html: true },
+  '/equalizer.js': { name: 'equalizer.js', type: 'text/javascript; charset=utf-8', html: false },
   '/controller.js': { name: 'controller.js', type: 'text/javascript; charset=utf-8', html: false },
   '/output.js': { name: 'output.js', type: 'text/javascript; charset=utf-8', html: false },
   '/player.js': { name: 'player.js', type: 'text/javascript; charset=utf-8', html: false },

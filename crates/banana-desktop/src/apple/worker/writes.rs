@@ -521,10 +521,10 @@ impl<P: HelperPort> Worker<P> {
         // Most changes can add songs to the library, some only with a setting in Apple Music that Banana does not know.
         self.refresh.library_changed(self.now());
         let keys = match write {
-            Write::Favorite(_) => Vec::new(),
+            Write::Favorite(_) => vec![BrowseCollectionKey::Favorites],
             // Apple can put a favorite into the library too.
             Write::FavoriteItem(kind, _) | Write::Unfavorite(kind, _) => match kind {
-                FavoriteKind::Song => Vec::new(),
+                FavoriteKind::Song => vec![BrowseCollectionKey::Favorites],
                 FavoriteKind::Album => vec![BrowseCollectionKey::LibraryAlbums],
                 FavoriteKind::Playlist => vec![BrowseCollectionKey::LibraryPlaylists],
                 FavoriteKind::Artist => vec![BrowseCollectionKey::LibraryArtists],

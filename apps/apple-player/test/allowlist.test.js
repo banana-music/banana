@@ -267,6 +267,6 @@ test('CSP media-src carries the media hosts the network table allows, and nothin
 });
 
 test('player files map is explicit and local', () => {
-  assert.deepEqual(Object.keys(A.PLAYER_FILES).sort(), ['/controller.js', '/index.html', '/output.js', '/player.js']);
+  assert.deepEqual(Object.keys(A.PLAYER_FILES).sort(), ['/controller.js', '/equalizer.js', '/index.html', '/output.js', '/player.js']);
   for (const f of Object.values(A.PLAYER_FILES)) assert.ok(!f.name.includes('/') && !f.name.includes('..'));
 });

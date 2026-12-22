@@ -184,6 +184,69 @@ test("SoundCloud removes old frames and suppresses stale callbacks", () => {
   assert.equal(host.widgets[1].frame.removed, true);
 });
 
+test("SoundCloud loads the next song's player ahead in silence and plays that song in it", () => {
+  const host = page();
+  host.ready();
+  const next = "https://soundcloud.com/artist/next";
+  const load = (loadId, permalink) => host.send({ type: "load", loadId, permalink, volume: 30 });
+  load(1, "https://soundcloud.com/artist/first");
+  host.widgets[0].emit("READY");
+  host.send({ type: "prepare", permalink: next });
+  host.send({ type: "prepare", permalink: next });
+  assert.equal(host.widgets.length, 2, "asked twice, loaded once");
+  const said = host.messages.length;
+  const [first, ahead] = host.widgets;
+  ahead.emit("READY");
+  assert.deepEqual(ahead.calls, []);
+  assert.equal(host.messages.length, said, "it says nothing before its song is loaded");
+  assert.ok(!first.frame.removed, "the song that plays is not disturbed");
+  load(2, next);
+  host.send({ type: "play" });
+  assert.equal(host.widgets.length, 2, "no third widget");
+  assert.ok(first.frame.removed && !ahead.frame.removed);
+  assert.deepEqual(ahead.calls, [["volume", 30], ["play"]]);
+  assert.deepEqual(host.messages.slice(said), [
+    { type: "ready", loadId: 2 }, { type: "duration", loadId: 2, durationMs: 207561 },
+  ]);
+
+  // Still loading when its song starts: it goes on, with the usual time limit from there.
+  host.send({ type: "prepare", permalink });
+  host.advance(11000);
+  load(3, permalink);
+  host.send({ type: "play" });
+  host.advance(11000);
+  assert.deepEqual(host.widgets[2].calls, []);
+  host.widgets[2].emit("READY");
+  assert.deepEqual(host.widgets[2].calls, [["volume", 30], ["play"]]);
+});
+
+test("SoundCloud drops a player loaded ahead when it fails, is not next any more or another song plays", () => {
+  const host = page();
+  host.ready();
+  const next = "https://soundcloud.com/artist/next";
+  const prepare = () => { host.send({ type: "prepare", permalink: next }); return host.widgets.at(-1); };
+  host.send({ type: "load", loadId: 1, permalink, volume: 30 });
+  host.widgets[0].emit("READY");
+  const said = host.messages.length;
+  const failed = prepare();
+  failed.emit("ERROR");
+  const late = prepare();
+  host.advance(12000);
+  assert.ok(failed.frame.removed && late.frame.removed);
+  assert.equal(host.messages.length, said, "the song that plays hears nothing of it");
+  const other = prepare();
+  host.send({ type: "load", loadId: 2, permalink: "https://soundcloud.com/artist/other", volume: 30 });
+  assert.ok(other.frame.removed);
+  assert.equal(host.widgets.length, 5);
+  const unwanted = prepare();
+  host.send({ type: "prepare", permalink: null });
+  host.send({ type: "prepare", permalink: null });
+  assert.ok(unwanted.frame.removed && !host.widgets[4].frame.removed, "the song that plays stays");
+  const last = prepare();
+  host.send({ type: "clear" });
+  assert.ok(last.frame.removed && host.widgets[4].frame.removed);
+});
+
 test("SoundCloud fails closed outside the local page or without the official script", () => {
   assert.equal(page({ location: "https://w.soundcloud.com/player/" }).send, undefined);
   const host = page({ widgetAvailable: false });

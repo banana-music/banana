@@ -8,8 +8,15 @@ pub(super) enum Waiting {
     Storefront(u32, Pending<StorefrontId>, AfterStorefront),
     Search(u32, Pending<SongList>),
     /// The core page of an artist (top songs and albums, or only the top songs when that is all the helper could carry), for
-    /// the `Artist` request with this id.
-    Artist(u32, ArtistRead, CatalogId, Instant, Pending<AppleArtist>),
+    /// the `Artist` request with this id. The last read is the one of the optional views, when it was sent along.
+    Artist(
+        u32,
+        ArtistRead,
+        CatalogId,
+        Instant,
+        Pending<AppleArtist>,
+        Option<Pending<AppleArtist>>,
+    ),
     /// The optional views of a page whose core arrived: the latest release and the similar artists. The page goes out when
     /// this read settles, with them or, when it fails, without them. The flag marks a plain retry after Apple refused
     /// the editorial artwork extension.
@@ -99,12 +106,12 @@ impl<P: HelperPort> Worker<P> {
                     out.push(Self::search_failed(query_id, &error));
                 }
             },
-            Waiting::Artist(request, read, artist, started, pending) => {
+            Waiting::Artist(request, read, artist, started, pending, extras) => {
                 match pending.try_result() {
-                    None => self
-                        .waiting
-                        .push(Waiting::Artist(request, read, artist, started, pending)),
-                    Some(Ok(page)) => self.artist_core_ready(request, started, page, out),
+                    None => self.waiting.push(Waiting::Artist(
+                        request, read, artist, started, pending, extras,
+                    )),
+                    Some(Ok(page)) => self.artist_core_ready(request, started, page, extras, out),
                     // Too large for the helper: the top songs alone are asked for, so the page still opens.
                     Some(Err(CatalogError::ResponseTooLarge))
                         if read == ArtistRead::Full
@@ -128,6 +135,7 @@ impl<P: HelperPort> Worker<P> {
                                 artist,
                                 started,
                                 pending,
+                                extras,
                             )),
                             Err(error) => out.push(Self::artist_failed(request, &error)),
                         }
@@ -213,9 +221,16 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
                 Some(Err(error)) => {
-                    // Not answered: the next time these rows show they are asked again.
+                    // Not answered: each song is tried once more after a pause, so a song that is playing does not keep
+                    // dead names for one busy moment. After that, the next time these rows show they are asked again.
                     for id in &asked {
                         self.artist_asked.remove(id);
+                        if self.artist_retried.len() < MAX_ARTIST_LINKS
+                            && self.artist_retried.insert(id.clone())
+                        {
+                            self.artist_backlog.push(id.clone());
+                            self.artist_retry_at = Some(Instant::now() + ARTIST_RETRY_PAUSE);
+                        }
                     }
                     out.push(WorkerOut::Log(format!(
                         "apple artist references failed: {}",
@@ -231,6 +246,7 @@ impl<P: HelperPort> Worker<P> {
                 Some(Ok(_)) if generation != self.account_gen => self.lookup_failed(&items),
                 Some(Ok(list)) => {
                     self.register_songs(&list.songs);
+                    let unplayable = list.unplayable_ids.clone();
                     let playable: HashSet<String> = list
                         .songs
                         .iter()
@@ -241,6 +257,23 @@ impl<P: HelperPort> Worker<P> {
                             _ => None,
                         })
                         .collect();
+                    // An item Banana could not read, or a song under another id than it asked for, may be the one that seems
+                    // to be missing.
+                    let unclear = list.malformed > 0
+                        || playable
+                            .iter()
+                            .any(|id| !items.iter().any(|(_, asked)| asked == id));
+                    let answer = |id: &str| {
+                        if playable.contains(id) {
+                            CatalogAnswer::Playable
+                        } else if unplayable.iter().any(|listed| listed == id) {
+                            CatalogAnswer::NotPlayable
+                        } else if unclear {
+                            CatalogAnswer::Unclear
+                        } else {
+                            CatalogAnswer::Missing
+                        }
+                    };
                     // The playable ones may be queued from the page as well: the router learns them first.
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
@@ -263,7 +296,7 @@ impl<P: HelperPort> Worker<P> {
                     }
                     self.artist_links_for(unnamed, out);
                     for (entry, id) in items {
-                        let engine_out = self.engine.confirmed(rev, entry, playable.contains(&id));
+                        let engine_out = self.engine.confirmed(rev, entry, answer(&id));
                         self.engine_out(engine_out, out);
                     }
                 }

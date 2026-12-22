@@ -469,3 +469,88 @@ test('the host sound state needs a whole crossfade choice or none', () => {
   assert.deepEqual(sound.soundMessage('crossfadeSec', 7), { crossfadeSecs: 7 });
   assert.equal(sound.soundMessage('crossfadeSec', 7.5), null);
 });
+
+const { askAppleEqualizer, answerAppleEqualizer } = await import('../../ui/js/appleEqualizer.js');
+const { AP } = await import('../../ui/js/apple.js');
+
+test('an Apple Music song unlocks the equalizer unless the listener said no', () => {
+  asSong('a.2', { apple: { id: '2' } });
+  try {
+    for (const appleEq of ['ask', 'on']) {
+      send({ lock: 'apple', appleEq });
+      for (const key of ['eq', 'eqPreset', 'eqBands', 'appleEq']) assert.equal(lockOf(key), null, appleEq + ' ' + key);
+      assert.equal(valueOf('appleEq'), appleEq === 'on');
+    }
+    send({ lock: 'apple', appleEq: 'off' });
+    assert.equal(lockOf('eq').note, sound.SOUND_NOTES.appleOff);
+    assert.ok(lockOf('eqBands'));
+    assert.equal(lockOf('appleEq'), null, 'the answer can be changed while the song plays');
+    env.take();
+    settingControl(button('appleEq'));
+    assert.deepEqual(sent(), [{ appleEq: true }]);
+    send({ lock: 'soundCloud', appleEq: 'on' });
+    S.cur = null;
+    assert.equal(lockOf('eq').note, sound.SOUND_NOTES.soundCloud, 'SoundCloud stays out of reach');
+  } finally { clearSong(); }
+});
+
+test('Settings names the risk where Apple Music is there, and an older host has no such row', () => {
+  const had = AP.status;
+  try {
+    AP.status = { state: 'connected' };
+    send({ appleEq: 'ask' });
+    assert.ok(html().includes(esc(sound.APPLE_EQ_RISK)));
+    assert.equal(control(html(), 'appleEq').length, 1);
+    assert.ok(html().includes('SoundCloud songs play without it.'));
+    send({});
+    assert.equal(control(html(), 'appleEq').length, 0);
+    AP.status = null;
+    send({ appleEq: 'ask' });
+    assert.equal(control(html(), 'appleEq').length, 0);
+  } finally { AP.status = had; }
+});
+
+test('the question comes once, for the first Apple Music song the equalizer would change', () => {
+  const dialog = env.el('#appleEq');
+  let shown = 0;
+  dialog.open = false;
+  dialog.showModal = () => { shown += 1; dialog.open = true; };
+  // Like the page: closing it, also with Escape, tells the same listener.
+  dialog.close = () => { dialog.open = false; answerAppleEqualizer('off'); };
+  const curve = { appleEq: 'ask', eqOn: true, preset: 'rock', steps: ROCK.slice() };
+  const playing = S.playing;
+  try {
+    S.playing = true;
+    send(curve);
+    asSong('l.9', {});
+    askAppleEqualizer();
+    assert.equal(shown, 0, 'not for a song from the PC');
+    asSong('a.3', { apple: { id: '3' } });
+    send({ ...curve, eqOn: false });
+    send({ ...curve, steps: FLAT.slice(), preset: 'flat' });
+    send({ ...curve, appleEq: 'on' });
+    send({ ...curve, appleEq: 'off' });
+    S.playing = false;
+    send(curve);
+    assert.equal(shown, 0, 'nothing would change, it is answered, or nothing plays');
+    S.playing = true;
+    send(curve);
+    assert.equal(shown, 1);
+    assert.ok(dialog.innerHTML.includes(esc(sound.APPLE_EQ_RISK)));
+    env.take();
+    answerAppleEqualizer('off');
+    assert.deepEqual(sent(), [{ appleEq: false }]);
+    assert.equal(dialog.open, false);
+    answerAppleEqualizer('on');
+    assert.deepEqual(sent(), [], 'one notice, one answer');
+    // Another PC, another install: a yes is sent as one, and closing the notice without a choice is a no.
+    send(curve);
+    answerAppleEqualizer('on');
+    assert.deepEqual(sent(), [{ appleEq: true }]);
+    send(curve);
+    dialog.close();
+    assert.deepEqual(sent(), [{ appleEq: false }]);
+    assert.doesNotMatch(sound.APPLE_EQ_RISK, /account|block|ban/i, 'no claim that nobody can show');
+    assert.match(readFileSync(new URL('../../ui/js/main.js', import.meta.url), 'utf8'), /\$\('#appleEq'\)\.addEventListener\('close', \(\) => answerAppleEqualizer\('off'\)\)/);
+  } finally { S.playing = playing; clearSong(); }
+});

@@ -1,5 +1,6 @@
 import {hasOp, live, send} from '../host.js';
 import {keyOk} from '../logic/availability.js';
+import {cleanWords} from '../logic/lyricWords.js';
 import {motionReduced} from '../motion.js';
 import {S, curSong, position} from '../state.js';
 import {esc} from '../ui/dom.js';
@@ -29,7 +30,7 @@ export function cleanLyrics(value) {
  const text = t => typeof t === 'string' ? t.slice(0, LYRIC_CHARS) : '';
  if (Array.isArray(value.synced)) {
   const lines = value.synced.slice(0, LYRIC_LINES).filter(l => l && Number.isFinite(l.atMs) && l.atMs >= 0)
-   .map(l => ({atMs: l.atMs, text: text(l.text)})).sort((a, b) => a.atMs - b.atMs);
+   .map(l => { const line = {atMs: l.atMs, text: text(l.text)}, words = cleanWords(l.words, line.text); return words ? {...line, words} : line; }).sort((a, b) => a.atMs - b.atMs);
   return lines.some(l => l.text) ? {synced: lines, ...from(value)} : null;
  }
  if (Array.isArray(value.plain)) {
@@ -78,8 +79,7 @@ document.addEventListener('banana:tray-shown', () => setInTray(false));
 // A hidden window stops the panel's frame loop, and coming back starts it.
 document.addEventListener('visibilitychange', () => { for (const view of views) view.sync(); });
 
-/* The app sends a lookup only when asked again after the song has started, so ask while lyrics are on screen and not
-   otherwise: closed or hidden lyrics send nothing. */
+/* The app answers on its own when a lookup ends. Asking again while lyrics are on screen covers a lost answer. */
 function ping() {
  clearTimeout(song.timer);
  song.timer = setTimeout(() => {
@@ -149,12 +149,17 @@ function createView(variant) {
   resume = setTimeout(follow, FOLLOW_AFTER_MS);
   if (resume && typeof resume.unref === 'function') resume.unref();
  }
+ /* The panel fades its top edge only while lines are scrolled past it (lyrics.css). */
+ function edge() { if (moves) el.classList.toggle('is-scrolled', el.scrollTop > 1); }
  function scrolled() {
+  edge();
   if (following) return;
   pause();
   const node = nodeAt(current); if (!node) return;
-  const at = (node.offsetTop + node.offsetHeight / 2 - el.scrollTop) / (el.clientHeight || 1);
-  if (at < BACK[0] || at > BACK[1]) away = true;
+  const height = el.clientHeight || 1, at = (node.offsetTop + node.offsetHeight / 2 - el.scrollTop) / height;
+  // The panel's first lines rest above the band, with the list at its top: there the top is where following would be.
+  const back = moves && node.offsetTop <= height * FOCUS ? el.scrollTop <= 1 : at >= BACK[0] && at <= BACK[1];
+  if (!back) away = true;
   else if (away) follow();
  }
  function keys(e) {
@@ -193,6 +198,7 @@ function createView(variant) {
    moves = nodes.length > 0 && nodes.length === song.data.synced.length;
    el.classList.toggle('is-moving', moves);
    el.classList.toggle('is-browsing', false);
+   el.classList.toggle('is-scrolled', false);
    if (moves) motion.prepare(nodes, song.data.synced); else motion.clear();
   }
   current = -2; following = true; away = false;

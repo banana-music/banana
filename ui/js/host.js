@@ -12,11 +12,14 @@ import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta, useH
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
+import {lookForThemes, onThemes} from './themes.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
+import {askAppleEqualizer} from './appleEqualizer.js';
 import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
+import {onProviderLibrary} from './scLibrary.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
@@ -165,6 +168,7 @@ export function onSettings(p) {
  if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
  // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
+ askAppleEqualizer();
 }
 
 let listenerSaver = null;
@@ -192,6 +196,7 @@ export function onBridge(m) {
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
    case 'playlistGenre': onPlaylistGenre(m.payload); break;
+   case 'themes': onThemes(m.payload); break;
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
@@ -204,6 +209,7 @@ export function onBridge(m) {
    case 'providerBrowseArt': onProviderBrowseArt(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
+   case 'providerLibrary': onProviderLibrary(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',
    //   account?: display name only, never an email or token (max 64 characters),
@@ -267,6 +273,7 @@ export const hasOp = op => live && typeof window.banana[op] === 'function';
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();
  window.banana.onMessage(onBridge);
+ window.addEventListener?.('focus', lookForThemes);
  if (!SAVED || !hasOp('saveListenerData')) return;
  listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
  tellListener(START_PROBLEMS[SAVED.state]);

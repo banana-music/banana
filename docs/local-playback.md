@@ -59,6 +59,8 @@ The settings types live in `crates/banana-core/src/sound.rs`, shared by the pref
 
 The equalizer, normalization and a peak limiter run on the output thread in floating point. With the equalizer flat and normalization off, the output skips them and the samples pass through untouched.
 
+The equalizer can also change Apple Music songs, with the same curve. Banana never decodes them: the filters are Web Audio nodes in the Apple player page (`apps/apple-player/web/equalizer.js`), between MusicKit's media element and the speakers. There is no limiter there, so the whole curve is lowered by its loudest point, and a preset with several boosts next to each other is a little quieter than on a local file. Apple's agreement does not let apps change its music; [the owner decided to offer this anyway](FEASIBILITY-AND-RIGHTS.md#what-can-proceed). `appleEq` in the sound settings therefore starts as `ask`, the page shows a notice once, before the first song the equalizer would change, and until the listener chooses to use it the player gets a flat curve and the sound is not touched. Turning the equalizer off later leads the sound past the filters. SoundCloud songs play in SoundCloud's own frame, out of reach of any filter.
+
 The page changes these with the `setSound` message and reads them back in the settings snapshot.
 
 The engine's tests in `crates/banana-audio/src/tests.rs` run with a manual clock and a test output, so they need no audio device. CI does not play through a real device.

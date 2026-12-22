@@ -42,7 +42,7 @@ const ERROR_CODES = [
   'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
   'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large', 'response-filtered',
   'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
-  'queue-not-loaded', 'no-token', 'token-rejected',
+  'queue-not-loaded', 'no-token', 'token-rejected', 'equalizer-failed',
 ];
 // Which developer token the player was configured with: Apple's web player's own, or the one the host sent.
 const TOKEN_SOURCES = ['web', 'stored'];
@@ -162,6 +162,7 @@ const BROWSE_SPECS = {
   catalogAlbumTracks: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
   catalogArtistAlbums: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
   catalogPlaylistTracks: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
+  favoriteTracks: { required: [], optional: [], maxLimit: 100, defaultLimit: 25 },
   genres: { required: ['storefront'], optional: [], maxLimit: 20, defaultLimit: 20 },
   charts: { required: ['storefront'], optional: ['genre'], maxLimit: 200, defaultLimit: 10 },
 };
@@ -262,6 +263,12 @@ const COMMAND_VALIDATORS = {
       out.device = { name, nth: inRangeInt(p.device.nth, 0, of - 1), of };
     }
     return out;
+  },
+  // Ten gains in dB, one for each band of web/equalizer.js. All zero is flat.
+  equalizer(p) {
+    exactKeys(p, ['bands']);
+    if (!Array.isArray(p.bands) || p.bands.length !== 10) bad();
+    return { bands: p.bands.map((db) => inRangeNumber(db, -12, 12)) };
   },
   apiRequest(p) {
     exactKeys(p, ['path'], ['params']);

@@ -25,6 +25,8 @@ use windows::{
 pub const DARK_BACKGROUND: (u8, u8, u8, u8) = (14, 13, 11, 255);
 /// Window background for the light theme, matching `--bg` in `ui/styles/tokens.css` (`#F7F3EA`).
 pub const LIGHT_BACKGROUND: (u8, u8, u8, u8) = (247, 243, 234, 255);
+/// Window background for the Blackout theme, matching `--bg` in `ui/js/logic/blackout.js` (`#000000`).
+pub const BLACK_BACKGROUND: (u8, u8, u8, u8) = (0, 0, 0, 255);
 
 /// `COLORREF` is `0x00BBGGRR`.
 const fn colorref(r: u8, g: u8, b: u8) -> u32 {
@@ -60,9 +62,31 @@ pub const LIGHT: WindowChrome = WindowChrome {
     dark_mode: false,
 };
 
+/// Blackout palette: true black surface and white text, dark system caption buttons.
+pub const BLACK: WindowChrome = WindowChrome {
+    background: BLACK_BACKGROUND,
+    caption: colorref(0, 0, 0),
+    border: colorref(0, 0, 0),
+    text: colorref(255, 255, 255),
+    dark_mode: true,
+};
+
+/// Which palette the page asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Frame {
+    #[default]
+    Dark,
+    Light,
+    Black,
+}
+
 /// The native chrome that matches the app's theme.
-pub const fn for_theme(light: bool) -> WindowChrome {
-    if light { LIGHT } else { DARK }
+pub const fn for_theme(frame: Frame) -> WindowChrome {
+    match frame {
+        Frame::Dark => DARK,
+        Frame::Light => LIGHT,
+        Frame::Black => BLACK,
+    }
 }
 
 /// The corner preference value for `DWMWA_WINDOW_CORNER_PREFERENCE` (Windows 11 `DWMWCP_ROUND`).
@@ -73,8 +97,8 @@ pub const BACKDROP: i32 = DWMSBT_NONE.0;
 /// Applies the palette for the chosen theme to the live window: caption, border, text, dark/light mode, rounded outer
 /// corners and a solid (non-backdrop) frame. Unsupported attributes are ignored, so older Windows keeps its standard
 /// square window with the requested dark/light mode where available.
-pub fn apply(window: &Window, light: bool) {
-    let chrome = for_theme(light);
+pub fn apply(window: &Window, frame: Frame) {
+    let chrome = for_theme(frame);
     let hwnd = HWND(window.hwnd() as *mut c_void);
     let dark = BOOL::from(chrome.dark_mode);
     let corner = DWMWCP_ROUND;
@@ -123,8 +147,14 @@ mod tests {
         assert_eq!(LIGHT.text, colorref(26, 24, 19));
         assert!(!std::hint::black_box(LIGHT).dark_mode);
 
-        assert_eq!(for_theme(false), DARK);
-        assert_eq!(for_theme(true), LIGHT);
+        assert_eq!(BLACK.background, (0, 0, 0, 255));
+        assert_eq!((BLACK.caption, BLACK.border), (0, 0));
+        assert_eq!(BLACK.text, colorref(255, 255, 255));
+        assert!(std::hint::black_box(BLACK).dark_mode);
+
+        assert_eq!(for_theme(Frame::default()), DARK);
+        assert_eq!(for_theme(Frame::Light), LIGHT);
+        assert_eq!(for_theme(Frame::Black), BLACK);
         assert_ne!(
             std::hint::black_box(DARK).background,
             std::hint::black_box(LIGHT).background

@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "banana-addon"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "rustls-webpki",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "banana-api"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "serde",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "banana-apple"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-api",
  "banana-core",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "banana-audio"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "banana-playback",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "banana-auth"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "base64 0.22.1",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "banana-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "banana-desktop"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-addon",
  "banana-api",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "banana-host"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-api",
  "banana-core",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "banana-ipc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-addon",
  "banana-core",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "banana-library"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "banana-ipc",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "banana-os"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "thiserror 2.0.21",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "banana-playback"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "serde",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "banana-store"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "banana-core",
  "serde",
@@ -316,6 +316,7 @@ dependencies = [
  "tao",
  "webview2-com",
  "windows 0.62.2",
+ "windows-core",
  "zeroize",
 ]
 

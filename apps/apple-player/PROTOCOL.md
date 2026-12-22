@@ -23,6 +23,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `seek` | `{s}` | 0 to 86400 seconds. |
 | `volume` | `{level}` | 0 to 1. |
 | `output` | `{seq, device}` | The output device to play on. `device` is null for the Windows default, else `{name, nth, of}`: the device's Windows name, and which of the `of` devices with that name it is. Handled by the page itself (`web/output.js`), also before `configure`. Answered with `outputStatus`. |
+| `equalizer` | `{bands:[10]}` | Gains in dB, -12 to 12, for 31 Hz to 16 kHz. All zero is flat. Until the first curve that is not flat, the page does not touch the sound. |
 | `apiRequest` | `{path, params?}` | Legacy catalog reads: storefront, song search, songs lookup and the library fingerprint. Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
 | `browseRequest` | `{shape, id?, storefront?, genre?, limit?, offset?, language?}` | Closed Home/Library GET list. The helper builds the only path and query the shape allows, then calls `music.api.music(path, params)`. Reply is `apiResult` with `replyTo` set to the command id. See below. |
 | `favoriteAdd` | `{type, id}` | Adds one song, album, playlist or artist to the listener's Apple Music favorites. A write, sent only for a click. See below. |
@@ -57,6 +58,7 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `libraryArtistAlbums` | `id` | `/v1/me/library/artists/<id>/albums` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogAlbumTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogArtistAlbums` | `storefront`, `id` | `/v1/catalog/<storefront>/artists/<id>/albums` | `limit`, `offset`, `l?` | 25 / 100 |
+| `favoriteTracks` | none | see Favorites below | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogPlaylistTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/playlists/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
@@ -72,8 +74,19 @@ existing storefront, search, lookup and artist paths.
 A catalog `apiRequest` whose `extend` names an `editorial` extension (artist logos, banners, motion videos) is read from
 `amp-api.music.apple.com`, because `api.music.apple.com` answers it with HTTP 400. The command and its answer look the same.
 
-Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship and no
-locale-independent Favorites enumeration route are documented, so neither has a shape here.
+Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship is
+documented, so it has no shape here.
+
+### Favorites
+
+Apple documents no favorites list, and the Favorite Songs playlist has a different name in every language. Apple's web player
+tells it apart by the `favorited` tag, so the helper does the same. It reads `/v1/me/library/playlists` with
+`extend[library-playlists]=tags`, 100 at a time and at most 1,000 playlists, from `amp-api.music.apple.com` and then from
+`api.music.apple.com` if that fails. It then reads `/v1/me/library/playlists/<id>/tracks`. A later page reuses the id, a first
+page looks again, and signing out forgets it. With no tagged playlist the answer is `api-failed` with status 404. A tagged
+playlist with no songs, and a page behind the last song, which Apple answers with 404, is an empty page. The host reads the
+whole list, 100 songs at a time and up to 2,000. When a page has no usable `next` link, it goes on behind the last entry until
+Apple's total or an empty page. This is undocumented and can stop working.
 
 ### Writes
 
@@ -130,7 +143,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `apiResult` | `{ok, status?, data?, code?}` |
 | `outputStatus` | `{seq, ok}`. Whether the page plays on the output of the `output` command numbered `seq`. False when it cannot find or use that device and plays on the default. Sent again when the answer changes, for example when the device is unplugged. |
 
-Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded no-token token-rejected`.
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded no-token token-rejected equalizer-failed`.
 
 `token-rejected` means that Apple refuses the developer token the player is using. The helper sends it at most once per
 `configure`, after a 401 or 403 from Apple's API and only when Apple's own token test says the same about the token alone. The
@@ -145,7 +158,8 @@ A `playback-failed` message starts with MusicKit's own error reason when it has 
 `CONTENT_RESTRICTED: Content restricted`. For `CONTENT_RESTRICTED` it ends with `[web restrictions flag on]` or
 `[web restrictions flag off]`: MusicKit's restrictions flag for the signed-in account on the web (`restrictedEnabled`).
 With the flag on, MusicKit itself removes explicit songs from a queue before asking Apple for them. Neither part carries
-a token or any account data.
+a token or any account data. Without a reason the message is one word of a closed list, such as `network` or `AbortError`,
+else `unknown`. The host keeps only that code in its log.
 
 The helper forces that flag off as Cider does: it sets MusicKit's storekit `_restrictedEnabled` to false after configure,
 after authorization, and before every `setQueue`. Explicit songs are therefore not removed client-side, and Apple's
