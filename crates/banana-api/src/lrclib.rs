@@ -1,7 +1,8 @@
 //! Lookups on LRCLIB (<https://lrclib.net/docs>): the lyrics of a song by its title, artist, album and length. A song it
 //! does not know by those exact names can be searched for once. A wrong song's lyrics are worse than none, so a hit has to
-//! pass the check in `same_song`. HTTPS to that one host, no redirects, a short timeout and a size cap. What comes back is untrusted and goes through the same reader as a lyrics file. The times of the words, when LRCLIB
-//! has them, come in the same answer (`lyricsfile`).
+//! pass the check in `same_song`. HTTPS to that one host, no redirects, a short timeout and a size cap. What comes back is
+//! untrusted and goes through the same reader as a lyrics file. The times of the words, when LRCLIB has them, come in the
+//! same answer (`lyricsfile`).
 
 mod same_song;
 
