@@ -17,6 +17,7 @@ mod dsp;
 mod fade;
 mod loudness;
 mod meter;
+mod opus;
 mod output;
 mod pcm;
 mod worker;

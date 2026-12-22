@@ -28,6 +28,11 @@ pub(crate) const TARGET_LUFS: f64 = -18.0;
 const SOUND_CHECK_OFFSET_DB: f32 = 2.0;
 /// A tag gain further than this from zero is taken as a broken value.
 const MAX_TAG_GAIN_DB: f32 = 60.0;
+/// An R128 tag aims at -23 LUFS, so this moves its gain to the reference above.
+const R128_OFFSET_DB: f32 = 5.0;
+/// An Opus file names no peak. This one lets a song that sits at the tag's own reference come up to Banana's, and no
+/// further; the limiter takes what passes full scale.
+const R128_PEAK: f32 = 0.562_341_3;
 /// Longest file the measurement reads, in seconds.
 const MAX_MEASURE_SECONDS: u64 = 4 * 60 * 60;
 /// Measured results kept in memory.
@@ -42,6 +47,9 @@ pub(crate) struct Tags {
     pub(crate) album_peak: Option<f32>,
     /// The track gain, from a Sound Check tag, already moved to the reference above.
     pub(crate) sound_check_db: Option<f32>,
+    /// The gains of the R128 tags that Opus files carry, already moved to the reference above.
+    pub(crate) r128_track_db: Option<f32>,
+    pub(crate) r128_album_db: Option<f32>,
 }
 
 /// The linear gains for one song, ready for the output thread.
@@ -133,6 +141,23 @@ impl Tags {
         self.album_gain_db = self.album_gain_db.or(other.album_gain_db);
         self.album_peak = self.album_peak.or(other.album_peak);
         self.sound_check_db = self.sound_check_db.or(other.sound_check_db);
+        self.r128_track_db = self.r128_track_db.or(other.r128_track_db);
+        self.r128_album_db = self.r128_album_db.or(other.r128_album_db);
+    }
+
+    /// What counts in an Opus file: its R128 tags when it has one, else whatever other tags it carries. Never both, or the
+    /// song would be turned down twice.
+    pub(crate) fn for_opus(self) -> Self {
+        if self.r128_track_db.is_none() && self.r128_album_db.is_none() {
+            return self;
+        }
+        Self {
+            track_gain_db: self.r128_track_db,
+            track_peak: Some(R128_PEAK),
+            album_gain_db: self.r128_album_db,
+            album_peak: Some(R128_PEAK),
+            ..Self::default()
+        }
     }
 
     fn take(&mut self, tag: &Tag) {
@@ -156,6 +181,17 @@ impl Tags {
             && let RawValue::String(text) = &tag.raw.value
         {
             self.sound_check_db = parse_sound_check(text);
+        }
+        if let RawValue::String(text) = &tag.raw.value {
+            let gain = |name: &str| {
+                tag.raw
+                    .key
+                    .eq_ignore_ascii_case(name)
+                    .then(|| parse_r128(text))
+                    .flatten()
+            };
+            self.r128_track_db = self.r128_track_db.or_else(|| gain("R128_TRACK_GAIN"));
+            self.r128_album_db = self.r128_album_db.or_else(|| gain("R128_ALBUM_GAIN"));
         }
     }
 
@@ -204,6 +240,14 @@ pub(crate) fn parse_gain_db(text: &str) -> Option<f32> {
     };
     let value: f32 = number.trim().parse().ok()?;
     (value.is_finite() && value.abs() <= MAX_TAG_GAIN_DB).then_some(value)
+}
+
+/// Reads an R128 gain (RFC 7845, section 5.2.1): a whole number of 256ths of a decibel. It comes on top of the gain in the
+/// file's header.
+pub(crate) fn parse_r128(text: &str) -> Option<f32> {
+    let value: i16 = text.trim().parse().ok()?;
+    let gain = f32::from(value) / 256.0 + R128_OFFSET_DB;
+    (gain.abs() <= MAX_TAG_GAIN_DB).then_some(gain)
 }
 
 /// Reads a peak such as "0.987654".
@@ -608,6 +652,45 @@ mod tests {
         assert_eq!(parse_sound_check("00000000 00000000"), None);
         assert_eq!(parse_sound_check("zz zz"), None);
         assert_eq!(parse_sound_check(""), None);
+    }
+
+    #[test]
+    fn an_r128_gain_is_moved_to_our_reference_and_replaces_other_tags_in_an_opus_file() {
+        assert_eq!(parse_r128("0"), Some(5.0));
+        assert_eq!(parse_r128(" -2560 "), Some(-5.0));
+        assert_eq!(parse_r128("+256"), Some(6.0));
+        for broken in ["", "-3.5", "-6 dB", "40000", "32767"] {
+            assert_eq!(parse_r128(broken), None, "{broken}");
+        }
+        let tags = Tags {
+            track_gain_db: Some(-9.0),
+            track_peak: Some(0.9),
+            sound_check_db: Some(-9.0),
+            ..Tags::default()
+        };
+        assert_eq!(tags.for_opus(), tags, "no R128 tag, so the others count");
+        let song = Tags {
+            r128_track_db: Some(-5.0),
+            ..tags
+        };
+        let norm = song.for_opus().norm().unwrap();
+        assert!((norm.track - 0.562_341).abs() < 1e-5, "{}", norm.track);
+        assert_eq!(
+            (norm.source, norm.album_fallback),
+            (LoudnessSource::Tags, true)
+        );
+        // A song at the tag's own reference comes up by the 5 dB between the two, and a quieter one no further.
+        for quiet in [5.0, 12.0] {
+            let song = Tags {
+                r128_track_db: Some(quiet),
+                r128_album_db: Some(-1.0),
+                ..tags
+            };
+            let norm = song.for_opus().norm().unwrap();
+            assert!((norm.track - 1.778_279).abs() < 1e-4, "{}", norm.track);
+            assert!((norm.album - 0.891_251).abs() < 1e-5, "{}", norm.album);
+            assert!(!norm.album_fallback);
+        }
     }
 
     #[test]

@@ -1,0 +1,17 @@
+{
+  "name": "banana-apple-token",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  // No Workers Logs: an invocation log stores the request and its headers.
+  "observability": { "enabled": false },
+  // Only the owner's own domain, given at deploy time (README.md, "Deploy").
+  "workers_dev": false,
+  "preview_urls": false,
+  // A deploy leaves variables alone that were added in the dashboard, such as DISABLED.
+  "keep_vars": true,
+  // Per client, per Cloudflare location, approximate.
+  "ratelimits": [
+    { "name": "PER_CLIENT", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }
+  ]
+  // Secrets, never written here: APPLE_TEAM_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY. Optional: DISABLED, ORIGINS. See README.md.
+}
