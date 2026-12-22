@@ -195,6 +195,7 @@ fn a_page_of_another_artist_than_the_one_asked_for_is_not_an_answer() {
         play_excluded: Vec::new(),
         motion: false,
         banner: false,
+        singles: None,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),

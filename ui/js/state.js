@@ -221,7 +221,7 @@ export const DEFAULT_SETTINGS = {
  gapless: true, autoplay: false, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
  preferEmbedded: true, folders: [],
- theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
+ theme: 'dark', themePack: '', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
  syncPlaylists: 'launch', playFrom: 'apple'
 };

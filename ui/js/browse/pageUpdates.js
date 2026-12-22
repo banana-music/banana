@@ -1,7 +1,9 @@
 // Choose which part of the current view to redraw, announce loading and restore focus.
 
+import {appleArtistOf} from '../appleArtist.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from '../logic/appleLibrary.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
+import {sameRef} from '../logic/appleWire.js';
 import {focusView, route} from '../router.js';
 import {$} from '../ui/dom.js';
 import {renderView} from '../views/index.js';
@@ -36,6 +38,7 @@ export function pageRegion(entry) {
   if (likedLibraryOn()) return entry.view === 'librarySongs' ? 'lib:' + entry.key : null;
   return entry.view === 'favorites' ? 'liked' : null;
  }
+ if (route.name === 'appleArtist' && entry.view === 'artistSingles') return sameRef(appleArtistOf(route.id)?.singles, entry.detail) ? entry.key : null;
  return null;
 }
 export const repaintFor = entry => {

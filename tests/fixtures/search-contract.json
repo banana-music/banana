@@ -472,6 +472,7 @@
         "enabled": {
           "albumTracks": true,
           "artistAlbums": true,
+          "artistSingles": true,
           "charts": true,
           "favorites": true,
           "genres": true,
@@ -494,6 +495,7 @@
         "enabled": {
           "albumTracks": false,
           "artistAlbums": false,
+          "artistSingles": false,
           "charts": false,
           "favorites": false,
           "genres": false,

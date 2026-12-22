@@ -231,6 +231,7 @@ impl<P: HelperPort> Worker<P> {
             AppleBrowseView::PlaylistTracks
                 | AppleBrowseView::AlbumTracks
                 | AppleBrowseView::ArtistAlbums
+                | AppleBrowseView::ArtistSingles
         ) && target.is_none()
         {
             out.push(self.browse_failed(
@@ -272,7 +273,8 @@ impl<P: HelperPort> Worker<P> {
             (
                 AppleBrowseView::PlaylistTracks
                 | AppleBrowseView::AlbumTracks
-                | AppleBrowseView::ArtistAlbums,
+                | AppleBrowseView::ArtistAlbums
+                | AppleBrowseView::ArtistSingles,
                 Some(target),
             ) if target.view() == request.view => BrowseCollectionKey::Tracks(target.clone()),
             _ => {

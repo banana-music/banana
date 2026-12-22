@@ -34,7 +34,7 @@ use super::art_registry::{
 use super::catalog::{
     Catalog, CatalogError, MAX_IN_FLIGHT, MAX_LOOKUP_IDS, MAX_SEARCH_LIMIT, Pending,
 };
-use super::engine::{AppleEngine, EngineOut, HelperPort};
+use super::engine::{AppleEngine, CatalogAnswer, EngineOut, HelperPort};
 use crate::art::{ArtKind, MemoryArt, SMALL_COVER_SUFFIX};
 use banana_api::apple_json::{
     self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack, GenresPage,

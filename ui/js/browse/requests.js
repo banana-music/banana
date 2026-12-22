@@ -220,6 +220,9 @@ const sameCatalogPlaylist = (original, candidate) => !!(original && candidate
  && candidate.catalogId === original.catalogId
  && candidate.title === original.title
  && (candidate.subtitle || '') === (original.subtitle || ''));
+/* Apple's own id on both cards says it is the same album, whatever handle a refresh gave it. */
+const sameCatalogAlbum = (a, b) => !!(a && b && a.ref?.namespace === 'catalog' && a.ref.kind === 'album' && b.ref?.namespace === 'catalog' && b.ref.kind === 'album'
+ && isCatalogId(a.catalogId) && a.catalogId === b.catalogId);
 /* Visits cards in a feed directly or inside nested recommendation shelves, and rows/tabs in list pages. */
 function eachFreshItem(entry, fn) {
  for (const it of entry.items) {
@@ -239,7 +242,7 @@ function matchFreshCard(entry, original) {
  eachFreshItem(entry, it => {
   if (!it || it.kind !== 'card') return false;
   if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exactRefCard = it; return true; }
-  if (!catalogCard && sameCatalogPlaylist(original, it)) catalogCard = it;
+  if (!catalogCard && (sameCatalogPlaylist(original, it) || sameCatalogAlbum(original, it))) catalogCard = it;
   if (wantKey && cardStableKey(it) === wantKey) candidates.push(it);
   return false;
  });

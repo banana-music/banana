@@ -336,3 +336,96 @@ fn artist_play_checks_missing_album_credits_and_keeps_confirmed_tracks_on_lookup
         }
     }
 }
+
+/// Opens the artist page of 5765 and returns the reference its singles are read with.
+fn singles_of(rig: &mut Rig, request: u32) -> ResourceRef {
+    rig.send(artist_request(request, "5765"));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::ArtistPage { .. }))
+    });
+    events(&out)
+        .into_iter()
+        .find_map(|e| match e {
+            AppleEvent::ArtistPage { singles, .. } => singles.clone(),
+            _ => None,
+        })
+        .expect("the page names its singles")
+}
+
+fn singles_request(detail: &ResourceRef, cursor: Option<String>) -> AppleBrowseRequest {
+    AppleBrowseRequest {
+        detail: Some(detail.clone()),
+        cursor,
+        ..req(AppleBrowseView::ArtistSingles)
+    }
+}
+
+#[test]
+fn singles_are_read_only_when_asked_for_a_page_at_a_time_and_open_as_albums() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().artist_singles = numbered("6", 30);
+    let singles = singles_of(&mut rig, 9);
+    assert_eq!(singles.namespace, ResourceNamespace::Catalog);
+    assert_eq!(singles.kind, ResourceKind::Artist);
+    assert!(
+        rig.link.0.lock().unwrap().artist_singles_sent.is_empty(),
+        "the artist page itself reads no singles"
+    );
+    let out = rig.browse(300, singles_request(&singles, None));
+    let page = page_for(&out, 300).expect("the first singles");
+    assert_eq!(page.4.len(), 25);
+    let AppleBrowseItem::Card(card) = &page.4[0] else {
+        panic!("a card: {:?}", page.4[0]);
+    };
+    assert_eq!(card.reference.kind, ResourceKind::Album);
+    assert_eq!(card.year, Some(2023));
+    assert_eq!(card.subtitle.as_deref(), Some("Test Artist"));
+    assert!(card.catalog_id.is_some(), "the page tells releases apart");
+    let single = card.reference.clone();
+    let cursor = page.5.clone().expect("there are more");
+    let out = rig.browse(301, singles_request(&singles, Some(cursor)));
+    let page = page_for(&out, 301).expect("the rest");
+    assert_eq!((page.4.len(), page.5.is_none()), (5, true));
+    assert_eq!(rig.link.0.lock().unwrap().artist_singles_sent, [0, 25]);
+    // Asked for again, they come from memory.
+    let out = rig.browse(302, singles_request(&singles, None));
+    assert!(page_for(&out, 302).is_some());
+    assert_eq!(rig.link.0.lock().unwrap().artist_singles_sent, [0, 25]);
+    // The reference opens singles only, and a single opens as an album.
+    let mut wrong = singles_request(&singles, None);
+    wrong.view = AppleBrowseView::ArtistAlbums;
+    let out = rig.browse(303, wrong);
+    assert_eq!(
+        failure_for(&out, 303).expect("refused").4,
+        AppleBrowseFailure::InvalidRequest
+    );
+    rig.browse(
+        304,
+        AppleBrowseRequest {
+            detail: Some(single),
+            ..req(AppleBrowseView::AlbumTracks)
+        },
+    );
+    assert!(
+        rig.browse_sent()
+            .iter()
+            .any(|(view, ..)| view == "catalogAlbumTracks")
+    );
+}
+
+#[test]
+fn an_artist_without_singles_has_an_empty_list_and_not_a_failure() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let singles = singles_of(&mut rig, 9);
+    let out = rig.browse(300, singles_request(&singles, None));
+    let page = page_for(&out, 300).expect("an empty page");
+    assert!(page.4.is_empty());
+    assert_eq!(page.5, None);
+    assert_eq!(rig.link.0.lock().unwrap().artist_singles_sent, [0]);
+}

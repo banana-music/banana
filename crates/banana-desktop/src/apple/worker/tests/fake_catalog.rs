@@ -653,6 +653,29 @@ impl HelperLink for Link {
                 a.search_status,
                 json!({"results": {"songs": {"data": items}}}),
             )
+        } else if path.ends_with("/view/singles") {
+            let number = |name: &str| match params.get(name) {
+                Some(ParamValue::Number(n)) => *n as usize,
+                _ => 0,
+            };
+            let (offset, limit) = (number("offset"), number("limit"));
+            a.artist_singles_sent.push(offset);
+            let items: Vec<Value> = a
+                .artist_singles
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|id| {
+                    json!({"id": id, "type": "albums", "attributes": {"name": format!("Single {id}"),
+                        "artistName": "Test Artist", "releaseDate": "2023-04-05", "trackCount": 1}})
+                })
+                .collect();
+            let mut data = json!({"data": items});
+            if offset + limit < a.artist_singles.len() {
+                data["next"] = json!(format!("{path}?offset={}", offset + limit));
+            }
+            let status = a.artist_singles.is_empty().then_some(404);
+            answer(id, status, data)
         } else if let Some(artist) = path.strip_prefix("/v1/catalog/us/artists/") {
             let songs: Vec<Value> = a
                 .artist_songs
@@ -792,7 +815,7 @@ impl HelperLink for Link {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
             };
-            let found: Vec<Value> = ids
+            let mut found: Vec<Value> = ids
                 .split(',')
                 .filter(|id| a.playable.contains(id))
                 .map(|id| {
@@ -806,6 +829,7 @@ impl HelperLink for Link {
                     item
                 })
                 .collect();
+            found.extend(a.lookup_extra.iter().cloned());
             answer(id, a.lookup_status, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))

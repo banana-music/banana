@@ -65,6 +65,7 @@ export const ARTIST_LINES = {
  empty: 'Apple Music has no songs or albums for this artist.',
  songs: 'Top songs',
  albums: 'Albums',
+ singles: 'Singles and EPs',
  noSongs: 'No top songs.',
  latest: 'Latest release',
  fans: 'Fans also like',

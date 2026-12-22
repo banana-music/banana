@@ -69,7 +69,8 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
                 "recommendations": true, "recent": true, "librarySongs": true,
                 "libraryAlbums": true, "libraryArtists": true, "favorites": true,
                 "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                "artistAlbums": true, "search": true, "genres": true, "charts": true
+                "artistAlbums": true, "artistSingles": true, "search": true, "genres": true,
+                "charts": true
             }
         })
     );
