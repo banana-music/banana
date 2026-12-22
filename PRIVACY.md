@@ -1,8 +1,18 @@
 # Banana Privacy Policy
 
-Last updated: December 21, 2026
+Last updated: December 22, 2026
 
 This policy explains what the Banana app does with information. It describes the Banana source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
+
+## Coming changes
+
+Banana plans the changes below. They are not in effect yet, and none of them takes effect before [START DATE: 30 days after this notice is merged into main].
+
+- **Lyrics online:** a new **Find lyrics online** setting, off by default. When you turn it on and lyrics are on screen, Banana will send the song's title, artist, album and length over HTTPS to LRCLIB (`lrclib.net`) to look for lyrics. The request names Banana and its version, and LRCLIB will see your IP address. It will not send file paths or file names. Lyrics will stay in memory until Banana closes.
+- **Lyrics on Discord:** a new option for showing lyric lines on your Discord profile, off by default. When you turn it on with Discord sharing, the lyric lines will be sent to Discord as part of the card. If **Find lyrics online** is also on, Banana will look up lyric lines from LRCLIB for the Discord card even while the lyrics view is closed.
+- **Saved on your PC:** likes, playlists and playlist folders, followed artists, recently played local songs, play counts, page settings, sort orders and window layout will be saved in `listener.json` and `listener.backup.json` under `%LOCALAPPDATA%\Banana`, with playlist genres in `prefs.json`. These will stay on your PC and will not be sent anywhere. The saved files will hold no sign-in, token or account name from a connected service.
+- **Apple Music account changes:** while Apple Music is connected, liking, unliking, following, unfollowing, saving songs or albums to your library, adding or removing playlist songs, making, renaming or deleting playlists, and adding or removing favorites will send Apple the song, album, artist or playlist IDs involved, your playlist ID and any new name you type. Banana will also read your Apple Music Favorite Songs playlist and your library playlist list when you open Liked songs. These actions will happen only when you choose them.
+- **SoundCloud account library:** if you connect the SoundCloud add-on and sign in, the add-on will ask SoundCloud for your liked songs, playlists (including private ones), liked playlists and followed artists, and show them in Banana. It will send your SoundCloud session to SoundCloud's own API over HTTPS and keep the lists in memory only. It will not like, follow or change anything on SoundCloud.
 
 ## Who runs Banana
 
