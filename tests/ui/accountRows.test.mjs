@@ -308,7 +308,8 @@ test('Install that ends with a problem says what happened and can be tried again
   downloadFailed: 'Couldn&#39;t download. Check your connection and try again.',
   badSignature: 'Couldn&#39;t verify the download. Nothing was installed.',
   badPackage: 'The download was incomplete. Nothing was installed.',
-  newerSchema: 'Needs a newer version of Banana.'
+  newerSchema: 'Needs a newer version of Banana.',
+  oldDataNotRemoved: 'Data from the last install is still in use. Try again, or restart your PC first.'
  };
  for (const [problem, text] of Object.entries(texts)) {
   const row = rowOf(show([spotify({state: 'available', problem})]), SP);

@@ -17,7 +17,7 @@ const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'fai
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
- 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
+ 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch']);
@@ -58,7 +58,8 @@ const PROBLEM_TEXT = {
  downloadFailed: 'Download failed. Check your connection and try again.',
  badSignature: 'Download could not be verified. Nothing was installed.',
  badPackage: 'The download was incomplete or invalid. Nothing was installed.',
- sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.'
+ sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.',
+ oldDataNotRemoved: 'Data from the last install is still in use, so nothing was installed. Try again, or restart your PC first.'
 };
 
 const NOTICE_TEXT = {
@@ -461,7 +462,8 @@ const ROW_PROBLEM = {
  badSignature: 'Couldn\'t verify the download. Nothing was installed.',
  badPackage: 'The download was incomplete. Nothing was installed.',
  newerSchema: 'Needs a newer version of Banana.',
- sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.'
+ sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.',
+ oldDataNotRemoved: 'Data from the last install is still in use. Try again, or restart your PC first.'
 };
 const FAILED_TEXT = {
  didNotStart: 'Didn\'t start.',

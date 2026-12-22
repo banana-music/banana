@@ -1315,3 +1315,40 @@ fn an_update_waits_for_a_stubborn_add_on_without_holding_up_anything() {
     assert_eq!(harness.exe().unwrap(), b"second program");
     assert!(harness.addons.is_verified(ID));
 }
+
+#[test]
+fn a_new_install_never_gets_the_data_of_the_one_uninstalled_before() {
+    let github = FakeGitHub::default();
+    Release::new("0.1.0", b"the program").publish(&github);
+    let mut harness = harness("old-data", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    harness.uninstall(ID);
+
+    let out = harness.installed(ID);
+    assert_eq!(
+        state_of(&out, ID),
+        Some((AddonState::Available, Some("oldDataNotRemoved")))
+    );
+    // Nothing is left behind, and the old data is still on the list of what to remove.
+    assert!(harness.entries().is_empty(), "{:?}", harness.entries());
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": [ID]})
+    );
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+
+    // Free again, the next try removes it first and then installs and starts the add-on.
+    harness.spy.sandbox_in_use.store(false, Ordering::SeqCst);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
+    assert_eq!(harness.exe().as_deref(), Some(&b"the program"[..]));
+    // An update keeps the data of the copy it replaces.
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    Release::new("0.2.0", b"second program").publish(&github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.exe().as_deref(), Some(&b"second program"[..]));
+}

@@ -80,6 +80,8 @@ const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
+/// The row `problem` of an install that stopped because the data of the copy uninstalled before could not be deleted.
+const OLD_DATA_NOT_REMOVED: &str = "oldDataNotRemoved";
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
 /// answer of a sign-in that ended without an account, as before.
 pub const SIGN_IN_WINDOW_ADDON: &str = "soundcloud-web";
@@ -1713,6 +1715,13 @@ impl Addons {
                     }
                 }
             }
+            // `refresh` just tried again to remove it. Installed over it, the new copy would get the old one's data, and
+            // with its folder back the sandbox would no longer count as one to remove.
+            Ok(Prepared::Staged { folder: staged, .. }) if self.has_old_sandbox(id) => {
+                let _ = fs::remove_dir_all(&staged);
+                self.install_problems
+                    .insert(id.to_owned(), OLD_DATA_NOT_REMOVED);
+            }
             Ok(Prepared::Staged {
                 folder: staged,
                 release,
@@ -1757,6 +1766,12 @@ impl Addons {
         self.start_ready(now);
         out.extend(self.views());
         out
+    }
+
+    /// Whether the folder of add-on `id` is gone and its sandbox is not.
+    fn has_old_sandbox(&self, id: &str) -> bool {
+        self.enabled.has_sandbox(id)
+            && matches!(fs::symlink_metadata(self.dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
     }
 
     /// Turns on the add-on that was just installed, pinned to the executable now in its folder. `start_ready` starts it.

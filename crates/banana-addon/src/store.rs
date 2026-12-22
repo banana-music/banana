@@ -142,6 +142,11 @@ impl Enabled {
         }
     }
 
+    /// Whether `id` was ever turned on and its sandbox is not known to be gone.
+    pub fn has_sandbox(&self, id: &str) -> bool {
+        self.sandboxed.contains(id)
+    }
+
     /// The sandbox of a deleted add-on is gone. The file must be saved.
     pub fn sandbox_removed(&mut self, id: &str) {
         self.sandboxed.remove(id);
@@ -224,7 +229,7 @@ pub struct AddonView {
     pub enabled: bool,
     pub state: AddonState,
     /// A fixed code: `manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`,
-    /// `notPublished`, `downloadFailed`, `badSignature`, `badPackage`.
+    /// `notPublished`, `downloadFailed`, `badSignature`, `badPackage`, `oldDataNotRemoved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,
     /// A fixed code about the last request, not a fault: `upToDate`.
