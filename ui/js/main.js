@@ -26,6 +26,7 @@ import {keyboardFocus} from './player/cover.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
+import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
 import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
@@ -415,6 +416,7 @@ document.addEventListener('keydown', e => {
  }
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  if (e.key === 'End') drawAllRows();
   const rows = $$('.tt tbody tr', t.closest('.tt'));
   if (moveRowFocus(rows, t, e.key)) { e.preventDefault(); return; }
  }
@@ -505,6 +507,7 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
  S.cur = Sim.entry(store.resume.song); S.posMs = Math.min(+store.resume.posMs || 0, song(store.resume.song).durationMs || 0); S.up = (store.resume.up || []).filter(id => song(id)).map(id => Sim.entry(id)); S.canNext = S.up.length > 0;
 }
 applySettings();
+initListRows();
 if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
