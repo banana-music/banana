@@ -16,15 +16,19 @@ function activeKey() {
  if (!a || !a.dataset || typeof v.contains !== 'function' || !v.contains(a)) return null;
  return a.dataset.fk || null;
 }
+/* Full screen covers the pages, so it closes when the listener goes to one (it registers here). */
+var leaving; // var, and no value: full screen registers while the modules that import each other are still loading
+export function onLeavingForPage(f) { leaving = f; }
 export function go(r, opts = {}) {
+ if (!opts.replace && leaving) leaving();
  if (JSON.stringify(r) === JSON.stringify(route)) { $('#main').scrollTo({top: 0}); return; }
  if (!opts.replace) { backStack.push({route, scroll: $('#main').scrollTop, focus: activeKey(), rows: rowDepths()}); fwdStack.length = 0; }
  useRowDepths();
  route = r; renderView(); $('#main').scrollTop = 0;
  if (opts.focus !== false) focusView();
 }
-export function back() { const e = backStack.pop(); if (!e) return; fwdStack.push({route, scroll: $('#main').scrollTop, focus: activeKey(), rows: rowDepths()}); useRowDepths(e.rows); route = e.route; renderView(); $('#main').scrollTop = e.scroll; focusBack(e.focus); }
-export function fwd() { const e = fwdStack.pop(); if (!e) return; backStack.push({route, scroll: $('#main').scrollTop, focus: activeKey(), rows: rowDepths()}); useRowDepths(e.rows); route = e.route; renderView(); $('#main').scrollTop = e.scroll; focusBack(e.focus); }
+export function back() { const e = backStack.pop(); if (!e) return; fwdStack.push({route, scroll: $('#main').scrollTop, focus: activeKey(), rows: rowDepths()}); useRowDepths(e.rows); route = e.route; renderView({now: true}); $('#main').scrollTop = e.scroll; focusBack(e.focus); }
+export function fwd() { const e = fwdStack.pop(); if (!e) return; backStack.push({route, scroll: $('#main').scrollTop, focus: activeKey(), rows: rowDepths()}); useRowDepths(e.rows); route = e.route; renderView({now: true}); $('#main').scrollTop = e.scroll; focusBack(e.focus); }
 export function focusView() { const h = $('#view h1'); if (h) { h.tabIndex = -1; h.focus({preventScroll: true}); } }
 /* Back and Forward return focus to the control that left the page when it is still drawn, else to the page heading. */
 function focusBack(fk) {

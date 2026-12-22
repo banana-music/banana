@@ -7,7 +7,7 @@ import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
-import {artArrived, artHtml, songCover} from './ui/art.js';
+import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, openMenu} from './ui/menu.js';
@@ -940,12 +940,13 @@ export function onProviderSearchArt(payload) {
    item.art = path;
    artArrived(path);
    if (!shown) continue;
-   for (const el of $$('#view .findCard')) {
+   for (const el of $$('#view .findCard, .findstage .findCard')) {
     if (el.dataset?.scRef !== item.permalink) continue;
     const art = el.querySelector?.('.art');
     if (!art) continue;
     art.outerHTML = artHtml({art: path});
     watchCover(el.querySelector('.art img'));
+    if (!art.querySelector?.('img')) fadeCover(el.querySelector('.art'), art);
    }
    continue;
   }
@@ -957,12 +958,13 @@ export function onProviderSearchArt(payload) {
   const id = payload.source === 'soundcloud' ? scSearchId(track.identity?.soundCloud) : Lib.byIdent.get(identKey(track.identity)), s = Lib.songs.get(id);
   if (!s) continue;
   s.art = path;
-  for (const el of $$('#view .findRow, #view .findTop')) {
+  for (const el of $$('#view .findRow, #view .findTop, .findstage .findRow, .findstage .findTop')) {
    if (el.dataset?.song !== id) continue;
    const art = el.querySelector?.('.art');
    if (!art) continue;
    art.outerHTML = artHtml(songCover(id));
    watchCover(el.querySelector('.art img'));
+   if (!art.querySelector?.('img')) fadeCover(el.querySelector('.art'), art);
   }
  }
 }

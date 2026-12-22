@@ -1,4 +1,7 @@
 use super::*;
+
+mod apple;
+
 use crate::ids::{CatalogId, LibraryId, SourceId};
 use crate::track::{PlainText, SourceKind};
 

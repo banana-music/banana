@@ -480,7 +480,7 @@ test('redesigned search playlist, album and artist cards open working menus with
   items = menu.innerHTML;
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(items.includes('>' + label + '<'), label);
   assert.doesNotMatch(items, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
-  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   menu._onPick('open');
   assert.equal(router.route.name, 'appleList');
   assert.equal(router.route.view, 'albumTracks');
@@ -842,7 +842,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   };
   assert.equal(browseAct('appleMore', songMore), true);
   assert.equal(menu.hidden, false);
-  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'applePl', 'appleSave', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
   closeMenu();
   // Apple album card: right-click and the visible More button both offer Play, Shuffle, Add to queue and Open.
   const item = { kind: 'card', ref: ref('album', 'alctx'), title: 'Context Album', subtitle: 'Context Artist', genre: 'Rock', trackCount: 8, catalogId: 'ctxalbum' };
@@ -863,7 +863,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(target.from, 'card');
   assert.equal(openContextMenuFor(card, { x: 100, y: 140 }), true);
   let ids = assertMenuIcons(menu.innerHTML, 'Apple album card');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
   assert.doesNotMatch(menu.innerHTML, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
   menu._onPick('open');
@@ -879,7 +879,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   ids = assertMenuIcons(menu.innerHTML, 'Apple album card More');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   closeMenu();
   // Apple album detail header shares Play, Shuffle and Add to queue and omits Open because the album is on screen.
   const headerMore = { dataset: { ai: appleReg({ collection: ref('album', 'alctx'), title: 'Context Album', sub: 'Context Artist', genre: 'Rock', trackCount: null }) } };
@@ -893,7 +893,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(headTarget.from, 'collection');
   assert.equal(openAppleAlbumContextMenu(headTarget, { x: 80, y: 90 }), true);
   ids = assertMenuIcons(menu.innerHTML, 'Apple album header');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'appleSave', 'appleFav']);
   // Apple artist card has a real Open action and no dead play/queue/save items.
   const artistBtn = { dataset: { act: 'go', route: 'appleArtist', id: 'ctxartist' } };
   const artistCard = {
@@ -1034,4 +1034,27 @@ test('pages made from the library say it is loading until it arrives', async () 
  } finally { resetDemo(); }
  renderView();
  assert.doesNotMatch(env.el('#view').innerHTML, /Loading your library/);
+});
+
+test('right click on the playing song in the play bar, Now playing or full screen opens its song menu', () => {
+ resetDemo();
+ const before = S.cur;
+ S.cur = { key: 'k', song: 'd101' };
+ for (const part of ['#barNow .barcover', '#barNow .tl', '#sideCover', '#np .nptitle', '#fs .fs-art']) {
+  const el = { closest: sel => sel.split(', ').includes(part) ? el : null, getBoundingClientRect: () => ({ left: 10, top: 10, right: 50, bottom: 50, width: 40, height: 40 }), focus() {} };
+  closeMenu();
+  assert.equal(openContextMenuFor(el, { x: 20, y: 20 }), true, part);
+  assert.match(menu.innerHTML, /data-mi="queue"/, part);
+ }
+ closeMenu();
+ S.cur = before;
+});
+
+test('going to a page closes full screen, so the page is not left hidden behind it', async () => {
+ resetDemo();
+ const fs = await import('../../ui/js/player/fullscreen.js');
+ fs.openFullscreen();
+ assert.equal(fs.fsOpen(), true);
+ router.go({ name: 'album', id: 'al.shoreline' });
+ assert.equal(fs.fsOpen(), false);
 });
