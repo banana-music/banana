@@ -330,6 +330,11 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_asked: HashSet<CatalogId>,
     /// The playing song while its artists still have to be asked for, because the catalog had no free request.
     playing_artists: Option<CatalogId>,
+    /// Songs of a long list still to be asked for their artists, once the catalog has room.
+    artist_backlog: Vec<CatalogId>,
+    /// Songs whose lookup failed once and is tried again, and when the backlog may go on after a failure.
+    artist_retried: HashSet<CatalogId>,
+    artist_retry_at: Option<Instant>,
     /// The pictures of the artists the answers so far named, for the Discord card. Cleared with the account.
     artist_pictures: HashMap<CatalogId, ArtworkUrl>,
     artist_play: Option<ArtistPlayJob>,
@@ -442,6 +447,9 @@ impl<P: HelperPort> Worker<P> {
             artist_of: HashMap::new(),
             artist_asked: HashSet::new(),
             playing_artists: None,
+            artist_backlog: Vec::new(),
+            artist_retried: HashSet::new(),
+            artist_retry_at: None,
             artist_pictures: HashMap::new(),
             artist_play: None,
             artist_play_read: None,
@@ -594,6 +602,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_art_demand(None, out);
         self.tell_art_states(out);
         self.drive_playing_artists();
+        self.drive_artist_backlog();
     }
 
     /// Retries playback lookups that met a full catalog once room is free. They keep their engine retry budget and are

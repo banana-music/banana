@@ -1058,3 +1058,9 @@ test('going to a page closes full screen, so the page is not left hidden behind 
  router.go({ name: 'album', id: 'al.shoreline' });
  assert.equal(fs.fsOpen(), false);
 });
+
+test('full screen links the album of a song whose album has a page', async () => {
+ resetDemo();
+ const fs = await import('../../ui/js/player/fullscreen.js');
+ assert.match(fs.headHtml(Lib.songs.get('d101')), /data-act="go" data-route="album" data-id="al\.[^"]+">/);
+});
