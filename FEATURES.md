@@ -17,6 +17,7 @@
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
+- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open Song info from a song's menu to see its source, duration and available file details.
