@@ -17,6 +17,7 @@ mod dsp;
 mod fade;
 mod loudness;
 mod meter;
+mod opus;
 mod output;
 mod pcm;
 mod worker;
@@ -177,6 +178,12 @@ impl PlaybackEngine for NativeEngine {
                 settings.info.switch_failed = false;
             }
         }
+    }
+
+    fn web_output_device(&mut self, id: &str) -> Option<banana_playback::WebDevice> {
+        self.output_settings.as_ref()?;
+        let device = banana_playback::web_device(&output::devices(), id)?;
+        output::takes_shared_stream(id).then_some(device)
     }
 
     fn set_output_quality(&mut self, quality: OutputQuality) {

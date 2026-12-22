@@ -15,13 +15,13 @@ import {panelLyrics, syncLyrics} from './lyrics.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {canBlend, captureBlend, holdBlend, startBlend, syncBlend} from './crossfadeBlend.js';
-import {S, album, albumTitle, artistName, curSong, save, scTrackLink, song, store} from '../state.js';
+import {S, albumTitle, artistName, curSong, save, scTrackLink, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
-import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
+import {albumLinkHtml, appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {scCredit, scLogoStatic} from '../soundcloud.js';
@@ -256,13 +256,12 @@ function renderNPSong(np, s, side, head) {
  let body;
  if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3><div class="sub">' + (S.locked && live ? 'Sign in to play your music.' : 'Pick a song to start listening.') + '</div></div></div>';
  else {
-  const al = album(s.albumId);
   // A SoundCloud item credits its uploader and links the logo and the original page. It has no
   // artist or album page and no like: it is not part of the library. The panel has no heart at all: the play bar's heart is
   // the one like button for the current song (it is always on screen and never moves).
   // With the big cover in the sidebar the panel drops its own cover: title, artist and album sit at the
   // top and Up next takes the freed space.
-  body = (side ? '' : bigCoverArt(s, 'bigart', npShown())) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis" tabindex="0">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div></div>';
+  body = (side ? '' : bigCoverArt(s, 'bigart', npShown())) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis" tabindex="0">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + albumLinkHtml(s) : '') + '</div></div></div>';
   if (s.sc) body += scCredit(s);
   body += npWarnHtml();
  }

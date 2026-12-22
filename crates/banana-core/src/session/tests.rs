@@ -2,7 +2,7 @@ use super::*;
 
 mod apple;
 
-use crate::ids::{CatalogId, LibraryId, SourceId};
+use crate::ids::{CatalogId, LibraryId, LocalId, SourceId};
 use crate::track::{PlainText, SourceKind};
 
 fn session() -> Session {
@@ -50,6 +50,7 @@ fn start(session: &mut Session, name: &str, titles: &[&str], start_at: u32) -> V
             source: source(name),
             tracks: titles.iter().map(|title| track(title)).collect(),
             start_at,
+            picked: false,
         },
     )
 }
@@ -212,6 +213,7 @@ fn uploads_dedup_by_library_identity_and_add_all_keeps_deliberate_repeats() {
         source: source("upload"),
         tracks: vec![track("A"), upload.clone(), upload.clone()],
         start_at: 0,
+        picked: false,
     };
     let offer = command(&mut s, request.clone());
     assert_eq!(prompt(&offer).already_queued, 1);
@@ -395,6 +397,7 @@ fn would_change_is_pure_for_unavailable_reinsert_and_noop_source_restore() {
         added: Vec::new(),
         previous_lane: s.queue.lane.clone(),
         previous_source: s.queue.lane_source.clone(),
+        returned: Default::default(),
     };
     assert_eq!(
         action.would_change(&s.queue),
@@ -413,6 +416,7 @@ fn would_change_is_pure_for_unavailable_reinsert_and_noop_source_restore() {
         prev_neighbor: None,
         next_neighbor: None,
         was_last: true,
+        was_played: false,
     };
     assert_eq!(
         action.would_change(&s.queue),
@@ -775,7 +779,7 @@ fn a_song_the_catalog_missed_loses_its_warning_when_it_plays_and_keeps_it_when_i
         ),
     ] {
         let mut s = session();
-        let rev = window(&start(&mut s, "list", &["A", "B", "C"], 0)).rev;
+        let rev = window(&start(&mut s, "list", &["A", "B"], 0)).rev;
         let b = s.queue.lane[0].id;
         s.handle(Input::Player(PlayerReport::Rejected {
             rev,
@@ -790,7 +794,7 @@ fn a_song_the_catalog_missed_loses_its_warning_when_it_plays_and_keeps_it_when_i
         }));
         let current = s.queue.current.as_ref().unwrap();
         assert_eq!(current.id, b);
-        assert_eq!(s.known_reason(b), shown, "{failure:?}");
+        assert_eq!(s.unavailable.get(&current.track.identity).copied(), shown);
         assert_eq!(s.playing, failure.is_none());
     }
 }
@@ -2212,6 +2216,7 @@ fn restore(s: &mut Session, current: Option<u8>, position_ms: u32, up_next: &[u8
         current: current.map(local_track),
         position_ms,
         up_next: up_next.iter().copied().map(local_track).collect(),
+        auto: Vec::new(),
         shuffle: true,
         repeat: RepeatMode::All,
     })
@@ -2282,6 +2287,7 @@ fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
         current: Some(local_track(1)),
         position_ms: 4_000,
         up_next: vec![local_track(2), local_track(3)],
+        auto: Vec::new(),
         shuffle: false,
         repeat: RepeatMode::All,
     });
@@ -2322,6 +2328,7 @@ fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
         current: Some(local_track(1)),
         position_ms: 0,
         up_next: vec![local_track(2)],
+        auto: Vec::new(),
         shuffle: false,
         repeat: RepeatMode::Off,
     });
@@ -2423,6 +2430,7 @@ fn start_list(s: &mut Session, list: u32, name: &str, names: &[&str]) -> Vec<Eff
             list,
             source: source(name),
             tracks: metas(names),
+            picked: false,
         },
     )
 }
@@ -2566,6 +2574,7 @@ fn songs_for_a_page_list_that_is_gone_are_ignored() {
         list: 3,
         source: source("mine"),
         tracks: Vec::new(),
+        picked: false,
     };
     assert_eq!(s.validate(&empty), Err(CoreError::EmptyCollection));
 }
@@ -2895,6 +2904,242 @@ fn undo_of_a_new_list_brings_back_the_round_before_it() {
     assert_eq!(played(&mut s, 7), ["5", "1", "2", "3", "4", "5", "1"]);
 }
 
+// ---------- songs Banana added itself ----------
+
+fn auto(session: &mut Session, name: &str) -> Vec<Effect> {
+    command(session, Command::AppendAutoplay { track: track(name) })
+}
+
+fn play(session: &mut Session, name: &str) -> Vec<Effect> {
+    let track = track(name);
+    command(
+        session,
+        Command::PlayNow {
+            track,
+            origin: Origin::Pick,
+        },
+    )
+}
+
+fn up(session: &Session) -> Vec<&str> {
+    session
+        .queue
+        .upcoming()
+        .map(|e| e.track.title.as_str())
+        .collect()
+}
+
+fn now(session: &Session) -> &str {
+    session.queue.current.as_ref().unwrap().track.title.as_str()
+}
+
+/// A pop song playing with one more in Up next, Autoplay adds pop, then the listener plays a metal song from search.
+#[test]
+fn a_new_song_takes_banana_s_picks_out_of_up_next_and_one_undo_brings_everything_back() {
+    let mut s = session();
+    play(&mut s, "Pop1");
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("Pop2"),
+        },
+    );
+    command(&mut s, Command::Next);
+    let added = auto(&mut s, "Pop3");
+    assert!(!added.iter().any(|e| matches!(e, Effect::Notice(_))));
+    auto(&mut s, "Pop4");
+    s.position_ms = 4_000;
+
+    let effects = play(&mut s, "Sandman");
+    assert_eq!(now(&s), "Sandman");
+    assert!(up(&s).is_empty());
+    let loaded = window(&effects);
+    assert!(
+        loaded.next.iter().all(Option::is_none),
+        "no old pick is loaded"
+    );
+    let said = notice(&effects);
+    assert_eq!(said.kind, NoticeKind::AutoplayCleared { count: 2 });
+
+    // A related song for the new one arrives, and Undo still goes back in one step.
+    auto(&mut s, "Metal1");
+    let token = said.undo.unwrap();
+    let effects = undo(&mut s, UndoScope::Notice(token));
+    assert_eq!(now(&s), "Pop2");
+    assert_eq!(s.position_ms, 4_000);
+    assert_eq!(window(&effects).position_ms, 4_000);
+    assert_eq!(up(&s), ["Pop3", "Pop4"]);
+    assert!(s.queue.tail.iter().all(|e| e.origin == Origin::Auto));
+}
+
+#[test]
+fn the_listener_s_own_songs_stay_in_order_and_a_moved_pick_is_theirs() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    auto(&mut s, "B2");
+    auto(&mut s, "B3");
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("Mine"),
+        },
+    );
+    pick(&mut s, "Next");
+    let b3 = s.queue.tail[2].id;
+    let b1 = s.queue.tail[0].id;
+    command(
+        &mut s,
+        Command::MoveTo {
+            entry: b3,
+            before: Some(b1),
+        },
+    );
+
+    play(&mut s, "New");
+    assert_eq!(up(&s), ["Next", "B3", "Mine"]);
+}
+
+#[test]
+fn jump_next_and_previous_keep_banana_s_picks() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    auto(&mut s, "B2");
+    auto(&mut s, "B3");
+    let b2 = s.queue.tail[1].id;
+    command(&mut s, Command::Jump { entry: b2 });
+    assert_eq!(up(&s), ["B3"]);
+    command(&mut s, Command::Previous);
+    command(&mut s, Command::Next);
+    assert_eq!(up(&s), ["B3"]);
+}
+
+#[test]
+fn a_playlist_starts_without_asking_when_only_banana_s_picks_wait_and_one_undo_goes_back() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    let effects = start(&mut s, "list", &["P1", "P2"], 0);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Prompt(_))));
+    assert_eq!((now(&s), up(&s)), ("P1", vec!["P2"]));
+    let token = notice(&effects).undo.unwrap();
+    undo(&mut s, UndoScope::Notice(token));
+    assert_eq!((now(&s), up(&s)), ("A", vec!["B1"]));
+}
+
+#[test]
+fn keep_your_queue_counts_only_the_listener_s_songs_and_start_instead_takes_the_picks_out() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("Mine"),
+        },
+    );
+    let effects = start(&mut s, "list", &["P1", "P2"], 0);
+    let asked = prompt(&effects).clone();
+    assert_eq!(asked.surviving_picks, 1);
+    command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: asked.id,
+            choice: KeepQueueChoice::StartInstead,
+        },
+    );
+    assert_eq!(up(&s), ["P2", "Mine"]);
+}
+
+#[test]
+fn after_a_restart_banana_s_picks_are_still_known_and_leave_on_a_new_start() {
+    let mut s = session();
+    restore(&mut s, Some(1), 0, &[2]);
+    command(
+        &mut s,
+        Command::AppendAutoplay {
+            track: local_track(3),
+        },
+    );
+    let (_, _, saved) = s.resume_state(10).unwrap();
+    assert_eq!(saved.auto, [1]);
+
+    let mut s = session();
+    s.handle(Input::RestorePaused {
+        current: Some(local_track(1)),
+        position_ms: 0,
+        up_next: vec![local_track(2), local_track(3)],
+        auto: saved.auto,
+        shuffle: false,
+        repeat: RepeatMode::Off,
+    });
+    command(
+        &mut s,
+        Command::PlayNow {
+            track: local_track(4),
+            origin: Origin::Pick,
+        },
+    );
+    assert_eq!(up(&s), ["L2"]);
+}
+
+#[test]
+fn starting_a_soundcloud_song_takes_banana_s_picks_out() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    command(
+        &mut s,
+        Command::QueueSoundCloud {
+            track: track("Cloud"),
+            thumbnail_url: None,
+            placement: SoundCloudPlacement::Now,
+        },
+    );
+    assert_eq!(now(&s), "Cloud");
+    assert!(up(&s).is_empty());
+}
+
+#[test]
+fn one_undo_puts_back_the_queued_song_that_was_started() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("Mine"),
+        },
+    );
+    let effects = play(&mut s, "Mine");
+    let token = notice(&effects).undo.unwrap();
+    undo(&mut s, UndoScope::Notice(token));
+    assert_eq!(now(&s), "A");
+    assert_eq!(up(&s), ["B1", "Mine"]);
+}
+
+#[test]
+fn one_undo_takes_back_a_whole_list_that_replaced_banana_s_picks() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    let effects = start_list(&mut s, 1, "liked", &["L1", "L2"]);
+    let token = notice(&effects).undo.unwrap();
+    command(
+        &mut s,
+        Command::ExtendList {
+            list: 1,
+            tracks: metas(&["L3"]),
+            earlier: false,
+        },
+    );
+    assert_eq!(up(&s), ["L2", "L3"]);
+    undo(&mut s, UndoScope::Notice(token));
+    assert_eq!(now(&s), "A");
+    assert_eq!(up(&s), ["B1"]);
+}
+
 fn soundcloud_list(s: &mut Session, names: &[&str]) {
     let tracks = names
         .iter()
@@ -2914,6 +3159,7 @@ fn soundcloud_list(s: &mut Session, names: &[&str]) {
             list: 1,
             source: source("artist"),
             tracks,
+            picked: false,
         },
     );
 }
@@ -2940,7 +3186,11 @@ fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
     assert_eq!((playing(&s), s.playing), ("four", true));
     fail(&mut s);
     assert_eq!((playing(&s), s.playing), ("four", false));
-    assert_eq!(titles(&s.queue.lane), ["five", "six"]);
+    // The ones it went past keep their row, in the order they failed.
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["one", "two", "three", "five", "six"]
+    );
 }
 
 #[test]
@@ -2972,6 +3222,48 @@ fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
     command(&mut s, Command::Previous);
     assert_eq!(playing(&s), "one");
     assert!(!s.current_unavailable());
+}
+
+#[test]
+fn undo_of_a_new_list_keeps_the_songs_previous_put_back_in_up_next() {
+    for presses in 1..=3 {
+        let mut s = session();
+        start(&mut s, "base", &["A", "B", "C", "D", "E"], 0);
+        for _ in 0..presses {
+            command(&mut s, Command::Next);
+        }
+        for _ in 0..presses {
+            command(&mut s, Command::Previous);
+        }
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+        let started = start_list(&mut s, 2, "other", &["X", "Y", "Z"]);
+        // The new list plays on before Undo.
+        command(&mut s, Command::Next);
+        command(&mut s, Command::Next);
+        let token = notice(&started).undo.unwrap();
+        undo(&mut s, UndoScope::Notice(token));
+        assert_eq!(
+            titles(&s.queue.lane),
+            ["B", "C", "D", "E"],
+            "{presses} presses"
+        );
+    }
+}
+
+#[test]
+fn undo_of_a_new_list_that_dropped_autoplay_keeps_a_song_previous_put_back() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C"], 0);
+    auto(&mut s, "M");
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Previous);
+    let started = start_list(&mut s, 2, "other", &["X", "Y"]);
+    assert!(s.queue.tail.is_empty());
+    let token = notice(&started).undo.unwrap();
+    undo(&mut s, UndoScope::Notice(token));
+    assert_eq!(playing(&s), "A");
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    assert_eq!(titles(&s.queue.tail), ["M"]);
 }
 
 fn soundcloud_song(n: u8) -> SoundCloudSong {
@@ -3104,4 +3396,458 @@ fn a_soundcloud_playlist_added_at_the_end_plays_before_the_list_starts_again() {
         },
     );
     assert_eq!(played(&mut s, 4), ["Song 1", "Song 2", "A", "B"]);
+}
+
+fn now_id(s: &Session) -> EntryId {
+    s.queue.current.as_ref().unwrap().id
+}
+
+fn fails(s: &mut Session, reason: UnavailableReason) -> Vec<Effect> {
+    let entry = now_id(s);
+    s.handle(Input::Player(PlayerReport::Failed { entry, reason }))
+}
+
+fn plays(s: &mut Session) {
+    let entry = now_id(s);
+    s.handle(Input::Player(PlayerReport::Started { entry }));
+}
+
+fn repeat(s: &mut Session, mode: RepeatMode) {
+    command(s, Command::SetRepeat { mode });
+}
+
+fn upcoming(s: &Session) -> Vec<&str> {
+    s.queue
+        .upcoming()
+        .map(|entry| entry.track.title.as_str())
+        .collect()
+}
+
+#[test]
+fn a_song_that_cannot_play_is_passed_over_only_for_a_reason_of_its_own() {
+    use UnavailableReason::*;
+    for (reason, goes_on) in [
+        (NotInStorefront, true),
+        (UploadUnavailable, true),
+        (Restricted, true),
+        (Unknown, true),
+        (FileMissing, true),
+        (UnsupportedFormat, true),
+        (DecodeFailed, true),
+        (SoundCloudUnavailable, true),
+        (SubscriptionInactive, false),
+        (AuthorizationExpired, false),
+        (Connection, false),
+        (OutputUnavailable, false),
+        (AddonUnavailable, false),
+    ] {
+        let mut s = session();
+        start(&mut s, "list", &["A", "B", "C", "D"], 0);
+        plays(&mut s);
+        command(&mut s, Command::Next);
+        let b = now_id(&s);
+        let effects = fails(&mut s, reason);
+        if goes_on {
+            assert_eq!((playing(&s), s.playing), ("C", true), "{reason:?}");
+            assert_eq!(upcoming(&s), ["B", "D"], "the row stays");
+            assert_eq!(
+                notice(&effects).kind,
+                NoticeKind::PassedOver {
+                    title: PlainText::sanitize("B"),
+                    reason
+                }
+            );
+            let next = window(&effects).next.each_ref();
+            let next = next.map(|slot| slot.as_ref().map(|slot| slot.track.title.as_str()));
+            assert_eq!(next, [Some("D"), None], "it gets no second turn by itself");
+        } else {
+            assert_eq!((now_id(&s), s.playing), (b, false), "{reason:?}");
+            assert_eq!(upcoming(&s), ["C", "D"]);
+        }
+        let entry = s.entry(b).unwrap();
+        assert_eq!(s.availability(entry), Availability::Unavailable { reason });
+    }
+}
+
+#[test]
+fn a_song_started_by_hand_stays_with_its_error_until_it_has_played() {
+    let missing = UnavailableReason::FileMissing;
+    let picked = |s: &mut Session| {
+        command(
+            s,
+            Command::StartList {
+                list: 1,
+                source: source("list"),
+                tracks: metas(&["A", "B", "C"]),
+                picked: true,
+            },
+        )
+    };
+    let mut s = session();
+    picked(&mut s);
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("A", false), "a clicked row");
+    // Play tries it again, and it is still the listener's choice.
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(window(&effects).playing && !s.current_unavailable());
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("A", false), "Play");
+    command(&mut s, Command::Next);
+    fails(&mut s, missing);
+    assert_eq!(
+        (playing(&s), s.playing),
+        ("C", true),
+        "Next is no choice of a song"
+    );
+    let b = s.queue.lane[0].id;
+    command(&mut s, Command::Jump { entry: b });
+    assert!(!s.current_unavailable(), "it gets a new try");
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("B", false), "Jump");
+    // Once it has played, a damaged end does not stop the music.
+    let mut s = session();
+    picked(&mut s);
+    plays(&mut s);
+    fails(&mut s, UnavailableReason::DecodeFailed);
+    assert_eq!((playing(&s), s.playing), ("B", true));
+}
+
+#[test]
+fn three_failures_in_a_row_stop_and_nothing_is_lost() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D", "E"], 0);
+    plays(&mut s);
+    command(&mut s, Command::Next);
+    for _ in 0..3 {
+        fails(&mut s, UnavailableReason::FileMissing);
+    }
+    assert_eq!((playing(&s), s.playing), ("D", false));
+    assert_eq!(upcoming(&s), ["B", "C", "E"]);
+    // The next one is E, not a song that failed.
+    command(&mut s, Command::Next);
+    assert_eq!(playing(&s), "E");
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            can_next: false,
+            can_edit: true,
+            upcoming_count: 2,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn retry_skip_previous_and_undo_reach_a_song_that_was_passed_over() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D"], 0);
+    plays(&mut s);
+    command(&mut s, Command::Next);
+    let b = now_id(&s);
+    fails(&mut s, UnavailableReason::Restricted);
+    plays(&mut s);
+    // Previous goes to the song that played before, not to the one that did not.
+    command(&mut s, Command::Previous);
+    assert_eq!(playing(&s), "A");
+    plays(&mut s);
+    command(&mut s, Command::SkipUnavailable { entry: b });
+    assert_eq!(upcoming(&s), ["C", "D"]);
+    undo(&mut s, UndoScope::Global);
+    assert!(upcoming(&s).contains(&"B"));
+    // Retry gives it its turn back.
+    let effects = command(&mut s, Command::RetryEntry { entry: b });
+    let next = window(&effects).next.each_ref();
+    assert!(
+        next.iter()
+            .any(|slot| slot.as_ref().is_some_and(|slot| slot.entry == b))
+    );
+    command(&mut s, Command::Jump { entry: b });
+    plays(&mut s);
+    assert!(!s.current_unavailable());
+}
+
+#[test]
+fn a_song_that_fails_as_the_last_or_with_repeat_one_stays() {
+    let missing = UnavailableReason::FileMissing;
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    plays(&mut s);
+    command(&mut s, Command::Next);
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("B", false));
+    // Retry on the song that stopped the music plays it, not only clears its mark.
+    let entry = now_id(&s);
+    let effects = command(&mut s, Command::RetryEntry { entry });
+    assert_eq!(window(&effects).current.as_ref().unwrap().entry, entry);
+    assert!(s.playing && !s.current_unavailable());
+    // A song that is fine and only paused stays paused.
+    plays(&mut s);
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::RetryEntry { entry });
+    assert!(!s.playing);
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    repeat(&mut s, RepeatMode::One);
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("A", false));
+}
+
+/// Only songs that failed are left behind the last one: the queue ends there.
+#[test]
+fn the_queue_ends_when_only_failed_songs_are_left() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    fails(&mut s, UnavailableReason::FileMissing);
+    plays(&mut s);
+    let entry = now_id(&s);
+    s.handle(Input::Player(PlayerReport::Ended { entry }));
+    let effects = s.handle(Input::Tick { now_ms: 0 });
+    assert_eq!(notice(&effects).kind, NoticeKind::EndOfQueue);
+    assert_eq!((playing(&s), s.playing), ("B", false));
+    assert_eq!(upcoming(&s), ["A"]);
+}
+
+#[test]
+fn repeat_all_goes_round_past_a_song_that_fails_and_keeps_one_row_for_it() {
+    for shuffled in [false, true] {
+        let mut s = session();
+        command(&mut s, Command::SetShuffle { on: shuffled });
+        start(&mut s, "list", &["A", "bad", "C"], 0);
+        repeat(&mut s, RepeatMode::All);
+        let mut heard = Vec::new();
+        for _ in 0..12 {
+            if playing(&s) == "bad" {
+                fails(&mut s, UnavailableReason::FileMissing);
+                continue;
+            }
+            plays(&mut s);
+            heard.push(playing(&s).to_owned());
+            let entry = now_id(&s);
+            s.handle(Input::Player(PlayerReport::Ended { entry }));
+            s.handle(Input::Tick { now_ms: 0 });
+            assert!(s.playing, "{heard:?}");
+            let failed = s
+                .queue
+                .upcoming()
+                .filter(|entry| s.queue.passed.contains(&entry.id));
+            assert!(failed.count() <= 1);
+        }
+        for pair in heard.chunks_exact(2) {
+            assert!(
+                pair.contains(&"A".into()) && pair.contains(&"C".into()),
+                "{heard:?}"
+            );
+        }
+        if !shuffled {
+            assert_eq!(heard[..4], ["A", "C", "A", "C"]);
+        }
+    }
+}
+
+/// Banana's own player opens the next file ahead of time. One it can't open has no turn: the one after it starts.
+#[test]
+fn a_file_the_player_went_past_keeps_its_row_and_is_named() {
+    let mut s = session();
+    let rev = window(&start(&mut s, "list", &["A", "B", "C", "D"], 0)).rev;
+    plays(&mut s);
+    let (b, c) = (s.queue.lane[0].id, s.queue.lane[1].id);
+    let reason = UnavailableReason::FileMissing;
+    s.handle(Input::Player(PlayerReport::Rejected {
+        rev,
+        entry: b,
+        reason,
+    }));
+    let effects = s.handle(Input::Player(PlayerReport::Started { entry: c }));
+    assert_eq!(playing(&s), "C");
+    assert_eq!(upcoming(&s), ["B", "D"]);
+    assert_eq!(
+        notice(&effects).kind,
+        NoticeKind::PassedOver {
+            title: PlainText::sanitize("B"),
+            reason
+        }
+    );
+}
+
+/// The player refuses a file whose turn it is with `Rejected`, not `Failed`.
+#[test]
+fn a_file_refused_at_its_turn_is_passed_over() {
+    let local = |n: u8| TrackMeta {
+        identity: TrackIdentity::Local(LocalId::parse(&format!("l.{n:032}")).unwrap()),
+        ..track("file")
+    };
+    let mut s = session();
+    command(
+        &mut s,
+        Command::StartList {
+            list: 1,
+            source: source("list"),
+            tracks: vec![local(1), local(2)],
+            picked: false,
+        },
+    );
+    let first = now_id(&s);
+    let rev = WindowRev(s.window_rev);
+    s.handle(Input::Player(PlayerReport::Rejected {
+        rev,
+        entry: first,
+        reason: UnavailableReason::FileMissing,
+    }));
+    assert_ne!(now_id(&s), first);
+    assert!(s.playing);
+}
+
+/// Play now on a playlist link is a new start: Autoplay's songs leave, and one Undo takes the whole playlist out again.
+#[test]
+fn a_soundcloud_playlist_played_now_takes_autoplay_songs_out_and_one_undo_brings_them_back() {
+    let mut s = session();
+    play(&mut s, "Pop1");
+    auto(&mut s, "Pop2");
+    s.position_ms = 4_000;
+    let effects = command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: vec![soundcloud_song(1), soundcloud_song(2), soundcloud_song(3)],
+            placement: SoundCloudPlacement::Now,
+        },
+    );
+    assert_eq!((now(&s), up(&s)), ("Song 1", vec!["Song 2", "Song 3"]));
+    let said = notice(&effects);
+    assert_eq!(said.kind, NoticeKind::AutoplayCleared { count: 1 });
+    undo(&mut s, UndoScope::Notice(said.undo.unwrap()));
+    assert_eq!((now(&s), up(&s)), ("Pop1", vec!["Pop2"]));
+    assert_eq!(s.position_ms, 4_000);
+}
+
+#[test]
+fn undo_of_a_new_start_never_leaves_the_song_it_brings_back_in_up_next_too() {
+    let mut s = session();
+    start_list(&mut s, 1, "one", &["A", "B"]);
+    start_list(&mut s, 2, "two", &["C", "D"]);
+    command(&mut s, Command::Next);
+    auto(&mut s, "M");
+    play(&mut s, "Three");
+    command(&mut s, Command::Previous);
+    command(&mut s, Command::Previous);
+    play(&mut s, "Three");
+    undo(&mut s, UndoScope::Global);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let upcoming: Vec<_> = s.queue.upcoming().map(|entry| entry.id).collect();
+    assert!(!upcoming.contains(&current), "{upcoming:?}");
+}
+
+/// A list of five with `presses` songs played and then gone back over, so Previous has put them back in Up next.
+fn returned_to_up_next(presses: usize) -> Session {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C", "D", "E"], 0);
+    for _ in 0..presses {
+        command(&mut s, Command::Next);
+    }
+    for _ in 0..presses {
+        command(&mut s, Command::Previous);
+    }
+    assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    s
+}
+
+#[test]
+fn undo_of_a_remove_brings_back_a_song_previous_put_back() {
+    for presses in 1..=3 {
+        let mut s = returned_to_up_next(presses);
+        let b = s.queue.lane[0].id;
+        let removed = command(&mut s, Command::Remove { entry: b });
+        undo(&mut s, UndoScope::Notice(notice(&removed).undo.unwrap()));
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    }
+}
+
+#[test]
+fn undo_of_a_clear_brings_back_the_songs_previous_put_back() {
+    for presses in 1..=3 {
+        let mut s = returned_to_up_next(presses);
+        let cleared = command(&mut s, Command::ClearQueue);
+        undo(&mut s, UndoScope::Notice(notice(&cleared).undo.unwrap()));
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    }
+}
+
+#[test]
+fn undo_of_a_jump_brings_back_the_songs_previous_put_back() {
+    for presses in 1..=3 {
+        let mut s = returned_to_up_next(presses);
+        let d = s.queue.lane[2].id;
+        let jumped = command(&mut s, Command::Jump { entry: d });
+        undo(&mut s, UndoScope::Notice(notice(&jumped).undo.unwrap()));
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "E"], "{presses} presses");
+    }
+}
+
+#[test]
+fn undo_brings_back_an_autoplay_song_previous_put_back() {
+    for step in 0..3 {
+        let mut s = session();
+        start(&mut s, "base", &["A"], 0);
+        auto(&mut s, "M");
+        auto(&mut s, "N");
+        command(&mut s, Command::Next);
+        command(&mut s, Command::Previous);
+        let m = s.queue.tail[0].id;
+        let n = s.queue.tail[1].id;
+        let effects = command(
+            &mut s,
+            match step {
+                0 => Command::Remove { entry: m },
+                1 => Command::ClearQueue,
+                _ => Command::Jump { entry: n },
+            },
+        );
+        undo(&mut s, UndoScope::Notice(notice(&effects).undo.unwrap()));
+        let expected: &[&str] = if step < 2 { &["M", "N"] } else { &["M"] };
+        assert_eq!(titles(&s.queue.tail), expected, "step {step}");
+    }
+}
+
+#[test]
+fn undo_of_a_jump_does_not_bring_back_a_song_that_played_again() {
+    let mut s = returned_to_up_next(1);
+    let d = s.queue.lane[2].id;
+    let jumped = command(&mut s, Command::Jump { entry: d });
+    // Back through the songs jumped over: C, then B, which plays again. Then on to C.
+    command(&mut s, Command::Previous);
+    command(&mut s, Command::Previous);
+    assert_eq!(playing(&s), "B");
+    command(&mut s, Command::Next);
+    assert_eq!(playing(&s), "C");
+    undo(&mut s, UndoScope::Notice(notice(&jumped).undo.unwrap()));
+    let upcoming: Vec<_> = (s.queue.upcoming())
+        .map(|entry| entry.track.title.as_str())
+        .collect();
+    assert_eq!(upcoming, ["D", "E"]);
+}
+
+#[test]
+fn undo_after_a_song_plays_on_brings_the_returned_song_back_once() {
+    for step in 0..3 {
+        let mut s = returned_to_up_next(1);
+        let b = s.queue.lane[0].id;
+        let d = s.queue.lane[2].id;
+        let effects = command(
+            &mut s,
+            match step {
+                0 => Command::Remove { entry: b },
+                1 => Command::ClearQueue,
+                _ => Command::Jump { entry: d },
+            },
+        );
+        command(&mut s, Command::Next);
+        undo(&mut s, UndoScope::Notice(notice(&effects).undo.unwrap()));
+        let mut ids: Vec<_> = s.queue.upcoming().map(|entry| entry.id).collect();
+        assert!(ids.contains(&b), "step {step}");
+        ids.extend(s.queue.current.as_ref().map(|entry| entry.id));
+        let all = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all, "step {step}");
+    }
 }

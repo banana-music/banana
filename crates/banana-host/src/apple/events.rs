@@ -18,6 +18,9 @@ impl Router {
         }
         match event {
             AppleEvent::Report(report) => self.report_apple(report),
+            AppleEvent::Output { seq, ok } => {
+                self.report_web_output(banana_ipc::settings::WebPlayer::AppleMusic, seq, ok)
+            }
             AppleEvent::Status { state, reason } => {
                 let artist_play = if state != AppleState::Connected {
                     self.apple.artist_play
@@ -410,6 +413,7 @@ impl Router {
                         self.allow_apple_artist(credit.id.clone());
                     }
                     tracks.push(AppleTrackArtist {
+                        album: self.apple.song_albums.get(&song).cloned(),
                         id: song,
                         artist: first,
                         artists,
@@ -422,6 +426,14 @@ impl Router {
                         tracks: chunk.to_vec(),
                     })
                     .collect()
+            }
+            AppleEvent::SongAlbums(albums) => {
+                let known = &mut self.apple.song_albums;
+                if known.len() + albums.len() > MAX_ARTIST_PICTURES {
+                    known.clear();
+                }
+                known.extend(albums);
+                Vec::new()
             }
             AppleEvent::ArtistPictures(pictures) => {
                 let known = &mut self.apple.artist_pictures;

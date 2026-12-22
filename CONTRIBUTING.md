@@ -8,7 +8,7 @@ Banana builds and runs on Windows only. On other systems the desktop binary exit
 
 You need:
 
-- **Rust** through [rustup](https://rustup.rs/) with the MSVC toolchain. `rust-toolchain.toml` pins Rust 1.97.1 with `clippy` and `rustfmt`, and rustup installs it on first use. The MSVC toolchain needs the Visual Studio C++ build tools and a Windows SDK, which also provides the resource compiler that embeds the app icons.
+- **Rust** through [rustup](https://rustup.rs/) with the MSVC toolchain. `rust-toolchain.toml` pins Rust 1.97.1 with `clippy` and `rustfmt`, and rustup installs it on first use. The MSVC toolchain needs the Visual Studio C++ build tools and a Windows SDK, which also provides the resource compiler that embeds the app icons. Banana builds libopus with CMake. The C++ workload in the Visual Studio installer includes it. The build finds that copy by itself when the full Visual Studio is installed. With only the Build Tools, put `cmake.exe` on your `PATH`.
 - **Node.js 22.** CI uses 22.23.4. The root `package.json` has no dependencies, so `npm test` works without an install.
 - **The Microsoft Edge WebView2 runtime**, which the window uses to show the interface.
 

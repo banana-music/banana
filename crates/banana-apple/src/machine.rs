@@ -284,6 +284,8 @@ pub struct Machine {
     idle_since: Option<Duration>,
     /// Latest helper volume (0..=1) requested by the player, kept even while the helper is unavailable.
     volume: Option<f64>,
+    /// The output device the page should use, kept for every new page.
+    output: Option<banana_playback::WebOutput>,
     /// Increments once per successful configure, so the supervisor scopes volume confirmation to the current page.
     config_generation: u64,
     restore: Option<Restore>,
@@ -344,6 +346,7 @@ impl Machine {
             carry_seek: None,
             idle_since: None,
             volume: None,
+            output: None,
             config_generation: 0,
             restore: None,
             current_track: None,
@@ -391,6 +394,10 @@ impl Machine {
     /// successful configure, before any restore or play, and survives helper restarts and page recreation.
     pub fn set_volume(&mut self, level: f64) {
         self.volume = Some(level.clamp(0.0, 1.0));
+    }
+
+    pub fn set_output(&mut self, output: banana_playback::WebOutput) {
+        self.output = Some(output);
     }
 
     pub fn volume(&self) -> Option<f64> {
@@ -1102,6 +1109,10 @@ impl Machine {
         // A new page starts at MusicKit's own volume: sync the desired level before any restore or play reaches it.
         if let Some(level) = self.volume {
             self.out.push(Action::Send(Command::Volume { level }));
+        }
+        // The same for the output device: it is set before anything can play.
+        if let Some(output) = self.output.clone() {
+            self.out.push(Action::Send(Command::Output(output)));
         }
         // A seek sent to the previous page is no guide to this one's reports.
         self.seek_settle = None;

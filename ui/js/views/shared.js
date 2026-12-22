@@ -7,8 +7,8 @@ import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
-import {artistLinkHtml} from '../ui/links.js';
-import {likesGoToApple, unlikesGoToApple} from '../appleFavorites.js';
+import {albumLinkHtml, artistLinkHtml} from '../ui/links.js';
+import {isAppleFavorite, likesGoToApple, unlikesGoToApple} from '../appleFavorites.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 
 /* ---------- Rendering: shared pieces ---------- */
@@ -18,16 +18,22 @@ export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && 
 /* What the heart of a streamed song does, for screen readers. A like stays on this PC, and a like or
    unlike of an Apple song also goes to Apple Music while it is connected. */
 export const streamedLikeLabel = (s, on) => (on ? 'Unlike ' : 'Like ') + (s.title || '') + ((on ? unlikesGoToApple : likesGoToApple)(s) ? ' in Banana and on Apple Music' : ' in Banana');
-/* A local format the scanner lists but the engine cannot play yet. */
-export const unplayableNote = s => s && s.unplayable === 'opus' ? 'Opus files can\'t play yet' : '';
-export function heartBtn(id, extra = '') {
+/* A local file the scanner lists but the engine cannot play. */
+export const unplayableNote = s => s && s.unplayable === 'opusSurround' ? 'Surround Opus files can\'t play yet' : '';
+/* The heart of a row in the Apple Music library is also filled for a song that is only a favorite at Apple. */
+export function libraryHeart(s) {
+ const liked = isLikedSong(s.id), on = liked || isAppleFavorite(s);
+ return {on, label: on && !liked ? 'Remove ' + (s.title || '') + ' from your Apple Music favorites' : streamedLikeLabel(s, on)};
+}
+export function heartBtn(id, extra = '', library = false) {
  const s = song(id);
  if (!likeableSong(s)) return '';
- const on = isLikedSong(id);
+ const own = library ? libraryHeart(s) : null;
+ const on = own ? own.on : isLikedSong(id);
  const slot = likeSlot(s);
  const key = slot ? ' data-like-key="' + esc(slot.name) + '"' : '';
- const label = slot ? esc(streamedLikeLabel(s, on)) : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
- return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
+ const label = own ? esc(own.label) : slot ? esc(streamedLikeLabel(s, on)) : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
+ return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '"' + (library ? ' data-library' : '') + '>' + heartInner() + '</button>';
 }
 export function overflowBtn(label, extra = '', attrs = '') {
  return '<button class="iconbtn' + (extra ? ' ' + extra : '') + '" data-act="rowMore"' + attrs + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(label) + '">' + icon('more') + '</button>';
@@ -65,8 +71,8 @@ export function trackTable(ids, ctx, opts = {}) {
   const off = disconnected || !!note;
   return '<tr tabindex="' + (off ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (off ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (off ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
-   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + esc(s.performer) + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
-   (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
+   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
+   (showAlbum ? '<td class="al"><div class="ellipsis">' + albumLinkHtml(s) + '</div></td>' : '') +
    '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + acts + '</td></tr>';
  };
  const range = (from, to) => visibleIds.slice(from, to).map((id, k) => rowHtml(id, from + k)).join('');
@@ -85,10 +91,20 @@ export const ctxs = new Map();
 export function songCard(id) {
  const s = song(id); if (!s) return '';
  const openAct = s.albumId ? 'data-act="go" data-route="album" data-id="' + esc(s.albumId) + '"' : 'data-act="playSong" data-id="' + esc(id) + '"';
- return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button>' + (s.sc ? '' : overflowBtn(s.title, 'cardmore')) + '<span class="t">' + esc(s.title) + '</span><span class="s">' + esc(artistName(s)) + '</span></div>';
+ return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button>' + (s.sc ? '' : overflowBtn(s.title, 'cardmore')) + '<span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
 }
+/* `sub` is the card's second line as HTML. */
 export function albumCard(a, sub) {
- return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
+ return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + sub + '</span></div>';
+}
+/* A big Top songs row. It is one button, unless its second line holds a link: then the Play button lies under the row's
+   content, because a button cannot hold another button. */
+export function bigRowHtml({playing, act, id, title, body}) {
+ const cls = 'bigrow' + (playing ? ' playing' : '');
+ const press = act + ' aria-label="Play ' + esc(title) + '"';
+ return body.includes('class="textlink"')
+  ? '<div class="' + cls + ' linked" data-song="' + esc(id) + '"><button class="bighit" ' + press + '></button>' + body + '</div>'
+  : '<button class="' + cls + '" ' + press.replace(' aria-label=', ' data-song="' + esc(id) + '" aria-label=') + '>' + body + '</button>';
 }
 export function artistCircle(a) { return '<div class="circ"><button class="open" data-act="go" data-route="artist" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.name) + '">' + artHtml(avatarSrc(a)) + '</button><span class="t ellipsis">' + esc(a.name) + '</span></div>'; }
 export function yearOf(a) { return String(a.released || '').slice(0, 4); }

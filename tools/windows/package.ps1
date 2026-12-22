@@ -7,7 +7,7 @@ param(
     [string]$SignCommand = '',
     # Signs the Apple helper with castLabs EVS. Needs `pip install castlabs-evs` and a signed-in EVS account.
     [switch]$EvsSign,
-    # An existing EVS signature (electron.exe.sig) made for exactly the pinned electron.exe. For a build without -SignCommand.
+    # An existing EVS signature (BananaMusicPlayer.exe.sig) made for exactly the BananaMusicPlayer.exe of this build. For a build without -SignCommand.
     [string]$VmpSignature = '',
     # Another name gives a test build its own folder, shortcuts and uninstall entry.
     [string]$AppName = 'Banana',
@@ -20,6 +20,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $innoUrl = 'https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg'
 $innoSha256 = 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4'
+# Checked against rceditSha256 in apps/apple-player/lib/pins.js before it runs.
+$rceditUrl = 'https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe'
 $bootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 
 function Step([string]$text) { Write-Host "==> $text" }
@@ -60,7 +62,7 @@ foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_T
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 if ($VmpSignature) {
-    # A code signature changes electron.exe, and then an older EVS signature no longer fits it.
+    # A code signature changes BananaMusicPlayer.exe, and then an older EVS signature no longer fits it.
     if ($SignCommand -or $EvsSign) { throw '-VmpSignature is for a build without code signing. Use -EvsSign with -SignCommand.' }
     $VmpSignature = (Resolve-Path -LiteralPath $VmpSignature).Path
 }
@@ -93,6 +95,9 @@ try {
     $signature = Get-AuthenticodeSignature $bootstrapper
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') { throw 'The WebView2 bootstrapper is not signed by Microsoft.' }
 
+    $rcedit = Join-Path $work 'rcedit-x64.exe'
+    Invoke-WebRequest -UseBasicParsing $rceditUrl -OutFile $rcedit
+
     Step 'Preparing the Apple Music helper'
     Assert-CleanParents
     # Not through `npm run`, which searches the folders above for programs. No dependency of the helper needs an install script.
@@ -102,6 +107,7 @@ try {
         Invoke-Checked 'Helper setup' { node scripts/setup.mjs }
         Invoke-Checked 'verify-dist' { node scripts/verify-dist.mjs }
         Invoke-Checked 'Copying the helper' { node scripts/stage.mjs copy $helper }
+        Invoke-Checked 'Naming the helper' { node scripts/stage.mjs brand $helper $rcedit }
     } finally { Pop-Location }
     # The sign-in window's icon, where the helper looks for it.
     $icon = 'assets\brand\app-icons\png\yellow\icon-yellow-32.png'
@@ -111,11 +117,11 @@ try {
         Get-ChildItem $helper -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' -and (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' } | ForEach-Object { Set-Signature $_.FullName }
     }
     if ($EvsSign) {
-        # On Windows this must come after the code signature, which changes electron.exe.
+        # On Windows this must come after the code signature, which changes BananaMusicPlayer.exe.
         Invoke-Checked 'EVS signing' { python -m castlabs_evs.vmp --no-ask sign-pkg $helper }
         Invoke-Checked 'EVS check' { python -m castlabs_evs.vmp --no-ask verify-pkg $helper }
     }
-    if ($VmpSignature) { Copy-Item -LiteralPath $VmpSignature (Join-Path $helper 'electron.exe.sig') }
+    if ($VmpSignature) { Copy-Item -LiteralPath $VmpSignature (Join-Path $helper 'BananaMusicPlayer.exe.sig') }
     # From here on the helper must not change: Banana is built with the hash of each of its files.
     $list = Join-Path $work 'helper-files.txt'
     Invoke-Checked 'Listing the helper files' { node apps/apple-player/scripts/stage.mjs list $helper $list }

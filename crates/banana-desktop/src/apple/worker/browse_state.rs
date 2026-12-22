@@ -377,7 +377,13 @@ pub(super) struct Browse {
     /// The artist pages whose album references are still held, oldest first: `(owner, scope)` of each, so only the latest
     /// [`ARTIST_REF_PAGES`] keep theirs.
     pub(super) artist_ref_pages: VecDeque<(BrowseCollectionKey, u64)>,
+    /// The references issued for the albums of songs, by catalog album id, and the order they were issued in.
+    pub(super) song_albums: HashMap<String, ResourceRef>,
+    pub(super) song_album_order: VecDeque<String>,
 }
+
+/// How many albums of songs keep a reference; the oldest goes first.
+pub(super) const SONG_ALBUM_REFS: usize = 4096;
 
 /// How many artist pages keep the references of their albums (the page keeps as many artists in its own cache).
 pub(super) const ARTIST_REF_PAGES: usize = 8;
@@ -411,6 +417,8 @@ impl Default for Browse {
             lru_tick: 0,
             policy: BrowsePolicy::default(),
             artist_ref_pages: VecDeque::new(),
+            song_albums: HashMap::new(),
+            song_album_order: VecDeque::new(),
         }
     }
 }
@@ -464,6 +472,32 @@ impl Browse {
                 owner_scope: scope,
             },
         );
+        Some(reference)
+    }
+
+    /// The reference that opens the album of a song. It belongs to no page, so it lasts until the account changes or
+    /// [`SONG_ALBUM_REFS`] newer albums have taken its place. None while browse is not connected.
+    pub(super) fn song_album_ref(&mut self, album: &str) -> Option<ResourceRef> {
+        if !self.connected {
+            return None;
+        }
+        if let Some(reference) = self.song_albums.get(album) {
+            return Some(reference.clone());
+        }
+        while self.song_albums.len() >= SONG_ALBUM_REFS {
+            let old = self.song_album_order.pop_front()?;
+            if let Some(reference) = self.song_albums.remove(&old) {
+                self.detail_refs.remove(&reference.id);
+            }
+        }
+        // Scope 0 is never given to a page, so retiring a page leaves these alone.
+        let reference = self.artist_page_ref(
+            &BrowseCollectionKey::Recent,
+            0,
+            DetailTarget::CatalogAlbum(album.to_owned()),
+        )?;
+        self.song_albums.insert(album.to_owned(), reference.clone());
+        self.song_album_order.push_back(album.to_owned());
         Some(reference)
     }
 

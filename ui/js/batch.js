@@ -1,10 +1,11 @@
 import {drawAllRows} from './listRows.js';
 import {isSongPlayable} from './providers.js';
-import {addSongsToPlaylist, addedText, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
-import {likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
+import {addSongsToPlaylist, addedText, drawLibraryHearts, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
+import {isAppleFavorite, likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {applePlaylistItems, appleWritable} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
+import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {route} from './router.js';
 import {QUEUE_ROW, ROW, selectedEntries, selectedRows, clearSel, count, extendFrom, initSelection, watchSelection, selectEvery, selectRow, selectedIds, sel} from './selection.js';
 import {Lib, isLikedSong, isLocal, loadLibrary, metaOf, save, song, store} from './state.js';
@@ -22,7 +23,7 @@ const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 export function selectionInfo() {
  const picked = sel.queue ? selectedEntries() : selectedRows().map(row => ({
   song: row.dataset.song, unavailable: row.dataset.unavailable === 'true' || row.classList.contains('off'),
-  favorite: route.name === 'liked' && row.dataset.ai !== undefined
+  favorite: route.name === 'liked' && !showsLikedLibrary(route) && row.dataset.ai !== undefined
  }));
  const ids = picked.map(e => e.song);
  const playlist = !sel.queue && route.name === 'playlist' ? Lib.playlists.get(route.id) : null;
@@ -32,6 +33,11 @@ export function selectionInfo() {
  const unique = new Set(picked.filter(e => !e.favorite).map(e => e.song));
  const stable = [...unique].filter(id => !song(id)?.transient || song(id)?.apple || song(id)?.sc);
  return {ids, play, like: stable.filter(likeableSong), pl: stable.filter(playlistableSong), apple: stable.filter(appleWritable)};
+}
+/* Whether the hearts of the selected songs are filled: in the Apple Music library also for a song that is only a favorite at Apple. */
+function heartsOf() {
+ const library = !sel.queue && selectedRows().some(row => row.querySelector?.('.heart[data-library]'));
+ return id => isLikedSong(id) || (library && isAppleFavorite(song(id)));
 }
 /* What Remove means on this page, or null when it is not offered. */
 export function removeKind() {
@@ -58,7 +64,7 @@ export function drawBar() {
   return;
  }
  const k = selectionInfo(), rm = removeKind();
- const allLiked = k.like.length > 0 && k.like.every(isLikedSong);
+ const allLiked = k.like.length > 0 && k.like.every(heartsOf());
  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.sel : null;
  const text = countLabel(n) + (sel.queue ? ' in Up next' : '');
  const actionTitle = (label, eligible) => eligible && eligible < n ? label + ' (' + plural(eligible, 'song', 'songs') + ')' : label;
@@ -96,12 +102,14 @@ export function queueSelected() {
 export function likeSelected() {
  const k = selectionInfo();
  if (!k.like.length) return;
- const on = !k.like.every(isLikedSong);
- const changed = k.like.filter(id => setLiked(id, on, {render: false}));
+ const filled = heartsOf(), on = !k.like.every(filled), favoritesOnly = !on && !k.like.some(isLikedSong);
+ const changed = k.like.filter(id => on ? !filled(id) && setLiked(id, true, {render: false}) : setLiked(id, false, {render: false}) || filled(id));
  // Apple's yes says nothing more, so this message keeps its Undo; a refusal has its own.
- const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); };
- const asked = on ? sendLikes(changed, {quiet: true}) > 0 : sendUnlikes(changed, {after: redraw});
+ const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); drawLibraryHearts(); drawBar(); };
+ const asked = on ? sendLikes(changed, {quiet: true}) > 0 : sendUnlikes(changed, {after: redraw, favoritesOnly});
  redraw();
+ if (favoritesOnly && asked && !asked.left) return;
+ if (favoritesOnly && !asked) { toast('Nothing was changed. Apple Music is still busy with your last likes.'); return; }
  const words = plural(changed.length || k.like.length, 'song', 'songs');
  toast((on ? 'Liked ' : 'Unliked ') + words + (asked ? '. Asking Apple Music too.' : ''), () => {
   if (!on) likeAgain(changed, asked);

@@ -177,7 +177,7 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
                 with_browse_art(lib_song("i.upload", "Upload Only", None), "browse-i.upload", art)
             ]
         }),
-        BrowseRequest::LibrarySongs(page) if page.offset < 200 => {
+        BrowseRequest::LibrarySongs(page) if page.offset < 2000 => {
             let next = page.offset + 25;
             json!({
                 "next": format!("/v1/me/library/songs?offset={next}&limit=25"),

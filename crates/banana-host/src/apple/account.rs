@@ -87,6 +87,7 @@ impl Router {
         self.apple.artists.clear();
         self.apple.artist_order.clear();
         self.apple.artist_pictures.clear();
+        self.apple.song_albums.clear();
         self.apple.artist_art.clear();
         // The worker drops the clip itself; a late answer for it is not passed on.
         self.apple.artist_motion = None;
