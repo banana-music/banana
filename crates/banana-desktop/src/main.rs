@@ -29,9 +29,10 @@ use desktop::run;
 #[cfg(windows)]
 mod desktop {
     use banana_core::player::PlayerCommand;
-    use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
+    use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
     use banana_desktop::{
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
+        app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
@@ -41,11 +42,12 @@ mod desktop {
         core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
+        listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
         roots::validate_new_root,
         shell::{
-            APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
-            close_action, closed_from_outside, route_tray,
+            EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
+            closed_from_outside, route_tray,
         },
         soundcloud_signin::{self, CredentialSessions, SignInPoll, WindowOutcome},
         spotify_signin,
@@ -58,7 +60,7 @@ mod desktop {
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, UI_ORIGIN, to_ui_script};
     use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
-    use banana_store::{FileBackend, load_prefs, load_roots, roots_backend};
+    use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
     use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
@@ -80,9 +82,9 @@ mod desktop {
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
         platform::{
             run_return::EventLoopExtRunReturn,
-            windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
+            windows::{WindowBuilderExtWindows, WindowExtWindows},
         },
-        window::{Icon, Window, WindowBuilder},
+        window::{Window, WindowBuilder},
     };
     use wry::{
         NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
@@ -91,13 +93,16 @@ mod desktop {
 
     const BACKGROUND: (u8, u8, u8, u8) = window_chrome::DARK_BACKGROUND;
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
+    /// How long the last save may take. Windows gives a program about five seconds at sign out.
+    const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
     /// The desktop app runs the demo engine until the live slice lands.
     const MODE: HostMode = HostMode::Demo;
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
-        SoundCloudEvent(WidgetEvent),
+        /// From the SoundCloud player view with this number.
+        SoundCloudSignal(u32, WidgetSignal),
         Quit,
         PageLoad {
             generation: u64,
@@ -278,6 +283,8 @@ mod desktop {
         proxy: EventLoopProxy<UserEvent>,
         /// Reads artwork files off the window thread; shared by every rebuild.
         art: Arc<ArtReader>,
+        /// The listener's saved document, as every page load reads it.
+        saved: SavedPage,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
         /// Owns the separate mini window and remembers its position and size.
@@ -324,6 +331,7 @@ mod desktop {
             let proxy = self.proxy.clone();
             let local_proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
+            let saved = self.saved.clone();
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.light).background;
             let window = self.modes.active_window(&self.window);
@@ -341,6 +349,10 @@ mod desktop {
                     move |_, request, responder| {
                         let uri = request.uri().to_string();
                         let method = request.method().as_str().to_owned();
+                        if let Some(module) = saved.serve(&method, &uri) {
+                            responder.respond(ui_response(module));
+                            return;
+                        }
                         if let Some(key) = art::match_media_request(&method, &uri) {
                             let range = request
                                 .headers()
@@ -572,6 +584,13 @@ mod desktop {
                             let _ = writeln!(io::stderr().lock(), "media error {error:?}");
                         }
                     }
+                    Outbound::Position { entry, position_ms } => {
+                        if let Some(media) = self.media.as_mut()
+                            && let Some(error) = media.on_position(*entry, *position_ms, now_ms)
+                        {
+                            let _ = writeln!(io::stderr().lock(), "media error {error:?}");
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -585,6 +604,7 @@ mod desktop {
 
         /// Shows, restores and focuses the window, then resyncs the page.
         fn show_window(&self) {
+            self.set_page_visible(true);
             let window = self.active_window();
             window.set_visible(true);
             window.set_minimized(false);
@@ -593,6 +613,14 @@ mod desktop {
                 let _ = webview.focus();
             }
             let _ = self.core.activate();
+        }
+
+        /// Tells the web view that its window is in the tray, or back. Hiding the window alone leaves the page
+        /// believing it is on screen, and it goes on drawing its animations.
+        fn set_page_visible(&self, visible: bool) {
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_visible(visible);
+            }
         }
 
         fn run_action(&self, action: TrayAction, ready: bool, hidden: &mut bool) {
@@ -616,6 +644,20 @@ mod desktop {
                 }
             }
         }
+    }
+
+    /// The hidden SoundCloud player with number `id`; what it says comes back as `SoundCloudSignal`.
+    fn open_soundcloud(
+        id: u32,
+        target: &EventLoopWindowTarget<UserEvent>,
+        app_dir: &Path,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> Option<WidgetView> {
+        let proxy = proxy.clone();
+        WidgetView::new(target, app_dir, move |signal| {
+            let _ = proxy.send_event(UserEvent::SoundCloudSignal(id, signal));
+        })
+        .ok()
     }
 
     fn is_ui_page(url: &str) -> bool {
@@ -665,7 +707,13 @@ mod desktop {
 
         // Bound first, so it drops last and holds the instance mutex for the whole run.
         let mut guard = Win32InstanceGuard::new();
-        match guard.acquire(INSTANCE_APP_ID) {
+        let test_dir = std::env::var_os("BANANA_DATA_DIR");
+        let instance = config::instance_id(
+            INSTANCE_APP_ID,
+            test_dir.as_deref(),
+            cfg!(feature = "cdp-test"),
+        );
+        match guard.acquire(&instance) {
             Ok(InstanceOutcome::Primary) => {}
             Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
             Err(_) => return Err(StartupError::Setup("single instance check")),
@@ -685,7 +733,7 @@ mod desktop {
         // first media key already follow them. A bad file loads the defaults.
         let app_dir = config::app_data_directory(
             Path::new(&local_app_data),
-            std::env::var_os("BANANA_DATA_DIR").as_deref(),
+            test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
         let diag = DiagLog::new(&app_dir);
@@ -740,12 +788,7 @@ mod desktop {
         let proxy = event_loop.create_proxy();
         let _ = slot.set(proxy.clone());
 
-        // Resource 1 is the yellow app icon from banana.rc. A missing resource
-        // is not fatal: Windows then shows its default icon.
-        let app_icon = Icon::from_resource(APP_ICON_ORDINAL, None).ok();
         let window = WindowBuilder::new()
-            .with_window_icon(app_icon.clone())
-            .with_taskbar_icon(app_icon)
             .with_title(config::WINDOW_TITLE)
             .with_window_classname(config::WINDOW_CLASS)
             // The sidebar is a fixed 240 px, so below 720 px the main area gets too narrow to use.
@@ -758,6 +801,7 @@ mod desktop {
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, false);
+        app_icon::apply(&window, window.scale_factor());
 
         let taskbar = attach_taskbar(&window, &proxy, false);
 
@@ -805,6 +849,14 @@ mod desktop {
         if let Some(entry) = WindowsStartup::for_current_exe() {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
         }
+
+        // Sent before the page exists, so its first document finds the file ready.
+        let (listener, listener_start) = ListenerData::open(&app_dir);
+        if !matches!(listener_start, ListenerStart::Fresh | ListenerStart::Loaded) {
+            log(&format!("listener data start={listener_start:?}"));
+        }
+        let saved = listener.page();
+        let _ = core.send(CoreMsg::Listener(Box::new(listener)));
 
         // Media controls attach once, before the first snapshot. A failure only
         // disables media keys.
@@ -865,6 +917,7 @@ mod desktop {
             core,
             proxy,
             art: Arc::new(art),
+            saved,
             light: false,
             modes: WindowModes::new(&app_dir),
         };
@@ -898,7 +951,8 @@ mod desktop {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
                     let now = Instant::now();
                     let now_ms = elapsed_ms(clock);
-                    if let Some(report) = soundcloud.tick(now) {
+                    let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                    if let Some(report) = soundcloud.tick(now, open) {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
                     // The sign-in window is read on this beat. A new session goes to the core thread, which hands it
@@ -992,18 +1046,27 @@ mod desktop {
                 }
                 Event::UserEvent(UserEvent::SoundCloud(commands)) => {
                     for command in commands {
-                        let proxy = view.proxy.clone();
-                        if let Some(report) =
-                            soundcloud.command(command, target, &app_dir, move |event| {
-                                let _ = proxy.send_event(UserEvent::SoundCloudEvent(event));
-                            })
-                        {
+                        let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                        if let Some(report) = soundcloud.command(command, open) {
                             let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                         }
                     }
                 }
-                Event::UserEvent(UserEvent::SoundCloudEvent(event)) => {
-                    if let Some(report) = soundcloud.event(event) {
+                Event::UserEvent(UserEvent::SoundCloudSignal(id, signal)) => {
+                    let report = match signal {
+                        WidgetSignal::Event(event) => soundcloud.event(id, event),
+                        WidgetSignal::Lost(kind) => {
+                            note(
+                                &diag,
+                                &view.window,
+                                hidden,
+                                &format!("soundcloud player process failed kind={kind}"),
+                            );
+                            soundcloud
+                                .lost(id, |id| open_soundcloud(id, target, &app_dir, &view.proxy))
+                        }
+                    };
+                    if let Some(report) = report {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
                 }
@@ -1069,6 +1132,8 @@ mod desktop {
                         // A rebuild while the window sits in the tray must not pop it open.
                         if !hidden {
                             view.active_window().set_visible(true);
+                        } else {
+                            view.set_page_visible(false);
                         }
                         let _ = view.core.activate();
                         if let Some(supervisor) = addons.take() {
@@ -1219,9 +1284,14 @@ mod desktop {
                 } if window_id == view.active_window().id() => view.resize(size),
                 Event::WindowEvent {
                     window_id,
-                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    event:
+                        WindowEvent::ScaleFactorChanged {
+                            scale_factor,
+                            new_inner_size,
+                        },
                     ..
                 } if window_id == view.active_window().id() => {
+                    app_icon::apply(view.active_window(), scale_factor);
                     view.resize(*new_inner_size);
                 }
                 Event::WindowEvent {
@@ -1295,6 +1365,7 @@ mod desktop {
                             view.taskbar_controls.hidden();
                             view.mini_taskbar_controls.hidden();
                             view.active_window().set_visible(false);
+                            view.set_page_visible(false);
                         }
                         CloseOutcome::EndSession => {
                             let _ = view.core.quit();
@@ -1302,13 +1373,21 @@ mod desktop {
                         }
                     }
                 }
+                // The one place for the last save. Tao sends this once on every way out: on a normal quit, and when
+                // Windows signs out or an update closes Banana. Then tao ends the process right after this, so
+                // nothing below `run_return` runs.
+                Event::LoopDestroyed => {
+                    if view.modes.is_mini() {
+                        view.modes.remember();
+                    }
+                    if !view.core.save_and_stop(LAST_SAVE_LIMIT) {
+                        log("the last save did not finish in time");
+                    }
+                }
                 _ => {}
             }
         });
 
-        if view.modes.is_mini() {
-            view.modes.remember();
-        }
         // A sign-in window still open at exit closes and takes its own profile folder with it.
         if let Some(open) = sc_sign_in.take() {
             close_sign_in(open);
@@ -1316,7 +1395,6 @@ mod desktop {
         if let Some(opened) = sign_in_window.take() {
             let _ = opened.close_and_clear_profile();
         }
-        let _ = view.core.shutdown();
         let _ = worker.join();
         // Release native controls while the window exists, then the webview and
         // window, and the instance mutex last.

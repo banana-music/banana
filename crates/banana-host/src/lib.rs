@@ -12,24 +12,27 @@ use banana_core::sound::{
 };
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
-    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, LockedSetting,
-    MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped,
-    SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
+    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, ListenerSave, LocalLibrary,
+    LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot,
+    Skipped, SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod addons;
 mod apple;
 mod demo_library;
+mod listener;
 mod local;
 mod queue_art;
 mod soundcloud;
 mod startup;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use listener::ListenerText;
 pub use local::ShellRequest;
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
@@ -81,6 +84,8 @@ pub struct Router {
     /// loaded and takes the changes back to save.
     prefs: Preferences,
     prefs_dirty: bool,
+    /// The page's own document on its way to the shell, which keeps it.
+    listener: listener::Inbox,
     /// The saved queue, held until the library can name its songs. Dropped when the user starts anything first.
     pending_resume: Option<banana_core::session::ResumeState>,
     /// The session revision right after the saved queue came back. Until it moves, the user has done nothing, so there
@@ -94,6 +99,8 @@ pub struct Router {
     levels_seen: Option<AudioLevels>,
     /// The full screen player is open, so the page wants the audio levels.
     watching_levels: bool,
+    /// When the sleep timer pauses, in milliseconds since 1970.
+    sleep_at: Option<u64>,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -196,12 +203,14 @@ impl Router {
             log: Vec::new(),
             prefs: Preferences::default(),
             prefs_dirty: false,
+            listener: listener::Inbox::default(),
             pending_resume: None,
             resume_baseline: None,
             clear_resume: false,
             sound_seen: (None, Loudness::default()),
             levels_seen: None,
             watching_levels: false,
+            sleep_at: None,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -412,10 +421,12 @@ impl Router {
         self.session.snapshot()
     }
 
-    /// [`Router::snapshot`] with the current song's cover, as the page gets it.
-    pub fn snapshot_with_art(&self) -> QueueSnapshot {
-        let mut snapshot = self.session.snapshot();
+    /// The current song with its cover, as the page gets it, and none of the songs after it. For Discord, which is asked
+    /// about four times a second.
+    pub fn current_with_art(&self) -> QueueSnapshot {
+        let mut snapshot = self.session.snapshot_of_current();
         self.apple_art(&mut snapshot);
+        self.addons.soundcloud_art(&mut snapshot);
         snapshot
     }
 
@@ -472,6 +483,11 @@ impl Router {
         std::mem::take(&mut self.prefs_dirty).then(|| self.prefs.clone())
     }
 
+    /// The newest whole document the page sent with `saveListenerData`, once. The shell keeps it and answers.
+    pub fn take_listener_text(&mut self) -> Option<ListenerText> {
+        self.listener.take()
+    }
+
     /// The authoritative settings the page renders. Both modes persist the two
     /// shell settings. Local scan state and folder labels come from the shell.
     pub fn settings_snapshot(&self) -> SettingsSnapshot {
@@ -507,6 +523,7 @@ impl Router {
             locked,
             folders: self.roots.clone(),
             scan: self.scan,
+            library_rev: self.local.revision(),
             audio_output: self.audio_output(),
         }
     }
@@ -579,9 +596,12 @@ impl Router {
     }
 
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
-        // The choices only mean something for audio that passes through Banana's engine. They
-        // are refused, not stored, while a streaming source plays or in the silent demo.
-        if self.sound_lock().is_some() || !self.engine_shapes_sound() {
+        // The choices only mean something for audio that passes through Banana's engine. All are
+        // refused, not stored, in the silent demo. The equalizer is set by ear, so it is also refused
+        // while a streaming source plays; the other choices count for the next song from the PC.
+        let equalizer =
+            change.eq_on.is_some() || change.preset.is_some() || change.custom.is_some();
+        if (equalizer && self.sound_lock().is_some()) || !self.engine_shapes_sound() {
             return vec![
                 Outbound::Error {
                     code: IpcError::NotAllowed,
@@ -770,7 +790,10 @@ impl Router {
         if matches!(
             &message,
             Inbound::Command(
-                Command::PlayNow { .. } | Command::StartCollection { .. } | Command::ClearQueue
+                Command::PlayNow { .. }
+                    | Command::StartCollection { .. }
+                    | Command::StartList { .. }
+                    | Command::ClearQueue
             ) | Inbound::AppleSignOut
         ) {
             self.cancel_artist_play();
@@ -823,6 +846,15 @@ impl Router {
                         code: IpcError::NotAllowed,
                     },
                 }];
+            }
+            Inbound::SaveListenerData(part) => {
+                let save = part.save;
+                let state = match self.listener.add(part) {
+                    Ok(()) => return Vec::new(),
+                    Err(listener::PartError::Gap) => ListenerSave::Resend,
+                    Err(listener::PartError::TooLarge) => ListenerSave::TooLarge,
+                };
+                return vec![Outbound::ListenerSaved { save, state }];
             }
             Inbound::RequestPlaylistGenre(key) => return vec![self.playlist_genre_reply(key)],
             Inbound::SetPlaylistGenre { key, genre } => {
@@ -925,6 +957,10 @@ impl Router {
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
+            Inbound::SleepAt { at } => {
+                self.sleep_at = at;
+                return Vec::new();
+            }
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {
@@ -1042,11 +1078,13 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        outbound.extend(self.soundcloud_covers());
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;
             outbound.push(Outbound::Settings(self.settings_snapshot()));
         }
+        self.pause_for_sleep(&mut outbound);
         self.local.drain_pages(&mut outbound);
         // The page shows where the loudness of the song playing comes from, and whether a
         // streaming source has locked the sound choices. Tell it when either changes.
@@ -1069,6 +1107,28 @@ impl Router {
             outbound.push(Outbound::AudioLevels(levels));
         }
         outbound
+    }
+
+    /// Pauses once when the sleep timer's time has come. Music that is already paused stays paused.
+    fn pause_for_sleep(&mut self, outbound: &mut Vec<Outbound>) {
+        let Some(at) = self.sleep_at else { return };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        if now < u128::from(at) {
+            return;
+        }
+        self.sleep_at = None;
+        if matches!(
+            self.session.snapshot(),
+            QueueSnapshot::Open {
+                current: Some(_),
+                playing: true,
+                ..
+            }
+        ) {
+            outbound.extend(self.relay(Inbound::Command(Command::TogglePlay)));
+        }
     }
 
     /// Wipe completions since the last call, for the app to coordinate.
@@ -1110,6 +1170,24 @@ impl Router {
             Command::AddToEnd { track } => Command::AddToEnd {
                 track: self.prepare_track(track)?,
             },
+            Command::StartList {
+                list,
+                source,
+                tracks,
+            } => Command::StartList {
+                list,
+                source,
+                tracks: self.prepare_list(tracks)?,
+            },
+            Command::ExtendList {
+                list,
+                tracks,
+                earlier,
+            } => Command::ExtendList {
+                list,
+                tracks: self.prepare_list(tracks)?,
+                earlier,
+            },
             Command::StartCollection {
                 source, start_at, ..
             } if self.mode == HostMode::Local => {
@@ -1144,9 +1222,36 @@ impl Router {
         })
     }
 
+    /// The songs of a page list that can be queued. One that cannot, such as a file removed since the page was drawn, is left
+    /// out; a list with none is refused.
+    fn prepare_list(&self, tracks: Vec<TrackMeta>) -> Result<Vec<TrackMeta>, IpcError> {
+        let mut refused = IpcError::Bounds;
+        let known: Vec<_> = tracks
+            .into_iter()
+            .filter_map(|track| {
+                self.prepare_track(track)
+                    .map_err(|error| refused = error)
+                    .ok()
+            })
+            .collect();
+        if known.is_empty() {
+            return Err(refused);
+        }
+        Ok(known)
+    }
+
     fn prepare_track(&self, track: TrackMeta) -> Result<TrackMeta, IpcError> {
-        if matches!(track.identity, TrackIdentity::Addon(_)) {
-            // Never the page's metadata: only what an add-on search gave the router.
+        if let TrackIdentity::SoundCloud(_) = &track.identity
+            && !self.soundcloud.enabled
+        {
+            return Err(IpcError::NotAllowed);
+        }
+        if matches!(
+            track.identity,
+            TrackIdentity::Addon(_) | TrackIdentity::SoundCloud(_)
+        ) {
+            // Never the page's metadata: only what an add-on's answer gave the router. For a SoundCloud song that is also
+            // the credit it plays with.
             return self
                 .addons
                 .allowed_track(&track.identity)
@@ -1169,10 +1274,9 @@ impl Router {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
-            // An add-on's track would need the add-on to play it, and its credit from the add-on's own answer.
-            (TrackIdentity::SoundCloud(_), _)
-            | (TrackIdentity::Local(_), HostMode::Demo)
-            | (_, HostMode::Local) => Err(IpcError::NotAllowed),
+            (TrackIdentity::Local(_), HostMode::Demo) | (_, HostMode::Local) => {
+                Err(IpcError::NotAllowed)
+            }
             _ => Ok(track),
         }
     }
@@ -1267,6 +1371,7 @@ impl Router {
 
     fn snapshot_message(&self, mut snapshot: QueueSnapshot) -> Outbound {
         self.apple_art(&mut snapshot);
+        self.addons.soundcloud_art(&mut snapshot);
         if self.mode == HostMode::Local || self.soundcloud.enabled {
             local::snapshot(snapshot)
         } else {
@@ -1324,6 +1429,9 @@ impl Router {
                 Effect::State(snapshot) => {
                     *sent_snapshot = true;
                     self.snapshot_message(snapshot)
+                }
+                Effect::Position { entry, position_ms } => {
+                    Outbound::Position { entry, position_ms }
                 }
                 Effect::Player(command) if embedded => {
                     players.push(command);

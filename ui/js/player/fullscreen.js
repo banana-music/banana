@@ -7,6 +7,7 @@ import {artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows} from '../ui/artRegistry.js';
 import {reasonText} from '../logic/availability.js';
 import {$, $$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
@@ -15,7 +16,7 @@ import {heartBtn, likeableSong} from '../views/shared.js';
 import {autoplayNotice} from '../radio.js';
 import {curFixButtons} from './bar.js';
 import {bigCoverArt} from './cover.js';
-import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upRowHtml, upScroll, upShown} from './nowplaying.js';
+import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMoreHtml, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
 import {miniActive} from './mini.js';
@@ -127,7 +128,7 @@ export function toolsHtml() {
 export function queueHtml() {
  const up = S.up.slice(0, upShown.fs);
  return '<div class="fs-qhead"><h3 id="fsqh">Up next</h3>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '<button class="iconbtn" data-act="fsQueue" aria-label="Close Up next" title="Close">' + icon('x', 2) + '</button></div>' +
-  '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued. Songs you play next show up here.') + '</div>') + '</div>';
+  '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued. Songs you play next show up here.') + '</div>') + '</div>';
 }
 const fromText = () => S.cur && S.source && S.source.title ? 'Playing from ' + S.source.title : S.cur ? '' : 'Nothing playing';
 
@@ -148,6 +149,9 @@ const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) 
 export function renderFullscreen() {
  if (!open) return;
  const r = root(); if (!r) return;
+ keepFocus(r, () => drawFullscreen(r), '[data-ctl="play"]');
+}
+function drawFullscreen(r) {
  const s = curSong();
  const key = songKey(s), cover = s && s.apple ? artKey(s.art) : '';
  if (cache.song === key && cache.cover !== cover) {
@@ -172,7 +176,7 @@ export function renderFullscreen() {
  if (q) {
   q.hidden = !queueOpen;
   if (queueOpen) {
-   const qk = JSON.stringify([autoplayNotice(), ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
+   const qk = JSON.stringify([autoplayNotice(), S.upMore, ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
    const covers = S.up.map(e => artKey(songCover(e.song).art)).join('|');
    if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); paintQueue(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
    cache.covers = covers;
