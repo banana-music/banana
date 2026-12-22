@@ -727,12 +727,17 @@ test('local output picker uses host devices and reports the actual stream format
   assert.deepEqual(sent, [{key: 'outputDevice', value: 'speakers'}, {key: 'outputDevice', value: ''}]);
   H.settings.audioOutput.path.streamRate = 44100;
   assert.match(sectionHtml('audio'), /No resampling by Banana/);
-  assert.match(html, /For local files; switches while playing\./);
+  assert.match(html, /For local files, Apple Music and SoundCloud; switches while playing\.</);
+  H.settings = cleanSettings({...H.settings, audioOutput: {...H.settings.audioOutput, webFallback: ['soundcloud', 'nonsense']}});
+  assert.match(sectionHtml('audio'), /SoundCloud cannot use this device and plays on the Windows default/);
+  H.settings = cleanSettings({...H.settings, audioOutput: {...H.settings.audioOutput, webFallback: ['appleMusic', 'soundcloud']}});
+  assert.match(sectionHtml('audio'), /Apple Music and SoundCloud cannot use this device and play on the Windows default/);
   H.settings = cleanSettings({...H.settings, audioOutput: {...H.settings.audioOutput, switchFailed: true}});
   assert.match(sectionHtml('audio'), /Could not switch output\. Playback is still on the previous device/);
   assert.doesNotMatch(sectionHtml('audio'), /Using the system default because/);
   H.settings.audioOutput.devices.pop();
   assert.match(sectionHtml('audio'), /value="headphones" selected>Saved device unavailable/);
+  assert.match(sectionHtml('audio'), /The saved device is not connected, so Banana plays on the Windows default/);
  } finally {
   H.settings = old;
   if (previous) window.banana.setSetting = previous;

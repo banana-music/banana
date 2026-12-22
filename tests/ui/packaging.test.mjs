@@ -47,9 +47,16 @@ test('a crate whose licence needs its text, and has none, stops the build', (t) 
 
 test('an EVS signature goes in before the hash list, and never next to a code signature', () => {
   const script = read('tools/windows/package.ps1');
-  const order = ["{ Set-Signature $_.FullName }", 'sign-pkg $helper', "'electron.exe.sig'", 'stage.mjs list', 'cargo build --release'].map((step) => script.indexOf(step));
+  const order = ['stage.mjs brand $helper', "{ Set-Signature $_.FullName }", 'sign-pkg $helper', "'BananaMusicPlayer.exe.sig'", 'stage.mjs list', 'cargo build --release'].map((step) => script.indexOf(step));
   assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), order.join(' '));
   assert.match(script, /if \(\$VmpSignature\) \{[^}]*if \(\$SignCommand -or \$EvsSign\) \{ throw/);
+});
+
+test('packaging, the file check, the signature and the mixer agree on the name of the Apple helper', () => {
+  assert.match(read('apps/apple-player/scripts/stage.mjs'), /PROGRAM = 'BananaMusicPlayer\.exe'/);
+  assert.match(read('crates/banana-apple/src/integrity.rs'), /PROGRAM: &str = "BananaMusicPlayer\.exe"/);
+  assert.match(read('crates/banana-desktop/src/config.rs'), /program: "BananaMusicPlayer\.exe"/);
+  assert.match(read('tools/windows/package.ps1'), /Join-Path \$helper 'BananaMusicPlayer\.exe\.sig'/);
 });
 
 test('the installer build uses a private Cargo folder, a known commit and only its own banana.exe', () => {

@@ -20,38 +20,38 @@ test('the 200-row cap follows the worker retained pages, stops Load more and say
  assert.equal(browse.LIST_PAGE_ROWS, pageRows, 'UI page rows match the worker page rows');
  assert.equal(browse.MAX_LIST_ITEMS, retainedPages * pageRows, 'UI cap equals the rows the worker still holds');
  assert.equal(browse.MAX_LIST_ITEMS, 200);
- connectApple();
- openLibrary('songs', 'apple');
- const id = lastId('librarySongs');
+ connectApple({ ...ALL, libraryAlbums: true });
+ openLibrary('albums', 'apple');
+ const id = lastId('libraryAlbums');
  const total = 1245;
- const rows = pageNo => Array.from({ length: 25 }, (_, i) => songRow(100 + pageNo * 25 + i, { pos: pageNo * 25 + i, key: 'cap' + pageNo + '-' + i }));
- page(id, 'librarySongs', rows(0), { total, next_cursor: 'c2' });
+ const rows = pageNo => Array.from({ length: 25 }, (_, i) => card('album', 'cap' + (100 + pageNo * 25 + i), 'Album ' + (100 + pageNo * 25 + i), 'Artist', { ns: 'library' }));
+ page(id, 'libraryAlbums', rows(0), { total, next_cursor: 'c2' });
  let html = view();
- assert.match(html, /<div class="meta">1,245 songs<\/div>/);
+ assert.match(html, /<div class="meta">1,245 albums<\/div>/);
  assert.match(html, /data-act="appleLoadMore"/);
- assert.equal(browse.colOf('librarySongs').cursor, 'c2');
+ assert.equal(browse.colOf('libraryAlbums').cursor, 'c2');
  for (let pageNo = 1; pageNo < retainedPages; pageNo++) {
-  const entry = browse.colOf('librarySongs');
+  const entry = browse.colOf('libraryAlbums');
   const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
   env.take(); sentLog.length = 0;
   browseAct('appleLoadMore', el(moreAi));
-  assert.deepEqual(browses(), [{ view: 'librarySongs', cursor: 'c' + (pageNo + 1), refresh: false }], 'Load more asks the verified cursor');
+  assert.deepEqual(browses(), [{ view: 'libraryAlbums', cursor: 'c' + (pageNo + 1), refresh: false }], 'Load more asks the verified cursor');
   // Even when Apple still returns a next cursor on page eight, the UI cap clears it.
-  page(lastId('librarySongs'), 'librarySongs', rows(pageNo), { more: true, next_cursor: 'c' + (pageNo + 2), total });
+  page(lastId('libraryAlbums'), 'libraryAlbums', rows(pageNo), { more: true, next_cursor: 'c' + (pageNo + 2), total });
   assert.equal(entry.items.length, (pageNo + 1) * 25);
   if (pageNo < retainedPages - 1) {
    assert.equal(entry.cursor, 'c' + (pageNo + 2));
    assert.match(view(), /data-act="appleLoadMore"/);
   }
  }
- const capped = browse.colOf('librarySongs');
+ const capped = browse.colOf('libraryAlbums');
  assert.equal(capped.items.length, browse.MAX_LIST_ITEMS);
  assert.equal(capped.cursor, null, 'the UI cap cleared the display cursor at the worker retained row count');
  assert.equal(capped.rawCursor, 'c' + (retainedPages + 1), 'the raw host cursor stays separate, never offered as Load more');
  html = view();
- assert.match(html, /<div class="meta">200 of 1,245 songs loaded<\/div>/, 'the header says how many of Apple total are loaded');
+ assert.match(html, /<div class="meta">200 of 1,245 albums loaded<\/div>/, 'the header says how many of Apple total are loaded');
  assert.doesNotMatch(html, /data-act="appleLoadMore"/, 'no Load more is offered past the cap');
- assert.ok(html.includes('Song ' + (100 + retainedPages * 25 - 1)), 'the last loaded row is present');
+ assert.ok(html.includes('Album ' + (100 + retainedPages * 25 - 1)), 'the last loaded card is present');
 });
 
 test('short pages still stop at the worker page cap before page nine can retire page one', () => {
@@ -60,21 +60,21 @@ test('short pages still stop at the worker page cap before page nine can retire 
  // page nine and silently retires page one's play/open bindings.
  const retainedPages = browse.LIST_MAX_PAGES;
  assert.ok(retainedPages * 20 < browse.MAX_LIST_ITEMS, 'the short-page case stays below the row cap');
- connectApple();
- openLibrary('songs', 'apple');
- const id = lastId('librarySongs');
+ connectApple({ ...ALL, libraryAlbums: true });
+ openLibrary('albums', 'apple');
+ const id = lastId('libraryAlbums');
  const total = 1245;
- const rows = pageNo => Array.from({ length: 20 }, (_, i) => songRow(300 + pageNo * 20 + i, { pos: pageNo * 20 + i, key: 'short' + pageNo + '-' + i }));
- page(id, 'librarySongs', rows(0), { total, next_cursor: 's2' });
- assert.equal(browse.colOf('librarySongs').cursor, 's2');
+ const rows = pageNo => Array.from({ length: 20 }, (_, i) => card('album', 'cap' + (300 + pageNo * 20 + i), 'Album ' + (300 + pageNo * 20 + i), 'Artist', { ns: 'library' }));
+ page(id, 'libraryAlbums', rows(0), { total, next_cursor: 's2' });
+ assert.equal(browse.colOf('libraryAlbums').cursor, 's2');
  assert.match(view(), /data-act="appleLoadMore"/);
  for (let pageNo = 1; pageNo < retainedPages; pageNo++) {
-  const entry = browse.colOf('librarySongs');
+  const entry = browse.colOf('libraryAlbums');
   const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
   env.take(); sentLog.length = 0;
   browseAct('appleLoadMore', el(moreAi));
-  assert.deepEqual(browses(), [{ view: 'librarySongs', cursor: 's' + (pageNo + 1), refresh: false }], 'Load more asks the verified cursor');
-  page(lastId('librarySongs'), 'librarySongs', rows(pageNo), { more: true, next_cursor: 's' + (pageNo + 2), total });
+  assert.deepEqual(browses(), [{ view: 'libraryAlbums', cursor: 's' + (pageNo + 1), refresh: false }], 'Load more asks the verified cursor');
+  page(lastId('libraryAlbums'), 'libraryAlbums', rows(pageNo), { more: true, next_cursor: 's' + (pageNo + 2), total });
   assert.equal(entry.items.length, (pageNo + 1) * 20);
   assert.equal(entry.pages, pageNo + 1);
   if (pageNo < retainedPages - 1) {
@@ -82,12 +82,12 @@ test('short pages still stop at the worker page cap before page nine can retire 
    assert.match(view(), /data-act="appleLoadMore"/, 'Load more stays until the page cap');
   }
  }
- const capped = browse.colOf('librarySongs');
+ const capped = browse.colOf('libraryAlbums');
  assert.equal(capped.items.length, retainedPages * 20);
  assert.equal(capped.cursor, null, 'the page cap clears the display cursor even under the row cap');
  assert.equal(capped.rawCursor, 's' + (retainedPages + 1), 'the raw host cursor stays separate, never offered as Load more');
  const html = view();
- assert.match(html, /<div class="meta">160 of 1,245 songs loaded<\/div>/, 'the header says how many of Apple total are loaded');
+ assert.match(html, /<div class="meta">160 of 1,245 albums loaded<\/div>/, 'the header says how many of Apple total are loaded');
  assert.doesNotMatch(html, /data-act="appleLoadMore"/, 'no Load more is offered, so page nine cannot load');
 });
 
@@ -229,7 +229,7 @@ test('refresh prunes removed rows and LRU eviction drops origins with no retaine
 test('Liked songs reads every Apple favorite by itself, and a song that two pages share is listed once', t => {
  t.mock.timers.enable({ apis: ['setTimeout'] });
  const worker = read('crates/banana-desktop/src/apple/worker.rs');
- assert.equal(listPages('favorites'), +/const MAX_FAVORITES_PAGES: usize = (\d+);/.exec(worker)[1], 'the host keeps as many pages');
+ for (const list of ['favorites', 'librarySongs']) assert.equal(listPages(list), +/const MAX_LONG_LIST_PAGES: usize = (\d+);/.exec(worker)[1], 'the host keeps as many pages');
  connectApple({ ...ALL, favorites: true });
  router.setRoute({ name: 'liked', filter: 'apple' });
  renderView();

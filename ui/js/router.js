@@ -1,4 +1,5 @@
 import {listRouteValid, refreshLiked} from './appleBrowse.js';
+import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {APPLE_ID} from './logic/clean.js';
 import {rowDepths, useRowDepths} from './logic/rowWindow.js';
 import {isSpotifyId} from './logic/spotify.js';
@@ -16,8 +17,9 @@ function activeKey() {
  if (!a || !a.dataset || typeof v.contains !== 'function' || !v.contains(a)) return null;
  return a.dataset.fk || null;
 }
-/* Before the view of `next` is drawn: coming to Liked songs from another page reads the Favorites again. */
-function arrive(next) { if (next.name === 'liked' && route.name !== 'liked') refreshLiked(); }
+/* Before the view of `next` is drawn: coming to the Favorites on Liked songs, also from its Library list, reads them again. */
+const showsFavorites = r => r.name === 'liked' && !showsLikedLibrary(r);
+function arrive(next) { if (showsFavorites(next) && !showsFavorites(route)) refreshLiked(); }
 /* Full screen covers the pages, so it closes when the listener goes to one (it registers here). */
 var leaving; // var, and no value: full screen registers while the modules that import each other are still loading
 export function onLeavingForPage(f) { leaving = f; }

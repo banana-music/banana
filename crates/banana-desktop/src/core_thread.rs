@@ -5,6 +5,7 @@ use banana_core::{
     ids::{EntryId, TrackIdentity},
     lyrics::{Lyrics, SongNames},
     session::ResumeState,
+    soundcloud::Permalink,
 };
 use banana_host::{
     AppleEvent, AppleRequest, HostMode, LinkRequest, ListRequest, Listed, Listing, ResolvedLink,
@@ -163,6 +164,11 @@ pub enum CoreMsg {
     Listener(Box<ListenerData>),
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
+    /// The bigger cover of the SoundCloud song that plays, under its art route path.
+    SoundCloudCover {
+        permalink: Permalink,
+        path: String,
+    },
     /// The shell's answer to a playlist it was asked to list.
     SoundCloudListing(Listing),
     /// A listed playlist, settled song by song on its worker.
@@ -173,6 +179,11 @@ pub enum CoreMsg {
         path: Option<String>,
     },
     SoundCloudReport(PlayerReport),
+    /// Whether the SoundCloud player plays on the output it was given as number `seq`.
+    SoundCloudOutput {
+        seq: u32,
+        ok: bool,
+    },
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
     RootAdded(String),
@@ -231,6 +242,8 @@ pub enum CoreMsg {
 pub enum CoreEvent {
     Deliver(Vec<Outbound>),
     SoundCloud(Vec<PlayerCommand>),
+    /// The output device for the SoundCloud player. Sent before that player's commands.
+    SoundCloudOutput(banana_playback::WebOutput),
     /// A SoundCloud playlist for the shell to read in its hidden widget. It answers with
     /// [`CoreMsg::SoundCloudListing`], once.
     SoundCloudList(ListRequest),
@@ -698,6 +711,7 @@ impl PlaybackFile {
         let queue_changed = self.saved.as_ref().is_none_or(|saved| {
             saved.current != state.current
                 || saved.up_next != state.up_next
+                || saved.auto != state.auto
                 || saved.shuffle != state.shuffle
                 || saved.repeat != state.repeat
         });
@@ -921,7 +935,10 @@ fn on_scan_event(
             ScanResult::Ready {
                 library: done,
                 skipped,
-            } => deliver(sink, library_host::scan_done(router, *done, skipped)),
+            } => {
+                library_host::missing_folders(router, &library.missing_folders());
+                deliver(sink, library_host::scan_done(router, *done, skipped))
+            }
         },
     }
 }
@@ -1040,6 +1057,8 @@ fn run(
     };
     let mut last_discord_on = false;
     let mut preview = DiscordPreview::default();
+    // The worker that reads a bigger SoundCloud cover, while there is one.
+    let mut cover_reader: Option<thread::JoinHandle<()>> = None;
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
@@ -1121,6 +1140,9 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::SoundCloudCover { permalink, path }) => {
+                router.finish_soundcloud_cover(permalink, path);
+            }
             Ok(CoreMsg::SoundCloudListing(listing)) => {
                 let messages = match router.soundcloud_listed(listing) {
                     Listed::Ignore => Vec::new(),
@@ -1157,6 +1179,12 @@ fn run(
             }
             Ok(CoreMsg::SoundCloudReport(report)) => {
                 if !deliver(&mut sink, router.report_soundcloud(report)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudOutput { seq, ok }) => {
+                let player = banana_ipc::settings::WebPlayer::SoundCloud;
+                if !deliver(&mut sink, router.report_web_output(player, seq, ok)) {
                     break;
                 }
             }
@@ -1471,9 +1499,37 @@ fn run(
         if !deliver(&mut sink, saved) {
             break;
         }
+        if let Some(output) = router.take_soundcloud_output()
+            && !sink(CoreEvent::SoundCloudOutput(output))
+        {
+            break;
+        }
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
             break;
+        }
+        // One cover at a time: songs skipped while it is read are passed over, and the one playing after it is asked for.
+        if let Some((art, tx)) = &soundcloud
+            && cover_reader
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
+            && let Some(permalink) = router.take_soundcloud_cover(|path| art.holds(path))
+        {
+            let (art, tx) = (Arc::clone(art), tx.clone());
+            // Without it the song keeps the cover from the list.
+            cover_reader = thread::Builder::new()
+                .name("banana-soundcloud-cover".into())
+                .spawn(move || {
+                    let http = HttpOEmbed::new();
+                    let path = soundcloud::metadata(&http, &permalink)
+                        .ok()
+                        .and_then(|found| found.thumbnail_url)
+                        .and_then(|remote| store_soundcloud_art(&http, &art, &remote));
+                    if let Some(path) = path {
+                        let _ = tx.send(CoreMsg::SoundCloudCover { permalink, path });
+                    }
+                })
+                .ok();
         }
         router.sync_queue_art();
         if let Some(request) = router.take_lyrics_request() {

@@ -14,6 +14,8 @@ test('every START-HERE command parses with a valid payload', () => {
     setQueue: { ids: ['1440857781', 'i.AbC123'], startIndex: 1 },
     seek: { s: 12.5 },
     volume: { level: 0.4 },
+    output: { seq: 1, device: { name: 'Speakers', nth: 0, of: 1 } },
+    equalizer: { bands: [6, 5, 4, 2.5, 1, 0, 0, 0, -6, -12] },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
@@ -66,6 +68,10 @@ test('payloads reject unknown fields and wrong types, and keep the id for the er
     ['seek', { s: '5' }],
     ['seek', { s: Infinity }],
     ['volume', { level: 1.01 }],
+    ['output', { seq: 1 }],
+    ['output', { seq: 1, device: { name: '', nth: 0, of: 1 } }],
+    ['output', { seq: 1, device: { name: 'Speakers', nth: 1, of: 1 } }],
+    ['output', { seq: 1, device: { name: 'Speakers', nth: 0, of: 1, id: 'x' } }],
     ['volume', { level: 0.5, extra: true }],
     ['setQueue', { ids: [] }],
     ['setQueue', { ids: ['ok'], startIndex: 1 }],
@@ -309,6 +315,7 @@ test('every START-HERE event encodes, and unknown ops do not', () => {
     queue: { index: 0, items: [{ id: '1', title: 'T', artist: 'A', durationMs: 1000 }] },
     error: { code: 'playback-failed', message: 'nope' },
     apiResult: { ok: true, data: { data: [{ id: '1' }] } },
+    outputStatus: { seq: 1, ok: true },
   };
   assert.deepEqual([...P.EVENT_OPS].sort(), Object.keys(samples).sort());
   for (const [op, payload] of Object.entries(samples)) {

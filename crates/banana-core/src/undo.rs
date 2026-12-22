@@ -57,6 +57,9 @@ pub enum UndoLabel {
     Clear {
         cleared: u32,
     },
+    AutoplayCleared {
+        count: u32,
+    },
 }
 
 /// Each removed row follows the closest surviving entry in its original group.
@@ -151,6 +154,8 @@ pub enum UndoAction {
         prev_neighbor: Option<EntryId>,
         next_neighbor: Option<EntryId>,
         was_last: bool,
+        /// It had played and Previous had put it back in Up next.
+        was_played: bool,
     },
     RestoreSelection {
         picks: RemovedRows,
@@ -171,6 +176,8 @@ pub enum UndoAction {
         picks: Vec<Entry>,
         lane: Vec<Entry>,
         tail: Vec<Entry>,
+        /// Those among them that had played and that Previous had put back in Up next.
+        returned: BTreeSet<EntryId>,
     },
     /// Undo StartInstead: remove every added entry still ahead (including one
     /// returned to the queue by Previous) and restore the old lane and source.
@@ -178,6 +185,20 @@ pub enum UndoAction {
         added: Vec<EntryId>,
         previous_lane: Vec<Entry>,
         previous_source: Option<SourceRef>,
+        /// Songs of the old lane that had played and that Previous had put back in Up next.
+        returned: BTreeSet<EntryId>,
+    },
+    /// Undo a new start that took Banana's songs out of Up next: the song before it plays again from where it was, with
+    /// those songs behind it. `source` also puts back a replaced collection. The session applies it.
+    RestoreStart {
+        started: EntryId,
+        previous: Option<Entry>,
+        playing: bool,
+        position_ms: u32,
+        autos: RemovedRows,
+        /// The listener's queued song that became the started one, with the place it had.
+        taken: Option<Box<(Group, usize, Entry)>>,
+        source: Option<Box<UndoAction>>,
     },
 }
 
@@ -199,8 +220,29 @@ pub enum UndoUnavailable {
 pub const UNDO_DEPTH: usize = 5;
 
 impl UndoAction {
-    fn can_restore(entry: &Entry, state: &QueueState) -> bool {
-        !state.played.contains(&entry.id) && state.find(entry.id).is_none()
+    fn can_restore(entry: &Entry, returned: &BTreeSet<EntryId>, state: &QueueState) -> bool {
+        (returned.contains(&entry.id) || !state.played.contains(&entry.id))
+            && state.find(entry.id).is_none()
+    }
+
+    /// `id` became the current song, so having been played before this step no longer lets it come back.
+    pub(crate) fn played_now(&mut self, id: EntryId) {
+        match self {
+            Self::Reinsert {
+                entry, was_played, ..
+            } => *was_played &= entry.id != id,
+            Self::RestoreSkipped { returned, .. } => {
+                returned.remove(&id);
+            }
+            Self::RestoreSelection {
+                picks, lane, tail, ..
+            } => {
+                for row in picks.0.iter_mut().chain(&mut lane.0).chain(&mut tail.0) {
+                    row.was_played &= row.entry.id != id;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The neighbour an undone MoveTo goes back before, only while it is still upcoming in the entry's own group and source.
@@ -219,6 +261,11 @@ impl UndoAction {
     pub fn would_change(&self, state: &QueueState) -> Option<UndoUnavailable> {
         use UndoUnavailable::{AlreadyPlayed, NoEffect, SourceChanged};
         match self {
+            Self::RestoreStart { started, .. } => state
+                .current
+                .as_ref()
+                .is_none_or(|current| current.id != *started)
+                .then_some(AlreadyPlayed),
             Self::RemoveInserted { entries } => {
                 if entries.iter().any(|id| state.find(*id).is_some()) {
                     None
@@ -228,8 +275,10 @@ impl UndoAction {
                     Some(NoEffect)
                 }
             }
-            Self::Reinsert { entry, .. } => {
-                if state.played.contains(&entry.id) {
+            Self::Reinsert {
+                entry, was_played, ..
+            } => {
+                if !was_played && state.played.contains(&entry.id) {
                     Some(AlreadyPlayed)
                 } else if entry
                     .source()
@@ -294,12 +343,17 @@ impl UndoAction {
                     Some(NoEffect)
                 }
             }
-            Self::RestoreSkipped { picks, lane, tail } => {
+            Self::RestoreSkipped {
+                picks,
+                lane,
+                tail,
+                returned,
+            } => {
                 if picks
                     .iter()
                     .chain(lane)
                     .chain(tail)
-                    .any(|entry| Self::can_restore(entry, state))
+                    .any(|entry| Self::can_restore(entry, returned, state))
                 {
                     None
                 } else if picks
@@ -317,12 +371,15 @@ impl UndoAction {
                 added,
                 previous_lane,
                 previous_source,
+                returned,
             } => {
                 if previous_source != &state.lane_source
                     || added.iter().any(|id| state.find(*id).is_some())
                     || previous_lane
                         .iter()
-                        .filter(|entry| !state.played.contains(&entry.id))
+                        .filter(|entry| {
+                            returned.contains(&entry.id) || !state.played.contains(&entry.id)
+                        })
                         .enumerate()
                         .any(|(index, entry)| {
                             state
@@ -350,7 +407,25 @@ impl UndoAction {
             Self::RestoreSkipped { lane, tail, .. } => {
                 lane.iter().chain(tail).map(|entry| entry.id).collect()
             }
+            Self::RestoreStart { autos, taken, .. } => {
+                let queued = taken.iter().filter(|taken| taken.0 != Group::Picks);
+                (autos.0.iter().map(|row| row.entry.id))
+                    .chain(queued.map(|taken| taken.2.id))
+                    .collect()
+            }
             _ => Vec::new(),
+        }
+    }
+
+    /// The songs a started collection added, also when that start took Banana's songs out of Up next.
+    pub(crate) fn added_by_start(&mut self) -> Option<&mut Vec<EntryId>> {
+        match self {
+            Self::RestoreSource { added, .. } => Some(added),
+            Self::RestoreStart {
+                source: Some(source),
+                ..
+            } => source.added_by_start(),
+            _ => None,
         }
     }
 
@@ -367,6 +442,7 @@ impl UndoAction {
                 prev_neighbor,
                 next_neighbor,
                 was_last,
+                ..
             } => {
                 let entries = state.group_mut(group);
                 // The last song goes back right behind the one it followed, so songs added at the end since stay behind it.
@@ -409,10 +485,11 @@ impl UndoAction {
                 mut picks,
                 mut lane,
                 mut tail,
+                returned,
             } => {
-                picks.retain(|entry| Self::can_restore(entry, state));
-                lane.retain(|entry| Self::can_restore(entry, state));
-                tail.retain(|entry| Self::can_restore(entry, state));
+                picks.retain(|entry| Self::can_restore(entry, &returned, state));
+                lane.retain(|entry| Self::can_restore(entry, &returned, state));
+                tail.retain(|entry| Self::can_restore(entry, &returned, state));
                 state.picks.splice(..0, picks);
                 state.lane.splice(..0, lane);
                 state.tail.splice(..0, tail);
@@ -421,11 +498,14 @@ impl UndoAction {
                 added,
                 mut previous_lane,
                 previous_source,
+                returned,
             } => {
                 for id in added {
                     state.remove(id);
                 }
-                previous_lane.retain(|entry| !state.played.contains(&entry.id));
+                previous_lane.retain(|entry| {
+                    returned.contains(&entry.id) || !state.played.contains(&entry.id)
+                });
                 let previous_ids: BTreeSet<_> =
                     previous_lane.iter().map(|entry| entry.id).collect();
                 state.lane.retain(|entry| !previous_ids.contains(&entry.id));
@@ -433,6 +513,8 @@ impl UndoAction {
                 state.lane = previous_lane;
                 state.lane_source = previous_source;
             }
+            // It changes the current song, which only the session can do.
+            Self::RestoreStart { .. } => {}
         }
         None
     }
@@ -450,7 +532,10 @@ impl UndoLabel {
             Self::PlaylistChange {
                 new_source_title, ..
             } => new_source_title,
-            Self::Clear { .. } | Self::Insertion { .. } | Self::Selection { .. } => {
+            Self::Clear { .. }
+            | Self::Insertion { .. }
+            | Self::Selection { .. }
+            | Self::AutoplayCleared { .. } => {
                 return PlainText::sanitize("Up next");
             }
         };

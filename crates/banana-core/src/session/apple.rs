@@ -59,6 +59,15 @@ impl AppleSongs {
         self.tail = RemovedRows::default();
         self.whole = None;
     }
+
+    /// The listener started something new, so the songs Autoplay had picked before do not come back.
+    pub(super) fn drop_autoplay(&mut self) {
+        let autos: BTreeSet<_> = (self.tail.entries())
+            .filter(|entry| entry.origin == Origin::Auto)
+            .map(|entry| entry.id)
+            .collect();
+        self.tail.retain(|id| !autos.contains(&id));
+    }
 }
 
 /// The titles never reach a log.
@@ -394,16 +403,17 @@ impl Session {
                 Command::PlayNext { track }
                 | Command::PlayNextRun { track, .. }
                 | Command::AddToEnd { track }
+                | Command::AppendAutoplay { track }
                 | Command::AppendArtistTrack { track }
                 | Command::QueueSoundCloud { track, .. }
                 | Command::PlayNow { track, .. } => is_apple(track),
-                Command::QueueSoundCloudPlaylist { songs, .. } => {
-                    songs.iter().any(|song| is_apple(&song.track))
-                }
                 Command::InsertBefore { tracks, .. }
                 | Command::StartCollection { tracks, .. }
                 | Command::StartList { tracks, .. }
                 | Command::ExtendList { tracks, .. } => tracks.iter().any(is_apple),
+                Command::QueueSoundCloudPlaylist { songs, .. } => {
+                    songs.iter().any(|song| is_apple(&song.track))
+                }
                 // Named one by one, so a new command that adds songs has to be decided here. The pending question holds no
                 // Apple song by now: take_apple dropped it.
                 Command::ResolveKeepQueue { .. }

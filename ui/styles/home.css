@@ -52,6 +52,7 @@
 .card.pick .pickinfo .r{font-size:13px;line-height:18px;color:rgba(255,255,255,.84)}
 .card.pick .pickinfo .t{font-size:15px;font-weight:600;line-height:20px}
 .card.pick .pickinfo .s{font-size:13px;line-height:18px}
+.pickinfo .textlink{pointer-events:auto;color:inherit;vertical-align:top}
 /* A personal mix's cover already says its name in large letters, so its card gives the room to Apple's text. */
 .card.pick:has(.pickart>.art>img) .pickinfo>.mixname{position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)}
 .card.pick .pickinfo>.mixline{white-space:normal;-webkit-line-clamp:3;line-clamp:3}

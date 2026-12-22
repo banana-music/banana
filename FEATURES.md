@@ -14,7 +14,7 @@
 
 ## Playing music
 - Adjust the volume or press M to mute and unmute.
-- Click an artist's name in the player bar, Now playing or Up next to open their page, when Banana has one.
+- Click an artist or album name in lists, cards, search, the players and Song info to open its page, when Banana has one.
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
@@ -28,7 +28,7 @@
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
 - Set the sleep timer to stop after a delay or at the end of the current track.
-- Share copies a song's Apple Music, SoundCloud or Spotify link. For a song on this PC it copies the title and artist and says that it is not a link.
+- Share copies the Apple Music, SoundCloud or Spotify link of a song, and of a SoundCloud or Spotify artist, album or playlist where its menu has one. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
@@ -43,7 +43,8 @@
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
 - See how many more songs follow when Up next is too long to show them all.
-- Spot songs Banana added automatically by the sparkle beside them in Up next.
+- Spot songs Autoplay added by the sparkle beside them in Up next.
+- Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
@@ -78,7 +79,7 @@
 - Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap. Between songs from your PC, the album cover fades into the next one along with the sound. In full screen the background fades too.
 - Change Crossfade and Volume normalization even while a streaming song plays.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
-- Choose an output device during playback in Settings under Audio quality.
+- Choose an output device during playback in Settings under Audio quality. It applies to local files, Apple Music and SoundCloud. Settings says when a device can't be used and the sound goes to the Windows default.
 - Enable exclusive mode under Audio quality to give Banana sole use of a compatible device. It's off by default.
 - Match the source or choose a sample rate and bit depth where the output device supports them.
 - Pick a resampler quality for files whose sample rate differs from the output.
@@ -96,13 +97,17 @@
 - Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
+- Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
+- See which songs in your Apple Music library are favorites by their filled heart.
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
+- Switch Liked songs between your Apple Music Favorites and your Apple Music library.
 - Take an Apple Music favorite back with Unlike or Unfollow.
+- Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
 - Open the original track on SoundCloud.

@@ -283,7 +283,7 @@ test('a SoundCloud song menu plays, queues and opens through the host paths', ()
   reset();
   const s = scSong();
   const items = songMenuItems(s.id);
-  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud']);
+  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
   for (const hidden of ['lib', 'radio', 'album', 'artist']) assert.equal(items.some(x => x && x.id === hidden), false, hidden);
   assert.equal(items.some(x => x && String(x.id).startsWith('pl:')), false, 'never a local playlist');
 
@@ -330,7 +330,7 @@ test('Apple Music and Spotify songs offer Open only when their page address is k
   Lib.songs.get(apple).appleStorefront = 'us';
   assert.deepEqual(providerLink(Lib.songs.get(apple)), { service: 'Apple Music', url: 'https://music.apple.com/us/song/7001' });
   assert.equal(labelsOf(songMenuItems(apple)).at(-1), 'Open on Apple Music');
-  assert.ok(labelsOf(songMenuItems(apple)).includes('Copy Apple Music link'));
+  assert.deepEqual(labelsOf(songMenuItems(apple)).filter(l => /link|Share/.test(l)), ['Share']);
 
   const id = 'provider.search.spotify.x';
   const spotify = { id, transient: true, providerSearch: true, providerSource: 'spotify', service: 'spotify', serviceId: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT', title: 'Song', artistName: 'Artist', albumName: '', durationMs: 0, identity: { spotify: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } };
@@ -351,7 +351,7 @@ test('Apple Music and Spotify songs offer Open only when their page address is k
   assert.equal(Lib.songs.get(real).serviceId, undefined);
   assert.deepEqual(songInfo(real).link, { service: 'Spotify', url: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT' });
   assert.equal(songInfo(real).source, 'Spotify');
-  assert.deepEqual(labelsOf(songMenuItems(real)).filter(l => /Spotify/.test(l)), ['Copy Spotify link', 'Open on Spotify']);
+  assert.deepEqual(labelsOf(songMenuItems(real)).filter(l => /Spotify|Share/.test(l)), ['Share', 'Open on Spotify']);
   const other = songFromMeta({ identity: { addon: { source: 'other', id: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Other', artist: 'Band', album: null, durationMs: 1000 });
   assert.equal(songInfo(other).link, null, 'only a Spotify add-on track names a Spotify page');
   const bad = songFromMeta({ identity: { addon: { source: 'spotify', id: 'spotify:album:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Album', artist: 'Band', album: null, durationMs: 1000 });
@@ -439,4 +439,27 @@ test('songs that left the queue are dropped after a while, not the queued, shown
     document.querySelectorAll = all;
     reset();
   }
+});
+
+test('a bigger cover replaces the one shown only once it can be drawn', async () => {
+ const {scSong} = await import('../../ui/js/soundcloud.js'), {Lib} = await import('../../ui/js/state.js');
+ const small = '/art/' + 'a'.repeat(32) + '.jpg', big = '/art/' + 'b'.repeat(32) + '.jpg', gone = '/art/' + 'c'.repeat(32) + '.jpg';
+ const entry = {id: 9901, track: {identity: {soundCloud: 'https://soundcloud.com/artist/covered'}, title: 'Covered', artist: 'Artist'}, origin: {soundCloud: {}}};
+ const loads = [], had = globalThis.Image;
+ globalThis.Image = class { decode() { return new Promise((ok, bad) => loads.push({src: this.src, ok, bad})); } };
+ try {
+  const id = scSong(entry, small), shown = () => Lib.songs.get(id).art, settled = () => new Promise(r => setTimeout(r));
+  assert.equal(shown(), small);
+  scSong(entry, big); scSong(entry, big);
+  assert.deepEqual(loads.map(l => l.src), [big], 'loaded once');
+  assert.equal(shown(), small);
+  loads[0].ok(); await settled();
+  assert.equal(shown(), big);
+  scSong(entry, big);
+  assert.equal(shown(), big);
+  scSong(entry, gone); loads[1].bad(new Error('gone')); await settled();
+  scSong(entry, gone);
+  assert.equal(shown(), big, 'one that does not load changes nothing');
+  assert.equal(loads.length, 2);
+ } finally { if (had) globalThis.Image = had; else delete globalThis.Image; Lib.songs.delete('sc.9901'); }
 });

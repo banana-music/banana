@@ -1,4 +1,4 @@
-use banana_apple::integrity::HelperFiles;
+use banana_apple::integrity::{HelperFiles, PROGRAM};
 use banana_apple::process::SpawnSpec;
 use std::fs;
 use std::io;
@@ -41,7 +41,7 @@ fn bundled_helper(
     let directory = canonical(directory)?;
     let bundle = directory.join("apple-player");
     let mut spec = resolve_helper(
-        &bundle.join("electron.exe"),
+        &bundle.join(PROGRAM),
         &bundle.join("app"),
         data_dir,
         Some(&directory),
@@ -220,7 +220,7 @@ mod tests {
     }
 
     fn list() -> String {
-        format!("{} electron.exe\n", "ab".repeat(32))
+        format!("{} {PROGRAM}\n", "ab".repeat(32))
     }
 
     #[test]
@@ -235,7 +235,7 @@ mod tests {
             LocateError::HelperMissing
         );
         fs::create_dir_all(bundle.join("app")).unwrap();
-        fs::write(bundle.join("electron.exe"), []).unwrap();
+        fs::write(bundle.join(PROGRAM), []).unwrap();
         for unusable in ["", "not a list"] {
             assert_eq!(
                 bundled_helper(&executable, data.clone(), unusable).unwrap_err(),
@@ -272,7 +272,7 @@ mod tests {
         let root = scratch.path().join("install");
         let executable = root.join("banana.exe");
         let bundle = root.join("apple-player");
-        let electron = bundle.join("electron.exe");
+        let electron = bundle.join(PROGRAM);
         let app = bundle.join("app");
         let data = scratch.path().join("profile");
         fs::create_dir_all(&app).unwrap();
@@ -377,15 +377,15 @@ mod tests {
         let bundle_verbatim = verbatim_path(&bundle_plain);
         fs::create_dir(&bundle_verbatim).unwrap();
         fs::create_dir(bundle_verbatim.join("app")).unwrap();
-        fs::write(bundle_verbatim.join("electron.exe"), []).unwrap();
+        fs::write(bundle_verbatim.join(PROGRAM), []).unwrap();
         let data = scratch.path().join("profile");
 
         let spec = bundled_helper(&root.join("banana.exe"), data, &list()).unwrap();
-        let electron_canonical = fs::canonicalize(bundle_verbatim.join("electron.exe")).unwrap();
+        let electron_canonical = fs::canonicalize(bundle_verbatim.join(PROGRAM)).unwrap();
         let app_canonical = fs::canonicalize(bundle_verbatim.join("app")).unwrap();
         assert_eq!(spec.electron_exe, electron_canonical);
         assert_eq!(spec.app_dir, app_canonical);
-        assert_eq!(utf16_len(&bundle_plain.join("electron.exe")), 274);
+        assert_eq!(utf16_len(&bundle_plain.join(PROGRAM)), 283);
         assert_eq!(utf16_len(&bundle_plain.join("app")), 265);
         for kept in [&spec.electron_exe, &spec.app_dir] {
             assert!(

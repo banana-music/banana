@@ -6,27 +6,34 @@ import {plural} from './util.js';
 import {LIBRARY_LINES as W} from './appleText.js';
 import {cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './appleWire.js';
 
-export const LIB_SOURCES = ['pc', 'apple'];
+export const LIB_SOURCES = ['pc', 'apple', 'soundcloud'];
 export const LIB_SECTIONS = ['songs', 'albums', 'artists', 'playlists'];
-export const LIKED_FILTERS = ['all', 'pc', 'apple'];
+export const LIKED_FILTERS = ['all', 'pc', 'apple', 'soundcloud'];
+/* The signed-in SoundCloud account's sections. Its liked songs are on Liked songs. */
+export const SC_LIB_SECTIONS = ['playlists', 'artists'];
 export const SECTION_VIEWS = {songs: 'librarySongs', albums: 'libraryAlbums', artists: 'libraryArtists', playlists: 'libraryPlaylists'};
 /* Sidebar rows of Apple Music library playlists carry this id prefix; they are never library playlists of their own. */
 export const APPLE_ROW_PREFIX = 'apple:';
 
-export const cleanLibSource = v => v === 'apple' ? 'apple' : 'pc';
+export const cleanLibSource = v => LIB_SOURCES.includes(v) ? v : 'pc';
+export const cleanScSection = v => SC_LIB_SECTIONS.includes(v) ? v : SC_LIB_SECTIONS[0];
 export const cleanLibSection = v => LIB_SECTIONS.includes(v) ? v : 'songs';
 export const cleanLikedFilter = v => LIKED_FILTERS.includes(v) ? v : 'all';
 
 /* The route shapes. A local Library keeps its old {name:'library'} shape; Apple adds the source and section. */
 export function libRoute(source, section = 'songs') {
+ if (source === 'soundcloud') return {name: 'library', source, section: cleanScSection(section)};
  return source === 'apple' ? {name: 'library', source: 'apple', section: cleanLibSection(section)} : {name: 'library', source: 'pc'};
 }
-export function likedRoute(filter = 'all') {
- return {name: 'liked', filter: cleanLikedFilter(filter)};
+/* `list` names what Apple Music shows on Liked songs: the favorites, which the route leaves out, or the library. */
+export function likedRoute(filter = 'all', list = 'favorites') {
+ const f = cleanLikedFilter(filter);
+ return {name: 'liked', filter: f, ...(f === 'apple' && list === 'library' ? {list} : {})};
 }
+export const showsLikedLibrary = r => !!(r && r.name === 'liked' && r.filter === 'apple' && r.list === 'library');
 export function libState(route) {
- const apple = !!(route && route.name === 'library' && route.source === 'apple');
- return {source: apple ? 'apple' : 'pc', section: apple ? cleanLibSection(route.section) : null};
+ const source = route && route.name === 'library' ? cleanLibSource(route.source) : 'pc';
+ return {source, section: source === 'apple' ? cleanLibSection(route.section) : source === 'soundcloud' ? cleanScSection(route.section) : null};
 }
 export function likedState(route) {
  return {filter: cleanLikedFilter(route && route.name === 'liked' ? route.filter : undefined)};

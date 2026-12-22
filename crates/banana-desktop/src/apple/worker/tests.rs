@@ -371,7 +371,7 @@ struct Rig {
 fn new_rig(playable: &[&'static str]) -> Rig {
     let link = Link::default();
     link.0.lock().unwrap().playable = playable.to_vec();
-    let catalog = Catalog::new(link.clone(), |_| {}).expect("catalog");
+    let catalog = Catalog::new(link.clone(), |_| {}, || {}).expect("catalog");
     let port = Port::default();
     let fetcher = Arc::new(Fetcher::default());
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
@@ -744,6 +744,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
             artists: Vec::new(),
+            album_id: None,
             year: None,
         })
         .collect()
@@ -904,6 +905,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
     let catalog = Catalog::with_config(
         link.clone(),
         |_| {},
+        || {},
         CatalogConfig {
             max_in_flight,
             timeout,

@@ -116,13 +116,16 @@ export const BROWSE_LINES = {
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
- sources: {pc: 'On this PC', apple: 'Apple Music'},
+ sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
  sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
- filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music'},
+ filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
  sourceLabel: 'Library source',
  sectionLabel: 'Apple Music library',
  filterLabel: 'Liked songs source',
  provider: 'Apple Music',
+ lists: {favorites: 'Favorites', library: 'Library'},
+ listLabel: 'Apple Music list',
+ librarySongs: 'Apple Music library',
  favorites: 'Apple Music Favorites',
  favoritesNote: 'Favorites',
  favoritesUnavailable: 'Apple Music favorites are unavailable in Banana.',
@@ -154,6 +157,29 @@ export const LIBRARY_LINES = {
  playlistSub: 'Apple Music'
 };
 
+/* The signed-in SoundCloud account on Library, Liked songs and the sidebar. */
+export const SC_LIBRARY_LINES = {
+ sectionLabel: 'SoundCloud library',
+ likesNote: 'Your likes on SoundCloud',
+ ownPlaylists: 'Your playlists',
+ likedPlaylists: 'Liked playlists',
+ loading: 'Loading from SoundCloud',
+ loadingMore: 'Loading more...',
+ signedOut: 'SoundCloud isn\'t connected.',
+ noLikes: 'No liked songs on SoundCloud yet.',
+ noPlaylists: 'You have no playlists on SoundCloud yet.',
+ noLikedPlaylists: 'You haven\'t liked a playlist on SoundCloud yet.',
+ noArtists: 'You don\'t follow anyone on SoundCloud yet.'
+};
+/* Why a list of that account could not be loaded. */
+const SC_LIBRARY_WHY = {
+ offline: 'Couldn\'t reach SoundCloud. Check your connection.',
+ rateLimited: 'SoundCloud asked Banana to slow down. Try again in a few minutes.',
+ timedOut: 'SoundCloud didn\'t answer in time.',
+ signedOut: 'SoundCloud no longer accepts this sign-in. Disconnect it in Settings, then sign in again.'
+};
+export const scLibraryWhy = code => Object.hasOwn(SC_LIBRARY_WHY, code) ? SC_LIBRARY_WHY[code] : 'Couldn\'t load this from SoundCloud.';
+
 /* Which failure codes get which line: offline and expired have their own, the rest are a scoped Retry. */
 export const browseError = code => code === 'offline' ? 'offline' : code === 'expired' ? 'expired' : code === 'forbidden' ? 'forbidden' : 'failed';
 /* What a scoped Retry line adds after "Couldn't load …": the closed host code says why, so a live report shows the real
@@ -174,7 +200,7 @@ export const ERROR_TOASTS = {
 
 /* Local-only controls: Apple Music plays through its own player, so these settings do not apply to its songs.
    The equalizer is not listed: logic/sound.js locks it with its own sentence. Normalization, crossfade and gapless stay open there. */
-export const LOCAL_ONLY_KEYS = ['outputDevice', 'exclusive', 'sampleRate', 'bitDepth', 'resampler'];
+export const LOCAL_ONLY_KEYS = ['exclusive', 'sampleRate', 'bitDepth', 'resampler'];
 export const APPLE_LOCK_NOTE = 'Not used for Apple Music.';
 
 /* The Settings card for one status: the line, an optional calm note, and at most two buttons.

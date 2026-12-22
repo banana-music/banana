@@ -1,5 +1,6 @@
 //! Bounded v1 messages from the desktop relay.
 
+pub use banana_addon::LibraryList;
 use banana_core::{secret::Secret, session::Command};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -45,6 +46,7 @@ pub enum OpName {
     AddToEnd,
     InsertBefore,
     AppendArtistTrack,
+    AppendAutoplay,
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
@@ -112,6 +114,7 @@ pub enum OpName {
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
+    ProviderLibrary,
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
@@ -331,6 +334,13 @@ pub enum Inbound {
         target: String,
         cursor: Option<String>,
     },
+    /// One page of a list of the account signed in to the add-on of `source`, for one whose hello listed `library`. `cursor` is
+    /// as in `ProviderArtistTracks`. Answered by `providerLibrary`.
+    ProviderLibrary {
+        source: String,
+        list: LibraryList,
+        cursor: Option<String>,
+    },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
         id: String,
@@ -486,6 +496,16 @@ impl fmt::Debug for Inbound {
                 .debug_struct("ProviderArtistTracks")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("has_cursor", &cursor.is_some())
+                .finish(),
+            Self::ProviderLibrary {
+                source,
+                list,
+                cursor,
+            } => f
+                .debug_struct("ProviderLibrary")
+                .field("source", source)
+                .field("list", list)
                 .field("has_cursor", &cursor.is_some())
                 .finish(),
             Self::SetAddonEnabled { id, enabled } => f
@@ -706,12 +726,15 @@ pub enum Outbound {
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
     /// `credits` holds the credited artists of each track, in the order of `tracks`, and is left out when no track has any.
+    /// `dates` holds the day of each track, or null, the same way.
     ProviderSearchResults {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         failed: bool,
     },
     /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
@@ -739,7 +762,7 @@ pub enum Outbound {
         covers: Vec<ProviderCover>,
     },
     /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded, and `problem` then says why
-    /// when that is known. `credits` is as in `providerSearchResults`.
+    /// when that is known. `credits` and `dates` are as in `providerSearchResults`.
     ProviderArtist {
         source: String,
         query_id: u32,
@@ -748,12 +771,14 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
     },
-    /// The answer to `providerCollection`. `failed`, `problem` and `credits` are as in `providerArtist`.
+    /// The answer to `providerCollection`. `failed`, `problem`, `credits` and `dates` are as in `providerArtist`.
     ProviderCollection {
         source: String,
         query_id: u32,
@@ -762,6 +787,8 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
@@ -770,16 +797,39 @@ pub enum Outbound {
     /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
     /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
     /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
-    /// fill: such a page has no `next`. It is left out when false.
+    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`.
     ProviderArtistTracks {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<String>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
         failed: bool,
+    },
+    /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
+    /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
+    /// `problem` as in `providerArtist`. The pictures follow in a `providerBrowseArt`, where `index` 1 is the first entry.
+    ProviderLibrary {
+        source: String,
+        query_id: u32,
+        list: LibraryList,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        artists: Vec<banana_addon::ProviderArtistView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
+        failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
     Player(banana_core::player::PlayerCommand),
     Error {
@@ -1116,6 +1166,10 @@ pub struct AppleBrowseArtKeyError;
 
 fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
     credits.iter().all(Vec::is_empty)
+}
+
+fn no_dates(dates: &[Option<banana_addon::ProviderDate>]) -> bool {
+    dates.iter().all(Option::is_none)
 }
 
 /// Why an artist or album page of an add-on could not be loaded.
@@ -1871,6 +1925,9 @@ pub struct AppleTrackArtist {
     pub artist: banana_core::ids::CatalogId,
     /// Every credited artist in Apple's order, at most [`MAX_APPLE_SONG_ARTISTS`], each id once.
     pub artists: Vec<AppleArtistCredit>,
+    /// Opens the song's album page, when Apple named the album.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<ResourceRef>,
 }
 
 impl fmt::Debug for RawEnvelope {
@@ -1895,6 +1952,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddToEnd
                 | InsertBefore
                 | AppendArtistTrack
+                | AppendAutoplay
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
@@ -1957,6 +2015,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
+                | ProviderLibrary
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
@@ -2162,6 +2221,15 @@ struct ProviderBrowsePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderLibraryPayload {
+    source: String,
+    list: LibraryList,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProviderArtistTracksPayload {
     source: String,
     #[serde(rename = "ref")]
@@ -2357,6 +2425,23 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             Inbound::ProviderArtistTracks {
                 source,
                 target: target.trim().to_owned(),
+                cursor,
+            }
+        }
+        ProviderLibrary => {
+            let ProviderLibraryPayload {
+                source,
+                list,
+                cursor,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source)
+                || !cursor.as_deref().is_none_or(banana_addon::is_cursor)
+            {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderLibrary {
+                source,
+                list,
                 cursor,
             }
         }

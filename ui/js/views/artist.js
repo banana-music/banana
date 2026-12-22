@@ -2,8 +2,9 @@ import {fmt, longDate, plural} from '../logic/util.js';
 import {Lib, S, album, artist, artistAlbums, artistSongs, song, songPlays, store} from '../state.js';
 import {artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
+import {albumLinkHtml} from '../ui/links.js';
 import {icon} from '../ui/icons.js';
-import {albumCard, artistCircle, circleCols, ctxs, notFound, overflowBtn, setTint, shelfCols, yearOf} from './shared.js';
+import {albumCard, artistCircle, bigRowHtml, circleCols, ctxs, notFound, overflowBtn, setTint, shelfCols, yearOf} from './shared.js';
 
 export let uid = 0;
 export function viewArtist(id) {
@@ -27,8 +28,8 @@ export function viewArtist(id) {
  }
  const latest = albums[0];
  html += '<div class="artgrid">' + (latest ? '<section class="latest"><div class="sechead"><h2>Latest release</h2></div><button class="open" data-act="go" data-route="album" data-id="' + esc(latest.id) + '" aria-label="Open ' + esc(latest.title) + '">' + artHtml(latest) + '</button><div class="d">' + esc(longDate(latest.released)) + '</div><button class="t" data-act="go" data-route="album" data-id="' + esc(latest.id) + '" tabindex="-1">' + esc(latest.title) + '</button><div class="s">' + plural(latest.songIds.length, 'song', 'songs') + '</div></section>' : '<div></div>') +
-  '<section><div class="sechead"><h2>Top songs</h2></div><div class="topsongs" role="list">' + top.map(sid => { const s = song(sid), al = album(s.albumId); return '<div class="toprow" role="listitem"><button class="bigrow' + (S.cur && S.cur.song === sid ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' + artHtml(songCover(sid)) + '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc([al && al.title, al && yearOf(al)].filter(Boolean).join(' · ')) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button><span class="topacts">' + overflowBtn(s.title, 'topmore', ' data-song="' + esc(sid) + '"') + '</span></div>'; }).join('') + '</div></section></div>';
- const shelf = (title, list) => list.length ? '<section class="sec"><div class="sechead"><h2>' + title + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + list.map(al => albumCard(al, [a.name, yearOf(al)].filter(Boolean).join(' · '))).join('') + '</div></section>' : '';
+  '<section><div class="sechead"><h2>Top songs</h2></div><div class="topsongs" role="list">' + top.map(sid => { const s = song(sid), al = album(s.albumId); const where = al ? [albumLinkHtml(s), esc(yearOf(al))].filter(Boolean).join(' · ') : ''; const body = artHtml(songCover(sid)) + '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + where + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span>'; return '<div class="toprow" role="listitem">' + bigRowHtml({playing: S.cur && S.cur.song === sid, act: 'data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '"', id: sid, title: s.title, body}) + '<span class="topacts">' + overflowBtn(s.title, 'topmore', ' data-song="' + esc(sid) + '"') + '</span></div>'; }).join('') + '</div></section></div>';
+ const shelf = (title, list) => list.length ? '<section class="sec"><div class="sechead"><h2>' + title + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + list.map(al => albumCard(al, esc([a.name, yearOf(al)].filter(Boolean).join(' · ')))).join('') + '</div></section>' : '';
  // Only a release type tag in the files makes a release a single or an EP; everything else is an album.
  html += shelf('Albums', albums.filter(al => !al.single)) + shelf('Singles and EPs', albums.filter(al => al.single));
  const rel = (Lib.data.related && Lib.data.related[id] || []).map(artist).filter(Boolean).slice(0, circleCols);

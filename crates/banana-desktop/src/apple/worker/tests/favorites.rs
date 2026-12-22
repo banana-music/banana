@@ -179,7 +179,7 @@ fn a_like_is_not_sent_without_a_sign_in_or_into_the_next_account() {
 }
 
 /// Apple's web player reads this playlist page by page too, but its answers do not always link to the next page. The list must
-/// not end there: a list of more than 800 songs once stopped at 49.
+/// not end there.
 #[test]
 fn every_favorite_is_read_in_few_requests_and_all_of_them_stay_playable() {
     let mut rig = new_rig(&[]);

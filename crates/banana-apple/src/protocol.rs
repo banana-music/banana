@@ -29,6 +29,8 @@ pub const MAX_IDS: usize = 300;
 pub const MAX_QUEUE_ITEMS: usize = 300;
 const MAX_TOKEN_BYTES: usize = 4096;
 const MAX_SECONDS: f64 = 86_400.0;
+const MAX_DEVICE_NAME_BYTES: usize = 480;
+const MAX_DEVICES: u32 = 32;
 const MAX_TOKEN_LIFETIME_S: u32 = 366 * 86_400;
 
 /// Failures while building or reading a protocol line. Display strings never carry payload values.
@@ -380,6 +382,12 @@ pub enum Command {
     Volume {
         level: f64,
     },
+    /// The output device to play on. Answered with `outputStatus` once the page knows, and again when it changes.
+    Output(banana_playback::WebOutput),
+    /// Gains in dB for the ten bands of the player page's equalizer. All zero is flat.
+    Equalizer {
+        bands: [f64; 10],
+    },
     GetState,
     /// A read through MusicKit's own API client: `/v1/catalog/<cc>/...` or `/v1/me/...`.
     ApiRequest {
@@ -591,6 +599,8 @@ impl Command {
             Self::Previous => "previous",
             Self::Seek { .. } => "seek",
             Self::Volume { .. } => "volume",
+            Self::Output(_) => "output",
+            Self::Equalizer { .. } => "equalizer",
             Self::GetState => "getState",
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
@@ -635,6 +645,13 @@ impl Command {
             }
             Self::Seek { seconds } => seconds.is_finite() && (0.0..=MAX_SECONDS).contains(seconds),
             Self::Volume { level } => level.is_finite() && (0.0..=1.0).contains(level),
+            Self::Output(output) => output.device.as_ref().is_none_or(|device| {
+                (1..=MAX_DEVICE_NAME_BYTES).contains(&device.name.len())
+                    && !device.name.chars().any(char::is_control)
+                    && device.nth < device.of
+                    && device.of <= MAX_DEVICES
+            }),
+            Self::Equalizer { bands } => bands.iter().all(|db| (-12.0..=12.0).contains(db)),
             Self::ApiRequest { path, params } => {
                 valid_api_path(path)
                     && params.len() <= 16
@@ -740,9 +757,29 @@ impl Command {
                 serde_json::to_writer(&mut *out, seconds).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
+            Self::Output(output) => {
+                out.extend_from_slice(format!("{{\"seq\":{},\"device\":", output.seq).as_bytes());
+                match &output.device {
+                    Some(device) => {
+                        out.extend_from_slice(b"{\"name\":");
+                        serde_json::to_writer(&mut *out, &device.name)
+                            .map_err(|_| ProtocolError::Json)?;
+                        out.extend_from_slice(
+                            format!(",\"nth\":{},\"of\":{}}}", device.nth, device.of).as_bytes(),
+                        );
+                    }
+                    None => out.extend_from_slice(b"null"),
+                }
+                out.push(b'}');
+            }
             Self::Volume { level } => {
                 out.extend_from_slice(b"{\"level\":");
                 serde_json::to_writer(&mut *out, level).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::Equalizer { bands } => {
+                out.extend_from_slice(b"{\"bands\":");
+                serde_json::to_writer(&mut *out, bands).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::ApiRequest { path, params } => {
@@ -897,6 +934,7 @@ wire_enum!(
         ResponseFiltered = "response-filtered", RequestBlocked = "request-blocked", CspViolation = "csp-violation",
         PlayerLoadFailed = "player-load-failed", PlayerCrashed = "player-crashed", BadEvent = "bad-event", Busy = "busy",
         Internal = "internal", QueueNotLoaded = "queue-not-loaded", NoToken = "no-token", TokenRejected = "token-rejected",
+        EqualizerFailed = "equalizer-failed",
     }
 );
 wire_enum!(
@@ -1046,6 +1084,15 @@ pub enum Event {
     Queue(Queue),
     Error(HelperError),
     ApiResult(ApiResult),
+    OutputStatus(OutputStatus),
+}
+
+/// Whether the page plays on the output of command number `seq`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputStatus {
+    pub seq: u32,
+    pub ok: bool,
 }
 
 /// An event with the id of the command it answers, when it answers one.
@@ -1295,6 +1342,7 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                 }),
             )?
         }
+        "outputStatus" => Event::OutputStatus(parse(env.payload)?),
         "queue" => {
             let w: QueueWire = parse(env.payload)?;
             let items_ok = w.items.len() <= MAX_QUEUE_ITEMS

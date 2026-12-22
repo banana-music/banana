@@ -16,6 +16,19 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Goes on with the songs of a long list, so that every row gets its artist links and not only the first ones.
+    pub(super) fn drive_artist_backlog(&mut self) {
+        if self.artist_retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        if !self.artist_backlog.is_empty()
+            && self.catalog.in_flight() + ARTIST_REF_RESERVE < MAX_IN_FLIGHT
+        {
+            let ids = std::mem::take(&mut self.artist_backlog);
+            self.ask_artists(ids);
+        }
+    }
+
     /// Everything the worker holds for the account that is signing out: its storefront, its work in flight and the images that
     /// its searches were waiting for. Run for the page's Sign out and for a sign-out the helper reports, before any answer is
     /// settled.
@@ -80,8 +93,12 @@ impl<P: HelperPort> Worker<P> {
         // the lost connection or account.
         self.writes.clear();
         self.artist_of.clear();
+        self.album_of.clear();
         self.artist_asked.clear();
         self.playing_artists = None;
+        self.artist_backlog.clear();
+        self.artist_retried.clear();
+        self.artist_retry_at = None;
         self.artist_pictures.clear();
         // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
         // running finishes and is dropped by its generation.
