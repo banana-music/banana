@@ -95,6 +95,7 @@
 
 ## SoundCloud
 - Open the original track on SoundCloud.
+- Paste a public playlist link into Add from SoundCloud to queue its songs.
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
 
 ### Unofficial SoundCloud add-on
