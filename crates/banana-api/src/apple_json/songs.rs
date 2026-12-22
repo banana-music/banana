@@ -7,6 +7,8 @@ use super::*;
 pub struct AppleSong {
     pub isrc: Option<String>,
     pub genre_names: Vec<PlainText>,
+    /// Apple marks this song as popular on its album.
+    pub popular: bool,
     /// Always `TrackIdentity::Catalog`, with the same id the helper accepts in `setQueue`.
     pub track: TrackMeta,
     pub artwork: Option<ArtworkTemplate>,
@@ -175,6 +177,12 @@ pub(super) fn song(item: &Value) -> Item {
     let artists = song_artists(obj);
     let artist_id = artists.first().map(|a| a.id.clone());
     Item::Playable(AppleSong {
+        // Only an album read asks for this (apps/apple-player/PROTOCOL.md); Apple's web player marks songs above 0.7.
+        popular: obj
+            .get("meta")
+            .and_then(|meta| meta.get("popularity"))
+            .and_then(Value::as_f64)
+            .is_some_and(|value| value > 0.7),
         genre_names: song_genres(attrs),
         isrc: attrs
             .get("isrc")

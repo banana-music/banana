@@ -65,8 +65,8 @@ test('long titles and album names do not size the song table', () => {
 test('the number column keeps a gap before the cover when it is squeezed', () => {
   const pad = find('.tt .n', 'padding-right');
   assert.ok(pad && parseFloat(pad) >= 12, 'padding-right on .tt .n is ' + pad);
-  // The play button over the number (left 12px, 32px wide) still clears the gap at the squeezed width.
-  assert.equal(find('.tt .n .rowplay', 'left'), '12px');
+  // The play button over the number (left 27px, 32px wide) still clears the gap at the squeezed width.
+  assert.equal(find('.tt .n .rowplay', 'left'), '27px');
 });
 
 // The live check found the bar's SoundCloud title and uploader at 0px and the Now playing credit cut
@@ -324,7 +324,7 @@ test('the playing indicator is the supplied now-playing mark, bounces only while
   assert.doesNotMatch(css['search.css'], /\.findNum span/);
   assert.match(css['tracks.css'], /\.bn-np\{overflow:visible\}/);
   assert.match(css['tracks.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
-  assert.match(css['tracks.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
+  assert.match(css['tracks.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:31px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
   assert.match(css['sonic-mode.css'], /\.bn-brand__mark \{ overflow: visible; \}/);
   assert.match(css['sidebar.css'], /:root\.light \.brand \.bn-np g\{fill:var\(--text\)\}/);
   assert.doesNotMatch(css['motion.css'], /\.bars|@keyframes wave/);
