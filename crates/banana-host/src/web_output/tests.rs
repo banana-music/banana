@@ -106,8 +106,13 @@ fn a_players_refusal_shows_until_the_device_changes_and_old_answers_are_ignored(
     let out = router.report_web_output(WebPlayer::SoundCloud, seq, false);
     assert!(matches!(out.as_slice(), [Outbound::Settings(_)]));
     assert_eq!(router.web_fallback(), [WebPlayer::SoundCloud]);
-    // Looking again gives the player another try under a new number.
+    // Looking again gives the player another try under a new number. The note stays until it has answered.
     router.refresh_web_output();
+    assert_eq!(router.web_fallback(), [WebPlayer::SoundCloud]);
+    let again = router.take_soundcloud_output().expect("again").seq;
+    assert_ne!(again, seq);
+    // It works now, and the page is told.
+    let out = router.report_web_output(WebPlayer::SoundCloud, again, true);
+    assert!(matches!(out.as_slice(), [Outbound::Settings(_)]));
     assert_eq!(router.web_fallback(), []);
-    assert_ne!(router.take_soundcloud_output().expect("again").seq, seq);
 }

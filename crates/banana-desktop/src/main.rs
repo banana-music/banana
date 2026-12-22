@@ -785,7 +785,7 @@ mod desktop {
         let mut keep_in_tray = prefs.close_to_tray;
         let start_media_keys = prefs.media_keys;
         let mut soundcloud = WidgetTransport::new(prefs.volume, prefs.muted);
-        banana_desktop::soundcloud::windows::clear_device_profile(&app_dir);
+        banana_desktop::soundcloud::windows::clear_device_profiles(&app_dir);
 
         let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
         let slot: Rc<OnceCell<EventLoopProxy<UserEvent>>> = Rc::default();

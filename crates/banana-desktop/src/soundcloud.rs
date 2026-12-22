@@ -311,14 +311,47 @@ pub mod windows {
         WidgetEvent, WidgetSignal, asset,
     };
 
-    fn device_profile(app_data: &Path) -> std::path::PathBuf {
-        app_data.join("WebView2").join("soundcloud-output")
+    const DEVICE_PROFILE: &str = "soundcloud-output";
+
+    /// Removes a profile folder, unless a browser process still runs in it: that one holds its `lockfile`.
+    fn remove_profile(profile: &Path) -> bool {
+        match std::fs::remove_file(profile.join("EBWebView").join("lockfile")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => false,
+            _ => {
+                let _ = std::fs::remove_dir_all(profile);
+                !profile.exists()
+            }
+        }
     }
 
-    /// Removes what the profile for a chosen output device left behind. Files still held by a player that is closing
-    /// stay until the next time.
-    pub fn clear_device_profile(app_data: &Path) {
-        let _ = std::fs::remove_dir_all(device_profile(app_data));
+    /// Removes what the profiles for a chosen output device left behind. One that is still in use stays until the
+    /// next time.
+    pub fn clear_device_profiles(app_data: &Path) {
+        let Ok(entries) = std::fs::read_dir(app_data.join("WebView2")) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(DEVICE_PROFILE)
+            {
+                remove_profile(&entry.path());
+            }
+        }
+    }
+
+    /// A profile folder with nothing left in it. The player before this one may still hold its own, so that one is
+    /// passed over and never used again while it has files.
+    fn fresh_device_profile(app_data: &Path) -> Option<std::path::PathBuf> {
+        clear_device_profiles(app_data);
+        (0..32u8)
+            .map(|number| {
+                app_data
+                    .join("WebView2")
+                    .join(format!("{DEVICE_PROFILE}-{number}"))
+            })
+            .find(|profile| !profile.exists())
     }
 
     pub struct WidgetView {
@@ -344,10 +377,9 @@ pub mod windows {
             let deliver = Rc::new(deliver);
             let lost = Rc::clone(&deliver);
             // A chosen output device needs a profile that is not InPrivate, or WebView2 does not let the page use it.
-            // It has a folder of its own, emptied before each use, so nothing of SoundCloud's is carried over.
+            // It always starts in an empty folder of its own, so nothing of SoundCloud's is carried over.
             let profile = if device {
-                clear_device_profile(app_data);
-                device_profile(app_data)
+                fresh_device_profile(app_data).ok_or(WidgetViewError::Profile)?
             } else {
                 app_data.join("WebView2").join("soundcloud")
             };

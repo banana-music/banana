@@ -39,7 +39,10 @@ impl Router {
         if device == self.web.target.device && self.web.refused.is_empty() {
             return;
         }
-        self.web.refused.clear();
+        // For the same device the note stays until the player says it can use it now, which also updates the page.
+        if device != self.web.target.device {
+            self.web.refused.clear();
+        }
         self.web.target = WebOutput {
             seq: self.web.target.seq.wrapping_add(1),
             device,
