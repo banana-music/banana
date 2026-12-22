@@ -123,7 +123,7 @@ export function artHtml(s, shown = true) {
 export function headHtml(s) {
  if (!s) return '<div class="fs-ti"><h2 class="fs-title">Nothing playing</h2><div class="fs-by">Pick a song to start listening.</div></div>';
  const warn = S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
- return '<div class="fs-ti"><h2 class="fs-title ellipsis">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + esc(albumTitle(s)) : '') + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
+ return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + esc(albumTitle(s)) : '') + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
 }
 export function toolsHtml() {
  const own = [...actions.values()].map(actionHtml).join('');

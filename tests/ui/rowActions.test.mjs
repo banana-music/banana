@@ -1035,3 +1035,17 @@ test('pages made from the library say it is loading until it arrives', async () 
  renderView();
  assert.doesNotMatch(env.el('#view').innerHTML, /Loading your library/);
 });
+
+test('right click on the playing song in the play bar, Now playing or full screen opens its song menu', () => {
+ resetDemo();
+ const before = S.cur;
+ S.cur = { key: 'k', song: 'd101' };
+ for (const part of ['#barNow .barcover', '#barNow .tl', '#sideCover', '#np .nptitle', '#fs .fs-art']) {
+  const el = { closest: sel => sel.split(', ').includes(part) ? el : null, getBoundingClientRect: () => ({ left: 10, top: 10, right: 50, bottom: 50, width: 40, height: 40 }), focus() {} };
+  closeMenu();
+  assert.equal(openContextMenuFor(el, { x: 20, y: 20 }), true, part);
+  assert.match(menu.innerHTML, /data-mi="queue"/, part);
+ }
+ closeMenu();
+ S.cur = before;
+});
