@@ -371,6 +371,34 @@ test('a question from one account cannot be answered in the next', () => {
  assert.match(text(), /Nothing was sent/);
 });
 
+test('after a removal the list is read again when songs behind it moved up, or when more than one row left', () => {
+ for (const [songs, cursor, busy, reads] of [[[9001, 9002], null, false, 0], [[9001, 9002], 'next', false, 1], [[9001, 9001, 9002], null, false, 1], [[9001, 9002], 'next', true, 1]]) {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+   setupEdit();
+   const entry = openPlaylist('m1', songs, cursor);
+   removeFromApplePlaylist({ entry, item: entry.items[0] });
+   confirmApplePrompt();
+   const before = browses().length;
+   if (busy) entry.reqId = 77;
+   answer('removed');
+   mock.timers.tick(REREAD_MS);
+   if (busy) {
+    assert.equal(browses().length, before, 'another page is on its way');
+    entry.reqId = null;
+    mock.timers.tick(REREAD_MS);
+   }
+   const asked = browses().slice(before);
+   assert.equal(asked.length, reads, JSON.stringify([songs, cursor, busy]));
+   if (reads) assert.equal(asked[0].refresh, true);
+  } finally {
+   resetWrites();
+   mock.timers.reset();
+   AB.cols.delete('playlistTracks:library.playlist.m1');
+  }
+ }
+});
+
 test('a song leaves a playlist by its row; more than one copy, or a list not fully loaded, is asked about first', () => {
  setupEdit();
  let entry = openPlaylist('m1', [9001, 9002, 9001, 9003]);

@@ -77,12 +77,18 @@ export function resetWrites() {
  WRITES.clear();
 }
 
-/* Reads lists the page already shows again, once Apple has had a moment. */
-function rereadLater(find) {
+/* Reads lists the page already shows again, once Apple has had a moment. A list that is just loading another page waits its
+   turn, a few times at most. */
+function rereadLater(find, tries = 5) {
  const gen = AB.gen;
  setTimeout(() => {
   if (AB.gen !== gen || !appleConnected()) return;
-  for (const e of find()) if (e && e.state === 'done' && e.reqId === null) request(e, 'refresh');
+  const busy = new Set();
+  for (const e of find()) {
+   if (!e || e.state !== 'done') continue;
+   if (e.reqId === null) request(e, 'refresh'); else busy.add(e.key);
+  }
+  if (busy.size && tries > 1) rereadLater(() => find().filter(e => e && busy.has(e.key)), tries - 1);
  }, REREAD_MS);
 }
 
@@ -258,6 +264,9 @@ function sendRemoval(entry, item, list, title) {
   const gone = live ? before - live.items.length : 1;
   if (card && card.trackCount != null) { card.trackCount = Math.max(0, card.trackCount - gone); syncAppleSidebar(); }
   if (live && route.name === 'appleList' && route.id === live.key) renderView({keepFocus: true});
+  // The songs behind the loaded ones moved up, so Load more would skip some. And rows that look like one song can be two
+  // different ones in the library, of which Apple removed only one.
+  if (live && (live.cursor !== null || gone > 1)) rereadLater(() => [colOf('playlistTracks', ref)]);
  });
  if (sent) toast('Removing ' + title + ' from ' + list + ' on Apple Music…');
  return sent;
