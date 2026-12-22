@@ -20,6 +20,8 @@ export const isGap = text => /^[\s♪♫♬…·•.]*$/u.test(text);
 /* Scripts whose letters join or reorder, and right-to-left ones: split into boxes they would fall apart. */
 const WHOLE = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}\p{Script=Mongolian}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const RTL = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
+/* A colour emoji clipped to a gradient would turn into a flat shape, so it keeps its own colours and only moves. */
+const EMOJI = /\p{Emoji_Presentation}|\p{Regional_Indicator}|\uFE0F/u;
 const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter() : null;
 
 /* A line as words of what a reader sees as single characters, with the spaces between them; null for a line kept whole.
@@ -101,7 +103,7 @@ export function createPanelMotion({element, visible}) {
    if (part.space !== undefined) { row.box.appendChild(document.createTextNode(part.space)); continue; }
    const word = row.box.appendChild(span('lyr-word'));
    word.setAttribute('aria-hidden', 'true');
-   for (const {ch, i} of part.letters) row.letters[i] = word.appendChild(span('lyr-l', ch));
+   for (const {ch, i} of part.letters) row.letters[i] = word.appendChild(span(EMOJI.test(ch) ? 'lyr-l lyr-emoji' : 'lyr-l', ch));
   }
  }
 

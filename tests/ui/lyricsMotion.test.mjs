@@ -80,3 +80,12 @@ test('only the sung line is split, and the frame loop runs only while it moves',
   assert.equal(motion.running, false, 'past the end of the last line');
   motion.stop();
 });
+
+test('an emoji keeps its own colours', () => {
+  const rows = [node()];
+  const motion = createPanelMotion({ element: () => ({ scrollTop: 0, clientHeight: 500 }), visible: () => false });
+  motion.prepare(rows, [{ atMs: 0, text: 'go \u{1F680}' }]);
+  motion.change(0, 0, false, null);
+  const letters = rows[0].children[0].children.filter(c => c.children).flatMap(w => w.children);
+  assert.deepEqual(letters.map(l => l.className), ['lyr-l', 'lyr-l', 'lyr-l lyr-emoji']);
+});

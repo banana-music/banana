@@ -42,6 +42,7 @@
 .lyrics-np.is-moving .lyr-text{display:block}
 .lyrics-np.is-moving .lyr-word{display:inline-block;max-width:100%}
 .lyrics-np.is-moving .lyr-l{display:inline-block;white-space:pre;color:transparent;background-clip:text;will-change:transform;backface-visibility:hidden}
+.lyrics-np.is-moving .lyr-emoji{color:var(--lyr-sung);background:none!important}
 .lyrics-np.is-moving .lyr-whole{color:transparent;background-clip:text}
 .lyrics-np.is-moving .lyr-dots{display:flex;align-items:center;gap:7px;height:26px}
 .lyr-dot{width:8px;height:8px;border-radius:50%;background:var(--lyr-sung)}
