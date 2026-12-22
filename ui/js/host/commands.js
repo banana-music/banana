@@ -5,7 +5,7 @@ import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {route} from '../router.js';
 import {Lib, S, album, artist, isLocal, metaOf, position, save, scTrackLink, seekMarker, song, store} from '../state.js';
-import {cancelAdds, cancelRun, playLink, playNextLink} from '../soundcloud.js';
+import {cancelAdds, cancelRun, cancelWaiting, playLink, playNextLink} from '../soundcloud.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
@@ -67,7 +67,7 @@ export function onArtistPlay(payload) {
 const LIST_PART_SONGS = 200;
 // Leaves room for the envelope, the source and the number in a 64 KiB frame.
 const LIST_PART_BYTES = 60000;
-const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist'};
+const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist'};
 let listNumber = 0;
 function listParts(tracks) {
  const parts = [], encoder = new TextEncoder();
@@ -158,7 +158,7 @@ const CANCELLED_QUIET_MS = 1500;
    song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
    page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
 export const PLAY = {bounded: false};
-const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'playlist', 'album']);
+const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'scArtist', 'scAlbum', 'scPlaylist', 'playlist', 'album']);
 export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
 
 /* Actions: one surface for the UI, two engines behind it */
@@ -201,17 +201,28 @@ export const A = {
   const wholeAlbum = al && al.collection === true && ids.length === al.songIds.length && ids.every((id, index) => id === al.songIds[index]);
   if (wholeAlbum) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
   // A local library host fills an artist from its albums in library order, each album in track order.
-  // Play starts at the top of that order; a picked song starts at its own place in it.
+  // Play starts at the top of that order; a picked song starts at its own place in it. An artist with
+  // an unplayable file plays the playable ones explicitly, so the host collection never queues it.
   const ar = src && src.kind === 'artist' && isLocal() ? artist(src.id) : null;
-  if (ar) { const order = hostArtistOrder(Lib, ar.id); const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0; send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt}); return; }
+  if (ar) {
+   const order = hostArtistOrder(Lib, ar.id), playableOrder = order.filter(id => isSongPlayable(null, song(id)));
+   if (!playableOrder.length) return;
+   if (playableOrder.length === order.length) {
+    const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0;
+    send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt});
+    return;
+   }
+   at = shuffle ? Math.floor(Math.random() * playableOrder.length) : pick ? Math.max(0, playableOrder.indexOf(ids[at])) : 0;
+   ids = playableOrder;
+  }
   // A local library host plays the whole library in its own order, up to its first HOST_COLLECTION_CAP
-  // songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random song
-  // inside the cap. A filtered or reordered view sends its visible tracks instead.
+  // playable songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random playable
+  // song inside the cap. A filtered or reordered view sends its visible tracks instead.
   if (src && src.kind === 'library' && isLocal()) {
-   const full = localLibraryIds(Lib);
+   const full = localLibraryIds(Lib).filter(id => isSongPlayable(null, song(id)));
    const wholeLibrary = ids.length === full.length && ids.every((id, index) => id === full[index]);
    if (wholeLibrary) {
-    const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP);
+    const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP && isSongPlayable(null, song(e.id)));
     const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
     if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
    }
@@ -231,6 +242,26 @@ export const A = {
     artistPlay = {request, list, artist: src.id, ids: new Set([...queued, ...ids.map(id => metaOf(id)?.identity?.catalog)])};
     if (route.name === 'appleArtist' && route.id === src.id) renderView({keepFocus: true});
    }
+  }
+ },
+ /* The songs of a SoundCloud page, as the add-on listed them: the host has its own copy of each. They start like any other
+    list, the first one playing. Returns the list's number, for the songs of later pages. */
+ startTracks(tracks, src, shuffle = false) {
+  noteSongDirection('next');
+  PLAY.bounded = isBoundedSource(src);
+  cancelRelated();
+  cancelQueueJobs();
+  if (shuffle && !S.shuffle) send('setShuffle', {on: true});
+  return startList(tracks, src);
+ },
+ // Whether the list that plays, or waits behind the listener's own songs, came from `src`.
+ playsFrom(src) { return !!S.source && S.source.id === listSource(src).id; },
+ extendTracks(list, tracks) { queueListParts(list, listParts(tracks)); },
+ /* The same songs at the end of the queue, in one step with one Undo. A later part of a list says nothing. */
+ addTracks(tracks, later = false) {
+  for (const [i, part] of listParts(tracks).entries()) {
+   if (later || i) quiet(1, 'inserted', '');
+   send('insertBefore', {tracks: part, before: null});
   }
  },
  playSong(id, ctx, rowIndex) {
@@ -356,8 +387,8 @@ export const A = {
   }
   return true;
  },
- // A long Play or Add to queue still loading would fill Up next again, so Clear ends both, even while it looks empty.
- clear() { cancelAutoplay(); cancelRun(); cancelAdds(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ // A long Play or Add to queue still loading, or a SoundCloud song still waiting its turn, would fill Up next again, so Clear ends both, even while it looks empty.
+ clear() { cancelAutoplay(); cancelRun(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
@@ -405,5 +436,9 @@ export function onNotice(p) {
   }
   return;
  }
- toast(NOTICE[k.kind](k), p.undo != null ? () => send('undo', {scope: {kind: 'notice', token: p.undo}}) : null);
+ toast(NOTICE[k.kind](k), p.undo != null ? () => {
+  // Songs of a page taken back with Undo are not followed by the ones still loading.
+  if (k.kind === 'inserted') cancelAdds();
+  send('undo', {scope: {kind: 'notice', token: p.undo}});
+ } : null);
 }

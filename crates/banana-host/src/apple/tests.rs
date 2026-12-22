@@ -27,7 +27,9 @@ mod browse_bounds;
 mod browse_meta;
 mod browse_queue;
 mod browse_refs;
+mod favorites;
 mod hires;
+mod library_writes;
 mod mix;
 mod mixed_queue;
 mod playback;
@@ -101,6 +103,7 @@ fn library() -> LocalLibrary {
             album_id: ALBUM.into(),
             duration_ms: 60_000,
             identity: TrackIdentity::Local(local_id(n)),
+            unplayable: None,
         })
         .collect();
     let ids: Vec<String> = songs.iter().map(|song| song.id.clone()).collect();
@@ -433,6 +436,7 @@ fn browse_song_row(
         track,
         availability,
         art_key: None,
+        year: None,
     })
 }
 

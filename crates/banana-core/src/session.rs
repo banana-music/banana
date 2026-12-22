@@ -28,6 +28,18 @@ pub struct SessionConfig {
     pub shuffle_seed: u64,         // injected; tests use a constant
 }
 
+/// Songs of a SoundCloud list that may fail in a row before playback stops at one. A removed song is passed over, but when
+/// SoundCloud itself is out of reach the whole list must not run through.
+const MAX_LIST_FAILS: u8 = 3;
+
+/// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SoundCloudSong {
+    pub track: TrackMeta,
+    pub thumbnail_url: Option<String>,
+}
+
 /// Where a resolved SoundCloud link goes: the same three places a local song can be sent to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +85,15 @@ pub enum Command {
     QueueSoundCloud {
         track: TrackMeta,
         thumbnail_url: Option<String>,
+        #[serde(default)]
+        placement: SoundCloudPlacement,
+    },
+    /// The songs of a SoundCloud playlist link, each already credited to its own uploader by the native host. They go
+    /// where `placement` says as one run, in playlist order. No UI payload can construct this command.
+    QueueSoundCloudPlaylist {
+        /// The playlist's own title, for the notice. `None` when SoundCloud gave none.
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
         #[serde(default)]
         placement: SoundCloudPlacement,
     },
@@ -208,6 +229,11 @@ pub enum Input {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     State(QueueSnapshot),
+    /// Only the place in the current song moved, so the queue is not sent again.
+    Position {
+        entry: EntryId,
+        position_ms: u32,
+    },
     Player(PlayerCommand),
     Prompt(KeepQueuePrompt),
     Notice(Notice),
@@ -246,6 +272,10 @@ pub enum QueueSnapshot {
         #[serde(default)]
         play_pending: bool,
         position_ms: u32,
+        /// The current song fades in over the end of the one before it, for this long from its start. Absent once the mix is
+        /// over, and for every song that starts without one.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        crossfade_ms: Option<u32>,
         picks: Vec<EntryView>,
         lane: Vec<EntryView>,
         /// Add to queue entries, after the picks and the collection lane.
@@ -266,6 +296,56 @@ pub enum QueueSnapshot {
         /// Drives the Home heading "Start here" vs "In rotation".
         ever_advanced: bool,
     },
+}
+
+impl QueueSnapshot {
+    /// A copy with the lists of Up next left empty.
+    pub fn without_queue(&self) -> Self {
+        match self {
+            Self::Locked { rev } => Self::Locked { rev: *rev },
+            Self::Open {
+                rev,
+                current,
+                playing,
+                play_pending,
+                position_ms,
+                crossfade_ms,
+                picks: _,
+                lane: _,
+                tail: _,
+                lane_source,
+                upcoming_count,
+                next_two_confirmed,
+                shuffle,
+                repeat,
+                undo,
+                can_next,
+                can_edit,
+                has_history,
+                ever_advanced,
+            } => Self::Open {
+                rev: *rev,
+                current: current.clone(),
+                playing: *playing,
+                play_pending: *play_pending,
+                position_ms: *position_ms,
+                crossfade_ms: *crossfade_ms,
+                picks: Vec::new(),
+                lane: Vec::new(),
+                tail: Vec::new(),
+                lane_source: lane_source.clone(),
+                upcoming_count: *upcoming_count,
+                next_two_confirmed: *next_two_confirmed,
+                shuffle: *shuffle,
+                repeat: *repeat,
+                undo: undo.clone(),
+                can_next: *can_next,
+                can_edit: *can_edit,
+                has_history: *has_history,
+                ever_advanced: *ever_advanced,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -373,6 +453,7 @@ struct SeekPreview {
 #[derive(Debug, Default)]
 struct Changes {
     state: bool,
+    position: bool,
     window: bool,
     players: Vec<PlayerCommand>,
     prompt: Option<KeepQueuePrompt>,
@@ -406,6 +487,8 @@ pub struct Session {
     evicted_through: u64,
     pending: Option<PendingCollection>,
     open_list: Option<OpenList>,
+    /// SoundCloud songs of a list that failed in a row, see [`MAX_LIST_FAILS`].
+    list_fails: u8,
     last_prompt: u64,
     lane_seq: u64,
     shuffle: bool,
@@ -426,6 +509,8 @@ pub struct Session {
     /// The current Apple item reported Started since it became current and playing was requested.
     apple_started: bool,
     replaying_current: bool,
+    /// The song that fades in now, or is about to start, and for how long.
+    crossfade: Option<(EntryId, u32)>,
     ever_advanced: bool,
     rev: u64,
     window_rev: u64,
@@ -527,6 +612,14 @@ impl Session {
         if changes.state {
             self.rev += 1;
             effects.push(Effect::State(self.snapshot()));
+        } else if changes.position
+            && let Some(entry) = &self.queue.current
+        {
+            self.rev += 1;
+            effects.push(Effect::Position {
+                entry: entry.id,
+                position_ms: self.shown_position_ms(),
+            });
         }
         effects.extend(window.map(|window| Effect::Player(PlayerCommand::LoadWindow(window))));
         effects.extend(changes.players.into_iter().map(Effect::Player));
@@ -695,6 +788,22 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> QueueSnapshot {
+        self.build_snapshot(true)
+    }
+
+    /// [`Session::snapshot`] with the lists of Up next left empty, for a reader of the current song only.
+    pub fn snapshot_of_current(&self) -> QueueSnapshot {
+        self.build_snapshot(false)
+    }
+
+    /// The place in the song as the page shows it: where a drag of the seek bar is, while there is one.
+    fn shown_position_ms(&self) -> u32 {
+        self.seek_preview
+            .as_ref()
+            .map_or(self.position_ms, |preview| preview.position_ms)
+    }
+
+    fn build_snapshot(&self, with_queue: bool) -> QueueSnapshot {
         if self.account != AccountState::Active {
             return QueueSnapshot::Locked { rev: self.rev };
         }
@@ -702,6 +811,10 @@ impl Session {
             entry: entry.clone(),
             availability: self.availability(entry),
             art_url: None,
+        };
+        let list = |entries: &[Entry]| match with_queue {
+            true => entries.iter().map(view).collect(),
+            false => Vec::new(),
         };
         let upcoming_count =
             (self.queue.picks.len() + self.queue.lane.len() + self.queue.tail.len()) as u32;
@@ -722,13 +835,14 @@ impl Session {
                 && !self.ended
                 && self.current_is_apple()
                 && !self.apple_started,
-            position_ms: self
-                .seek_preview
-                .as_ref()
-                .map_or(self.position_ms, |preview| preview.position_ms),
-            picks: self.queue.picks.iter().map(view).collect(),
-            lane: self.queue.lane.iter().map(view).collect(),
-            tail: self.queue.tail.iter().map(view).collect(),
+            position_ms: self.shown_position_ms(),
+            crossfade_ms: self
+                .crossfade
+                .filter(|(entry, _)| self.current_is(*entry))
+                .map(|(_, ms)| ms),
+            picks: list(&self.queue.picks),
+            lane: list(&self.queue.lane),
+            tail: list(&self.queue.tail),
             lane_source: self.queue.lane_source.clone(),
             upcoming_count,
             next_two_confirmed,
@@ -828,6 +942,13 @@ impl Session {
                     SoundCloudPlacement::Now => self.play_now(track, origin(false), changes),
                 }
             }
+            Command::QueueSoundCloudPlaylist {
+                title,
+                songs,
+                placement,
+            } => {
+                self.queue_soundcloud_playlist(title, songs, placement, changes);
+            }
             Command::PlayNow { track, origin } => self.play_now(track, origin, changes),
             Command::StartCollection {
                 source,
@@ -895,14 +1016,14 @@ impl Session {
                         original_ms: self.position_ms,
                     });
                     preview.position_ms = position_ms;
-                    changes.state = true;
+                    changes.position = true;
                 }
             }
             Command::SeekCommit { position_ms } => self.seek(position_ms, changes),
             Command::SeekCancel => {
                 if let Some(preview) = self.seek_preview.take() {
                     self.position_ms = preview.original_ms;
-                    changes.state = true;
+                    changes.position = true;
                 }
             }
             Command::SetShuffle { on } if self.shuffle != on => {
@@ -1040,6 +1161,7 @@ impl Session {
         changes: &mut Changes,
     ) {
         self.open_list = None;
+        self.list_fails = 0;
         // Repeat all starts this collection again, not the songs of the one before it.
         self.take_back_next_round();
         let replaced = std::mem::take(&mut self.round);
@@ -1500,6 +1622,68 @@ impl Session {
         changes.say(NoticeKind::Added { title, then }, undo);
     }
 
+    /// A playlist's songs go in together, in playlist order, with one notice and one Undo step. Each is an ordinary
+    /// SoundCloud entry of its own link, so it plays, ends and hands over to the next like any other. Next puts them
+    /// ahead of the older picks, End at the end of the queue, and Now starts the first and puts the rest up next.
+    fn queue_soundcloud_playlist(
+        &mut self,
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
+        placement: SoundCloudPlacement,
+        changes: &mut Changes,
+    ) {
+        let Some(first) = songs.first().map(|song| song.track.title.clone()) else {
+            return;
+        };
+        let then = self
+            .queue
+            .upcoming()
+            .next()
+            .map(|entry| entry.track.title.clone());
+        let mut entries: Vec<Entry> = songs
+            .into_iter()
+            .map(|song| {
+                self.new_entry(
+                    song.track,
+                    Origin::SoundCloud {
+                        thumbnail_url: song.thumbnail_url,
+                        sound_url: None,
+                        queued: placement == SoundCloudPlacement::End,
+                    },
+                )
+            })
+            .collect();
+        let title = title.unwrap_or(first);
+        if placement == SoundCloudPlacement::Now {
+            let current = entries.remove(0);
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            self.start(current, true, changes);
+            return;
+        }
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted {
+                entries: entries.iter().map(|entry| entry.id).collect(),
+            },
+        );
+        if placement == SoundCloudPlacement::End {
+            // The absolute end: a round of Repeat all that waits already comes after these songs.
+            self.take_back_next_round();
+            self.queue.tail.append(&mut entries);
+            changes.say(NoticeKind::AddedAtEnd { title }, undo);
+        } else {
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            changes.say(NoticeKind::Added { title, then }, undo);
+        }
+        changes.load();
+    }
+
     fn queue_pick(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
         let then = self
             .queue
@@ -1554,6 +1738,10 @@ impl Session {
     /// Makes `entry` the current one without counting it for Repeat all.
     fn play_entry(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
         let id = entry.id;
+        if matches!(entry.track.identity, TrackIdentity::SoundCloud(_)) {
+            // Its own player finds out whether it plays, so a song that failed before gets a new try.
+            self.unavailable.remove(&entry.track.identity);
+        }
         if let Some(old) = self.queue.current.replace(entry) {
             self.history
                 .push(old, self.config.history_cap.min(HISTORY_CAP));
@@ -1693,6 +1881,7 @@ impl Session {
         if self.queue.current.is_some() {
             let position_ms = self.clamp_position(position_ms);
             self.position_ms = position_ms;
+            self.crossfade = None;
             self.seek_preview = None;
             self.ended = false;
             self.awaiting_handoff = false;
@@ -1912,12 +2101,43 @@ impl Session {
                 }
             }
             PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
-                self.reject(entry, reason, changes)
+                let of_list = self.playing
+                    && self.queue.current.as_ref().is_some_and(|entry| {
+                        entry.group() == Group::Lane
+                            && matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
+                    });
+                self.reject(entry, reason, changes);
+                if !of_list {
+                    return;
+                }
+                self.list_fails += 1;
+                if self.list_fails >= MAX_LIST_FAILS {
+                    self.list_fails = 0;
+                } else if self.queue.upcoming().next().is_some() {
+                    self.advance(changes);
+                    if !self.queue.current.as_ref().is_some_and(|entry| {
+                        matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
+                    }) {
+                        // A song from somewhere else plays in between, so the failures are not in a row.
+                        self.list_fails = 0;
+                    }
+                }
+            }
+            PlayerReport::Crossfade { entry, duration_ms } => {
+                if duration_ms > 0 {
+                    self.crossfade = Some((entry, duration_ms));
+                } else if self.crossfade.is_some_and(|(fading, _)| fading == entry) {
+                    self.crossfade = None;
+                } else {
+                    return;
+                }
+                changes.state = self.current_is(entry);
             }
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_external() =>
             {
                 self.external_started = self.playing;
+                self.list_fails = 0;
                 changes.state = true;
             }
             PlayerReport::Started { entry }
@@ -1965,7 +2185,7 @@ impl Session {
             PlayerReport::Position { entry, position_ms } if self.current_is(entry) => {
                 self.replaying_current = false;
                 self.position_ms = self.clamp_position(position_ms);
-                changes.state = self.seek_preview.is_none();
+                changes.position = self.seek_preview.is_none();
             }
             PlayerReport::Paused { entry, position_ms } if self.current_is(entry) => {
                 self.position_ms = self.clamp_position(position_ms);
@@ -1986,6 +2206,7 @@ impl Session {
         self.seek_preview = None;
         self.awaiting_handoff = false;
         self.replaying_current = false;
+        self.crossfade = None;
         self.slot_status.clear();
         self.windows.clear();
         match self.account {

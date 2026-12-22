@@ -1,15 +1,7 @@
-//! Window pieces shared by Banana's service sign-in windows: the app icon, and a size that fits the monitor.
+//! Window pieces shared by Banana's service sign-in windows: a size that fits the monitor.
 
-use crate::shell::APP_ICON_ORDINAL;
 use tao::dpi::PhysicalSize;
-use tao::platform::windows::IconExtWindows;
-use tao::window::{Icon, Window};
-
-/// Banana's app icon, the same one as the main window. A build without the embedded icon gets `None` and keeps the
-/// default.
-pub fn app_icon() -> Option<Icon> {
-    Icon::from_resource(APP_ICON_ORDINAL, None).ok()
-}
+use tao::window::Window;
 
 /// The physical inner size for `logical` at `scale`, shrunk so the outer window (inner plus `chrome`) stays inside a
 /// work area of `work` physical pixels. With no work area the full size is kept.

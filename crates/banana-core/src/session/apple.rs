@@ -401,6 +401,9 @@ impl Session {
                 | Command::StartCollection { tracks, .. }
                 | Command::StartList { tracks, .. }
                 | Command::ExtendList { tracks, .. } => tracks.iter().any(is_apple),
+                Command::QueueSoundCloudPlaylist { songs, .. } => {
+                    songs.iter().any(|song| is_apple(&song.track))
+                }
                 // Named one by one, so a new command that adds songs has to be decided here. The pending question holds no
                 // Apple song by now: take_apple dropped it.
                 Command::ResolveKeepQueue { .. }

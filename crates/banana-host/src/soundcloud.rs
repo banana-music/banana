@@ -1,3 +1,10 @@
+mod playlist;
+
+pub use playlist::{
+    Access, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS, Member,
+    PlaylistRequest, ResolvedPlaylist, resolve_playlist,
+};
+
 use super::Router;
 use banana_api::{
     ApiError,
@@ -84,6 +91,17 @@ impl LinkRequest {
     }
 }
 
+/// Another song was started after this link was asked for: the link is still added, behind it, and does not take
+/// over a choice the listener made later.
+fn keep_the_later_choice(command: &mut Command) {
+    if let Command::QueueSoundCloud { placement, .. }
+    | Command::QueueSoundCloudPlaylist { placement, .. } = command
+        && *placement == SoundCloudPlacement::Now
+    {
+        *placement = SoundCloudPlacement::Next;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SoundCloud {
     pub(super) enabled: bool,
@@ -91,6 +109,11 @@ pub(super) struct SoundCloud {
     commands: Vec<PlayerCommand>,
     /// The link waiting for the shell's lookup, where it goes, and the play count when it was asked for.
     request: Option<(Permalink, SoundCloudPlacement, u64)>,
+    /// A playlist link waiting for the shell to list it (see [`playlist`]), with the same two.
+    list_request: Option<(Permalink, SoundCloudPlacement, u64)>,
+    /// The playlist the shell is listing.
+    listing: Option<playlist::Waiting>,
+    last_list: u32,
     in_flight: bool,
     epoch: u64,
     /// Counts the commands that start a song: a link asked for before one of them cannot start its own song after it.
@@ -121,13 +144,8 @@ impl Router {
         let overruled = result.plays != self.soundcloud.plays;
         match result.result {
             Ok(mut command) => {
-                // Another song was started after this link was asked for: the link is still added, behind it, and
-                // does not take over a choice the listener made later.
-                if overruled
-                    && let Command::QueueSoundCloud { placement, .. } = &mut command
-                    && *placement == SoundCloudPlacement::Now
-                {
-                    *placement = SoundCloudPlacement::Next;
+                if overruled {
+                    keep_the_later_choice(&mut command);
                 }
                 self.queue_resolved_link(command)
             }
@@ -149,6 +167,9 @@ impl Router {
                 if matches!(
                     command,
                     Command::QueueSoundCloud {
+                        placement: SoundCloudPlacement::Now,
+                        ..
+                    } | Command::QueueSoundCloudPlaylist {
                         placement: SoundCloudPlacement::Now,
                         ..
                     }
@@ -197,6 +218,7 @@ impl SoundCloud {
     pub(super) fn invalidate_links(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.request = None;
+        self.list_request = None;
     }
 
     pub(super) fn request_link(
@@ -204,22 +226,19 @@ impl SoundCloud {
         permalink: Permalink,
         placement: SoundCloudPlacement,
     ) -> Vec<Outbound> {
-        // A playlist's member credit only arrives from the widget after that
-        // member has started playing, so a playlist could play with the
-        // playlist's or the previous member's credit. Until a member's credit
-        // can be resolved before its audio starts, only single tracks are
-        // accepted: their credit comes from oEmbed before they are queued.
-        if permalink.is_playlist() {
-            return vec![Outbound::Error {
-                code: IpcError::NotAllowed,
-            }];
-        }
-        if self.in_flight || self.request.is_some() {
+        if self.in_flight || self.request.is_some() || self.list_request.is_some() {
             return vec![Outbound::Error {
                 code: IpcError::SoundCloudLookupBusy,
             }];
         }
-        self.request = Some((permalink, placement, self.plays));
+        // A track is looked up as it is. A playlist is listed by the shell and settled song by song, so each song is
+        // credited to its own uploader before it is queued (see [`playlist`]).
+        let pending = if permalink.is_playlist() {
+            &mut self.list_request
+        } else {
+            &mut self.request
+        };
+        *pending = Some((permalink, placement, self.plays));
         Vec::new()
     }
 
@@ -341,41 +360,6 @@ mod tests {
                 current, playing, ..
             } => current.map(|view| (view, playing)),
             QueueSnapshot::Locked { .. } => None,
-        }
-    }
-
-    #[test]
-    fn playlist_links_are_refused_until_member_credit_can_precede_playback() {
-        for mode in [HostMode::Demo, HostMode::Local] {
-            let mut router = Router::new(mode);
-            router.enable_soundcloud();
-            let playlist = Permalink::parse("https://soundcloud.com/curator/sets/mix").unwrap();
-            assert!(matches!(
-                router
-                    .relay(Inbound::AddSoundCloudLink(playlist, Default::default()))
-                    .as_slice(),
-                [Outbound::Error {
-                    code: IpcError::NotAllowed
-                }]
-            ));
-            assert!(router.take_soundcloud_link().is_none(), "no lookup starts");
-            assert!(
-                matches!(router.snapshot(), QueueSnapshot::Open { current: None, ref picks, .. } if picks.is_empty())
-            );
-            router.relay(Inbound::Command(Command::TogglePlay));
-            assert!(
-                router.take_soundcloud_commands().is_empty(),
-                "nothing loads"
-            );
-            // A refused playlist does not hold the one-at-a-time slot.
-            assert!(
-                router
-                    .relay(Inbound::AddSoundCloudLink(
-                        Permalink::parse("https://soundcloud.com/artist/song").unwrap(),
-                        Default::default()
-                    ))
-                    .is_empty()
-            );
         }
     }
 
@@ -550,6 +534,172 @@ mod tests {
             }
             assert!(router.take_soundcloud_commands().is_empty());
         }
+    }
+
+    fn song(name: &str) -> TrackMeta {
+        TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                Permalink::parse(&format!("https://soundcloud.com/artist/{name}")).unwrap(),
+            ),
+            library_id: None,
+            title: name.to_owned().into(),
+            artist: "Artist".to_owned().into(),
+            album: None,
+            duration_ms: Some(200_000),
+        }
+    }
+
+    fn page(query_id: u32, tracks: Vec<TrackMeta>) -> Outbound {
+        Outbound::ProviderArtistTracks {
+            source: "soundcloud".into(),
+            query_id,
+            tracks,
+            next: None,
+            partial: false,
+            failed: false,
+        }
+    }
+
+    fn cover(query_id: u32, index: u32, path: &str) -> Outbound {
+        Outbound::ProviderBrowseArt {
+            source: "soundcloud".into(),
+            query_id,
+            covers: vec![banana_ipc::ProviderCover {
+                index,
+                art_url: path.into(),
+                of: None,
+            }],
+        }
+    }
+
+    fn start_list(tracks: Vec<TrackMeta>) -> Inbound {
+        Inbound::Command(Command::StartList {
+            list: 1,
+            source: banana_core::track::SourceRef {
+                kind: banana_core::track::SourceKind::Artist,
+                id: banana_core::ids::SourceId::new("https://soundcloud.com/artist").unwrap(),
+                title: "Artist".to_owned().into(),
+            },
+            tracks,
+        })
+    }
+
+    fn lane(router: &Router) -> Vec<banana_core::session::EntryView> {
+        match router.snapshot_message(router.snapshot()) {
+            Outbound::Snapshot(QueueSnapshot::Open { lane, .. }) => lane,
+            _ => panic!("open snapshot"),
+        }
+    }
+
+    #[test]
+    fn a_list_an_add_on_named_is_queued_in_one_step_without_a_lookup() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        router.enable_addons();
+        let songs: Vec<_> = (0..76).map(|n| song(&format!("song-{n}"))).collect();
+        router.allow_addon_tracks(&[page(1, songs[..50].to_vec()), page(2, songs[50..].to_vec())]);
+        router.take_soundcloud_commands();
+        // The page's words do not count, and a song no add-on named stays out.
+        let mut sent = songs.clone();
+        sent[0].artist = "Somebody else".to_owned().into();
+        sent.push(song("unknown"));
+        let out = router.relay(start_list(sent));
+        assert!(
+            !out.iter()
+                .any(|message| matches!(message, Outbound::Error { .. }))
+        );
+        assert_eq!(
+            out.iter()
+                .filter(|message| matches!(message, Outbound::Notice(_)))
+                .count(),
+            1
+        );
+        let (view, _) = current(&router).unwrap();
+        assert_eq!(view.entry.track, songs[0]);
+        let waiting: Vec<_> = lane(&router)
+            .into_iter()
+            .map(|view| view.entry.track)
+            .collect();
+        assert_eq!(waiting, songs[1..]);
+        assert!(router.take_soundcloud_link().is_none(), "no lookup");
+        // Only the song that plays goes to the SoundCloud player.
+        let windows: Vec<_> = router
+            .take_soundcloud_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                PlayerCommand::LoadWindow(window) => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].current.as_ref().unwrap().track, songs[0]);
+        assert_eq!(windows[0].next, [None, None]);
+    }
+
+    #[test]
+    fn covers_reach_the_queue_when_they_arrive_and_once_per_tick() {
+        const LATER: &str = "/art/fedcba9876543210fedcba9876543210.png";
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        router.enable_addons();
+        let songs = vec![song("one"), song("two"), song("three")];
+        router.allow_addon_tracks(&[page(7, songs.clone()), cover(7, 2, LOCAL_ART)]);
+        router.relay(start_list(songs.clone()));
+        let art = |router: &Router| {
+            lane(router)
+                .into_iter()
+                .map(|view| view.art_url)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(art(&router), [Some(LOCAL_ART.to_owned()), None]);
+        router.tick(10);
+        // Listed again: the cover stays. Place 0 is the page's own picture, and a remote address never counts.
+        router.allow_addon_tracks(&[
+            page(8, songs),
+            cover(8, 3, "https://i1.sndcdn.com/artworks-mix.jpg"),
+            cover(8, 0, LATER),
+            cover(9, 3, LATER),
+        ]);
+        assert_eq!(art(&router), [Some(LOCAL_ART.to_owned()), None]);
+        let snapshots = |out: Vec<Outbound>| {
+            out.iter()
+                .filter(|message| matches!(message, Outbound::Snapshot(_)))
+                .count()
+        };
+        assert_eq!(snapshots(router.tick(20)), 0);
+        router.allow_addon_tracks(&[cover(8, 1, LATER), cover(8, 3, LATER)]);
+        assert_eq!(snapshots(router.tick(30)), 1);
+        assert_eq!(snapshots(router.tick(40)), 0);
+        assert_eq!(
+            art(&router),
+            [Some(LOCAL_ART.to_owned()), Some(LATER.to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_listed_song_needs_soundcloud_and_a_playlist_link_never_counts() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_addons();
+        router.allow_addon_tracks(&[page(1, vec![song("one")])]);
+        let refused = |out: Vec<Outbound>| {
+            matches!(
+                out.as_slice(),
+                [Outbound::Error {
+                    code: IpcError::NotAllowed
+                }]
+            )
+        };
+        assert!(refused(router.relay(start_list(vec![song("one")]))));
+        router.enable_soundcloud();
+        let set = TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                Permalink::parse("https://soundcloud.com/artist/sets/mix").unwrap(),
+            ),
+            ..song("set")
+        };
+        router.allow_addon_tracks(&[page(2, vec![set.clone()])]);
+        assert!(refused(router.relay(start_list(vec![set]))));
+        assert!(!refused(router.relay(start_list(vec![song("one")]))));
     }
 
     /// Dormant until playlists are accepted again: the data path a later slice

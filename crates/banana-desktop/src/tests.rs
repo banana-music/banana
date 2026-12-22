@@ -1051,6 +1051,38 @@ mod settings_wiring {
         assert_eq!(load_prefs(&store).0.volume, 47);
     }
 
+    /// Windows ends the process as soon as this returns, so it must not return before the file is written.
+    #[test]
+    fn the_last_save_is_on_disk_before_the_wait_for_it_ends() {
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(volume_frame(53)).unwrap();
+        assert!(core.save_and_stop(TIMEOUT));
+        assert_eq!(store.writes(), 1);
+        assert_eq!(load_prefs(&store).0.volume, 53);
+        worker.join().unwrap();
+        assert!(core.save_and_stop(TIMEOUT), "nothing left to wait for");
+        assert_eq!(store.writes(), 1);
+
+        // A disk that hangs must not hold Windows up.
+        struct Stuck(mpsc::Receiver<()>);
+        impl PrefsBackend for Stuck {
+            fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn write_atomic(&mut self, _: &[u8]) -> std::io::Result<()> {
+                let _ = self.0.recv();
+                Ok(())
+            }
+        }
+        let (free, stuck) = mpsc::channel();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(Stuck(stuck)));
+        core.send(volume_frame(53)).unwrap();
+        assert!(!core.save_and_stop(Duration::from_millis(50)));
+        drop(free);
+        worker.join().unwrap();
+    }
+
     #[test]
     fn a_setting_change_during_a_volume_wait_writes_at_once_with_the_new_volume() {
         let store = CountingBackend::default();

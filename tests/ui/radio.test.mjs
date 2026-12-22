@@ -7,7 +7,7 @@ import { installEnv, localId, localLibrary, eachSong } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const { A, LIB, SET, onBridge } = await import('../../ui/js/host.js');
+const { A, LIB, SET, onBridge, played } = await import('../../ui/js/host.js');
 // The fake host never answers the first library and settings requests, so mark both as already received;
 // host messages must not add catch-up requests to the calls these tests check.
 LIB.got = true; SET.got = true;
@@ -105,6 +105,18 @@ test('local radio caps each artist and the mix length, skips SoundCloud/Apple, a
  // A one-song library stops cleanly at the seed.
  const tiny = new Map([['seed', songs.get('seed')]]);
  assert.deepEqual(localMix('seed', { songs: tiny, albums, rng: () => 0.5 }), ['seed']);
+});
+
+test('local radio uses a first real play as 1, not a hash value', () => {
+ reset();
+ onBridge({ op: 'library', payload: localLibrary([{ id: 'al.a', size: 3, title: 'Album A' }]) });
+ store.likes.clear(); store.recent = []; store.songPlays = {}; env.take();
+ const ids = [...Lib.songs.keys()].filter(id => id.startsWith('l.')).sort();
+ played(ids[0]);
+ assert.equal(store.songPlays[ids[0]], 1);
+ const opts = { songs: Lib.songs, albums: Lib.albums, likes: store.likes, recent: store.recent, rng: () => 0.5 };
+ assert.deepEqual(localMix(ids[1], { ...opts, plays: store.songPlays }), localMix(ids[1], { ...opts, plays: { [ids[0]]: 1 } }));
+ reset();
 });
 
 // ---------- menu and contracts ----------
@@ -469,4 +481,16 @@ test('a SoundCloud link picked in search plays on its own and nothing is invente
  assert.equal(env.take().some(([op]) => op === 'addToEnd' || op === 'appleMix'), false);
  assert.equal(toastEl.hidden, true, 'no unavailable line when Autoplay is off');
  Lib.songs.delete(sc.id);
+});
+
+test('local radio skips unplayable songs and a seed that cannot play', () => {
+ const songs = new Map([
+  ['seed', { id: 'seed', artistId: 'a', albumId: 'al' }],
+  ['good', { id: 'good', artistId: 'a', albumId: 'al' }],
+  ['opus', { id: 'opus', artistId: 'a', albumId: 'al', unplayable: 'opus' }],
+ ]);
+ const albums = new Map([['al', { id: 'al', genre: 'Rock' }]]);
+ assert.deepEqual(localMix('seed', { songs, albums, rng: () => 0.5 }), ['seed', 'good']);
+ assert.deepEqual(localMix('opus', { songs, albums, rng: () => 0.5 }), []);
+ assert.deepEqual(localMix('seed', { songs, albums, includeSeed: false, rng: () => 0.5 }), ['good']);
 });

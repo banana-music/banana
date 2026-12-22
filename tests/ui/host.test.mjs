@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installEnv, localLibrary, localId, eachSong, earlierSongs } from './env.mjs';
 
-const env = installEnv();
+const env = installEnv({retried: true});
 const host = await import('../../ui/js/host.js');
 const { A, entryOf, onBridge, live } = host;
 const { Lib, S, H, loadLibrary } = await import('../../ui/js/state.js');
@@ -181,4 +181,37 @@ test('a finished scan asks for the library again only when the library changed',
   assert.equal(asks({ libraryRev: 3 }, { libraryRev: 3 }), 0);
   assert.equal(asks({ libraryRev: 3 }, { libraryRev: 4 }), 1);
   assert.equal(asks({}, {}), 1, 'a host without a library number is asked after every scan');
+});
+
+test('Opus songs never start or join the queue, and a library or artist with one still skips it in host collections', () => {
+ const raw = localLibrary([{ id: 'al.a', size: 3 }]);
+ raw.songs[0].unplayable = 'opus';
+ loadLibrary(cleanLibrary(raw)); env.take();
+ const ids = localLibraryIds(Lib), opus = raw.songs[0].id;
+ assert.equal(Lib.songs.get(opus).unplayable, 'opus');
+ const plays = calls => calls.filter(([op]) => ['playNow', 'playNext', 'addToEnd'].includes(op)).map(([op, p]) => [op, p.track.identity.local]);
+ // The whole library still starts on the host, at the first playable song; the host leaves out its Opus song.
+ A.playList(ids, 0, LIBRARY);
+ const sent = env.take();
+ assert.deepEqual(sent, [['startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: 1}]], 'Play all uses the host library collection');
+ assert.deepEqual(plays(sent), []);
+ // Shuffle also picks a playable start inside the host collection, not the Opus song.
+ S.shuffle = false;
+ const shuffled = withRandom(0.5, () => { A.playList(ids, 0, LIBRARY, true); return env.take(); });
+ assert.deepEqual(shuffled.filter(([op]) => op === 'startCollection'), [['startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: 2}]], 'Shuffle starts at the picked playable song');
+ assert.deepEqual(plays(shuffled), []);
+ A.queueNext([opus, localId(2)]);
+ assert.deepEqual(plays(env.take()), [['playNext', localId(2)]]);
+ A.addToQueue([opus]);
+ assert.deepEqual(env.take(), []);
+ A.playSong(opus);
+ assert.deepEqual(env.take(), []);
+ // An artist with an Opus song plays its other songs explicitly instead of starting the host collection.
+ const raw2 = localLibrary([{ id: 'al.a', size: 2 }, { id: 'al.b', size: 2 }]);
+ raw2.songs[0].unplayable = 'opus';
+ loadLibrary(cleanLibrary(raw2)); env.take();
+ A.playList(localLibraryIds(Lib), 0, { kind: 'artist', id: 'ar.one', title: 'Artist One' });
+ const artistSent = env.take();
+ assert.ok(!artistSent.some(([op]) => op === 'startCollection'));
+ assert.deepEqual(eachSong(artistSent).map(([, p]) => p.track.identity.local).sort(), [localId(2), localId(3), localId(4)].sort());
 });

@@ -58,7 +58,7 @@ export function noteDuration(id, tr) {
  if (addonSong(s) && ms > 0) s.durationMs = ms;
 }
 export function metaOf(id) {
- // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
+ // The host refuses a SoundCloud song that no add-on listed, so a row's song goes by its link and a page's songs as a list (soundcloud.js).
  const s = song(id); if (!s || s.sc) return null;
  // Provider songs play by their own service id; the qualified library id never becomes the playback identity.
  let identity = s.identity;
@@ -72,8 +72,11 @@ export function metaOf(id) {
 }
 export function artistSongs(aid) { return [...Lib.songs.values()].filter(s => s.artistId === aid); }
 export function artistAlbums(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).sort((a, b) => String(b.released).localeCompare(String(a.released))); }
-// The demo library gets made-up counts. The listener's own songs start at zero, because their counts are kept.
-export function songPlays(id) { return store.songPlays[id] ?? (Lib.data && Lib.data.local ? 0 : hashHue(id) % 50); }
+/* Only the demo keeps sample play counts. Other libraries start at zero, so a first play saves 1. */
+export function songPlays(id) {
+ const demo = Lib.data && Lib.data.demo === true && Lib.data.local !== true;
+ return store.songPlays[id] ?? (demo ? hashHue(id) % 50 : 0);
+}
 
 /* ---------- Persistent state ---------- */
 /* The desktop window runs in private mode, so its localStorage is empty after every quit. There the host keeps this state in
@@ -105,8 +108,8 @@ function readAppleSaved() {
   return Array.isArray(list) ? list : [];
  } catch { return []; }
 }
-/* Banana-owned local likes for songs found through Apple Music search. Apple gives Banana no rating write, so these
-   are kept on this PC only and never pretend to be Apple Music Favorites. They are keyed by the stable catalog id so a
+/* Banana-owned local likes for songs found through Apple Music search. They are kept on this PC and never pretend to
+   be Apple Music Favorites; only a click sends one there or takes it back (appleFavorites.js). They are keyed by the stable catalog id so a
    repeat search, duplicate rows and Liked songs share one state, and the small metadata copy lets Liked songs draw them
    after a restart. Values only: no host token, URL or reference is stored. Writes and reads both keep at most
    APPLE_LIKES_MAX entries, oldest likedAt first to go, so the persisted list never loses the newest likes on reload. */
@@ -259,6 +262,7 @@ export const store = (() => {
   plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
    ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   coverInSidebar: s.coverInSidebar === true,
+  npLyrics: s.npLyrics === true,
   miniOnTop: s.miniOnTop !== false,
   appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
@@ -284,7 +288,7 @@ export function listenerDocument(keep) {
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
   plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
   plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
-  coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
 function write(urgent = false) {
@@ -315,11 +319,14 @@ export function flushSave() {
  clearTimeout(saveTimer); saveTimer = 0; write(true);
 }
 
-export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
+export const S = {cur: null, playing: false, playPending: false, fadeMs: 0, posMs: 0, at: performance.now(), up: [], upMore: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 /* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
    Repeat one restarting the same entry at its end. Never persisted. */
 export const seekMarker = {count: 0};
 export const curSong = () => S.cur ? song(S.cur.song) : null;
+/* How many songs wait in Up next. `S.up` holds the first of them, as many as fit one message from the host, and `S.upMore` counts
+   the others. */
+export const upTotal = () => S.up.length + S.upMore;
 /* Whether the player shows this song: the current song or one in Up next. */
 export const inPlayer = id => !!(S.cur && S.cur.song === id) || S.up.some(e => e.song === id);
 export function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
@@ -327,6 +334,6 @@ export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
    from Windows each time and lists it as locked where it cannot. */
 export const H = {settings: null};
-export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume'];
+export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume', 'onlineLyrics'];
 export let seekDrag = false;
 export function setSeekDrag(v) { seekDrag = v; }

@@ -481,7 +481,7 @@ fn seek_preview_and_cancel_are_display_only_and_switching_track_clears_preview()
     for position_ms in [1000, 1100, 1200] {
         assert!(matches!(
             command(&mut s, Command::SeekPreview { position_ms }).as_slice(),
-            [Effect::State(_)]
+            [Effect::Position { entry, position_ms: shown }] if *entry == current && *shown == position_ms
         ));
     }
     assert!(matches!(
@@ -500,7 +500,10 @@ fn seek_preview_and_cancel_are_display_only_and_switching_track_clears_preview()
     );
     assert!(matches!(
         command(&mut s, Command::SeekCancel).as_slice(),
-        [Effect::State(_)]
+        [Effect::Position {
+            position_ms: 800,
+            ..
+        }]
     ));
     assert!(matches!(
         s.snapshot(),
@@ -523,6 +526,38 @@ fn seek_preview_and_cancel_are_display_only_and_switching_track_clears_preview()
         s.snapshot(),
         QueueSnapshot::Open { position_ms: 0, .. }
     ));
+}
+
+#[test]
+fn a_position_report_moves_the_place_without_the_queue() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let revision = s.resume_revision();
+    let effects = s.handle(Input::Player(PlayerReport::Position {
+        entry: current,
+        position_ms: 250,
+    }));
+    assert_eq!(
+        effects,
+        [Effect::Position {
+            entry: current,
+            position_ms: 250
+        }]
+    );
+    assert_ne!(s.resume_revision(), revision, "the saved place follows it");
+    let QueueSnapshot::Open {
+        current: Some(view),
+        lane,
+        upcoming_count,
+        position_ms,
+        ..
+    } = s.snapshot_of_current()
+    else {
+        panic!("open snapshot");
+    };
+    assert_eq!((view.entry.id, position_ms), (current, 250));
+    assert_eq!((lane.len(), upcoming_count), (0, 1));
 }
 
 #[test]
@@ -766,6 +801,47 @@ fn a_buffered_song_removed_by_listener_is_reconstructed_from_previous_window() {
         notice(&undo(&mut s, UndoScope::Global)).kind,
         NoticeKind::NothingToUndo
     );
+}
+
+/// The engine says that a song fades in just before it starts, so the first snapshot of that song already has it.
+#[test]
+fn the_snapshot_says_for_how_long_the_current_song_fades_in() {
+    let fading = |s: &Session| match s.snapshot() {
+        QueueSnapshot::Open { crossfade_ms, .. } => crossfade_ms,
+        QueueSnapshot::Locked { .. } => panic!("open"),
+    };
+    let report = |entry, duration_ms| Input::Player(PlayerReport::Crossfade { entry, duration_ms });
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    let (a, b, c) = (
+        s.queue.current.as_ref().unwrap().id,
+        s.queue.lane[0].id,
+        s.queue.lane[1].id,
+    );
+    s.handle(Input::Player(PlayerReport::Ended { entry: a }));
+    assert!(s.handle(report(b, 6_000)).is_empty(), "not current yet");
+    let effects = s.handle(Input::Player(PlayerReport::Started { entry: b }));
+    assert!(matches!(
+        effects[0],
+        Effect::State(QueueSnapshot::Open {
+            crossfade_ms: Some(6_000),
+            position_ms: 0,
+            ..
+        })
+    ));
+    command(&mut s, Command::TogglePlay);
+    assert_eq!(fading(&s), Some(6_000), "a pause holds it");
+    assert!(s.handle(report(a, 0)).is_empty(), "another song");
+    assert_eq!(s.handle(report(b, 0)).len(), 1);
+    assert_eq!(fading(&s), None, "the mix is over");
+    // A seek ends it at once, and so does another song.
+    s.handle(report(b, 6_000));
+    command(&mut s, Command::SeekCommit { position_ms: 900 });
+    assert_eq!(fading(&s), None);
+    s.handle(report(b, 6_000));
+    command(&mut s, Command::Next);
+    assert_eq!(s.queue.current.as_ref().unwrap().id, c);
+    assert_eq!(fading(&s), None);
 }
 
 #[test]
@@ -2771,4 +2847,215 @@ fn undo_of_a_new_list_brings_back_the_round_before_it() {
     undo(&mut s, UndoScope::Notice(notice(&started).undo.unwrap()));
     assert_eq!(titles(&s.queue.lane), ["5"]);
     assert_eq!(played(&mut s, 7), ["5", "1", "2", "3", "4", "5", "1"]);
+}
+
+fn soundcloud_list(s: &mut Session, names: &[&str]) {
+    let tracks = names
+        .iter()
+        .map(|name| TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                crate::soundcloud::Permalink::parse(&format!(
+                    "https://soundcloud.com/artist/{name}"
+                ))
+                .unwrap(),
+            ),
+            ..track(name)
+        })
+        .collect();
+    command(
+        s,
+        Command::StartList {
+            list: 1,
+            source: source("artist"),
+            tracks,
+        },
+    );
+}
+
+fn fail(s: &mut Session) {
+    let entry = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Failed {
+        entry,
+        reason: UnavailableReason::SoundCloudUnavailable,
+    }));
+}
+
+#[test]
+fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two", "three", "four", "five", "six"]);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("two", true));
+    let entry = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Started { entry }));
+    // The count starts again after a song that plays, and three in a row stop at the third.
+    fail(&mut s);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("four", true));
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("four", false));
+    assert_eq!(titles(&s.queue.lane), ["five", "six"]);
+}
+
+#[test]
+fn soundcloud_failures_between_other_songs_do_not_add_up() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two", "three", "four"]);
+    for next in ["a", "b", "c"] {
+        pick(&mut s, next);
+        fail(&mut s);
+        assert_eq!((playing(&s), s.playing), (next, true));
+        let entry = s.queue.current.as_ref().unwrap().id;
+        s.handle(Input::Player(PlayerReport::Ended { entry }));
+        s.handle(Input::Tick { now_ms: 0 });
+    }
+    assert_eq!((playing(&s), s.playing), ("four", true));
+}
+
+#[test]
+fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two"]);
+    command(&mut s, Command::TogglePlay);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("one", false));
+    assert!(s.current_unavailable());
+    command(&mut s, Command::Next);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("two", false));
+    command(&mut s, Command::Previous);
+    assert_eq!(playing(&s), "one");
+    assert!(!s.current_unavailable());
+}
+
+fn soundcloud_song(n: u8) -> SoundCloudSong {
+    SoundCloudSong {
+        track: TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                crate::soundcloud::Permalink::parse(&format!(
+                    "https://soundcloud.com/up{n}/song{n}"
+                ))
+                .unwrap(),
+            ),
+            library_id: None,
+            title: PlainText::sanitize(&format!("Song {n}")),
+            artist: PlainText::sanitize(&format!("Uploader {n}")),
+            album: None,
+            duration_ms: None,
+        },
+        thumbnail_url: None,
+    }
+}
+
+#[test]
+fn a_soundcloud_playlist_joins_up_next_in_order_as_one_run_with_one_undo_step() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    pick(&mut s, "OldPick");
+    let effects = command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: Some(PlainText::sanitize("Mix")),
+            songs: (1..=3).map(soundcloud_song).collect(),
+            placement: Default::default(),
+        },
+    );
+    // Playlist order, ahead of the older pick, then the rest of the queue.
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(
+        titles(&upcoming),
+        ["Song 1", "Song 2", "Song 3", "OldPick", "B"]
+    );
+    // Each song is its own SoundCloud entry credited to its own uploader.
+    for (n, entry) in upcoming.iter().take(3).enumerate() {
+        assert_eq!(entry.track.artist.as_str(), format!("Uploader {}", n + 1));
+        assert!(matches!(
+            entry.origin,
+            Origin::SoundCloud {
+                sound_url: None,
+                ..
+            }
+        ));
+    }
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Notice(notice) if matches!(&notice.kind, NoticeKind::Added { title, then }
+            if title.as_str() == "Mix" && then.as_ref().is_some_and(|t| t.as_str() == "OldPick"))
+    )));
+    // One Undo step takes the whole run back out.
+    undo(&mut s, UndoScope::Global);
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming), ["OldPick", "B"]);
+    // Without a title the notice names the first song; with no songs nothing changes.
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: vec![soundcloud_song(9)],
+            placement: Default::default(),
+        },
+    );
+    assert_eq!(
+        s.queue.upcoming().next().unwrap().track.title.as_str(),
+        "Song 9"
+    );
+    let before = s.resume_revision();
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: Vec::new(),
+            placement: Default::default(),
+        },
+    );
+    assert_eq!(s.resume_revision(), before);
+    // To the end of the queue: behind everything, in playlist order, and one Undo step.
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    let held = titles(&upcoming).len();
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: (21..=22).map(soundcloud_song).collect(),
+            placement: SoundCloudPlacement::End,
+        },
+    );
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming)[held..], ["Song 21", "Song 22"]);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(s.queue.upcoming().count(), held);
+    // Play now: the first starts, the rest go ahead of the queue.
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: (31..=33).map(soundcloud_song).collect(),
+            placement: SoundCloudPlacement::Now,
+        },
+    );
+    assert_eq!(
+        s.queue.current.as_ref().unwrap().track.title.as_str(),
+        "Song 31"
+    );
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming)[..2], ["Song 32", "Song 33"]);
+    assert_eq!(upcoming.len(), held + 2);
+}
+
+#[test]
+fn a_soundcloud_playlist_added_at_the_end_plays_before_the_list_starts_again() {
+    let mut s = session();
+    start_list(&mut s, 1, "mine", &["A", "B"]);
+    repeat_all(&mut s);
+    assert_eq!(played(&mut s, 1), ["B"]);
+    assert_eq!(titles(&s.queue.lane), ["A", "B"], "the next round waits");
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: vec![soundcloud_song(1), soundcloud_song(2)],
+            placement: SoundCloudPlacement::End,
+        },
+    );
+    assert_eq!(played(&mut s, 4), ["Song 1", "Song 2", "A", "B"]);
 }
