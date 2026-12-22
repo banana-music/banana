@@ -23,14 +23,16 @@ const WIDTHS = [3, 4, 5, 6, 7.5, 9], SMALL = .35, GLOWS = {width: 1024, height: 
 const glows = {look: '', sheet: null, g: null, cells: new Map(), x: 0, y: 0, row: 0};
 function glowOf(text, wide, font) {
  const look = font(1);
- const room = Math.ceil(3 * WIDTHS.at(-1) * SMALL) + 1, w = Math.ceil(wide * SMALL) + 2 * room, h = Math.ceil(40 * SMALL) + 2 * room;
- if (glows.look !== look || !glows.cells.has(text) && glows.y + h > GLOWS.height) {
+ const room = Math.ceil(3 * WIDTHS.at(-1) * SMALL) + 1, w = Math.ceil(wide * SMALL) + 2 * room, h = Math.ceil(40 * SMALL) + 2 * room, all = w * WIDTHS.length;
+ // Past the end of its row a glow goes to the next one, and that one has to fit too.
+ const top = glows.x + all > GLOWS.width ? glows.y + glows.row : glows.y;
+ if (glows.look !== look || !glows.cells.has(text) && top + h > GLOWS.height) {
   if (!glows.sheet) { glows.sheet = document.createElement('canvas'); glows.g = glows.sheet.getContext('2d'); }
   Object.assign(glows.sheet, GLOWS); Object.assign(glows, {look, x: 0, y: 0, row: 0}); glows.cells = new Map();
  }
  let cell = glows.cells.get(text);
  if (cell) return cell;
- const g = glows.g, all = w * WIDTHS.length;
+ const g = glows.g;
  if (glows.x + all > GLOWS.width) { glows.x = 0; glows.y += glows.row; glows.row = 0; }
  cell = {x: glows.x, y: glows.y, w, h, room, foot: room + Math.round(28 * SMALL)};
  WIDTHS.forEach((width, k) => {
