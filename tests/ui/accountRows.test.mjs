@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 
-const env = installEnv();
+const env = installEnv({retried: true});
 // The menu places itself in the window.
 globalThis.innerWidth = 1000;
 globalThis.innerHeight = 800;
