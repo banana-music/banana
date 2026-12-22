@@ -67,7 +67,7 @@ export function onArtistPlay(payload) {
 const LIST_PART_SONGS = 200;
 // Leaves room for the envelope, the source and the number in a 64 KiB frame.
 const LIST_PART_BYTES = 60000;
-const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist'};
+const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist'};
 let listNumber = 0;
 function listParts(tracks) {
  const parts = [], encoder = new TextEncoder();
@@ -158,7 +158,7 @@ const CANCELLED_QUIET_MS = 1500;
    song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
    page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
 export const PLAY = {bounded: false};
-const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'playlist', 'album']);
+const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'scArtist', 'scAlbum', 'scPlaylist', 'playlist', 'album']);
 export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
 
 /* Actions: one surface for the UI, two engines behind it */
@@ -231,6 +231,26 @@ export const A = {
     artistPlay = {request, list, artist: src.id, ids: new Set([...queued, ...ids.map(id => metaOf(id)?.identity?.catalog)])};
     if (route.name === 'appleArtist' && route.id === src.id) renderView({keepFocus: true});
    }
+  }
+ },
+ /* The songs of a SoundCloud page, as the add-on listed them: the host has its own copy of each. They start like any other
+    list, the first one playing. Returns the list's number, for the songs of later pages. */
+ startTracks(tracks, src, shuffle = false) {
+  noteSongDirection('next');
+  PLAY.bounded = isBoundedSource(src);
+  cancelRelated();
+  cancelQueueJobs();
+  if (shuffle && !S.shuffle) send('setShuffle', {on: true});
+  return startList(tracks, src);
+ },
+ // Whether the list that plays, or waits behind the listener's own songs, came from `src`.
+ playsFrom(src) { return !!S.source && S.source.id === listSource(src).id; },
+ extendTracks(list, tracks) { queueListParts(list, listParts(tracks)); },
+ /* The same songs at the end of the queue, in one step with one Undo. A later part of a list says nothing. */
+ addTracks(tracks, later = false) {
+  for (const [i, part] of listParts(tracks).entries()) {
+   if (later || i) quiet(1, 'inserted', '');
+   send('insertBefore', {tracks: part, before: null});
   }
  },
  playSong(id, ctx, rowIndex) {

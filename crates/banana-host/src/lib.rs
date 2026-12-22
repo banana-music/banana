@@ -416,6 +416,7 @@ impl Router {
     pub fn snapshot_with_art(&self) -> QueueSnapshot {
         let mut snapshot = self.session.snapshot();
         self.apple_art(&mut snapshot);
+        self.addons.soundcloud_art(&mut snapshot);
         snapshot
     }
 
@@ -1045,6 +1046,7 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        outbound.extend(self.soundcloud_covers());
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;
@@ -1184,8 +1186,17 @@ impl Router {
     }
 
     fn prepare_track(&self, track: TrackMeta) -> Result<TrackMeta, IpcError> {
-        if matches!(track.identity, TrackIdentity::Addon(_)) {
-            // Never the page's metadata: only what an add-on search gave the router.
+        if let TrackIdentity::SoundCloud(_) = &track.identity
+            && !self.soundcloud.enabled
+        {
+            return Err(IpcError::NotAllowed);
+        }
+        if matches!(
+            track.identity,
+            TrackIdentity::Addon(_) | TrackIdentity::SoundCloud(_)
+        ) {
+            // Never the page's metadata: only what an add-on's answer gave the router. For a SoundCloud song that is also
+            // the credit it plays with.
             return self
                 .addons
                 .allowed_track(&track.identity)
@@ -1208,9 +1219,7 @@ impl Router {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
-            // An add-on's track would need the add-on to play it, and its credit from the add-on's own answer.
-            (TrackIdentity::SoundCloud(_), _)
-            | (TrackIdentity::Local(_), HostMode::Demo)
+            (TrackIdentity::Local(_), HostMode::Demo)
             | (_, HostMode::Local) => Err(IpcError::NotAllowed),
             _ => Ok(track),
         }
@@ -1306,6 +1315,7 @@ impl Router {
 
     fn snapshot_message(&self, mut snapshot: QueueSnapshot) -> Outbound {
         self.apple_art(&mut snapshot);
+        self.addons.soundcloud_art(&mut snapshot);
         if self.mode == HostMode::Local || self.soundcloud.enabled {
             local::snapshot(snapshot)
         } else {

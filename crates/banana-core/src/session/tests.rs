@@ -2717,3 +2717,65 @@ fn undo_of_a_new_list_brings_back_the_round_before_it() {
     assert_eq!(titles(&s.queue.lane), ["5"]);
     assert_eq!(played(&mut s, 7), ["5", "1", "2", "3", "4", "5", "1"]);
 }
+
+fn soundcloud_list(s: &mut Session, names: &[&str]) {
+    let tracks = names
+        .iter()
+        .map(|name| TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                crate::soundcloud::Permalink::parse(&format!("https://soundcloud.com/artist/{name}"))
+                    .unwrap(),
+            ),
+            ..track(name)
+        })
+        .collect();
+    command(
+        s,
+        Command::StartList {
+            list: 1,
+            source: source("artist"),
+            tracks,
+        },
+    );
+}
+
+fn fail(s: &mut Session) {
+    let entry = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Failed {
+        entry,
+        reason: UnavailableReason::SoundCloudUnavailable,
+    }));
+}
+
+#[test]
+fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two", "three", "four", "five", "six"]);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("two", true));
+    let entry = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Started { entry }));
+    // The count starts again after a song that plays, and three in a row stop at the third.
+    fail(&mut s);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("four", true));
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("four", false));
+    assert_eq!(titles(&s.queue.lane), ["five", "six"]);
+}
+
+#[test]
+fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two"]);
+    command(&mut s, Command::TogglePlay);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("one", false));
+    assert!(s.current_unavailable());
+    command(&mut s, Command::Next);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("two", false));
+    command(&mut s, Command::Previous);
+    assert_eq!(playing(&s), "one");
+    assert!(!s.current_unavailable());
+}
