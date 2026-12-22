@@ -17,12 +17,14 @@ import {S, album, albumTitle, artistName, curSong, scTrackLink, song, store} fro
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {scCredit, scLogoStatic} from '../soundcloud.js';
-import {autoplayNotice, pickTag} from '../radio.js';
+import {autoplayNotice, isAutoplayPick} from '../radio.js';
+import {AUTO_TEXT, sparkle} from '../ui/autoMark.js';
 import {syncSling} from '../slingshot.js';
 
 let sonicBrand = null;
@@ -39,7 +41,7 @@ export function mountSonicBrand() {
  sonicBrand = brand;
  sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced});
  // The blue copy uses the ring spin alone. Keep the normal equalizer on the original mark.
- const blueMark = $('.bn-brand__layer--blue .bn-brand__mark', sonicBrand);
+ const blueMark = $('.bn-brand__layer--blue .bn-np', sonicBrand);
  blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'brand-mark');
  syncSonicBrand(curSong());
 }
@@ -150,11 +152,15 @@ export function upRowHtml(e, i, list) {
  const more = keyOk(e.key) ? '<button class="iconbtn" data-act="rowMore" data-key="' + esc(e.key) + '"' + (e.unavailable ? ' data-unavailable="true"' : '') + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + title + '">' + icon('more') + '</button>' : '';
  const remove = '<button class="upact" data-act="removeQ"' + dk + ' aria-label="Remove ' + title + ' from Up next" title="Remove from queue">' + icon('x', 2.2) + '</button>';
  const time = !e.unavailable && u.durationMs > 0 ? '<span class="tm">' + fmt(u.durationMs) + '</span>' : '';
- const tag = pickTag(e.key), auto = tag ? '<span class="autotag" title="' + esc(tag.title) + '">' + esc(tag.label) + '</span>' : '';
+ const auto = isAutoplayPick(e.key), mark = auto ? sparkle(12) : '';
  const grip = '<span class="upgrip" aria-hidden="true"></span>';
  // The small cloud mark starts the artist line before the uploader's name, the same size and colour as in search rows.
  const credit = u.sc ? scLogoStatic('SoundCloud', 'sclogo-row', true) : '';
- return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + credit + upArtistHtml(u) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
+ // The artist gives way (ellipsis) before the sparkle does. A row without an artist line carries it after its message.
+ const who = credit + upArtistHtml(u);
+ const artist = e.unavailable && !u.sc ? '' : auto ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + '</span>' : '<span class="ar ellipsis db">' + who + '</span>';
+ const warn = !e.unavailable ? '' : auto && !u.sc ? '<span class="marked">' + upWarn(e.unavailable) + mark + '</span>' : upWarn(e.unavailable);
+ return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : '') + '>' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + artist + warn + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
 }
 
 /* Confirming Clear closes the dialog and empties Up next, so its Clear button disappears in the next redraw. The panel's
@@ -168,8 +174,8 @@ export function restoreUpRowFocus(np, spec, fallback = '[data-act="hideNP"]') {
  const find = sel => typeof np.querySelector === 'function' ? np.querySelector(sel) : null;
  const key = typeof spec.key === 'string' && /^\d+$/.test(spec.key) ? spec.key : null;
  let target = key && spec.act !== 'removeQ' ? find('[data-act="' + spec.act + '"][data-key="' + key + '"]') : null;
- if (!target && spec.act === 'removeQ') {
-  const rows = typeof np.querySelectorAll === 'function' ? np.querySelectorAll('[data-act="removeQ"]') : [];
+ if (!target && ['removeQ', 'rowMore', 'skipU', 'retryU'].includes(spec.act)) {
+  const rows = typeof np.querySelectorAll === 'function' ? np.querySelectorAll('[data-act="' + spec.act + '"]') : [];
   if (rows.length) target = rows[Math.min(spec.row, rows.length - 1)];
  }
  if (!target) target = find(fallback);
@@ -182,8 +188,11 @@ export function upFocusSpec(root) {
  const active = typeof document !== 'undefined' ? document.activeElement : null;
  if (!(active && root && typeof root.contains === 'function' && root.contains(active) && active.dataset)) return null;
  const act = active.dataset.act;
- if (act !== 'jump' && act !== 'removeQ' && act !== 'clearQ') return null;
+ const rowAct = act === 'rowMore' || act === 'skipU' || act === 'retryU';
+ if (act !== 'jump' && act !== 'removeQ' && act !== 'clearQ' && !rowAct) return null;
  const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
+ // Retry also sits beside the current song's warning, outside the list.
+ if (rowAct && !row) return null;
  const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
  return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
 }
@@ -214,7 +223,7 @@ export function renderNP() {
  const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
- np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
+ keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '[data-act="hideNP"]');
  afterQueueRender();
  restoreUpScroll(np, scrolled);
  if (focusHideAfterClear) {
@@ -275,7 +284,7 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickTag(e.key) ? '*' + pickTag(e.key).label : '')), S.locked, side, autoplayNotice()]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.locked, side, autoplayNotice()]);
  // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
  const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
  if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }

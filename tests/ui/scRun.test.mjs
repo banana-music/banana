@@ -6,7 +6,7 @@ import {installEnv} from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const {A, PLAY, onBridge, send, songStarts} = await import('../../ui/js/host.js');
+const {A, LIB: libraryPull, PLAY, onBridge, SET: settingsPull, send, songStarts} = await import('../../ui/js/host.js');
 const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
@@ -73,6 +73,9 @@ function other() {
 
 function setup({feed = true, tracks = range(1, 8), pages = []} = {}) {
  resetAddons(); cancelAdds(); resetLink(); cancelRun();
+ // The fake host has already delivered its library and settings, so bridge messages here never add catch-up requests to
+ // the calls these tests check.
+ libraryPull.got = true; settingsPull.got = true;
  SC.random = Math.random;
  nextId = 100; current = null; lane = []; tail = []; list = null; laneSource = null; shuffle = false; played = []; steps = []; asked = []; request = 900;
  env.take();

@@ -9,6 +9,9 @@ import { installEnv, localLibrary } from './env.mjs';
 globalThis.innerHeight = 1080;
 const env = installEnv();
 const { LIB, SET, onBridge } = await import('../../ui/js/host.js');
+// The fake host never answers the first library and settings requests, so mark both as already received;
+// host messages must not add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { S, H, Lib, song, metaOf, position, store } = await import('../../ui/js/state.js');
 const apple = await import('../../ui/js/apple.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
@@ -312,7 +315,10 @@ test('without a connected account the search shows one line that opens Settings,
     status(state, extra);
     const html = viewSearch('hello');
     const box = section(html);
-    assert.equal(box, '<section class="sec" aria-label="Apple Music"><p class="scmsg">Apple Music isn&#39;t connected. <button class="textlink" data-act="appleSettings">Open Settings</button></p></section>', state);
+    // A player still starting has not said whether anybody is signed in.
+    assert.equal(box, state === 'starting' || state === 'recovering'
+      ? '<section class="sec" aria-label="Apple Music"><p class="scmsg" role="status">Starting Apple Music…</p></section>'
+      : '<section class="sec" aria-label="Apple Music"><p class="scmsg">Apple Music isn&#39;t connected. <button class="textlink" data-act="appleSettings">Open Settings</button></p></section>', state);
     assert.doesNotMatch(box, /Searching|<table|spinner|aria-busy/, state);
   }
   env.take();
@@ -916,7 +922,7 @@ test('leaving the connected status drops the search, and a search typed earlier 
   assert.match(section(viewSearch('dropped')), /Shown/);
   status('starting');
   assert.doesNotMatch(section(viewSearch('dropped')), /Shown|<table/);
-  assert.match(section(viewSearch('dropped')), /isn&#39;t connected/);
+  assert.match(section(viewSearch('dropped')), /Starting Apple Music/);
   status('connected');
   assert.doesNotMatch(section(viewSearch('dropped')), /Shown/, 'old results do not come back');
   setRoute({ name: 'search', q: 'typed early' });
@@ -1277,4 +1283,25 @@ test('leaving the page ends the waiting timers, so a test run does not hang on t
   assert.equal(apple.AP.pending.size, 0);
   assert.equal(apple.AP.cache.size, 0);
   assert.equal(apple.AP.waiting, null);
+});
+
+// ---------- the Accounts row before the player has answered ----------
+
+const appleRow = () => sectionHtml('accounts').split('<div class="srow').find(row => row.includes('>Apple Music<')) || '';
+
+test('the Accounts row offers Connect only once the player says nobody is signed in', () => {
+  for (const state of ['starting', 'recovering']) {
+    status(state);
+    assert.match(appleRow(), /Starting Apple Music/);
+    assert.doesNotMatch(appleRow(), /Not connected|accountConnect/);
+  }
+  // A player that does not start says so on the row, and its card keeps Retry.
+  status('unavailable', { reason: 'helperFailing' });
+  assert.match(appleRow(), /available right now/);
+  assert.doesNotMatch(appleRow(), /Starting|accountConnect/);
+  assert.match(card(), /data-act="appleRetry"/);
+  status('signedOut', { click: 7 });
+  assert.match(appleRow(), /Not connected[^]*data-act="accountConnect" data-service="apple">Connect/);
+  status('connected');
+  assert.match(appleRow(), /Connected[^]*data-act="accountDisconnect"/);
 });
