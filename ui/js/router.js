@@ -18,7 +18,11 @@ function activeKey() {
 }
 /* Before the view of `next` is drawn: coming to Liked songs from another page reads the Favorites again. */
 function arrive(next) { if (next.name === 'liked' && route.name !== 'liked') refreshLiked(); }
+/* Full screen covers the pages, so it closes when the listener goes to one (it registers here). */
+var leaving; // var, and no value: full screen registers while the modules that import each other are still loading
+export function onLeavingForPage(f) { leaving = f; }
 export function go(r, opts = {}) {
+ if (!opts.replace && leaving) leaving();
  if (JSON.stringify(r) === JSON.stringify(route)) { $('#main').scrollTo({top: 0}); return; }
  if (!opts.replace) { backStack.push({route, scroll: $('#main').scrollTop, focus: activeKey(), rows: rowDepths()}); fwdStack.length = 0; }
  useRowDepths();

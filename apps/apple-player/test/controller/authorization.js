@@ -60,6 +60,20 @@ test('authorize reports states and never exposes the music user token', async ()
   assert.equal(t.sent.at(-1).payload.state, 'signedOut');
 });
 
+test('a sign out answers its command, signed in when the script refuses', async () => {
+  const ok = setup();
+  await configure(ok.ctl);
+  ok.sent.length = 0;
+  await ok.ctl.handleCommand({ id: 5, op: 'signOut', payload: {} });
+  assert.deepEqual([ok.sent.at(-1).payload.state, ok.sent.at(-1).replyTo], ['signedOut', 5]);
+  const refused = setup({ async unauthorize() { throw new Error('refused'); } });
+  await configure(refused.ctl);
+  await refused.ctl.handleCommand({ id: 5, op: 'authorize', payload: {} });
+  refused.sent.length = 0;
+  await refused.ctl.handleCommand({ id: 6, op: 'signOut', payload: {} });
+  assert.deepEqual(refused.sent.map((e) => [e.op, e.payload.code || e.payload.state, e.replyTo]), [['error', 'auth-failed', 6], ['authStatus', 'signedIn', 6]]);
+});
+
 test('the final authStatus of an authorize names the command it answers', async () => {
   // So the host can tell a late answer to an attempt it already ended from the answer to the attempt under way.
   const ok = setup();
