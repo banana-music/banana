@@ -1,0 +1,57 @@
+/* Blackout, the color theme that comes with Banana: true black, for screens that turn black pixels off.
+   What follows `=` is a theme file as in docs/themes.md, and a Rust test puts it through the same checks (themes_tests.rs). */
+export const BLACKOUT_FILE = {
+  "id": "blackout",
+  "name": "Blackout",
+  "author": "Banana",
+  "version": "1.0.0",
+  "base": "dark",
+  "colors": {
+    "--bg": "#000000",
+    "--s1": "#000000",
+    "--s2": "#000000",
+    "--s3": "#000000",
+    "--s4": "#121212",
+    "--s5": "#1c1c1c",
+    "--b1": "#1f1f1f",
+    "--b2": "#262626",
+    "--b3": "#404040",
+    "--text": "#ffffff",
+    "--text2": "#a8a8a8",
+    "--faint": "#8c8c8c",
+    "--text-soft": "#cccccc",
+    "--accent": "#ffd23f",
+    "--on-accent": "#000000",
+    "--accent-text": "#ffd23f",
+    "--accent-soft": "#ffd23f24",
+    "--hover": "#ffffff0f",
+    "--hover2": "#ffffff1a",
+    "--scrim": "#000000e0",
+    "--track-off": "#333333",
+    "--knob-off": "#d9d9d9",
+    "--knob-on": "#000000",
+    "--side-bg": "#000000",
+    "--np-bg": "#000000",
+    "--bar-bg": "#000000",
+    "--nav-on": "#1c1c1c",
+    "--row-hover": "#1c1c1c",
+    "--ghost-bg": "#00000000",
+    "--ghost-line": "#ffffff40",
+    "--chip-bg": "#ffffff14",
+    "--chip-line": "#ffffff29",
+    "--circle": "#161616",
+    "--circle-off": "#595959",
+    "--field": "#000000",
+    "--field-line": "#2b2b2b",
+    "--src-dot": "#262626",
+    "--src-ring": "#000000",
+    "--q-div": "#333333",
+    "--src-pill": "#ffffff0d",
+    "--src-pill-on": "#ffffff1a",
+    "--ctl-line": "#2b2b2b",
+    "--ctl-sel": "#1c1c1c"
+  }
+};
+/* As the page uses it. A folder name can't have a colon, so no theme from the themes folder can take this id. `black` also
+   turns off the light that covers throw on the page (themes.css). cleanThemes never passes it on, so a theme file can't ask for it. */
+export const BLACKOUT = {id: 'banana:blackout', name: BLACKOUT_FILE.name, author: BLACKOUT_FILE.author, light: false, black: true, colors: Object.entries(BLACKOUT_FILE.colors)};

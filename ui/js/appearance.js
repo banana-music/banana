@@ -12,7 +12,7 @@ import {$} from './ui/dom.js';
 import {measureShelves, renderView} from './views/index.js';
 
 export const mqDark = matchMedia('(prefers-color-scheme: dark)');
-let lastWindowLight = null;
+let lastFrame = null;
 export function applySettings() {
  const st = store.settings, root = document.documentElement;
  // A color theme from the listener's PC brings its own base and leaves the choice under Theme for later.
@@ -21,10 +21,11 @@ export function applySettings() {
  const wasLight = root.classList.contains('light');
  root.classList.toggle('light', light);
  const repainted = paintTheme(root);
- if (lastWindowLight !== light) {
-  lastWindowLight = light;
+ const frame = pack?.black ? 'black' : light ? 'light' : 'dark';
+ if (lastFrame !== frame) {
+  lastFrame = frame;
   // The window frame follows the app's theme. Older hosts simply do not expose this local op.
-  send('windowTheme', {light});
+  send('windowTheme', frame === 'black' ? {light, black: true} : {light});
  }
  applyMotion();
  applyZoom();

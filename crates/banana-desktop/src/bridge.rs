@@ -22,9 +22,9 @@ pub fn guard_delivery_script(script: &str) -> String {
     format!(r#"if (window.location.href === "{DELIVERY_URL}") {{ {script} }}"#)
 }
 
-/// The local `windowTheme` payload: the page's current light/dark choice for the native window frame. It never goes
-/// to the host. Only the exact UI envelope with one boolean `light` field is accepted; anything else is not local and
-/// falls through to the normal IPC path.
+/// The local `windowTheme` payload: the page's current light/dark choice for the native window frame, and `black` while
+/// Blackout is on. It never goes to the host. Only the exact UI envelope with these booleans is accepted; anything else is
+/// not local and falls through to the normal IPC path.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WindowThemeEnvelope {
@@ -39,11 +39,13 @@ struct WindowThemeEnvelope {
 #[serde(deny_unknown_fields)]
 struct WindowThemePayload {
     light: bool,
+    #[serde(default)]
+    black: bool,
 }
 
-/// Returns the requested light theme when `body` is a well-formed `windowTheme` frame from the UI; `None` for every
+/// Returns the requested frame when `body` is a well-formed `windowTheme` frame from the UI; `None` for every
 /// other message or a malformed one, which keeps its ordinary IPC handling.
-pub fn window_theme(body: &str) -> Option<bool> {
+pub fn window_theme(body: &str) -> Option<Frame> {
     if body.len() > MAX_FRAME_BYTES || !body.contains("\"windowTheme\"") {
         return None;
     }
@@ -55,7 +57,12 @@ pub fn window_theme(body: &str) -> Option<bool> {
     {
         return None;
     }
-    Some(envelope.payload.light)
+    match envelope.payload {
+        WindowThemePayload { light: true, black: true } => None,
+        WindowThemePayload { black: true, .. } => Some(Frame::Black),
+        WindowThemePayload { light: true, .. } => Some(Frame::Light),
+        WindowThemePayload { .. } => Some(Frame::Dark),
+    }
 }
 
 /// The local `windowMode` payload: the page's compact mini player on or off, and whether that window stays on top. Like
@@ -107,7 +114,7 @@ pub fn window_mode(body: &str) -> Option<WindowMode> {
 /// A message the page sends to the native window itself; it never reaches the core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalFrame {
-    Theme(bool),
+    Theme(Frame),
     Window(WindowMode),
 }
 
@@ -145,7 +152,7 @@ impl IpcBridge {
 
     /// Admits one UI frame exactly like [`IpcBridge::receive`], then routes a valid local `windowTheme` message to
     /// `on_theme` instead of the core thread; every other frame goes to the core unchanged.
-    pub fn receive_with<F: FnOnce(bool)>(
+    pub fn receive_with<F: FnOnce(Frame)>(
         &self,
         source_uri: &str,
         body: &str,
@@ -153,8 +160,8 @@ impl IpcBridge {
         on_theme: F,
     ) {
         self.receive_local(source_uri, body, core, |frame| {
-            if let LocalFrame::Theme(light) = frame {
-                on_theme(light);
+            if let LocalFrame::Theme(theme) = frame {
+                on_theme(theme);
             }
         });
     }

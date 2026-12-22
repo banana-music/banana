@@ -1,3 +1,5 @@
+import {BLACKOUT} from './blackout.js';
+
 /* ---------- Color themes from the listener's PC (docs/themes.md) ----------
    The host reads the themes folder and checks every file. The page still takes nothing but variable names and hex colors. */
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/, NAME = /^--[a-z0-9-]{1,30}$/, COLOR = /^#([0-9a-f]{6}|[0-9a-f]{8})$/;
@@ -17,6 +19,9 @@ export function cleanThemes(p) {
  };
 }
 
+/* Every theme there is: Banana's own Blackout, then the ones from the folder. */
+export const allThemes = found => [BLACKOUT, ...found.themes];
+
 const PROBLEMS = {
  badId: () => 'the folder name can only have small letters, digits and single hyphens',
  noFile: () => 'it has no theme.json that Banana can open',
@@ -28,14 +33,14 @@ const PROBLEMS = {
  badColor: d => (d || 'a color') + ' is not a hex color it can use',
  lowContrast: d => 'text would be too hard to read (' + (d || 'contrast') + ')'
 };
-export const problemText = r => (PROBLEMS[r.problem] || (() => 'Banana can\'t use it'))(r.detail);
+export const problemText = r => (Object.hasOwn(PROBLEMS, r.problem) ? PROBLEMS[r.problem] : () => 'Banana can\'t use it')(r.detail);
 
 export const THEMES_FOLDER = '%LOCALAPPDATA%\\Banana\\themes';
 const SHOWN = 3;
 /* What Settings says under the picker: how to add a theme, why the chosen one is not on, and which folders were passed over. */
 export function themesNote(found, chosen) {
  const lines = ['Add your own in ' + THEMES_FOLDER + '.'];
- const missing = chosen && !found.themes.some(t => t.id === chosen), broken = missing && found.refused.find(r => r.folder === chosen);
+ const missing = chosen && !allThemes(found).some(t => t.id === chosen), broken = missing && found.refused.find(r => r.folder === chosen);
  if (missing) lines.push('Banana\'s own colors are on, because ' + (broken ? 'the theme "' + chosen + '" can\'t be used: ' + problemText(broken) : 'the theme "' + chosen + '" is not in that folder any more') + '.');
  const others = found.refused.filter(r => r !== broken);
  for (const r of others.slice(0, SHOWN)) lines.push('Can\'t use "' + r.folder + '": ' + problemText(r) + '.');
@@ -45,8 +50,8 @@ export function themesNote(found, chosen) {
 }
 /* The picker's choices. A chosen theme that is gone stays in the list, so the listener sees what was picked and can leave it. */
 export function themeChoices(found, chosen) {
- const twice = name => found.themes.filter(t => t.name === name).length > 1 || name === 'Banana';
- const out = [['', 'Banana'], ...found.themes.map(t => [t.id, twice(t.name) ? t.name + ' (' + t.id + ')' : t.name])];
- if (chosen && !found.themes.some(t => t.id === chosen)) out.push([chosen, chosen + ' (not available)']);
+ const twice = name => found.themes.filter(t => t.name === name).length > 1 || name === 'Banana' || name === BLACKOUT.name;
+ const out = [['', 'Banana'], [BLACKOUT.id, BLACKOUT.name], ...found.themes.map(t => [t.id, twice(t.name) ? t.name + ' (' + t.id + ')' : t.name])];
+ if (chosen && !allThemes(found).some(t => t.id === chosen)) out.push([chosen, chosen + ' (not available)']);
  return out;
 }
