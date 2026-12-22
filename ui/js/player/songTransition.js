@@ -303,7 +303,8 @@ export function nodesFor(key) {
   slot: $('#fs .fs-art'),
   cover: $('#fs .fs-art .art:not(.song-ghost):not(.blank)'),
   title: $('#fs .fs-title'),
-  artist: $('#fs .fs-by')
+  artist: $('#fs .fs-by'),
+  cards: $('#fs .fs-slots')   // only a crossfade changes them with the text (crossfadeBlend.js)
  };
  return {
   slot: $('#sideCover'),
