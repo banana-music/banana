@@ -73,7 +73,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// with SmartScreen left on, because a popup can reach sites other than SoundCloud, plus no scrollbars.
 /// SoundCloud's page sets `overflow-y: scroll` on its body, so a sized window still showed a grey bar; mouse wheel and
 /// keyboard scrolling still work.
-fn browser_arguments() -> String {
+pub(crate) fn browser_arguments() -> String {
     format!(
         "--disable-features=msWebOOUI,msPdfOOUI,{} --hide-scrollbars",
         banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES

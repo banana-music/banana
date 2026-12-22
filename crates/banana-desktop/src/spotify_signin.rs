@@ -11,7 +11,7 @@
 //! Email and password on Spotify's own page is the supported path when a provider popup stays blank. The add-on's device-code poll decides when the sign-in succeeded: Banana then closes the window
 //! and deletes its profile folder. Closing the window by hand cancels the waiting sign-in.
 
-use crate::soundcloud_signin::{Popup, open_popup};
+use crate::soundcloud_signin::{Popup, browser_arguments, open_popup};
 use crate::{app_icon, signin_window};
 use std::cell::RefCell;
 use std::fmt;
@@ -200,6 +200,8 @@ impl SignInWindow {
         let popup = Popup::host(target, &window);
         let host = Rc::clone(&popup);
         let webview = WebViewBuilder::new_with_web_context(&mut context)
+            // SmartScreen stays on, as in the SoundCloud window: the popup may visit any HTTPS site.
+            .with_additional_browser_args(browser_arguments())
             .with_incognito(false)
             .with_devtools(false)
             .with_default_context_menus(false)

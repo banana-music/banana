@@ -143,7 +143,7 @@ Discord receives that information on your PC and may share it according to your 
 
 ### Microsoft Edge WebView2
 
-Banana displays its interface, the SoundCloud widget and the SoundCloud and Spotify sign-in windows using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. The interface and SoundCloud widget run in InPrivate mode; the two sign-in windows use separate temporary profiles. Banana leaves Microsoft Defender SmartScreen on in the SoundCloud sign-in window and its popups, so Microsoft may receive the addresses of pages opened there to check them. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement.
+Banana displays its interface, the SoundCloud widget and the SoundCloud and Spotify sign-in windows using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. The interface and SoundCloud widget run in InPrivate mode; the two sign-in windows use separate temporary profiles. Banana leaves Microsoft Defender SmartScreen on in the SoundCloud and Spotify sign-in windows and their popups, so Microsoft may receive the addresses of pages opened there to check them. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement.
 
 ### Apple Music
 
