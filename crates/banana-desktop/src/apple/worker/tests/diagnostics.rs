@@ -64,7 +64,7 @@ fn a_forwarded_notice_never_reaches_the_log_with_its_content() {
 }
 
 /// The runtime source of the worker, each of its modules, and the engine.
-const RUNTIME_SOURCES: [(&str, &str); 18] = [
+const RUNTIME_SOURCES: [(&str, &str); 21] = [
     ("worker.rs", include_str!("../../worker.rs")),
     ("worker/art.rs", include_str!("../art.rs")),
     ("worker/artist.rs", include_str!("../artist.rs")),
@@ -73,6 +73,7 @@ const RUNTIME_SOURCES: [(&str, &str); 18] = [
     ("worker/browse_jobs.rs", include_str!("../browse_jobs.rs")),
     ("worker/browse_pages.rs", include_str!("../browse_pages.rs")),
     ("worker/browse_state.rs", include_str!("../browse_state.rs")),
+    ("worker/writes.rs", include_str!("../writes.rs")),
     ("worker/helper.rs", include_str!("../helper.rs")),
     ("worker/hires.rs", include_str!("../hires.rs")),
     ("worker/mix.rs", include_str!("../mix.rs")),
@@ -82,7 +83,12 @@ const RUNTIME_SOURCES: [(&str, &str); 18] = [
         "worker/playlist_counts.rs",
         include_str!("../playlist_counts.rs"),
     ),
+    (
+        "worker/playlist_order.rs",
+        include_str!("../playlist_order.rs"),
+    ),
     ("worker/queue_art.rs", include_str!("../queue_art.rs")),
+    ("worker/refresh.rs", include_str!("../refresh.rs")),
     ("worker/settle.rs", include_str!("../settle.rs")),
     ("worker/storefront.rs", include_str!("../storefront.rs")),
     ("engine.rs", include_str!("../../engine.rs")),

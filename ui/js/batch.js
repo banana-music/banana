@@ -1,5 +1,8 @@
+import {drawAllRows} from './listRows.js';
 import {isSongPlayable} from './providers.js';
 import {addSongsToPlaylist, addedText, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
+import {likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
+import {applePlaylistItems, appleWritable} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
 import {route} from './router.js';
@@ -28,7 +31,7 @@ export function selectionInfo() {
  // Apple Favorites shares the Liked songs page with local likes. Only the local rows are editable.
  const unique = new Set(picked.filter(e => !e.favorite).map(e => e.song));
  const stable = [...unique].filter(id => !song(id)?.transient || song(id)?.apple || song(id)?.sc);
- return {ids, play, like: stable.filter(likeableSong), pl: stable.filter(playlistableSong)};
+ return {ids, play, like: stable.filter(likeableSong), pl: stable.filter(playlistableSong), apple: stable.filter(appleWritable)};
 }
 /* What Remove means on this page, or null when it is not offered. */
 export function removeKind() {
@@ -63,7 +66,7 @@ export function drawBar() {
  const likeTitle = k.like.some(id => song(id)?.apple || song(id)?.sc) ? like + ' in Banana' : like;
  bar.innerHTML = '<div class="selpill"><span class="selcount" id="selcount">' + n + ' selected</span><div class="selacts" role="group" aria-labelledby="selcount">' +
   btn('play', 'Play', 'play', {primary: true, off: !k.play.length, title: actionTitle('Play', k.play.length)}) + btn('queue', 'Add to queue', 'queue', {off: !k.play.length, title: actionTitle('Add to queue', k.play.length)}) +
-  btn('like', like, 'heart', {off: !k.like.length, title: actionTitle(likeTitle, k.like.length)}) + btn('playlist', 'Add to playlist', 'plus', {off: !k.pl.length, menu: true, title: actionTitle('Add to playlist', k.pl.length)}) +
+  btn('like', like, 'heart', {off: !k.like.length, title: actionTitle(likeTitle, k.like.length)}) + btn('playlist', 'Add to playlist', 'plus', {off: !k.pl.length && !k.apple.length, menu: true, title: actionTitle('Add to playlist', k.pl.length + k.apple.length)}) +
   (rm ? btn('remove', 'Remove', 'x', {title: REMOVE_TITLE[rm]}) : '') +
   '<button class="iconbtn selx" data-sel="clear" aria-label="Clear selection" title="Clear selection (Esc)">' + icon('x', 2) + '</button></div></div>';
  bar.hidden = false;
@@ -87,17 +90,27 @@ export function queueSelected() {
  if (!k.play.length) return;
  A.addToQueue(k.play);
 }
-/* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was. */
+/* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was.
+   Undo of a like changes Banana only: Banana does not know which songs were Apple Music favorites before the click, and must
+   not remove those. */
 export function likeSelected() {
  const k = selectionInfo();
  if (!k.like.length) return;
- const on = !k.like.every(isLikedSong), was = new Map(k.like.map(id => [id, isLikedSong(id)]));
- let changed = 0;
- for (const id of k.like) if (setLiked(id, on, {render: false})) changed++;
- if (route.name === 'liked') renderView({keepFocus: true});
- drawBar();
- const words = plural(changed || k.like.length, 'song', 'songs');
- toast((on ? 'Liked ' : 'Unliked ') + words, () => { for (const [id, w] of was) setLiked(id, w, {render: false}); if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); });
+ const on = !k.like.every(isLikedSong);
+ const changed = k.like.filter(id => setLiked(id, on, {render: false}));
+ // Apple's yes says nothing more, so this message keeps its Undo; a refusal has its own.
+ const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); };
+ const asked = on ? sendLikes(changed, {quiet: true}) > 0 : sendUnlikes(changed, {after: redraw});
+ redraw();
+ const words = plural(changed.length || k.like.length, 'song', 'songs');
+ toast((on ? 'Liked ' : 'Unliked ') + words + (asked ? '. Asking Apple Music too.' : ''), () => {
+  if (!on) likeAgain(changed, asked);
+  else {
+   for (const id of changed) setLiked(id, false, {render: false});
+   if (asked) toast('Unliked again in Banana. Songs that already went to Apple Music stay in your favorites there.');
+  }
+  redraw();
+ });
 }
 export function addSelectedToPlaylist(plId) {
  const k = selectionInfo();
@@ -139,8 +152,10 @@ export function removeSelected() {
   const was = selectionInfo().like.filter(isLikedSong);
   if (!was.length) return false;
   for (const id of was) setLiked(id, false, {render: false});
+  const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); };
+  const asked = sendUnlikes(was, {after: redraw});
   finishRemove();
-  toast('Removed ' + plural(was.length, 'song', 'songs') + ' from Liked songs', () => { for (const id of was) setLiked(id, true, {render: false}); renderView({keepFocus: true}); });
+  toast('Removed ' + plural(was.length, 'song', 'songs') + ' from Liked songs' + (asked ? '. Asking Apple Music too.' : ''), () => { likeAgain(was, asked); redraw(); });
   return true;
  }
  if (kind === 'library') {
@@ -158,12 +173,21 @@ function finishRemove() {
  renderPlaylists();
  renderView({keepFocus: true});
 }
-function playlistMenu(button) {
- const mine = [...Lib.playlists.values()].filter(p => p.local);
- const items = mine.map(p => ({id: 'pl:' + p.id, label: p.title}));
- if (items.length) items.push('-');
- items.push({id: 'new', label: 'New playlist'});
+export function playlistMenu(button) {
+ const k = selectionInfo(), items = [];
+ const apple = k.apple.length ? applePlaylistItems() : null;
+ if (k.pl.length) {
+  const mine = [...Lib.playlists.values()].filter(p => p.local);
+  if (apple) items.push({heading: 'Banana, ' + plural(k.pl.length, 'song', 'songs'), group: 'banana'});
+  const group = apple ? {group: 'banana'} : {};
+  items.push(...mine.map(p => ({id: 'pl:' + p.id, label: p.title, ...group})));
+  if (mine.length && !apple) items.push('-');
+  items.push({id: 'new', label: 'New playlist', ...group});
+ }
+ // A Banana playlist holds local songs and an Apple Music playlist holds Apple songs, so a mixed selection has both lists.
+ if (apple) items.push({heading: 'Apple Music, ' + plural(k.apple.length, 'song', 'songs'), group: 'apple'}, ...apple.items.map(it => ({id: it.id, label: it.label, group: 'apple'})));
  openMenu(button, items, {title: 'Add to playlist', onPick: pick => {
+  if (apple && pick.startsWith('apl')) { apple.pick(pick, selectionInfo().apple); return; }
   if (pick === 'new') { newPlaylist(selectionInfo().pl); return; }
   if (pick.startsWith('pl:')) addSelectedToPlaylist(pick.slice(3));
  }});
@@ -183,6 +207,7 @@ export function batchKeys(e) {
  if (mod && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
   const queue = !!(queueRow || t?.closest?.('#np .uplist, #fsQueue') || (inBar && sel.queue));
   if (!queue && t && t.closest && t.closest('#np, #fs, #mini, #bar, dialog, #menu')) return false;
+  if (!queue) drawAllRows();
   if (selectEvery(queue)) { e.preventDefault(); return true; }
   return false;
  }

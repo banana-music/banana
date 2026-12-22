@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { eachSong } from '../env.mjs';
 import {
   env, onBridge, browse, AB, browseAct, browseRowPlay, router, back, renderView, view, sentLog, browses,
   lastId, ALL, ref, songRow, card, shelf, page, failed, tok, el, tableOf, connectApple, openLibrary,
@@ -51,8 +52,8 @@ test('Play on a card whose track read is stale refreshes the owning feed, reopen
  const retried = lastId('albumTracks');
  env.take(); sentLog.length = 0;
  page(retried, 'albumTracks', [songRow(71, { pos: 0, key: 'p-1' }), songRow(72, { pos: 1, key: 'p-2' })], { detail: ref('album', 'p1') });
- assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext').map(c => [c[0], c[1].track.identity.catalog]),
-  [['playNow', 'c71'], ['playNext', 'c72']], 'the queued Play waits for the fresh detail and runs once');
+ assert.deepEqual(eachSong(env.take().filter(c => c[0] === 'startList')).map(c => [c[0], c[1].track.identity.catalog]),
+  [['startList', 'c71'], ['startList', 'c72']], 'the queued Play waits for the fresh detail and runs once');
 });
 
 test('a stale card directly in Recently played refreshes that top-level feed and reopens its exact reference', () => {
@@ -109,11 +110,11 @@ test('an uncorrelated rejected Play next never replays accepted browse commands'
  const ai = /data-ai="(a\d+)" data-fk="i0"/.exec(tableOf(view()))[1];
  env.take(); sentLog.length = 0;
  assert.equal(browseRowPlay({ dataset: { ai } }), true);
- assert.deepEqual(env.take().map(c => c[0]), ['playNow', 'playNext'], 'Play now and Play next are independent commands');
- // The host error has no command id: a refused Play next must not be treated as a failed batch and replay Play now or any
+ assert.deepEqual(env.take().map(c => c[0]), ['startList'], 'the row and what follows go as one command');
+ // The host error has no command id: a refused command must not be treated as a failed batch and replay the list or any
  // accepted commands, nor refresh or retry the feed.
  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
- assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'appleBrowse'), [],
+ assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'startList' || c[0] === 'appleBrowse'), [],
   'no accepted command is replayed and no browse refresh is started');
  assert.equal(browse.colOf('librarySongs').state, 'done');
 });
@@ -124,7 +125,7 @@ test('an unrelated notAllowed error after a browse song play does not restart pl
  browseAct('applePlay', el(tok('applePlay', 'Play Song 81')));
  assert.deepEqual(env.take().map(c => c[0]), ['playNow']);
  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
- assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'appleBrowse'), [],
+ assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'startList' || c[0] === 'appleBrowse'), [],
   'an unrelated refusal neither restarts playback nor refreshes the owning feed');
 });
 

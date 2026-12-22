@@ -22,7 +22,7 @@
 //!
 //! This file keeps the messages, the limits and policies, the [`Worker`] state and its request and poll loop. The rest
 //! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
-//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), browse (`browse`, `browse_jobs`, `browse_pages`,
+//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), browse (`browse`, `browse_jobs`, `browse_pages`,
 //! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
 //! (`settle`).
 
@@ -38,8 +38,8 @@ use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, MemoryArt, SMALL_COVER_SUFFIX};
 use banana_api::apple_json::{
     self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack, GenresPage,
-    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
-    RecommendationsPage, SearchPage, SongList, TrackPage,
+    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylist, LibraryPlaylistsPage, LibrarySong,
+    LibrarySongsPage, RecommendationsPage, SearchPage, SongList, TrackPage,
 };
 
 use banana_apple::art::{
@@ -56,12 +56,12 @@ use banana_host::{AppleAccount, AppleEvent, AppleRequest, QueueArtPlace, QueueAr
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard,
     AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
-    AppleBrowseSongRow, AppleBrowseView, AppleMixFailure, AppleRowAvailability, AppleSimilarArtist,
-    AppleSongYear, ArtPage, ArtRecord, ArtSlot, ArtStatus, ArtTokenText, ArtVisibility,
-    ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
-    MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS, MAX_APPLE_SEARCH_SHELF_ITEMS,
-    MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding, ResourceKind, ResourceNamespace,
-    ResourceProvider, ResourceRef,
+    AppleBrowseSongRow, AppleBrowseView, AppleFavoriteResult, AppleMixFailure,
+    AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtPage, ArtRecord, ArtSlot,
+    ArtStatus, ArtTokenText, ArtVisibility, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
+    MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS,
+    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding,
+    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -81,14 +81,17 @@ mod mix;
 mod motion;
 mod page_art;
 mod playlist_counts;
+mod playlist_order;
 mod queue_art;
+mod refresh;
 mod settle;
 mod storefront;
+mod writes;
 
 pub(crate) use self::art::ArtPipe;
 use self::{
     art::*, artist::*, artist_play::*, browse_state::*, mix::*, page_art::*, playlist_counts::*,
-    queue_art::*, settle::*, storefront::*,
+    playlist_order::*, queue_art::*, settle::*, storefront::*, writes::*,
 };
 
 /// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
@@ -157,8 +160,8 @@ pub(crate) struct HiResDone {
     pub(crate) epoch: u64,
     /// The derived high-resolution address, which is also its key in the store.
     pub(crate) source: String,
-    /// The image type and bytes, or `None` when the download could not be used.
-    pub(crate) image: Option<(ArtKind, Vec<u8>)>,
+    /// The image type and bytes, or why the download could not be used.
+    pub(crate) image: Result<(ArtKind, Vec<u8>), ArtError>,
 }
 
 /// What the worker hands to the core thread.
@@ -221,6 +224,14 @@ pub(crate) struct ArtistPolicy {
     pub(crate) extras_wait: Duration,
 }
 
+/// How often the account evidence of a sign-in is asked for again after a read that failed in passing, and the wait before
+/// the first of these, twice as long each time.
+pub(crate) const EVIDENCE_RETRIES: u8 = 4;
+pub(crate) const EVIDENCE_RETRY: Duration = Duration::from_millis(500);
+/// No try starts later than this after the sign-in. The queue is still the one from before and nobody knows whose account it
+/// is, so reads that each run into their timeout must not go on for all tries. The last try takes at most two timeouts more.
+pub(crate) const EVIDENCE_WINDOW: Duration = Duration::from_secs(15);
+
 impl Default for ArtistPolicy {
     fn default() -> Self {
         Self {
@@ -279,6 +290,8 @@ pub(crate) struct Worker<P: HelperPort> {
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// The one Similar artists mix being built, cleared with the account.
     mix: Option<MixJob>,
+    /// Likes and library changes waiting for their turn, oldest first; cleared with the account.
+    writes: VecDeque<QueuedWrite>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
     deferred_lookups: VecDeque<DeferredLookup>,
     /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
@@ -286,6 +299,15 @@ pub(crate) struct Worker<P: HelperPort> {
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
     account_gen: u32,
     signed_in: bool,
+    /// How often the evidence of this sign-in was asked for again, and when the next try goes out.
+    evidence_retries: u8,
+    evidence_retry_at: Option<Duration>,
+    /// When this sign-in was reported.
+    evidence_since: Duration,
+    /// Whether the evidence of this sign-in may be read again and remembered, and that read.
+    refresh: refresh::Refresh,
+    /// [`EVIDENCE_RETRY`]; tests shorten it.
+    evidence_retry: Duration,
     clock: Instant,
     browse: Browse,
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
@@ -338,6 +360,7 @@ fn error_name(error: &CatalogError) -> &'static str {
         CatalogError::Forbidden => "forbidden",
         CatalogError::NotFound => "not found",
         CatalogError::Server => "server",
+        CatalogError::Status(_) => "status",
         CatalogError::Failed => "failed",
         CatalogError::Helper(_) => "helper error",
         CatalogError::Decode => "decode",
@@ -388,9 +411,15 @@ impl<P: HelperPort> Worker<P> {
             waiting: Vec::new(),
             queued_artist_extras: VecDeque::new(),
             mix: None,
+            writes: VecDeque::new(),
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
+            evidence_retries: 0,
+            evidence_retry_at: None,
+            evidence_since: Duration::ZERO,
+            refresh: refresh::Refresh::default(),
+            evidence_retry: EVIDENCE_RETRY,
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
@@ -519,6 +548,9 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
+        self.drive_writes(out);
+        self.drive_evidence(out);
+        self.drive_refresh(out);
         self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);
@@ -621,6 +653,12 @@ impl<P: HelperPort> Worker<P> {
                         out,
                     );
                 }
+            }
+            AppleRequest::Favorite { request, song } => {
+                self.queue_write(request, Write::Favorite(song), out);
+            }
+            AppleRequest::LibraryWrite { request, write } => {
+                self.library_write(request, write, out);
             }
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {

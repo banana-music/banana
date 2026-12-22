@@ -1,0 +1,51 @@
+/* Full screen, lyrics only (player/fullscreenLyrics.js; design handoff "Banana fullscreen lyrics"). The numbers are the
+   board's. .fsl is on while the mode is. .fsl-ready comes once full screen is open, so a view that opens with the mode on
+   opens in it. */
+
+/* The cover and the player column part and melt away, and come back once the line has left. */
+.fs.fsl-ready .fs-side,.fs.fsl-ready .fs-art{transition:opacity 380ms cubic-bezier(.4,0,.2,1) 120ms,transform 620ms cubic-bezier(.22,1,.36,1) 120ms,filter 460ms cubic-bezier(.4,0,.2,1) 120ms}
+.fs.fsl-ready .fs-art{transition-delay:170ms}
+.fs.fsl .fs-side,.fs.fsl .fs-art{opacity:0;filter:blur(14px);visibility:hidden;pointer-events:none}
+.fs.fsl .fs-side{transform:translateX(28px) scale(.94)}
+.fs.fsl .fs-art{transform:translateX(-28px) scale(.94)}
+.fs.fsl-ready.fsl .fs-side,.fs.fsl-ready.fsl .fs-art{transition:opacity 320ms cubic-bezier(.4,0,1,1),transform 520ms cubic-bezier(.4,0,.2,1),filter 360ms cubic-bezier(.4,0,1,1),visibility 0ms linear 560ms}
+.fs.fsl-ready.fsl .fs-art{transition-delay:40ms,40ms,40ms,600ms}
+.fs.fsl .fs-main{pointer-events:none}
+.fs.fsl .fs-lyrics{visibility:hidden}
+
+/* The drifting copies lean in, and one more dark layer lies over the vignette, inside the background and never over the line. */
+.fs-bg{isolation:isolate}
+.fs.fsl-ready .fs-breath{transition:transform 1400ms cubic-bezier(.22,1,.36,1)}
+.fs.fsl .fs-breath{transform:scale(1.06)}
+.fs-bg::before{content:"";position:absolute;inset:0;z-index:1;background:rgba(10,9,8,.24);opacity:0}
+.fs.fsl-ready .fs-bg::before{transition:opacity 900ms ease}
+.fs.fsl .fs-bg::before{opacity:1}
+
+/* The list beside the cover hides the cards, but a SoundCloud song's logo stays, without its card. */
+.fs.lyr .fs-slots:has(.sccredit){display:block}
+.fs.lyr .fs-slot:not(:has(.sccredit)),.fs.lyr .fs-slot>:not(.sccredit){display:none}
+.fs.lyr .fs-slot:has(.sccredit){padding:0;border:0;background:none;backdrop-filter:none}
+.fs.lyr .fs-slot .sccredit{margin:0}
+
+/* The button, over its hover look. */
+.fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"],.fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"]:hover:not(:disabled){color:#FFD23F;background:rgba(255,210,63,.14)}
+
+/* The top bar and the cursor rest when nothing moves. */
+.fs.fsl-ready .fs-top{transition:opacity 400ms ease-out,transform 400ms ease-out}
+.fs.fsl-idle .fs-top{opacity:0;transform:translateY(-8px);pointer-events:none}
+.fs.fsl-idle,.fs.fsl-idle *{cursor:none}
+
+/* The line. The stage has the board's sizes and is scaled as one (fullscreenLyrics.js), so the motion's pixels scale with it. */
+.fs-line{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.fs.q-open .fs-line{right:360px}
+.fsl-stage{position:absolute;left:0;top:0;display:grid;place-items:center;transform-origin:0 0}
+.fsl-line{grid-area:1/1;max-width:1360px;padding-bottom:24px;text-align:center;text-wrap:balance;font:700 76px/1.14 var(--display);letter-spacing:-.02em;color:#F5F1E6}
+.fsl-word{display:inline-block;white-space:nowrap}
+.fsl-space{white-space:pre-wrap}
+.fsl-letter{display:inline-block;color:transparent;-webkit-background-clip:text;background-clip:text;will-change:transform,opacity,filter;backface-visibility:hidden;transform-origin:50% 70%}
+/* A letter is painted only inside its box. This one is .4em taller on both sides and turns around the same point. */
+.fsl-tall{padding:.4em 0;margin:-.4em 0;transform-origin:50% calc(.4em + .798em)}
+.fsl-emoji{color:#F5F1E6}
+.fsl-dots{display:inline-flex;gap:16px;padding:30px 0}
+.fsl-dot{width:18px;height:18px;border-radius:9px;background:#F5F1E6}
+@media (max-width:900px){.fs.q-open .fs-line{right:0}}

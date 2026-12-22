@@ -1,10 +1,14 @@
-use crate::{ArtIndex, LocalLibrary, PathIndex, ScanCache, local_id, media::Track};
+use crate::{
+    ArtIndex, LocalLibrary, PathIndex, ScanCache, local_id,
+    media::{self, Track},
+};
 use banana_core::ids::{LocalId, TrackIdentity};
 use banana_ipc::{LibAlbum, LibArtist, LibSong};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const KINDS: [&str; 5] = ["sunset", "arch", "bands", "orb", "slope"];
@@ -21,6 +25,7 @@ struct Song<'a> {
     id: LocalId,
     path: &'a Path,
     folder_art: Option<&'a str>,
+    modified: Option<SystemTime>,
 }
 
 pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathIndex, ArtIndex) {
@@ -42,6 +47,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                     id,
                     path,
                     folder_art: entry.folder_art.as_deref(),
+                    modified: entry.stamp.modified,
                 });
         }
     }
@@ -78,6 +84,12 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 .into_iter()
                 .find(|route| art.get(route).is_some())
                 .map(str::to_owned);
+            let added = group
+                .iter()
+                .map(|song| file_date(song.modified))
+                .filter(|date| !date.is_empty())
+                .max()
+                .unwrap_or_default();
             let artist = artist.get_or_insert_with(|| LibArtist {
                 id: artist_id.clone(),
                 name: first.album_artist.clone(),
@@ -102,7 +114,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 artist_id: artist_id.clone(),
                 released: first.released.clone(),
                 genre: first.genre.clone(),
-                added: String::new(),
+                added,
                 cover: cover(&album_id),
                 song_ids,
                 collection: true,
@@ -111,6 +123,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
             for song in group {
                 let title = song.record.title.clone();
                 let id = song.id.as_str().to_owned();
+                let unplayable = media::is_opus(song.path).then(|| "opus".to_owned());
                 paths.0.insert(id.clone(), song.path.to_owned());
                 library.songs.push(LibSong {
                     genre_names: [song.record.genre.clone()]
@@ -124,6 +137,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                     album_id: album_id.clone(),
                     duration_ms: song.record.duration_ms,
                     identity: TrackIdentity::Local(song.id),
+                    unplayable,
                 });
             }
         }
@@ -162,4 +176,34 @@ fn cover(id: &str) -> Vec<String> {
 
 fn colors(id: &str) -> [&'static str; 3] {
     PALETTE[usize::from(Sha256::digest(id)[1]) % PALETTE.len()]
+}
+
+/// Formats a file's modification time as a UTC calendar date (`YYYY-MM-DD`), or returns an empty string when the
+/// timestamp is missing or cannot be represented as a four-digit year.
+pub(crate) fn file_date(modified: Option<SystemTime>) -> String {
+    let Some(seconds) = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|age| i64::try_from(age.as_secs()).ok())
+    else {
+        return String::new();
+    };
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    if !(0..=9999).contains(&year) {
+        return String::new();
+    }
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Converts days since 1970-01-01 into a proleptic Gregorian `(year, month, day)`.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    (if month <= 2 { y + 1 } else { y }, month, day)
 }

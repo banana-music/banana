@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv, localLibrary } from './env.mjs';
+import { installEnv, localLibrary, eachSong } from './env.mjs';
 
 const env = installEnv();
 const { A, QUEUE_CAP } = await import('../../ui/js/host.js');
@@ -165,8 +165,8 @@ test('playlist pages get their own filter and sort, and filtered play-all follow
  assert.deepEqual(ctx.ids, ['s2', 's1'], 'Play all and Shuffle use the sorted filtered songs only');
  env.take();
  A.playList(ctx.ids, 0, ctx.src, false);
- const calls = env.take().filter(([op]) => op === 'playNow' || op === 'playNext');
- assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity]), [['playNow', metaOf('s2').identity], ['playNext', metaOf('s1').identity]], 'filtered library play sends explicit visible tracks in order');
+ const calls = eachSong(env.take());
+ assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity]), [['startList', metaOf('s2').identity], ['startList', metaOf('s1').identity]], 'filtered library play sends explicit visible tracks in order');
 
  // Clearing restores the whole library and host collection path.
  listToolsAction('listClearFilter', { dataset: { list: 'library' } });
@@ -184,14 +184,8 @@ test('Play all, Shuffle and Play next reach a whole sorted or filtered local lib
   const realRandom = Math.random;
   if (shuffle) Math.random = () => 0.37;
   try { A.playList(ctx.ids, 0, ctx.src, shuffle); } finally { Math.random = realRandom; }
-  const first = env.take().filter(queueOps);
-  assert.equal(first.length, Math.min(ctx.ids.length, QUEUE_CAP + 1), 'the pick and the first batch go at once');
-  await waitQueued(['playNow', 'playNextRun'], ctx.ids.length - first.length);
-  const sent = first.concat(env.take().filter(queueOps));
+  const sent = eachSong(env.take().filter(([op]) => op === 'startList'));
   assert.equal(sent.length, ctx.ids.length, 'every visible song is queued');
-  assert.equal(sent[0][0], 'playNow');
-  assert.ok(sent.slice(1).every(([op]) => op === 'playNextRun'), 'a list longer than one batch goes as one run');
-  assert.deepEqual(sent.slice(1).map(([, p]) => p.join), sent.slice(1).map((_, n) => n > 0));
   const played = sent[0][1].track.identity.local;
   const rest = sent.slice(1).map(([, p]) => p.track.identity.local);
   if (shuffle) {
@@ -346,18 +340,18 @@ test('Apple tables sort and filter the same way and their page playback follows 
  // Page Play follows the sorted then filtered visible order; card/sidebar Play keeps source order.
  env.take();
  playLoaded(entry, 'Songs', { view: true });
- let calls = env.take().filter(([op]) => op === 'playNow' || op === 'playNext');
- assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.catalog]), [['playNow', 'cat-a2'], ['playNext', 'cat-a1'], ['playNext', 'cat-a3']], 'sorted page Play starts at the first visible Apple row');
+ let calls = eachSong(env.take().filter(([op]) => op === 'startList'));
+ assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.catalog]), [['startList', 'cat-a2'], ['startList', 'cat-a3'], ['startList', 'cat-a1']], 'sorted page Play starts at the first visible Apple row');
  env.take();
  playLoaded(entry, 'Songs');
- calls = env.take().filter(([op]) => op === 'playNow' || op === 'playNext');
- assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.catalog]), [['playNow', 'cat-a1'], ['playNext', 'cat-a3'], ['playNext', 'cat-a2']], 'card and sidebar Play keep the source order');
+ calls = eachSong(env.take().filter(([op]) => op === 'startList'));
+ assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.catalog]), [['startList', 'cat-a1'], ['startList', 'cat-a2'], ['startList', 'cat-a3']], 'card and sidebar Play keep the source order');
 
  setListQuery('librarySongs', 'zulu');
  env.take();
  playLoaded(entry, 'Songs', { view: true });
- calls = env.take().filter(([op]) => op === 'playNow' || op === 'playNext');
- assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.catalog]), [['playNow', 'cat-a1']], 'a filtered page Play queues only the visible match');
+ calls = eachSong(env.take().filter(([op]) => op === 'startList'));
+ assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.catalog]), [['startList', 'cat-a1']], 'a filtered page Play queues only the visible match');
  clearListQuery('librarySongs');
  store.listSort = {};
 });
