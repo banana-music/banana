@@ -427,6 +427,7 @@ fn browse_song_row(
     availability: AppleRowAvailability,
 ) -> AppleBrowseItem {
     AppleBrowseItem::Song(AppleBrowseSongRow {
+        popular: false,
         genre_names: Vec::new(),
         occurrence_key: key.into(),
         position: 0,

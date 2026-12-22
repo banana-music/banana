@@ -177,6 +177,7 @@ fn duplicate_browse_occurrences_keep_their_positions_and_both_queue_in_order() {
     // One playlist with the same recording at positions 0 and 2: one playback identity, two occurrences.
     let row = |occurrence: &str, position: u32| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key: occurrence.into(),
             position,
