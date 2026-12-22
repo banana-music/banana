@@ -440,3 +440,26 @@ test('songs that left the queue are dropped after a while, not the queued, shown
     reset();
   }
 });
+
+test('a bigger cover replaces the one shown only once it can be drawn', async () => {
+ const {scSong} = await import('../../ui/js/soundcloud.js'), {Lib} = await import('../../ui/js/state.js');
+ const small = '/art/' + 'a'.repeat(32) + '.jpg', big = '/art/' + 'b'.repeat(32) + '.jpg', gone = '/art/' + 'c'.repeat(32) + '.jpg';
+ const entry = {id: 9901, track: {identity: {soundCloud: 'https://soundcloud.com/artist/covered'}, title: 'Covered', artist: 'Artist'}, origin: {soundCloud: {}}};
+ const loads = [], had = globalThis.Image;
+ globalThis.Image = class { decode() { return new Promise((ok, bad) => loads.push({src: this.src, ok, bad})); } };
+ try {
+  const id = scSong(entry, small), shown = () => Lib.songs.get(id).art, settled = () => new Promise(r => setTimeout(r));
+  assert.equal(shown(), small);
+  scSong(entry, big); scSong(entry, big);
+  assert.deepEqual(loads.map(l => l.src), [big], 'loaded once');
+  assert.equal(shown(), small);
+  loads[0].ok(); await settled();
+  assert.equal(shown(), big);
+  scSong(entry, big);
+  assert.equal(shown(), big);
+  scSong(entry, gone); loads[1].bad(new Error('gone')); await settled();
+  scSong(entry, gone);
+  assert.equal(shown(), big, 'one that does not load changes nothing');
+  assert.equal(loads.length, 2);
+ } finally { if (had) globalThis.Image = had; else delete globalThis.Image; Lib.songs.delete('sc.9901'); }
+});
