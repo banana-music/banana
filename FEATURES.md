@@ -25,7 +25,7 @@
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Set the sleep timer to stop after a delay or at the end of the current track.
 - Share a song or open its link on the original service when available.
-- Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics to jump to it.
+- Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
 - Start radio from a local song's menu to hear related music from your library.
@@ -122,6 +122,7 @@ Banana can't install this add-on because it has no published release. If you alr
 ## Appearance and player windows
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
+- Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. Press Esc to bring the player back.
 - Hide or show the Now playing panel in Settings under Appearance.
 - Keep the mini player above other windows with Keep on top.
 - Open the mini player from Now playing or full screen. Press Esc to return.

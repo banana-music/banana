@@ -17,6 +17,7 @@ import {heartBtn, likeableSong} from '../views/shared.js';
 import {autoplayNotice} from '../radio.js';
 import {curFixButtons} from './bar.js';
 import {fullLyrics} from './lyrics.js';
+import {clearLineMode, lineModeOn, stopLineMode, syncLineMode} from './fullscreenLyrics.js';
 import {bigCoverArt} from './cover.js';
 import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
@@ -110,7 +111,7 @@ export function slotsHtml(s) {
 /* The design's progress block: the bar, then the wave mark and the elapsed time on the left and the length on the right. */
 const fsProgHtml = () => progHtml().replace('<span class="tm" data-tpos>', WAVE_HTML + '<span class="tm" data-tpos>');
 export function shellHtml() {
- return backgroundHtml() + '<div class="fs-top"><button class="iconbtn fs-close" data-act="closeFS" aria-label="Close full screen Now playing" title="Close (Esc)">' + icon('down', 2) + '</button>' +
+ return backgroundHtml() + '<div class="fs-line" data-fs="line"><div class="fsl-stage" data-fs="linestage"></div></div><div class="fs-top"><button class="iconbtn fs-close" data-act="closeFS" aria-label="Close full screen Now playing" title="Close (Esc)">' + icon('down', 2) + '</button>' +
   '<div class="fs-from" data-fs="from"></div><div class="fs-tools" data-fs="tools"></div></div>' +
   '<div class="fs-body"><div class="fs-main" data-fs="main"><div class="fs-grid"><div class="fs-art" data-fs="art"></div><div class="fs-side">' +
   '<div class="fs-head" data-fs="head"></div>' + fsProgHtml() + ctrlsHtml() + volumeHtml() + '<div class="fs-slots" data-fs="slots"></div></div><div class="fs-lyrics" data-fs="lyrics"></div></div></div>' +
@@ -187,11 +188,12 @@ function drawFullscreen(r) {
    cache.covers = covers;
   }
  }
- if (r.classList) r.classList.toggle('lyr', lyricsOpen);
  if (lyricsOpen) fullLyrics.mount(part('lyrics')); else fullLyrics.hide();
+ syncLineMode(r, lyricsOpen);
  syncTransport(r, cache);
 }
-/* Lyrics beside the cover, or back to the cover and the cards. The choice stays until the app closes. */
+/* Lyrics, or back to the cover and the cards: one line at a time when the song's lyrics have times (fullscreenLyrics.js), else
+   the list beside the cover. The choice stays until the app closes. */
 export function toggleFsLyrics(on) {
  lyricsOpen = on === undefined ? !lyricsOpen : !!on;
  // A running cover animation must not carry on over the lyrics, or the other way round.
@@ -208,6 +210,7 @@ export function openFullscreen(opts = {}) {
  trigger = opts.from || (typeof document !== 'undefined' ? document.activeElement : null);
  clearTimeout(closeTimer); closeTimer = 0;
  for (const k of Object.keys(cache)) delete cache[k];
+ clearLineMode(r);
  r.innerHTML = shellHtml();
  startMotion(r);
  r.hidden = false;
@@ -218,7 +221,7 @@ export function openFullscreen(opts = {}) {
  renderFullscreen();
  // Forcing a layout between hidden=false and .in lets the fade and rise run; reduced motion skips them in CSS.
  void r.offsetWidth;
- if (r.classList) r.classList.add('in');
+ if (r.classList) r.classList.add('in', 'fsl-ready');
  const close = typeof r.querySelector === 'function' ? r.querySelector('.fs-close') : null;
  if (close && typeof close.focus === 'function') close.focus({preventScroll: true});
  return true;
@@ -226,7 +229,7 @@ export function openFullscreen(opts = {}) {
 function finishClose() {
  clearTimeout(closeTimer); closeTimer = 0;
  const r = root(); if (!r || open) return;
- r.hidden = true; r.innerHTML = '';
+ r.hidden = true; r.innerHTML = ''; clearLineMode(r);
 }
 export function closeFullscreen(opts = {}) {
  const r = root();
@@ -234,6 +237,7 @@ export function closeFullscreen(opts = {}) {
  cancelWithin(r);
  open = false;
  fullLyrics.hide();
+ stopLineMode();
  playMotion();
  stopMotion();
  if (r.classList) r.classList.remove('in');
@@ -260,10 +264,11 @@ export function toggleFsQueue(on) {
  else if (queueOpen) { const first = $('#fsQueue .upbtn') || $('#fsQueue [data-act="fsQueue"]'); if (first && typeof first.focus === 'function') first.focus({preventScroll: true}); }
  return queueOpen;
 }
-/* Esc closes the view (the drawer first when focus is inside it); F toggles it. Returns whether the key was used. */
+/* Esc closes the view (first the drawer when focus is inside it, then the lyrics-only mode); F toggles it. Returns whether the
+   key was used. */
 export function fullscreenKeys(e) {
  if (!open) return false;
- if (e.key === 'Escape') { e.preventDefault(); if (queueOpen && typeof e.target?.closest === 'function' && e.target.closest('#fsQueue')) toggleFsQueue(false); else closeFullscreen(); return true; }
+ if (e.key === 'Escape') { e.preventDefault(); if (queueOpen && typeof e.target?.closest === 'function' && e.target.closest('#fsQueue')) toggleFsQueue(false); else if (lineModeOn()) toggleFsLyrics(false); else closeFullscreen(); return true; }
  return false;
 }
 whenMotionReduced(() => { if (closeTimer) finishClose(); });
