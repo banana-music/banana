@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { eachSong } from '../env.mjs';
 import {
-  env, A, QUEUE_CAP, Lib, browse, AB, browseAct, browseRowPlay, router, back, renderView, view, browses,
+  env, A, Lib, browse, AB, browseAct, browseRowPlay, router, back, renderView, view, browses,
   lastId, ref, track, row, card, plCard, shelf, page, el, act, loadMore, connect
 } from './fixture.mjs';
 
@@ -23,7 +24,7 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   assert.match(html, /data-act="applePlay"[^>]*aria-label="Play First album"/);
   env.take();
   act('applePlay', 'Play Song 1');
-  const only = list => list.filter(c => ['playNow', 'playNext', 'addToEnd', 'appleBrowse'].includes(c[0]));
+  const only = list => list.filter(c => ['playNow', 'startList', 'addToEnd', 'appleBrowse'].includes(c[0]));
   let calls = only(env.take());
   assert.deepEqual(calls.map(c => c[0]), ['playNow']);
   assert.deepEqual(calls[0][1].track.identity, { catalog: 'c1' });
@@ -32,7 +33,7 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   assert.equal(router.route.name, 'home', 'Play does not leave the page');
   page(lastId('albumTracks'), 'albumTracks', [row(11), row(12, { availability: 'unavailable' }), row(13)], { detail: ref('album', 'a1') });
   calls = only(env.take());
-  assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c11'], ['playNext', 'c13']], 'unavailable rows are never sent');
+  assert.deepEqual(eachSong(calls).map(c => [c[0], c[1].track.identity.catalog]), [['startList', 'c11'], ['startList', 'c13']], 'unavailable rows are never sent');
   // Add to queue from the More menu, with the page already loaded: no second read.
   act('appleMore', 'More options for First album');
   env.el('#menu')._onPick('queue');
@@ -96,7 +97,7 @@ test('a row plays from its own occurrence, so a repeated song starts at the row 
   const third = [...html.matchAll(/<tr tabindex="0" data-song="[^"]+" data-ai="(a\d+)"/g)][2][1];
   browseRowPlay({ dataset: { ai: third } });
   const calls = env.take();
-  assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c1'], ['playNext', 'c3']], 'starts at the third row, not the first Song 1');
+  assert.deepEqual(eachSong(calls).map(c => [c[0], c[1].track.identity.catalog]), [['startList', 'c1'], ['startList', 'c3']], 'starts at the third row, not the first Song 1');
   back();
 });
 
@@ -118,25 +119,15 @@ test('a partial or long list names how many songs really go to the queue', async
   try {
     env.take();
     browseAct('appleListPlay', el(/data-act="appleListPlay" data-ai="(a\d+)"/.exec(view())[1]));
-    const queueOp = c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'playNextRun';
-    const firstBatch = env.take().filter(queueOp);
-    assert.equal(firstBatch.length, QUEUE_CAP + 1, 'the pick and the first batch of QUEUE_CAP more are sent at once');
-    const deadline = Date.now() + 4000;
-    while (env.calls.filter(queueOp).length < 75 - firstBatch.length) {
-      assert.ok(Date.now() < deadline, 'the rest of the long list arrives in the next paced batch');
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    const sent = firstBatch.concat(env.take().filter(queueOp));
-    assert.equal(sent.length, 75, 'every loaded song reaches the queue, not just the first 61');
+    const sent = env.take();
+    assert.deepEqual(sent.map(([op]) => op), ['startList'], 'the whole list goes at once');
+    assert.equal(sent[0][1].source.title, 'Long list (75 songs)');
     const visible = Array.from({ length: 75 }, (_, n) => 'c' + (500 + n));
-    assert.equal(sent[0][1].track.identity.catalog, visible[0], 'the first row plays now');
-    assert.ok(sent.slice(1).every(([op]) => op === 'playNextRun'), 'the rest of a long list is one run');
-    assert.deepEqual(sent.slice(1).map(([, p]) => p.track.identity.catalog), visible.slice(1), 'the rest follow in visible order across batches, nearest first');
-    assert.deepEqual(sent.slice(1).map(([, p]) => p.join), sent.slice(1).map((_, n) => n > 0), 'only the first song of the run starts it, later batches join behind it');
+    assert.deepEqual(eachSong(sent).map(([, p]) => p.track.identity.catalog), visible, 'every loaded song goes, in visible order from the first row');
     // A row near the end sends only the rows after it.
     const rowsAi = [...view().matchAll(/<tr tabindex="0" data-song="[^"]+" data-ai="(a\d+)"/g)].map(m => m[1]);
     browseRowPlay({ dataset: { ai: rowsAi[70] } });
-    assert.equal(env.take().filter(queueOp).length, 5);
+    assert.equal(eachSong(env.take()).length, 5);
   } finally { A.playList = real; }
   assert.deepEqual(titles, ['Long list (75 songs)', 'Long list (5 songs)']);
   back();
@@ -181,7 +172,7 @@ test('Play and Add to queue on a card that is still loading both run once, in th
   assert.equal(env.take().filter(c => c[0] === 'appleBrowse').length, 1, 'one read for the collection');
   assert.equal(browse.colOf('albumTracks', ref('album', 'aq1')).after.length, 2, 'a repeat of the same action is not kept twice');
   page(lastId('albumTracks'), 'albumTracks', [row(711, { position: 0 }), row(712, { position: 1 })], { detail: ref('album', 'aq1') });
-  assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'addToEnd').map(c => [c[0], c[1].track.identity.catalog]),
-    [['playNow', 'c711'], ['playNext', 'c712'], ['addToEnd', 'c711'], ['addToEnd', 'c712']], 'Play starts at the picks, then Add to queue appends in list order');
+  assert.deepEqual(eachSong(env.take().filter(c => c[0] === 'startList' || c[0] === 'addToEnd')).map(c => [c[0], c[1].track.identity.catalog]),
+    [['startList', 'c711'], ['startList', 'c712'], ['addToEnd', 'c711'], ['addToEnd', 'c712']], 'Play starts at the picks, then Add to queue appends in list order');
   assert.deepEqual(browse.colOf('albumTracks', ref('album', 'aq1')).after, []);
 });

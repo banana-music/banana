@@ -18,6 +18,7 @@
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Go to an album or artist from the song menu.
+- Loop a whole list with Repeat all, even if you start partway through it.
 - Open Song info from a song's menu to see its source, duration and available file details.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
@@ -96,6 +97,7 @@
 - Filter the tracks on an album or playlist by typing in the search box.
 - Play or shuffle tracks from an artist page, album or playlist.
 - Search for public tracks without a SoundCloud account.
+- See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify
 

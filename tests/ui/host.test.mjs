@@ -1,7 +1,7 @@
 // What the page sends to the desktop host: host.js against a recording window.banana.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installEnv, localLibrary, localId } from './env.mjs';
+import { installEnv, localLibrary, localId, eachSong, earlierSongs } from './env.mjs';
 
 const env = installEnv();
 const host = await import('../../ui/js/host.js');
@@ -36,18 +36,46 @@ test('a picked library song after a trimmed album sends its visible position', (
   assert.deepEqual(env.take(), [['startCollection', { source: LIBRARY, startAt: 4 }]], 'the host maps visible 4 to full 6');
 });
 
-test('a picked song past the 5,000-song cap plays on its own, then queues what follows', () => {
+test('a picked song past the 5,000-song cap starts a list of its own with what follows', () => {
   const ids = useLibrary([{ id: 'al.huge', size: 5001, visible: 3 }, { id: 'al.after', size: 2 }]);
   const pick = ids.indexOf(localId(5002));
   A.playList(ids, pick, LIBRARY, false, true);
   const sent = env.take();
-  assert.equal(sent[0][0], 'playNow');
-  assert.deepEqual(sent[0][1].track.identity, { local: localId(5002) });
-  assert.equal(sent[0][1].origin, 'pick');
-  assert.ok(sent.slice(1).every(([op]) => op === 'playNextRun'), 'a list longer than one batch goes as one run');
-  assert.deepEqual(sent.slice(1).map(([, p]) => p.join), sent.slice(1).map((_, i) => i > 0), 'the run starts at the front and every later song joins it');
-  assert.ok(sent.length - 1 <= 60, 'at most 60 songs are queued behind the pick in the first batch');
+  assert.equal(sent[0][0], 'startList');
+  assert.deepEqual(sent[0][1].source, LIBRARY);
+  assert.deepEqual(eachSong(sent).map(([, p]) => p.track.identity.local), ids.slice(pick));
   assert.ok(!sent.some(([op]) => op === 'startCollection'));
+  assert.deepEqual(earlierSongs(sent).map(t => t.identity.local), ids.slice(0, pick));
+});
+
+test('a long list goes in numbered messages that fit a frame, and a new start gets a new number', () => {
+  const ids = useLibrary([{ id: 'al.huge', size: 700 }]);
+  const mine = { kind: 'playlist', id: 'p 1', title: 'Mine' };
+  S.shuffle = false;
+  A.playList(ids, 10, mine, false, true);
+  const sent = env.take();
+  assert.deepEqual(sent.map(([op]) => op), ['startList', 'extendList', 'extendList', 'extendList', 'extendList']);
+  assert.deepEqual(sent.map(([, p]) => p.earlier), [undefined, undefined, undefined, undefined, true], 'the songs before the clicked one go last');
+  assert.deepEqual(earlierSongs(sent).map(t => t.identity.local), ids.slice(0, 10), 'in order, for the next rounds of Repeat all');
+  assert.ok(sent.every(([, p]) => p.tracks.length <= 200 && Buffer.byteLength(JSON.stringify(p)) < 65000));
+  assert.deepEqual(eachSong(sent).map(([, p]) => p.track.identity.local), ids.slice(10));
+  assert.equal(new Set(sent.map(([, p]) => p.list)).size, 1);
+  assert.deepEqual(sent[0][1].source, { kind: 'playlist', id: 'list', title: 'Mine' }, 'an id the host would refuse is not sent');
+  // Long names fill a message before 200 songs do.
+  for (const id of ids) Lib.songs.get(id).title = 'é'.repeat(500);
+  A.playList(ids, 0, mine);
+  const wide = env.take();
+  assert.ok(wide.every(([, p]) => Buffer.byteLength(JSON.stringify(p)) < 65000));
+  assert.equal(eachSong(wide).length, ids.length);
+  assert.notEqual(wide[0][1].list, sent[0][1].list);
+});
+
+test('with Shuffle on, a picked song brings the songs before it too', () => {
+  const ids = useLibrary([{ id: 'al.a', size: 4 }]);
+  const mine = { kind: 'liked', id: 'liked', title: 'Liked songs' };
+  S.shuffle = true;
+  try { A.playList(ids, 2, mine, false, true); } finally { S.shuffle = false; }
+  assert.deepEqual(eachSong(env.take()).map(([, p]) => p.track.identity.local), [ids[2], ids[3], ids[0], ids[1]], 'the host mixes what follows the first song');
 });
 
 test('Library Shuffle only starts inside the cap', () => {
@@ -185,5 +213,5 @@ test('Opus songs never start or join the queue, and a library or artist with one
  A.playList(localLibraryIds(Lib), 0, { kind: 'artist', id: 'ar.one', title: 'Artist One' });
  const artistSent = env.take();
  assert.ok(!artistSent.some(([op]) => op === 'startCollection'));
- assert.deepEqual(plays(artistSent).map(([, id]) => id).sort(), [localId(2), localId(3), localId(4)].sort());
+ assert.deepEqual(eachSong(artistSent).map(([, p]) => p.track.identity.local).sort(), [localId(2), localId(3), localId(4)].sort());
 });
