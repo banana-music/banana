@@ -336,6 +336,16 @@ fn main() {
                 );
                 ready(&mut out, "ready", "loaded");
             }
+            // Mode `hang-once`: the first run reads its commands but never says a word again.
+            "getState" if mode == "answers-state" || (mode == "hang-once" && runs > 1) => {
+                log(&dir, "getState");
+                emit(
+                    &mut out,
+                    "state",
+                    json!({"playback": "stalled", "volume": 1, "index": 0}),
+                    None,
+                );
+            }
             "pause" if mode == "busy-on-pause" => {
                 log(&dir, "pause");
                 emit(
