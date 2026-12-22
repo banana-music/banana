@@ -82,6 +82,8 @@ pub enum AppleRequest {
     /// For the Apple engine. A `LoadWindow` carries only Apple slots: `current` when it is an Apple item, and the Apple
     /// items among `next` (other slots are `None`).
     Player(PlayerCommand),
+    /// The output device the Apple player should use.
+    Output(banana_playback::WebOutput),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
     Equalizer(Steps),
     /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.
@@ -166,6 +168,11 @@ pub enum AppleEvent {
     AccountRefreshed(AccountEvidence),
     /// From the Apple engine, about an item it was given.
     Report(PlayerReport),
+    /// Whether the Apple player plays on the output it was given as number `seq`.
+    Output {
+        seq: u32,
+        ok: bool,
+    },
     Status {
         state: AppleState,
         reason: Option<AppleReason>,
@@ -525,6 +532,7 @@ impl Router {
                     muted: self.prefs.muted,
                 }));
         }
+        self.send_apple_output();
     }
 
     /// Work for the Apple worker since the last call, in order.

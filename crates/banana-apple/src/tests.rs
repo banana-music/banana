@@ -4432,3 +4432,28 @@ fn a_helper_process_that_answers_is_kept() {
     assert_eq!(handle.processes_started(), 1);
     handle.shutdown();
 }
+
+#[test]
+fn the_output_command_names_the_device_and_its_status_parses() {
+    let device = |nth, of| banana_playback::WebDevice {
+        name: "Speakers \"A\"".into(),
+        nth,
+        of,
+    };
+    let command = |device| Command::Output(banana_playback::WebOutput { seq: 4, device });
+    let line = |command: Command| String::from_utf8(command.encode(9).unwrap().as_bytes().to_vec());
+    assert_eq!(
+        line(command(Some(device(1, 2)))).unwrap(),
+        "{\"v\":1,\"id\":9,\"op\":\"output\",\"payload\":{\"seq\":4,\"device\":{\"name\":\"Speakers \\\"A\\\"\",\"nth\":1,\"of\":2}}}\n"
+    );
+    assert_eq!(
+        line(command(None)).unwrap(),
+        "{\"v\":1,\"id\":9,\"op\":\"output\",\"payload\":{\"seq\":4,\"device\":null}}\n"
+    );
+    assert!(command(Some(device(2, 2))).encode(9).is_err());
+    let status = parse_event(r#"{"v":1,"op":"outputStatus","payload":{"seq":4,"ok":false}}"#);
+    assert!(matches!(
+        status.unwrap().event,
+        Event::OutputStatus(OutputStatus { seq: 4, ok: false })
+    ));
+}
