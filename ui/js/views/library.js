@@ -56,7 +56,12 @@ export function viewLibrary(r) {
  let acts = '';
  if (!apple && ids.length) acts = '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="library">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="library">' + icon('shuffle') + 'Shuffle</button></div>';
  let body;
- if (apple) body = appleLibraryBody(r);
+ if (apple) {
+  body = appleLibraryBody(r);
+  // This Songs list is the one Liked songs shows as Library, so it gets the same Play and Shuffle.
+  const buttons = sec === 'songs' && appleConnected() ? appleListActionButtons(colOf('librarySongs'), false, L.librarySongs) : '';
+  if (buttons) acts = '<div class="acts">' + buttons + '</div>';
+ }
  else body = ids.length ? trackTable(ids, {key: 'library', ids, src: {kind: 'library', id: 'library', title: 'Library'}}, {label: 'Library'}) : '<div class="empty"><p>' + esc(empty) + '</p></div>';
  return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + acts + '</div>' +
   (apple && sections.length ? sectionTabsHtml(sec, sections) : '') + body;

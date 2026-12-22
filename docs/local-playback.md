@@ -37,9 +37,21 @@ flowchart TD
     worker -->|PlayerReport| router
 ```
 
-- **Decoding** uses Symphonia with FLAC, ALAC, PCM and WAV, AIFF, MP3, AAC in MP4, and Ogg Vorbis. `decode.rs` refuses `.opus` files. The scanner still lists them with title, tags and length (from Lofty's Opus properties), marks them unplayable, and the page greys their rows with "Opus files can't play yet"; Play all, Shuffle, Play next, the queue and the host's own album, artist and library collections skip them until a decoder is added.
+- **Decoding** uses Symphonia with FLAC, ALAC, PCM and WAV, AIFF, MP3, AAC in MP4, and Ogg Vorbis. Opus goes through libopus, which `symphonia-adapter-libopus` connects to Symphonia; see below.
+- **Unplayable files.** The scanner lists an Opus file with more than two channels but marks it unplayable (`opusSurround`). The page greys its row with "Surround Opus files can't play yet", and Play all, Shuffle, Play next, the queue and the host's own album, artist and library collections skip it.
 - **Output** goes through cpal, in shared mode by default. The listener can pick a device and turn on WASAPI exclusive mode with a chosen sample rate, bit depth and resampler quality. `pcm.rs` converts samples to the format the device takes in exclusive mode. The worker holds an exclusive device only while a song plays: when it is paused, stopped at the end of the queue or loaded paused at start-up, `release_idle_exclusive` in `worker.rs` closes the stream, and Play opens it again at the same second.
 - **Ids, not paths.** The engine resolves a song id to a path through the shared indexes, so paths never pass through the page.
+
+### Opus
+
+`opus.rs` reads the header of an `.opus` file and `decode.rs` follows it:
+
+- The header names the padding in front of the sound. The decoder drops exactly that many samples, however many packets they span. The Ogg reader trims the end.
+- A seek starts to decode 1.08 seconds early and drops what comes before the wanted place. libopus needs 80 ms of that to settle, and the rest makes sure that the last page of the file is placed correctly.
+- The header can hold a gain. It is part of the song, so it applies with normalization off too, and a measurement includes it.
+- `R128_TRACK_GAIN` and `R128_ALBUM_GAIN` aim at -23 LUFS, so `loudness.rs` adds 5 dB to reach Banana's -18. In a file that has one of them, ReplayGain tags are ignored. The tags name no peak, so a gain raises a song by at most 5 dB.
+- Surround files, files with more than one stream and unusual channel layouts are refused as an unsupported format.
+- Only files named `.opus` count as Opus in a scan. An `.ogg` file with Opus in it is still skipped as unsupported.
 
 The engine looks for an output device on its own thread, so building it is cheap. Demo mode uses the virtual-time fake engine from `banana-playback` instead and makes no sound.
 
@@ -54,7 +66,7 @@ The settings types live in `crates/banana-core/src/sound.rs`, shared by the pref
 | Setting | What it does | Code |
 |---|---|---|
 | Equalizer | Ten bands, with Flat, Rock, Pop, Jazz, Classical, Bass boost, Treble boost, Vocal and Custom presets | `dsp.rs` |
-| Normalization | Off, Track or Album. Aims at the ReplayGain 2 reference of -18 LUFS. Uses the file's own gain tag, or measures the file with the ITU-R BS.1770 gated method on a background thread when it has none | `loudness.rs` |
+| Normalization | Off, Track or Album. Aims at the ReplayGain 2 reference of -18 LUFS. Uses the file's own gain tag (ReplayGain, Sound Check, or R128 in Opus files), or measures the file with the ITU-R BS.1770 gated method on a background thread when it has none | `loudness.rs` |
 | Crossfade | Fades the end of a song into the next one over 1 to 12 seconds (6 by default), with an equal-power curve. The engine worker mixes the two songs before the output | `fade.rs`, `worker.rs` |
 
 Crossfade also covers changes to and from Apple Music and SoundCloud songs, which Banana does not decode. `crates/banana-host/src/stream_fade.rs` decides when and how loud:

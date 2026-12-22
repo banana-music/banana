@@ -8,6 +8,8 @@ use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
+mod opus;
+
 const RATE: u32 = 48_000;
 static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -244,7 +246,10 @@ fn probes_all_slots_and_reports_precise_rejection_reasons() {
     let files = Fixtures::new();
     let good = files.write("valid.wav", &wav(RATE, 1024, |_| 1000));
     let invalid = files.write("invalid.wav", b"not a media file");
-    let opus = files.write("blocked.opus", &wav(RATE, 1024, |_| 1000));
+    let surround = files.write(
+        "surround.opus",
+        include_bytes!("../tests/fixtures/surround.opus"),
+    );
     // Three valid six-channel AAC headers. The demuxer recognizes them, but
     // Symphonia's AAC decoder only initializes for mono or stereo.
     let mut adts = vec![0xff, 0xf1, 0x51, 0x80, 0x02, 0xff, 0xfc];
@@ -255,7 +260,7 @@ fn probes_all_slots_and_reports_precise_rejection_reasons() {
         (1, good),
         (2, files.0.join("missing.wav")),
         (4, invalid),
-        (5, opus),
+        (5, surround),
         (6, undecodable),
     ]);
     assert_eq!(harness.engine.kind(), EngineKind::Native);
@@ -621,16 +626,13 @@ fn shared_formats_decode() {
         "tone_aac.m4a",
         "tone_alac.m4a",
         "tone.ogg",
+        "tone.opus",
     ] {
         let path = root.join("good").join(name);
         let decoder =
             decode::Decoder::open(&path).unwrap_or_else(|reason| panic!("{name}: {reason:?}"));
         assert_fixture_audio(decoder, name);
     }
-    assert!(matches!(
-        decode::Decoder::open(&root.join("good/tone.opus")),
-        Err(UnavailableReason::UnsupportedFormat)
-    ));
 }
 
 #[test]

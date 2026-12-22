@@ -161,7 +161,7 @@ impl Local {
             }
             .ok_or(ApiError::NotFound)?
         };
-        // Files Banana cannot play yet (Opus) never enter a collection. The page's position counts the whole order, so
+        // Files Banana cannot play (surround Opus) never enter a collection. The page's position counts the whole order, so
         // map it to the same place among the playable songs.
         let playable = |song_id: &str| {
             self.library
