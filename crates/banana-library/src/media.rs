@@ -2,7 +2,7 @@ use crate::{Failure, art};
 use banana_core::track::PlainText;
 use lofty::{
     config::{GlobalOptions, ParseOptions, ParsingMode, apply_global_options},
-    file::TaggedFileExt,
+    file::{AudioFile, TaggedFileExt},
     picture::PictureType,
     probe::Probe,
     tag::{Accessor, ItemKey, Tag},
@@ -51,11 +51,19 @@ pub(crate) fn configure_tags() {
     );
 }
 
+pub(crate) fn is_opus(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("opus"))
+}
+
 pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     let mut file = open_media(path)?;
     check_id3_size(&mut file)?;
+    // Opus is listed but not decoded yet, so its length comes from Lofty's own audio properties.
+    let opus = is_opus(path);
     let options = ParseOptions::new()
-        .read_properties(false)
+        .read_properties(opus)
         .parsing_mode(ParsingMode::Strict);
     // Apply Lofty's strict tag limits before the demuxer examines metadata.
     let tagged = Probe::new(&mut file)
@@ -65,7 +73,13 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
         .read()
         .map_err(|_| Failure::Unreadable)?;
     file.rewind().map_err(|_| Failure::Unreadable)?;
-    let duration_ms = duration(file)?;
+    let duration_ms = if opus {
+        u32::try_from(tagged.properties().duration().as_millis())
+            .unwrap_or(MAX_DURATION_MS)
+            .min(MAX_DURATION_MS)
+    } else {
+        duration(file)?
+    };
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
     let title = field(tag, ItemKey::TrackTitle)
         .or_else(|| {
@@ -111,7 +125,7 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     ))
 }
 
-fn open_media(path: &Path) -> Result<File, Failure> {
+pub(crate) fn open_media(path: &Path) -> Result<File, Failure> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -138,7 +152,7 @@ fn open_media(path: &Path) -> Result<File, Failure> {
     Ok(file)
 }
 
-fn check_id3_size(file: &mut File) -> Result<(), Failure> {
+pub(crate) fn check_id3_size(file: &mut File) -> Result<(), Failure> {
     let mut header = [0; 10];
     file.read_exact(&mut header)
         .map_err(|_| Failure::Unreadable)?;
@@ -199,7 +213,7 @@ fn duration(file: File) -> Result<u32, Failure> {
     Ok(milliseconds.clamp(0, i128::from(MAX_DURATION_MS)) as u32)
 }
 
-fn field(tag: Option<&Tag>, key: ItemKey) -> Option<PlainText> {
+pub(crate) fn field(tag: Option<&Tag>, key: ItemKey) -> Option<PlainText> {
     display_text(tag?.get_string(key)?)
 }
 

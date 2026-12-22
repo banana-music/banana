@@ -146,6 +146,9 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
+            mix_line: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Playlist, "d5"),
@@ -155,6 +158,9 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
             catalog_id: Some("pl.5".into()),
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
+            mix_line: None,
         }),
     ];
     let out = router.apple_event(AppleEvent::BrowsePage {
@@ -200,6 +206,9 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
             catalog_id: Some(catalog.into()),
             art_key: None,
             year,
+            can_add: false,
+            can_delete: false,
+            mix_line: None,
         })
     };
     let shelf = |handle: &str, title: &str, items| {
@@ -213,12 +222,14 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
     let songs: Vec<AppleBrowseItem> = (0..15u32)
         .map(|i| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: format!("w1-70-{i}"),
                 position: i,
                 track: apple(&format!("90{i}"), "Found"),
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
+                year: None,
             })
         })
         .collect();

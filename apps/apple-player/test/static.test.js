@@ -51,7 +51,7 @@ test('main window and popup keep the required web preferences', () => {
 test('the sign in popup wears the 32 px yellow Banana icon, falls back cleanly, and no other window sets an icon', () => {
   const main = read('main.js');
   const code = main.replace(/^\s*\/\/.*$/gm, '');
-  // Banana's window icon is banana.rc resource 1 at its default size, which Windows resolves to the 32 px frame of icon-yellow.ico.
+  // The 32 px picture has the simple logo, like the small sizes of icon-yellow.ico that Banana's own windows use.
   const file = /path\.join\(__dirname, '\.\.', '\.\.', ((?:'[^']+',? ?)+)\)/.exec(code.slice(code.indexOf('const POPUP_ICON')));
   assert.ok(file, 'the icon path is built from the repo layout');
   const parts = [...file[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
@@ -174,15 +174,45 @@ test('a rate limited command is refused with its own id, read without parsing th
   assert.ok(main.indexOf("emitError('rate-limited'") < main.indexOf('proto.parseCommand(line)'), 'the refusal comes before the parse');
 });
 
-test('a configure only reaches the page through the token keeper, and a sign out ends the sign in of the other token too', () => {
-  const main = read('main.js').replace(/\/\/.*$/gm, '');
+test('a configure only reaches the page through the token keeper, and only a sign out clears Apple cookies and storage', () => {
+  const source = read('main.js');
+  const main = source.replace(/\/\/.*$/gm, '');
   assert.match(main, /if \(cmd\.op === 'configure'\) \{\s*configurePlayer\(cmd\)/);
   assert.ok(main.indexOf("cmd.op === 'configure'") < main.indexOf('payload: cmd.payload }'), 'configure never takes the plain way');
   const body = /async function configurePlayer\(cmd\) \{[^]*?\n\}\n/.exec(main)[0];
   assert.ok(body.indexOf('seq !== configureSeq') < body.indexOf('webContents.send'), 'a page that went away gets nothing');
   assert.ok(body.indexOf("emit('token'") < body.indexOf('webContents.send'), 'the host knows the token source before the answer');
-  assert.match(main, /state === 'signedOut'\) forgetOtherSignIns\(\)/);
-  assert.match(main, /clearStorageData\(\{ origin: policy\.PLAYER_ORIGIN, storages: \['localstorage'\] \}\)/);
+  assert.match(main, /if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{\s*signingOut = false;\s*forgetOtherSignIns\(\);\s*\}/);
+  assert.equal((main.match(/forgetOtherSignIns\(\);/g) || []).length, 1, 'one sign-out clear call');
+  assert.equal((main.match(/clearStorageData\(/g) || []).length, 1, 'the sign-out clear is the only storage clear');
+  assert.equal((main.match(/cmd\.op === 'signOut'/g) || []).length, 1, 'the signOut command alone sets the flag');
+  assert.match(main, /signingOut = signingOut \|\| cmd\.op === 'signOut';/);
+  assert.equal((main.match(/signingOut\s*=/g) || []).length, 3, 'the flag starts false, is armed by signOut, and is cleared by authStatus');
+  for (const startup of [main.slice(main.indexOf('function createPlayerWindow'), main.indexOf('function senderIsPlayer')), main.slice(main.indexOf('app.whenReady()'))]) {
+    assert.ok(!/forgetOtherSignIns|clearStorageData/.test(startup), 'startup leaves the saved session alone');
+  }
+  // Run the real authStatus gate: a late signedIn, authorizing or failed answer does not clear or disarm it.
+  const gate = /if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{[^]*?\n  \}/.exec(main)[0];
+  const runGate = (events) => {
+    let cleared = 0;
+    const ctx = vm.createContext({ signingOut: true, r: null, forgetOtherSignIns: () => { cleared += 1; } });
+    for (const payload of events) {
+      ctx.r = { op: 'authStatus', payload };
+      vm.runInContext(gate, ctx);
+    }
+    return { cleared, signingOut: ctx.signingOut };
+  };
+  assert.deepEqual(runGate([{ state: 'signedIn' }, { state: 'signedOut' }]), { cleared: 1, signingOut: false });
+  assert.deepEqual(runGate([{ state: 'authorizing' }, { state: 'failed' }, { state: 'signedOut' }]), { cleared: 1, signingOut: false });
+  assert.deepEqual(runGate([{ state: 'failed' }]), { cleared: 0, signingOut: true });
+  assert.deepEqual(runGate([{ state: 'signedOut' }]), { cleared: 1, signingOut: false });
+  // Run the real clear function: it wipes cookies and local storage for every origin in the shared session.
+  const fn = /function forgetOtherSignIns\(\) \{[^]*?\n\}/.exec(source)[0];
+  const calls = [];
+  const ctx = { ses: { clearStorageData: (options) => { calls.push({ ...options, storages: [...options.storages] }); return Promise.resolve(); } }, slog: () => {} };
+  vm.runInNewContext(fn + '\nforgetOtherSignIns();', ctx);
+  assert.deepEqual(calls, [{ storages: ['cookies', 'localstorage'] }]);
+  assert.equal(Object.hasOwn(calls[0], 'origin'), false, 'no origin filter leaves no Apple cookie behind');
 });
 
 test('preload exposes exactly send and onCommand', () => {
@@ -363,4 +393,12 @@ test('verify-dist is an exposed command', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.scripts['verify-dist'], 'node scripts/verify-dist.mjs');
   assert.ok(fs.existsSync(path.join(root, 'scripts', 'verify-dist.mjs')));
+});
+
+test('every sign-in window is reported before it opens and after it closed', () => {
+  const main = read('main.js').replace(/\/\/.*$/gm, '');
+  assert.match(main, /signInWindows \+= 1;\s*reportSignInWindow\(\);\s*return openAuthPopup\(\);/);
+  assert.equal((main.match(/return openAuthPopup\(\)/g) || []).length, 1, 'no other way to a window');
+  assert.match(main, /child\.on\('closed', \(\) => \{[^}]*signInWindows -= 1;\s*reportSignInWindow\(\);\s*\}\)/);
+  assert.match(main, /emit\('ready', p\);\s*reportSignInWindow\(\);/);
 });

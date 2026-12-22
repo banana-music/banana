@@ -677,6 +677,7 @@ impl AppleEngine {
                 self.on_failed(now, &error.message, reply_to, helper, &mut out);
             }
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
+            Notice::RestartSoon => {}
         }
         out
     }
@@ -1172,7 +1173,7 @@ impl AppleEngine {
                     out.push(EngineOut::Log("apple token: stored, no web player token"));
                 }
             },
-            Event::Queue(_) | Event::ApiResult(_) => {}
+            Event::Queue(_) | Event::ApiResult(_) | Event::SignInWindow(_) => {}
         }
     }
 

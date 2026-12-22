@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 
-const env = installEnv();
+const env = installEnv({retried: true});
 // The menu places itself in the window.
 globalThis.innerWidth = 1000;
 globalThis.innerHeight = 800;
@@ -309,7 +309,8 @@ test('Install that ends with a problem says what happened and can be tried again
   badSignature: 'Couldn&#39;t verify the download. Nothing was installed.',
   badPackage: 'The download was incomplete. Nothing was installed.',
   newerSchema: 'Needs a newer version of Banana.',
-  tooOld: 'This release is too old to install. Nothing was installed.'
+  tooOld: 'This release is too old to install. Nothing was installed.',
+  oldDataNotRemoved: 'Data from the last install is still in use. Try again, or restart your PC first.'
  };
  for (const [problem, text] of Object.entries(texts)) {
   const row = rowOf(show([spotify({state: 'available', problem})]), SP);

@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 import {search} from '../../ui/js/logic/searchRanking.js';
-import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
+import {appleText, FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
 
 const env = installEnv();
 const {resultsHtml, viewSearch} = await import('../../ui/js/views/search.js');
@@ -189,18 +189,22 @@ for (const expanded of [false, true]) {
   assert.match(env.el('#view').innerHTML, /data-act="findRemoveFilter"[^>]*aria-label="Remove artist filter North"/);
   searchAction('findRemoveFilter', {dataset: {id: '0'}});
   assert.equal(env.el('#q').value, 'Low Tide');
-  for (const [input, term] of [
-   ['lyrics: hello', ''], ['lyrics:', ''], ['artist: Daft Punk', ''], ['Low Tide artist:', 'Low Tide'],
-   ...FIELD_TAGS.map(t => [t.example, ''])
+  for (const [input, term, apple = term] of [
+   ['lyrics: hello', ''], ['lyrics:', ''], ['artist: Daft Punk', '', 'Daft Punk'], ['Low Tide artist:', 'Low Tide'],
+   // Apple is also asked for the artist:, title: and album: values; the local engine gets the free text alone.
+   ...FIELD_TAGS.map(t => [t.example, '', appleText(t.example)])
   ]) {
+   // An emptied field starts over, so each input is paced from a fresh start.
+   onSearchInput('');
    env.take();
    onSearchInput(input);
    t.mock.timers.tick(300);
    const requests = env.take().filter(([op]) => op === 'search' || op === 'appleSearch' || op === 'appleBrowse');
-   assert.deepEqual(requests, term ? [
-    ['search', {query: term}],
-    expanded ? ['appleBrowse', {view: 'search', query: term, refresh: false}] : ['appleSearch', {query: term}]
-   ] : [], input);
+   requests.sort(([a], [b]) => (a === 'search' ? 0 : 1) - (b === 'search' ? 0 : 1));
+   assert.deepEqual(requests, [
+    ...(term ? [['search', {query: term}]] : []),
+    ...(apple ? [expanded ? ['appleBrowse', {view: 'search', query: apple, refresh: false}] : ['appleSearch', {query: apple}]] : [])
+   ], input);
   }
   if (expanded) {
    const {AB} = await import('../../ui/js/appleBrowse.js');
@@ -213,7 +217,9 @@ for (const expanded of [false, true]) {
    assert.match(env.el('#view').innerHTML, /Zephyr editorial/, 'matching catalog results remain visible while typing');
    onSearchInput('title:zephyr');
    assert.match(env.el('#view').innerHTML, /Zephyr mix/, 'tag-only title still matches the loaded Apple playlist');
-   assert.doesNotMatch(env.el('#view').innerHTML, /Zephyr editorial/, 'tag-only results exclude stale catalog shelves');
+   assert.match(env.el('#view').innerHTML, /Zephyr editorial/, 'title: is search text for Apple, so a catalog card it names stays');
+   onSearchInput('genre:zephyr');
+   assert.doesNotMatch(env.el('#view').innerHTML, /Zephyr editorial/, 'a genre alone is no search text, so the old catalog cards go');
   }
   // Lyrics search is reported unavailable and sends no search or Apple request.
   env.take();

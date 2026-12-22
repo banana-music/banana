@@ -6,12 +6,12 @@
     }
 
     const ops = [
-        "search", "addSoundCloudLink", "playNext", "playNextRun", "addToEnd", "insertBefore", "appendArtistTrack", "playNow", "startCollection", "resolveKeepQueue",
+        "search", "addSoundCloudLink", "playNext", "playNextRun", "addToEnd", "insertBefore", "appendArtistTrack", "playNow", "startCollection", "startList", "extendList", "resolveKeepQueue",
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "addFolder", "removeFolder", "rescan", "clearArtCache",
-        "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
+        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache",
+        "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleFavorite", "appleLibraryWrite", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
         "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates"
     ];
     const emptyOps = new Set([

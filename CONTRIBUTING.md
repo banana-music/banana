@@ -56,6 +56,8 @@ CI does not drive the native window or play through a real audio device, and nob
 
 ## Pull requests
 
+If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. When an add-on release changes what listeners can do, update that add-on's subsection too. Skip this for fixes, refactors and tests that leave features unchanged.
+
 1. Branch from the current `main`. Keep one concern per pull request.
 2. Put file moves and splits in their own commits, apart from logic changes, so a reviewer can check the move separately.
 3. Write commit subjects as a plain sentence in the imperative, for example "Move the Apple engine tests into modules by subject". Use the body to say why.
