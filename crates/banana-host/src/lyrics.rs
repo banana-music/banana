@@ -11,7 +11,7 @@ use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText, SongNames};
 use banana_core::queue::RepeatMode;
 use banana_core::session::QueueSnapshot;
 use banana_core::track::TrackMeta;
-use banana_ipc::{AppleState, LyricsOnline, MAX_FRAME_BYTES, Outbound};
+use banana_ipc::{LyricsOnline, MAX_FRAME_BYTES, Outbound};
 use serde::Serialize;
 
 /// Room the message around the lines takes, generously.
@@ -214,7 +214,6 @@ impl Router {
 
     /// The Apple Music song of `entry`, while the listener is signed in there.
     fn apple_song(&self, around: &Around, entry: EntryId) -> Option<CatalogId> {
-        let connected = matches!(self.apple.state, Some((AppleState::Connected, _)));
         let track = around
             .next
             .iter()
@@ -222,7 +221,7 @@ impl Router {
             .find(|(id, _)| *id == entry)
             .map(|(_, track)| track)?;
         match &track.identity {
-            TrackIdentity::Catalog(song) if self.apple.enabled && connected => Some(song.clone()),
+            TrackIdentity::Catalog(song) if self.apple.connected() => Some(song.clone()),
             _ => None,
         }
     }

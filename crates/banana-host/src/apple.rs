@@ -611,6 +611,11 @@ impl Router {
 }
 
 impl Apple {
+    /// The route is on and the listener is signed in to Apple Music.
+    pub(super) fn connected(&self) -> bool {
+        self.enabled && matches!(self.state, Some((AppleState::Connected, _)))
+    }
+
     /// The SoundCloud route owns this window and keeps it from the base engine. The Apple engine still gets the Apple
     /// items coming up, with nothing current, so they are checked before they are promoted.
     pub(super) fn lookahead_only(&mut self, window: &PlayerWindow) {
