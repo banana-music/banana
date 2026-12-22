@@ -87,3 +87,9 @@ test('plain lyrics have no buttons', () => {
   assert.match(html, /lyr-blank/);
   assert.match(lyrics.lyricsHtml('idle', null), /Nothing playing\./);
 });
+
+test('the full screen column fills the grid, which centres its other items', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../../ui/styles/lyrics.css', import.meta.url), 'utf8');
+  assert.match(css, /\.fs\.lyr \.fs-lyrics\{[^}]*align-self:stretch/);
+});

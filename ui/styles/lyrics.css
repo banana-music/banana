@@ -35,7 +35,7 @@
 .fs-lyrics{display:none}
 .fs.lyr .fs-main{overflow:hidden;padding-bottom:32px}
 .fs.lyr .fs-grid{display:grid;height:100%;min-height:0;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"lyr" "side";justify-items:center;gap:20px}
-.fs.lyr .fs-lyrics{grid-area:lyr;justify-self:stretch;display:flex;flex-direction:column;min-width:0;min-height:0;width:100%;max-width:720px;margin:0 auto}
+.fs.lyr .fs-lyrics{grid-area:lyr;justify-self:stretch;align-self:stretch;display:flex;flex-direction:column;min-width:0;min-height:0;width:100%;max-width:720px;margin:0 auto}
 .fs.lyr .fs-art,.fs.lyr .fs-slots{display:none}
 .fs.lyr .fs-side{grid-area:side;gap:18px}
 .fs.lyr .fs-title{font-size:clamp(24px,2.6cqi,36px)}
