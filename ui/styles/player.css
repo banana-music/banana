@@ -81,7 +81,7 @@
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
 :root.light .fs .npwarn .warn{color:rgba(255,255,255,.78)}
 .now .mini{flex:none}
-.upempty{color:var(--faint);font-size:13px;padding:6px 0}
+.upempty,.upmore{color:var(--faint);font-size:13px;padding:6px 0}
 /* SoundCloud credit in Now playing, a queue row and the bar */
 .sccredit{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:13px;line-height:18px;color:var(--text2)}
 .sclinks{display:flex;align-items:center;gap:8px;margin-left:-6px}

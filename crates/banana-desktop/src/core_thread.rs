@@ -1242,7 +1242,7 @@ fn run(
                         };
                         let address_of = |path: &str| discord_art.as_ref()?.address_of(path);
                         let card = router.preferences().discord_card;
-                        let snapshot = router.snapshot_with_art();
+                        let snapshot = router.current_with_art();
                         // Settings shows the card as it is built here; the last song stays in it when nothing plays.
                         preview.kept = match preview_from_snapshot(
                             &snapshot,
