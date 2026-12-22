@@ -7,7 +7,7 @@
    Songs go one at a time, each once. The host checks once itself when Apple's answer does not come; Banana sends a song again
    only when the listener asks for it. */
 
-import {isLikedSong, likeSlot, song, store} from './state.js';
+import {isLikedSong, likeSlot, save, song, store} from './state.js';
 import {appleConnected} from './apple.js';
 import {setLiked} from './actions.js';
 import {hasOp, send} from './host.js';
@@ -27,14 +27,15 @@ export const FAV = {waiting: [], sent: null, timer: 0};
 /* Whether a like of this song would go to Apple Music now. */
 export const likesGoToApple = s => !!(s && s.apple && likeSlot(s) && appleConnected() && hasOp(WIRE.in.favorite));
 
-/* Sends the likes just made with one click. Returns how many go to Apple Music. */
-export function sendLikes(ids) {
+/* Sends the likes just made with one click. Returns how many go to Apple Music. `quiet` leaves out the message that all went
+   well, so the click's own message keeps its Undo. */
+export function sendLikes(ids, {quiet = false} = {}) {
  const jobs = [];
- const group = {left: 0, added: 0, kept: 0, back: [], unsure: [], why: null};
+ const group = {left: 0, added: 0, kept: 0, back: [], unsure: [], why: null, quiet};
  for (const id of ids) {
   const s = song(id);
   if (!likesGoToApple(s) || !isLikedSong(id)) continue;
-  if (FAV.waiting.length + jobs.length >= FAVORITES_WAITING) { group.kept++; continue; }
+  if (FAV.waiting.length + jobs.length >= FAVORITES_WAITING) { group.kept++; group.why = 'tooMany'; continue; }
   const catalog = s.identity.catalog;
   jobs.push({id, catalog, like: store.appleLikes[catalog], group});
  }
@@ -77,16 +78,27 @@ export function onAppleFavorite(p) {
 }
 
 function settle(job, result) {
- // Apple wants fewer requests, or nobody is signed in any more: the songs behind this one are not tried either. Those of
- // another account must not reach the next one.
- const rest = result === 'appleBusy' || result === 'appleUnavailable' ? FAV.waiting.splice(0) : [];
+ // Apple wants fewer requests, does not answer, or nobody is signed in any more: the songs behind this one are not tried
+ // either. Those of one account must not reach the next one.
+ const rest = result === 'appleBusy' || result === 'appleUnavailable' || result === 'unconfirmed' ? FAV.waiting.splice(0) : [];
  for (const j of [job, ...rest]) done(j, result);
 }
+/* The connection is gone. The song Apple was asked about may be there, and the others were never sent. */
+export function dropFavorites() {
+ clearTimeout(FAV.timer); FAV.timer = 0;
+ const job = FAV.sent, rest = FAV.waiting.splice(0);
+ FAV.sent = null;
+ if (job) { clearTimeout(job.timer); done(job, 'unconfirmed'); }
+ for (const j of rest) done(j, 'appleUnavailable');
+}
+/* A song can leave the page while Apple answers. Its like is then changed in the saved list itself. */
+function takeBack(job) { if (!setLiked(job.id, false)) { delete store.appleLikes[job.catalog]; save(); } }
+function keep(job) { if (!isLikedSong(job.id) && !setLiked(job.id, true)) { store.appleLikes[job.catalog] = job.like; save(); } }
 function done(job, result) {
  const g = job.group;
  if (result === 'added') g.added++;
  else if (result && stillLiked(job)) {
-  if (result === 'refused' || result === 'appleBusy') { setLiked(job.id, false); g.back.push(job.id); g.why = result; }
+  if (result === 'refused' || result === 'appleBusy') { takeBack(job); g.back.push(job); g.why = result; }
   else if (result === 'unconfirmed') g.unsure.push(job.id);
   else { g.kept++; g.why = g.why || result; }
  }
@@ -103,15 +115,15 @@ function say(g) {
   const text = g.why === 'appleBusy'
    ? n(back.length, 'Apple Music is busy, so the like was taken back. Try again in a moment.', ' could not be liked because Apple Music is busy. Try again in a moment.')
    : n(back.length, 'Apple Music did not accept this like, so it was taken back.', ' could not be liked because Apple Music did not accept them.');
-  toast(text, () => { for (const id of back) setLiked(id, true); }, undefined, 'Keep in Banana');
+  toast(text, () => { for (const job of back) keep(job); }, undefined, 'Keep in Banana');
  } else if (g.unsure.length) {
   const unsure = g.unsure;
   toast(n(unsure.length, 'Liked in Banana. Apple Music did not confirm it.', ' stay liked in Banana. Apple Music did not confirm them.'), () => { if (!sendLikes(unsure)) toast('Apple Music isn\'t available right now.'); }, undefined, 'Try again');
  } else if (g.kept) {
-  toast(g.why === 'notListed'
+  toast(g.why === 'tooMany' ? plural(g.kept, 'song is', 'songs are') + ' liked in Banana only. Up to ' + FAVORITES_WAITING + ' likes go to Apple Music at a time.' : g.why === 'notListed'
    ? n(g.kept, 'Liked in Banana only. To add it to Apple Music, find the song in search and like it there.', ' are liked in Banana only.')
    : n(g.kept, 'Liked in Banana only. Apple Music isn\'t connected.', ' are liked in Banana only.'));
- } else toast(single ? 'Added to Liked songs and your Apple Music favorites' : 'Added ' + plural(g.added, 'song', 'songs') + ' to your Apple Music favorites');
+ } else if (!g.quiet) toast(single ? 'Added to Liked songs and your Apple Music favorites' : 'Added ' + plural(g.added, 'song', 'songs') + ' to your Apple Music favorites');
 }
 
 export function resetFavorites() {

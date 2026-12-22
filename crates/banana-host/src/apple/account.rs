@@ -41,7 +41,8 @@ impl Router {
                 if !self.apple.signed_in {
                     return Vec::new();
                 }
-                let mut outbound = self.apply(Input::Account(AccountEvent::Suspended)).0;
+                let mut outbound = self.end_favorites();
+                outbound.extend(self.apply(Input::Account(AccountEvent::Suspended)).0);
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
@@ -69,6 +70,7 @@ impl Router {
         self.apple.hires_requests.clear();
         self.apple.browse_enabled = AppleBrowseEnabled::NONE;
         let covers = self.forget_queue_art();
+        let favorites = self.end_favorites();
         let searches =
             self.apple
                 .search_requests
@@ -93,19 +95,6 @@ impl Router {
                     request,
                     code: AppleMixFailure::AppleUnavailable,
                 });
-        // A like clicked in this account that is still waiting is not passed to the next one. The request is also taken back
-        // from the worker when it has not left the router yet.
-        self.apple
-            .requests
-            .retain(|request| !matches!(request, AppleRequest::Favorite { .. }));
-        let favorites =
-            self.apple
-                .favorite_requests
-                .drain(..)
-                .map(|request| Outbound::AppleFavorite {
-                    request,
-                    result: AppleFavoriteResult::AppleUnavailable,
-                });
         covers
             .into_iter()
             .chain(searches)
@@ -117,6 +106,31 @@ impl Router {
                 tracks: Vec::new(),
                 done: true,
             }))
+            .collect()
+    }
+
+    /// Ends every like still waiting, because the worker drops them with the connection or the account. One that is still in
+    /// the router is taken back and was never sent. The worker had the others, so Apple may have kept them.
+    pub(super) fn end_favorites(&mut self) -> Vec<Outbound> {
+        let mut unsent = HashSet::new();
+        self.apple.requests.retain(|request| match request {
+            AppleRequest::Favorite { request, .. } => {
+                unsent.insert(*request);
+                false
+            }
+            _ => true,
+        });
+        self.apple
+            .favorite_requests
+            .drain(..)
+            .map(|request| Outbound::AppleFavorite {
+                request,
+                result: if unsent.contains(&request) {
+                    AppleFavoriteResult::AppleUnavailable
+                } else {
+                    AppleFavoriteResult::Unconfirmed
+                },
+            })
             .collect()
     }
 

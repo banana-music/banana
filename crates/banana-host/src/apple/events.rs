@@ -27,6 +27,11 @@ impl Router {
                 if artist_play.is_some() {
                     self.cancel_artist_play();
                 }
+                let favorites = if state != AppleState::Connected {
+                    self.end_favorites()
+                } else {
+                    Vec::new()
+                };
                 self.apple.state = Some((state, reason));
                 // Every helper status ends a sign-in attempt and starts the refresh count again.
                 self.apple.signing_in = false;
@@ -35,6 +40,7 @@ impl Router {
                 self.apple.click = (state == AppleState::SignedOut).then(one_shot);
                 self.apple_status()
                     .into_iter()
+                    .chain(favorites)
                     .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
                         request,
                         tracks: Vec::new(),

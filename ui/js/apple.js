@@ -1,3 +1,4 @@
+import {dropFavorites} from './appleFavorites.js';
 import {dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
 import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
@@ -59,7 +60,7 @@ export function onAppleStatus(p) {
  const was = AP.status && AP.status.state;
  AP.status = st;
  clearWait();
- if (st.state !== 'connected') { dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
+ if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
  repaintCard();

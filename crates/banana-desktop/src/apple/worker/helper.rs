@@ -59,7 +59,8 @@ impl<P: HelperPort> Worker<P> {
         });
         self.queued_artist_extras.clear();
         self.mix = None;
-        // A like clicked in the old account must not reach the next one. The host ends the requests itself.
+        // A like clicked in the old account must not reach the next one. The host answers them itself when it
+        // hears of the lost connection or account.
         self.favorites.clear();
         self.artist_of.clear();
         self.artist_asked.clear();
