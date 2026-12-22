@@ -23,7 +23,8 @@ const MAX_SCRIPTS = 6;
 const BUDGET_MS = 12000;
 const CHECK_MS = 5000;
 const RECHECK_GAP_MS = 60000;
-// With a token server the web token gets less time, so the server still fits inside the host's 20 s for a configure.
+// With a token server the server is asked after this long, so it still fits inside the host's 20 s for a configure. When it has
+// nothing to give, the web token gets the rest of its usual time.
 const BACKUP_WEB_BUDGET_MS = 8000;
 const SERVER_MS = 4000;
 const SERVER_CHECK_MS = 3000;
@@ -97,14 +98,26 @@ async function boundedText(response, maxBytes) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** What `promise` gives, or null when it takes longer than `ms`. */
+async function within(promise, ms) {
+  let timer;
+  const outOfTime = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms, null);
+  });
+  const value = await Promise.race([promise, outOfTime]);
+  clearTimeout(timer);
+  return value;
+}
+
 class TokenKeeper {
-  constructor({ fetch, now = Date.now, budgetMs, checkMs = CHECK_MS, server = null }) {
+  constructor({ fetch, now = Date.now, budgetMs = BUDGET_MS, askServerMs = BACKUP_WEB_BUDGET_MS, checkMs = CHECK_MS, server = null }) {
     this.fetch = fetch;
     this.server = server; // the token server's origin, or null when this build has none
     this.backup = null; // { token, expiresAt } once the server gave one: kept for the rest of this run
     this.serverRetryAt = 0;
     this.now = now;
-    this.budgetMs = budgetMs === undefined ? (server ? BACKUP_WEB_BUDGET_MS : BUDGET_MS) : budgetMs;
+    this.budgetMs = budgetMs;
+    this.askServerMs = askServerMs;
     this.checkMs = checkMs;
     this.web = null; // { token, expiresAt } once Apple's page gave one
     this.webRefused = false; // Apple refused this run's web token twice: the stored one is used until the next helper run
@@ -214,13 +227,12 @@ class TokenKeeper {
     let web = null;
     let server = this.backup ? await this.serverToken() : null;
     if (!server) {
-      let timer;
-      const outOfTime = new Promise((resolve) => {
-        timer = setTimeout(resolve, this.budgetMs, null);
-      });
-      web = await Promise.race([this.webToken(), outOfTime]);
-      clearTimeout(timer);
+      const began = performance.now();
+      const search = this.webToken();
+      web = await within(search, this.server ? this.askServerMs : this.budgetMs);
       if (!web) server = await this.serverToken();
+      const left = this.budgetMs - (performance.now() - began);
+      if (!web && !server && left > 0) web = await within(search, left);
     }
     const found = web || server;
     const token = found ? found.token : payload.developerToken;

@@ -41,6 +41,7 @@ function world({ web = 'ok', answer, refuses = [] } = {}) {
       return new Response(null, { status: bad ? 401 : 200 });
     }
     if (site.web === 'slow') return new Promise(() => {});
+    if (site.web === 'late') await new Promise((resolve) => setTimeout(resolve, 60));
     if (site.web === 'missing') return new Response(null, { status: 500 });
     return new Response(url === W.PAGE_URL ? '<script src="/assets/a.js"></script>' : `const t="${WEB}"`);
   };
@@ -49,7 +50,7 @@ function world({ web = 'ok', answer, refuses = [] } = {}) {
 }
 function keeper(site, extra = {}) {
   const clock = { ms: NOW };
-  return { clock, tokens: new W.TokenKeeper({ fetch: site.fetch, now: () => clock.ms, server: SERVER, budgetMs: 200, ...extra }) };
+  return { clock, tokens: new W.TokenKeeper({ fetch: site.fetch, now: () => clock.ms, server: SERVER, budgetMs: 400, askServerMs: 40, ...extra }) };
 }
 const used = (prepared) => [prepared.info.source, prepared.payload.developerToken, prepared.payload.editorial];
 
@@ -83,6 +84,7 @@ const json = (body, init) => () => new Response(JSON.stringify(body), init);
 for (const [why, answer] of [
   ['429', json({ error: 'rate_limited' }, { status: 429, headers: { 'retry-after': '60' } })],
   ['503', json({ error: 'disabled' }, { status: 503, headers: { 'retry-after': '3600' } })],
+  ['a server without a key', json({ error: 'not_set_up' }, { status: 503, headers: { 'retry-after': '3600' } })],
   ['no answer', () => { throw new TypeError('offline'); }],
   ['something that is not JSON', () => new Response('<html>')],
   ['an oversized answer', json({ token: BACKUP, padding: 'x'.repeat(9000) })],
@@ -97,6 +99,12 @@ for (const [why, answer] of [
     assert.equal(await keeper(site).tokens.prepare({ appName: 'Banana', appBuild: '1' }), null);
   });
 }
+
+test('a web token that comes late is still used when the server has nothing to give, and the server is asked once', async () => {
+  const site = world({ web: 'late', answer: json({ error: 'not_set_up' }, { status: 503, headers: { 'retry-after': '3600' } }) });
+  assert.deepEqual(used(await keeper(site).tokens.prepare(CONFIGURE)), ['web', WEB, undefined]);
+  assert.equal(site.asked(), 1);
+});
 
 test('a server token that Apple refuses is not used', async () => {
   const site = world({ web: 'missing', refuses: [BACKUP] });
