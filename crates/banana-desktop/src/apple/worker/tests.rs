@@ -709,6 +709,7 @@ fn covers(out: &[WorkerOut]) -> Vec<(u32, String, String)> {
 fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
     ids.iter()
         .map(|id| AppleSong {
+            popular: false,
             isrc: None,
             genre_names: Vec::new(),
             track: slot(1, id).track,

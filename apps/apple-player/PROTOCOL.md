@@ -51,6 +51,11 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
 
+`catalogAlbumTracks` also sends `meta[albums:tracks]=popularity`, an undocumented parameter Apple's web player uses on
+album pages. Each track then carries `meta.popularity` (0 to 1), and the host marks a song popular above 0.7. A missing
+value means not popular. If Apple answers 400 or 403, the helper reads the album again without the parameter and stops
+sending it for the rest of the run.
+
 The host parses the returned Apple body (never a raw `next` link) into bounded typed pages. `apiRequest` stays only for the
 existing storefront, search, lookup and artist paths.
 
