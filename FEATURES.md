@@ -17,6 +17,7 @@
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
+- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open Song info from a song's menu to see its source, duration and available file details.
@@ -24,6 +25,7 @@
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Set the sleep timer to stop after a delay or at the end of the current track.
 - Share a song or open its link on the original service when available.
+- Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics to jump to it.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
 - Start radio from a local song's menu to hear related music from your library.

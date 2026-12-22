@@ -210,6 +210,8 @@ export function sectionHtml(id) {
   ]) + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
+  ]) + group('Lyrics', [
+   sw('onlineLyrics', 'Find lyrics online', 'Sends the song\'s title, artist, album and length to LRCLIB (lrclib.net).')
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files; switches while playing.' : '', outputDevices()),

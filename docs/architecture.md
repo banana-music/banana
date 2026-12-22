@@ -61,7 +61,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 | `banana-core` | The session: queue, history, shuffle, repeat, undo, player commands and reports, sound settings |
 | `banana-playback` | The `PlaybackEngine` trait and a virtual-time fake engine |
 | `banana-audio` | The native engine: decoding, output, equalizer, loudness and crossfade |
-| `banana-library` | Folder scanning, tag and cover reading, the scan cache |
+| `banana-library` | Folder scanning, tag, cover and lyrics reading, the scan cache |
 | `banana-api` | Apple catalog JSON parsing and SoundCloud oEmbed |
 | `banana-apple` | Starts and supervises the Apple helper process and speaks its protocol |
 | `banana-addon` | Optional add-ons: manifest checks, finding them, which are on, their stdio protocol, track checks, the official list and the checks on its signed releases |

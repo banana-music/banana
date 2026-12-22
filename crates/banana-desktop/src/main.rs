@@ -602,6 +602,20 @@ mod desktop {
             }
         }
 
+        /// Tells the page the window went to the tray or came back: a hidden window does not change what the page
+        /// reports of its own visibility.
+        fn tell_page_tray(&self, hidden: bool) {
+            if let Some(webview) = &self.webview {
+                let event = if hidden {
+                    "banana:tray-hidden"
+                } else {
+                    "banana:tray-shown"
+                };
+                let _ = webview
+                    .evaluate_script(&format!("document.dispatchEvent(new Event('{event}'))"));
+            }
+        }
+
         /// Shows, restores and focuses the window, then resyncs the page.
         fn show_window(&self) {
             self.set_page_visible(true);
@@ -612,6 +626,7 @@ mod desktop {
             if let Some(webview) = &self.webview {
                 let _ = webview.focus();
             }
+            self.tell_page_tray(false);
             let _ = self.core.activate();
         }
 
@@ -1130,6 +1145,7 @@ mod desktop {
                             view.active_window().set_visible(true);
                         } else {
                             view.set_page_visible(false);
+                            view.tell_page_tray(true);
                         }
                         let _ = view.core.activate();
                         if let Some(supervisor) = addons.take() {
@@ -1345,6 +1361,7 @@ mod desktop {
                             view.mini_taskbar_controls.hidden();
                             view.active_window().set_visible(false);
                             view.set_page_visible(false);
+                            view.tell_page_tray(true);
                         }
                         CloseOutcome::EndSession => {
                             let _ = view.core.quit();

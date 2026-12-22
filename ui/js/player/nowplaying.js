@@ -11,10 +11,11 @@ import {renderFullscreen, updateNowPlayingActions} from './fullscreen.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {toast} from '../ui/toast.js';
 import {renderMini} from './mini.js';
+import {panelLyrics, syncLyrics} from './lyrics.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {canBlend, captureBlend, holdBlend, startBlend, syncBlend} from './crossfadeBlend.js';
-import {S, album, albumTitle, artistName, curSong, scTrackLink, song, store} from '../state.js';
+import {S, album, albumTitle, artistName, curSong, save, scTrackLink, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -200,12 +201,49 @@ export function upFocusSpec(root) {
  return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
 }
 
+/* Lyrics take over the panel under its header (player/lyrics.js). The choice stays over song changes and restarts. */
+export const npLyricsOn = () => store.npLyrics === true;
+/* The Up next scroll position from before lyrics covered the list, so closing them brings it back. */
+let upBeforeLyrics = null;
+export function toggleNPLyrics(on) {
+ const next = on === undefined ? !npLyricsOn() : !!on;
+ if (next === npLyricsOn()) return next;
+ if (next) upBeforeLyrics = upScroll($('#np'), 'np');
+ // A running song animation would be left pointing at a panel that is about to change.
+ settleSongTransitions();
+ store.npLyrics = next;
+ save();
+ resetNPKey();
+ onPlayerChange({repaintOnly: true});
+ return next;
+}
+/* An unavailable song keeps its warning with Skip and Retry, in either form of the panel. */
+const npWarnHtml = () => S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
+
 export function renderNP() {
- const np = $('#np'), s = curSong(), side = coverInSidebar();
-// Full screen and the mini player open from here too; Song info and the sleep timer follow; the panel's own hide button stays last.
- const head = '<div class="nphead"><h2>Now playing</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button><button class="iconbtn" data-act="openFS" aria-label="Open full screen Now playing" title="Full screen">' + icon('expand', 2) + '</button>'
-  + '<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits"' + (s ? '' : ' disabled') + '>' + icon('info') + '</button>' + sleepButtonHtml()
+ const np = $('#np'), s = curSong(), side = coverInSidebar(), lyrics = npLyricsOn();
+// Full screen and the mini player open from here too; Lyrics and the sleep timer follow; the panel's own hide button stays last.
+ const lyricsLabel = lyrics ? 'Hide lyrics' : 'Show lyrics';
+ const head = '<div class="nphead"><h2>' + (lyrics ? 'Lyrics' : 'Now playing') + '</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button><button class="iconbtn" data-act="openFS" aria-label="Open full screen Now playing" title="Full screen">' + icon('expand', 2) + '</button>'
+  + '<button class="iconbtn" data-act="lyrics" aria-pressed="' + lyrics + '" aria-label="' + lyricsLabel + '" title="' + lyricsLabel + '">' + icon('lyrics', 2) + '</button>' + sleepButtonHtml()
   + '<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></span></div>';
+ // Rebuilding the header drops a focused button in it; focus goes back to the same one.
+ const active = typeof document !== 'undefined' ? document.activeElement : null;
+ const headAct = active && typeof active.closest === 'function' && typeof np.contains === 'function' && np.contains(active) && active.closest('.nphead') ? active.dataset.act : null;
+ if (lyrics) renderNPLyrics(np, s, head); else renderNPSong(np, s, side, head);
+ if (headAct) { const again = typeof np.querySelector === 'function' ? np.querySelector('.nphead [data-act="' + headAct + '"]') : null; if (again) again.focus({preventScroll: true}); }
+ if (np.classList) { np.classList.toggle('cover-side', side); np.classList.toggle('lyrics-on', lyrics); }
+}
+/* Lyrics on: the header, what must not be hidden (a warning, a SoundCloud item's credit) and the lyrics to the bottom. The
+   lyrics element is the same one before and after, so its scroll, focus and following state stay. */
+function renderNPLyrics(np, s, head) {
+ panelLyrics.keep();
+ cancelWithin(np);
+ np.innerHTML = head + npWarnHtml() + (s && s.sc ? scCredit(s) : '') + '<div class="nplyrics"></div>';
+ panelLyrics.mount(typeof np.querySelector === 'function' ? np.querySelector('.nplyrics') : null);
+}
+function renderNPSong(np, s, side, head) {
+ panelLyrics.hide();
  let body;
  if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3><div class="sub">' + (S.locked && live ? 'Sign in to play your music.' : 'Pick a song to start listening.') + '</div></div></div>';
  else {
@@ -217,10 +255,11 @@ export function renderNP() {
   // top and Up next takes the freed space.
   body = (side ? '' : bigCoverArt(s, 'bigart', npShown())) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div></div>';
   if (s.sc) body += scCredit(s);
-  if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
+  body += npWarnHtml();
  }
 
- const scrolled = upScroll(np, 'np');
+ const scrolled = upBeforeLyrics !== null ? upBeforeLyrics : upScroll(np, 'np');
+ upBeforeLyrics = null;
  const up = S.up.slice(0, upShown.np);
  const notice = autoplayNotice();
  const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
@@ -234,11 +273,12 @@ export function renderNP() {
   const hide = typeof np.querySelector === 'function' ? np.querySelector('[data-act="hideNP"]') : null;
   if (hide && typeof hide.focus === 'function') hide.focus({preventScroll: true});
  } else if (focusSpec) restoreUpRowFocus(np, focusSpec);
- if (np.classList) np.classList.toggle('cover-side', side);
 }
 /* Lays the covers as they are now on the panel as it is drawn. False when there is nothing to lay them on. */
 function patchNP() {
  const np = $('#np'), s = curSong();
+ // Lyrics show no covers.
+ if (npLyricsOn()) return true;
  if (s && !coverInSidebar() && !patchCover(np.querySelector('.bigart:not(.song-ghost):not(.coverfold)'), bigCoverArt(s, 'bigart', npShown()))) return false;
  return patchRows(np);
 }
@@ -289,7 +329,7 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.upMore, S.locked, side, autoplayNotice()]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.upMore, S.locked, side, autoplayNotice(), npLyricsOn()]);
  // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
  const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
  if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }
@@ -297,7 +337,7 @@ export function onPlayerChange(opts = {}) {
  // Local-only settings lock while an Apple Music or SoundCloud song plays: an open Settings window follows the song.
  const appleNow = !!(s && (s.apple || s.sc));
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
- renderBar(); renderFullscreen(); renderMini(); markPlaying(); applyAccent(); renderSideCover();
+ renderBar(); renderFullscreen(); renderMini(); syncLyrics(); markPlaying(); applyAccent(); renderSideCover();
  scheduleDemand();
  if (blend) startBlend(capture, songId);
  else if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
