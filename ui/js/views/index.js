@@ -17,7 +17,7 @@ import {tintAppleList, viewAppleList} from './appleBrowse.js';
 import {viewArtist} from './artist.js';
 import {afterGenreRender, viewGenreGrid} from './genreTiles.js';
 import {viewHome} from './home.js';
-import {viewLibrary, viewLiked} from './library.js';
+import {appendLibrarySongs, viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
 import {tintScArtist, viewScArtist} from './scArtist.js';
 import {tintScCollection, viewScCollection} from './scCollection.js';
@@ -145,6 +145,16 @@ function paint(v, opts, page) {
  renderNav(); renderPlaylists(); markPlaying();
  scheduleDemand();
  selectionAfterRender(route);
+}
+
+/* More of the Apple Music library has arrived: only its new rows are drawn when the page allows it. */
+export function drawMoreSongs(entry, from) {
+ if (entry.view !== 'librarySongs' || composing || !appendLibrarySongs(entry, from)) return false;
+ $$('.atable tbody tr', $('#view')).slice(from).forEach(row => $$('img[data-tint-src]', row).forEach(watchCover));
+ markPlaying();
+ scheduleDemand();
+ selectionAfterRender(route);
+ return true;
 }
 
 /* A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then,

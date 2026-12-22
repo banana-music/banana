@@ -5,6 +5,7 @@ import {plural} from '../logic/util.js';
 import {ensureScList, moreOf, scItems, scLibraryStatus, scList, scListCapped, scListMore} from '../scLibrary.js';
 import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
+import {scOwnerHtml} from '../ui/links.js';
 import {icon} from '../ui/icons.js';
 import {skeletonCards, skeletonRows} from './appleBrowse.js';
 import {kindLabel, registerBrowseTrack, songListHtml} from './scCollection.js';
@@ -79,9 +80,9 @@ export function scLibraryMeta(section) {
 }
 function playlistCard({item, link, art, at}, own) {
  const open = ' data-act="go" data-route="scCollection" data-id="' + esc(link) + '"';
- const sub = [own ? kindLabel(item.kind) : item.artist, Number.isInteger(item.trackCount) ? plural(item.trackCount, 'song', 'songs') : ''].filter(Boolean).join(' · ');
+ const sub = [own ? esc(kindLabel(item.kind)) : scOwnerHtml(item.artist || '', link), Number.isInteger(item.trackCount) ? esc(plural(item.trackCount, 'song', 'songs')) : ''].filter(Boolean).join(' · ');
  return '<div class="card"><button class="open" data-scart="' + at + '"' + open + ' data-fk="scl:p:' + esc(link) + '" aria-label="Open ' + esc(item.title) + '">' + artHtml({cover: fallbackCover(item.id || link), art}) + '</button>' +
-  '<button class="t"' + open + ' tabindex="-1">' + esc(item.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
+  '<button class="t"' + open + ' tabindex="-1">' + esc(item.title) + '</button><span class="s">' + sub + '</span></div>';
 }
 function playlistSection(name, title, empty) {
  const items = scItems(name);

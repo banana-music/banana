@@ -25,9 +25,12 @@ export function libRoute(source, section = 'songs') {
  if (source === 'soundcloud') return {name: 'library', source, section: cleanScSection(section)};
  return source === 'apple' ? {name: 'library', source: 'apple', section: cleanLibSection(section)} : {name: 'library', source: 'pc'};
 }
-export function likedRoute(filter = 'all') {
- return {name: 'liked', filter: cleanLikedFilter(filter)};
+/* `list` names what Apple Music shows on Liked songs: the favorites, which the route leaves out, or the library. */
+export function likedRoute(filter = 'all', list = 'favorites') {
+ const f = cleanLikedFilter(filter);
+ return {name: 'liked', filter: f, ...(f === 'apple' && list === 'library' ? {list} : {})};
 }
+export const showsLikedLibrary = r => !!(r && r.name === 'liked' && r.filter === 'apple' && r.list === 'library');
 export function libState(route) {
  const source = route && route.name === 'library' ? cleanLibSource(route.source) : 'pc';
  return {source, section: source === 'apple' ? cleanLibSection(route.section) : source === 'soundcloud' ? cleanScSection(route.section) : null};

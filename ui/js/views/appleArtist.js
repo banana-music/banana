@@ -1,3 +1,4 @@
+import {albumLinkHtml} from '../ui/links.js';
 import {appleBusyLine, appleConnected, appleOn, appleStarting} from '../apple.js';
 import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
@@ -11,7 +12,7 @@ import {artBroken, artHtml, coverTint, goneArt} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleCard, appleMoreHtml, failureHtml} from './appleBrowse.js';
-import {circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
+import {bigRowHtml, circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music artist page ----------
    Drawn from the entry in appleArtist.js for the artist on screen, never from another one. Every state has a heading, so the
@@ -46,14 +47,14 @@ export function topRow(sid, ctx, years) {
  const s = Lib.songs.get(sid);
  if (!s) return '';
  const year = years.get(s.identity && s.identity.catalog);
- const sub = [s.albumName, year].filter(Boolean).join(' · ') || s.artistName || '';
+ const sub = [s.albumName ? albumLinkHtml(s) : '', esc(year || '')].filter(Boolean).join(' · ') || esc(s.artistName || '');
  const playing = S.cur && S.cur.song === sid;
  const heart = likeableSong(s) ? heartBtn(sid, 'topheart') : '';
  // The More button carries the song id itself: it sits beside the row button, so it can open the same song menu.
  const more = overflowBtn(s.title, 'topmore', ' data-song="' + esc(sid) + '"');
- return '<div class="toprow' + (heart ? ' hearted' : '') + '" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' +
-  '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || sid), art: s.art, token: s.artToken}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
-  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button><span class="topacts">' + heart + more + '</span></div>';
+ const body = '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || sid), art: s.art, token: s.artToken}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
+  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + sub + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span>';
+ return '<div class="toprow' + (heart ? ' hearted' : '') + '" role="listitem">' + bigRowHtml({playing, act: 'data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '"', id: sid, title: s.title, body}) + '<span class="topacts">' + heart + more + '</span></div>';
 }
 
 /* An album of this page as the card item the Apple browse cards use, so its Open, Play and More work as they do on Home. */

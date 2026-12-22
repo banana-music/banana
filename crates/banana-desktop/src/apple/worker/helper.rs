@@ -93,6 +93,7 @@ impl<P: HelperPort> Worker<P> {
         // the lost connection or account.
         self.writes.clear();
         self.artist_of.clear();
+        self.album_of.clear();
         self.artist_asked.clear();
         self.playing_artists = None;
         self.artist_backlog.clear();

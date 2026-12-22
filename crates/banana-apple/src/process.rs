@@ -55,7 +55,7 @@ const EVENT_PER_SECOND: u32 = 100;
 
 #[derive(Clone, Debug)]
 pub struct SpawnSpec {
-    /// `electron.exe` of the pinned castLabs build.
+    /// The program of the pinned castLabs Electron build: `integrity::PROGRAM` when packaged, else `electron.exe`.
     pub electron_exe: PathBuf,
     /// `apps/apple-player` (or its packaged form).
     pub app_dir: PathBuf,
