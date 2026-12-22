@@ -7,6 +7,7 @@
 //! * [`protocol`]: commands and events (`apps/apple-player/PROTOCOL.md`), unknown fields rejected.
 //! * [`framing`]: line reader with a hard cap, blank-line skipping and an event rate limiter.
 //! * [`machine`]: the pure session state machine (ready wait, configure once, crash and restart contract, token renewal).
+//! * [`integrity`]: the check of the packaged helper's files before every start.
 //! * [`process`]: spawn hygiene (absolute paths, environment allowlist, job object) and the pipes.
 //! * [`supervisor`]: the thread that drives the machine, the process and the token source.
 //! * [`art`]: artwork download, validation and the in-memory store for the `/art/<hex>` route.
@@ -14,6 +15,7 @@
 
 pub mod art;
 pub mod framing;
+pub mod integrity;
 pub mod machine;
 pub mod motion;
 pub mod process;

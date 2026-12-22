@@ -353,7 +353,7 @@ export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) 
 export function appleTableHtml(entry, title, label, opts = {}) {
  const hearts = opts.hearts !== false;
  const key = entry.key;
- const songs = entry.items.filter(it => it.kind === 'song');
+ const songs = entry.items.filter(it => it.kind === 'song' && !(opts.skip && opts.skip(it)));
  const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
  const toolbar = listToolbarHtml(key, label || title, info), moves = appleReorderable(entry);
  const body = info.items.length

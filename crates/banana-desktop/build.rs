@@ -3,8 +3,11 @@
 //! 1. Writes the compile-time table of every UI file the window serves
 //!    (`UI_ASSETS`, included by `src/config.rs`). Each body is an
 //!    `include_bytes!`, so nothing is read from disk at runtime.
-//! 2. On Windows, embeds the icons into the executable. `banana.rc` assigns
+//! 2. Copies in the list of the packaged Apple helper's files (`src/apple/locate.rs`),
+//!    or an empty one when this build is not for packaging.
+//! 3. On Windows, embeds the icons into the executable. `banana.rc` assigns
 //!    ordinals 1 and 2 to the app icons and 101 through 109 to the thumbnail controls.
+//!    The name and version that Windows shows for the file come from the package version.
 // A build script talks to Cargo through stdout, so the print lint does not apply.
 #![allow(clippy::print_stdout)]
 
@@ -36,8 +39,31 @@ const NOT_SERVED: &[&str] = &["fonts/OFL-Inter.txt", "fonts/OFL-SpaceGrotesk.txt
 
 fn main() {
     ui_assets();
+    apple_helper_files();
     #[cfg(windows)]
     windows_icons();
+    #[cfg(windows)]
+    windows_version();
+}
+
+/// Set by `tools/windows/package.ps1` to the list of the helper's files it is about to package.
+const HELPER_FILES_ENV: &str = "BANANA_APPLE_HELPER_FILES";
+
+fn apple_helper_files() {
+    println!("cargo:rerun-if-env-changed={HELPER_FILES_ENV}");
+    let list = std::env::var_os(HELPER_FILES_ENV).map_or_else(String::new, |path| {
+        let path = PathBuf::from(path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let list = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("banana-desktop: cannot read {}: {e}", path.display()));
+        assert!(
+            !list.trim().is_empty(),
+            "banana-desktop: {HELPER_FILES_ENV} names an empty list"
+        );
+        list
+    });
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
+    fs::write(out_dir.join("apple_helper_files.txt"), list).expect("write the helper file list");
 }
 
 /// A path component of a served file: ASCII letters, digits, `.`, `_` and `-`,
@@ -217,4 +243,48 @@ fn windows_icons() {
     embed_resource::compile("banana.rc", embed_resource::NONE)
         .manifest_required()
         .expect("banana-desktop: could not compile banana.rc into the executable");
+}
+
+/// What Windows shows in the file's properties, Task Manager and the installed apps list.
+#[cfg(windows)]
+fn windows_version() {
+    let part = |name: &str| std::env::var(name).expect("set by Cargo");
+    let version = part("CARGO_PKG_VERSION");
+    let numbers = format!(
+        "{},{},{},0",
+        part("CARGO_PKG_VERSION_MAJOR"),
+        part("CARGO_PKG_VERSION_MINOR"),
+        part("CARGO_PKG_VERSION_PATCH")
+    );
+    let text = format!(
+        r#"1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Banana Music"
+      VALUE "FileDescription", "Banana"
+      VALUE "FileVersion", "{version}"
+      VALUE "ProductName", "Banana"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    );
+    let file = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"))
+        .join("banana_version.rc");
+    fs::write(&file, text).expect("write the version resource");
+    embed_resource::compile(&file, embed_resource::NONE)
+        .manifest_required()
+        .expect("banana-desktop: could not compile the version resource");
 }

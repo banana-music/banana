@@ -8,7 +8,7 @@
 //! [`Secret`], and it lives only inside the encoded `configure` line, which is zeroised after it is written.
 
 use crate::machine::{Action, Input, Machine, Policy, Status, UserTransport};
-use crate::process::{HelperProcess, SendError, Sink, SpawnSpec, Wire};
+use crate::process::{HelperProcess, STDERR_PREFIX, SendError, Sink, SpawnError, SpawnSpec, Wire};
 use crate::protocol::{Command, ErrorCode, Event, ProtocolError, Received, RestoreTarget};
 use banana_core::secret::Secret;
 use std::collections::VecDeque;
@@ -633,10 +633,7 @@ impl<T: TokenSource> Core<T> {
             return;
         }
         let exit = code.map_or_else(|| "no exit code".to_owned(), |c| format!("exit code {c}"));
-        lines.insert(
-            0,
-            format!("{}ended with {exit}", crate::process::STDERR_PREFIX),
-        );
+        lines.insert(0, format!("{STDERR_PREFIX}ended with {exit}"));
         self.record_diagnostics(lines);
     }
 
@@ -939,6 +936,10 @@ impl<T: TokenSource> Core<T> {
                 self.spawned.fetch_add(1, Ordering::Relaxed);
                 self.process = Some(p);
                 Input::Spawned
+            }
+            Err(error @ SpawnError::Untrusted(_)) => {
+                self.record_diagnostics(vec![format!("{STDERR_PREFIX}{error}")]);
+                Input::HelperAltered
             }
             Err(_) => Input::SpawnFailed,
         }

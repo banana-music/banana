@@ -66,6 +66,8 @@ pub struct TrackPage {
     pub unsupported: usize,
     pub malformed: usize,
     pub next_offset: Option<u32>,
+    /// Apple's own count of the whole list. Read for the Favorite Songs only.
+    pub total: Option<u32>,
 }
 
 #[expect(
@@ -407,6 +409,7 @@ pub(super) fn parse_track_page(
         unsupported: 0,
         malformed: 0,
         next_offset: None,
+        total: None,
     };
     for item in data {
         match track_item(item) {
