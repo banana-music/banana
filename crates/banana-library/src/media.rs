@@ -32,6 +32,9 @@ pub(crate) struct Track {
     pub title: PlainText,
     pub album: PlainText,
     pub album_artist: PlainText,
+    /// The file's track artist, kept only when it differs from the album artist, as on a compilation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performer: Option<PlainText>,
     pub genre: PlainText,
     pub released: String,
     pub track: u16,
@@ -90,6 +93,8 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     let album_artist = field(tag, ItemKey::AlbumArtist)
         .or_else(|| field(tag, ItemKey::TrackArtist))
         .unwrap_or_else(|| PlainText::sanitize("Unknown Artist"));
+    let performer = field(tag, ItemKey::TrackArtist)
+        .filter(|name| name.as_str().to_lowercase() != album_artist.as_str().to_lowercase());
     let genre = field(tag, ItemKey::Genre).unwrap_or_else(|| PlainText::sanitize(""));
     let pictures = tagged.tags().iter().flat_map(Tag::pictures);
     // Some containers and encoders store the front cover without a role.
@@ -108,6 +113,7 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
             title,
             album,
             album_artist,
+            performer,
             genre,
             embedded_art: None,
             duration_ms,

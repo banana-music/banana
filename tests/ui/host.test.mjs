@@ -141,6 +141,20 @@ test('a paged library replaces the current library only after its last page', t 
   assert.deepEqual(localLibraryIds(Lib), [localId(1), localId(2)]);
 });
 
+test('a finished scan asks for the library again only when the library changed', () => {
+  const scan = state => state === 'idle' ? { state, songs: 2 } : { state, found: 2 };
+  const asks = (before, after) => {
+    onBridge(settingsMsg({ scan: scan('scanning'), ...before }));
+    Object.assign(host.LIB, host.pullState('requestLibrary'), { got: true });
+    env.take();
+    onBridge(settingsMsg({ scan: scan('idle'), ...after }));
+    return env.take().filter(([op]) => op === 'requestLibrary').length;
+  };
+  assert.equal(asks({ libraryRev: 3 }, { libraryRev: 3 }), 0);
+  assert.equal(asks({ libraryRev: 3 }, { libraryRev: 4 }), 1);
+  assert.equal(asks({}, {}), 1, 'a host without a library number is asked after every scan');
+});
+
 test('Opus songs never start or join the queue, and a library or artist with one still skips it in host collections', () => {
  const raw = localLibrary([{ id: 'al.a', size: 3 }]);
  raw.songs[0].unplayable = 'opus';

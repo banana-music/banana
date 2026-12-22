@@ -1,4 +1,5 @@
 import {matchesAllFields, parseSearchQuery} from './searchDiscovery.js';
+import {plain, plainWords as words} from './searchText.js';
 
 export const SEARCH_RULES = {
   exact: 100,        // whole name equals the query
@@ -32,12 +33,8 @@ const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'b
   'it', 'its', 'me', 'my', 'of', 'on', 'or', 'she', 'he', 'the', 'they', 'this', 'that', 'these', 'those', 'to', 'was',
   'we', 'were', 'with', 'you', 'your']);
 
-export function normalize(s) {
-  return String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-}
+export const normalize = plain;
 
-const words = s => normalize(s).split(' ').filter(Boolean);
 /* Partial word matches only count at a word boundary: a query word must be the whole word or its start, never a
    substring hidden inside another word ("in" is not in "Viking", "end" is not in "Friend"). */
 const wordHit = (word, queryWord) => word === queryWord || word.startsWith(queryWord);
@@ -209,8 +206,8 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
 
   const scored = catalog.songs.filter(ok).filter((s) => byFields('song', s)).map((s) => {
     if (browseAll) return {...s, kind: 'song', score: 1};
-    const cover = coverOf([s.title, s.artist, s.album]);
-    const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album);
+    const cover = coverOf([s.title, s.artist, s.album, s.albumArtist || '']);
+    const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album) || hasContains(s.albumArtist || '');
     let score = 0;
     if (qualifies(cover, allStop) || whole) {
       const full = fullCover(cover) || whole;
@@ -224,7 +221,7 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
         // The title matches a real query word and the rest of the query is in the artist or album.
         base = R.songByFields * (cover.matched / cover.total);
       } else if (qualifies(cover, allStop)) {
-        const artistScore = textScore(s.artist, query);
+        const artistScore = textScore(s.artist, query) || textScore(s.albumArtist || '', query);
         const albumScore = textScore(s.album, query);
         const spread = R.songByOtherFields * (cover.matched / cover.total);
         // An artist-only song uses its dedicated 35 points (album-only its 25); otherwise use the spread base.
@@ -235,7 +232,7 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
     } else if (s.providerMatch && !hasTags) {
       score = 1;
     }
-    return { ...s, kind: 'song', score, byArtist: score > 1 && byQueryArtist(s.artist) };
+    return { ...s, kind: 'song', score, byArtist: score > 1 && (byQueryArtist(s.artist) || byQueryArtist(s.albumArtist)) };
   }).filter((s) => s.score > 0);
   // The same song from several sources is one result that plays from the preferred one.
   const songs = rankSongs(mergeSongs(scored, preferOrder(preferred)));

@@ -93,6 +93,8 @@ function createSonicMode(brand, opts) {
     const timing = { duration: T.dashMs, easing: T.dashEase, fill: 'forwards' };
     blue.style.opacity = '1';
     base.style.opacity = '1';
+    // The ball spins only while it crosses: an endless spin on the unseen streak costs processor time all day.
+    streak.setAttribute('data-flying', '1');
     const a1 = streak.animate([
       { transform: 'translateX(' + tx(from) + 'px)' + flip, opacity: 0 },
       { transform: 'translateX(' + (tx(from) + (tx(to) - tx(from)) * 0.15) + 'px)' + flip, opacity: 1, offset: 0.15 },
@@ -128,6 +130,7 @@ function createSonicMode(brand, opts) {
     Promise.all(anims.map(a => a.finished)).then(() => {
       state = want; busy = false;
       anims.forEach(a => a.cancel()); anims = [];
+      streak.setAttribute('data-flying', '0');
       blue.style.clipPath = ''; base.style.clipPath = '';
       blue.style.opacity = want === 'on' ? '1' : '0';
       base.style.opacity = want === 'on' ? '0' : '1';
@@ -138,7 +141,7 @@ function createSonicMode(brand, opts) {
   return {
     set(on) { target = !!on; step(); },
     get state() { return state; },
-    destroy() { stopSpins(); anims.forEach(a => a.cancel()); },
+    destroy() { stopSpins(); anims.forEach(a => a.cancel()); streak.setAttribute('data-flying', '0'); },
   };
 }
 
