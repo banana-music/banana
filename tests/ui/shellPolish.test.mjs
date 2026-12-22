@@ -376,8 +376,8 @@ test('both track tables use the supplied small mark in every row with the number
   const html = shared.trackTable(['c001', 'c002'], {key: 'shell-mark', ids: ['c001', 'c002'], src: null}, {covers: false});
   assert.equal((html.match(/class="bn-np bn-np--s"/g) || []).length, 2);
   for (let i = 0; i < 5; i++) assert.match(html, new RegExp('class="b' + i + '"'));
-  assert.match(html, /<span class="num">1<\/span><svg class="bn-np bn-np--s"/);
-  assert.match(html, /<span class="num">2<\/span><svg class="bn-np bn-np--s"/);
+  assert.match(html, /<span class="num">1<\/span><span class="bn-np bn-np--s"/);
+  assert.match(html, /<span class="num">2<\/span><span class="bn-np bn-np--s"/);
   assert.doesNotMatch(html, /class="bars"/);
   const apple = readFileSync(new URL('../../ui/js/views/appleBrowse.js', import.meta.url), 'utf8');
   assert.match(apple, /MARK_SMALL/);

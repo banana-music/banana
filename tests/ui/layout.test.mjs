@@ -312,10 +312,16 @@ test('the playing indicator is the supplied now-playing mark, bounces only while
   assert.ok(mark, 'now-playing-mark.css is linked and shipped');
   const rawMark = readFileSync(join(ROOT, 'ui/styles/now-playing-mark.css'), 'utf8');
   assert.match(rawMark, /\/\* Banana now playing mark: Equalizer\. Generated from the design board's own numbers\. Do not hand edit\. \*\//);
-  assert.match(mark, /\.bn-np rect \{ animation: none; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--s \.b0 \{ animation: bn-eq-s0 1\.6s linear infinite; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--m \.b6 \{ animation: bn-eq-m6 1\.6s linear infinite; \}/);
-  assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing rect \{ animation: none !important; \}\n\}/);
+  assert.match(mark, /\.bn-np\.is-playing > svg \{ visibility: hidden; \}/);
+  assert.match(mark, /\.bn-np\.is-playing\.bn-np--s > \.bn-eq \.b0 \{ animation: bn-eq-s0a 1\.6s linear infinite; \}/);
+  assert.match(mark, /\.bn-np\.is-playing\.bn-np--m > \.bn-eq \.b6 > b \{ animation: bn-eq-m6b 1\.6s linear infinite; \}/);
+  assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing > \.bn-eq \{ display: none; \}\n  \.bn-np\.is-playing > svg \{ visibility: visible; \}\n\}/);
+  // The graphics card can move the bars by itself only while the keyframes touch nothing but transform.
+  const steps = rawMark.match(/^ +[\d.]+% \{.*\}$/gm);
+  assert.equal(steps.length, 12 * 2 * 25);
+  for (const step of steps) assert.match(step, /\{ transform: translateY\(-?[\d.]+%\); \}$/);
+  // The bars are spans too: a row rule that hides the number must not reach inside the mark.
+  assert.doesNotMatch(css['search.css'], /\.findNum span/);
   assert.match(css['tracks.css'], /\.bn-np\{overflow:visible\}/);
   assert.match(css['tracks.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
   assert.match(css['tracks.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
@@ -325,7 +331,7 @@ test('the playing indicator is the supplied now-playing mark, bounces only while
   assert.doesNotMatch(Object.values(css).join('\n'), /\.bars/);
   const html = readFileSync(join(ROOT, 'ui/index.html'), 'utf8');
   assert.match(html, /<link rel="stylesheet" href="\/styles\/now-playing-mark\.css">/);
-  assert.match(html, /class="bn-brand__mark bn-np bn-np--m brand-mark" width="34" height="22" viewBox="13 24 98 66"/);
+  assert.match(html, /class="bn-np bn-np--m brand-mark" aria-hidden="true"><svg class="bn-brand__mark bn-still" width="34" height="22" viewBox="13 24 98 66"/);
 });
 
 test('the player bar times sit at the ends of the seek bar, like the HANDOFF', () => {

@@ -7,7 +7,10 @@ import { installEnv, localId, localLibrary, eachSong } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const { A, onBridge } = await import('../../ui/js/host.js');
+const { A, LIB, SET, onBridge } = await import('../../ui/js/host.js');
+// The fake host never answers the first library and settings requests, so mark both as already received;
+// host messages must not add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { Lib, S, H, song, store, loadLibrary, DEFAULT_SETTINGS } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { appleTrackId, AP } = await import('../../ui/js/apple.js');

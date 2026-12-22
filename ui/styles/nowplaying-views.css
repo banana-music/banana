@@ -45,7 +45,7 @@
 .mini .iconbtn:hover{color:var(--text)}
 .mini .iconbtn[aria-pressed="true"]{color:var(--accent-text)}
 .fs .iconbtn:focus-visible,.fs .ctl:focus-visible,.fs .heart:focus-visible,.fs [role="slider"]:focus-visible,.fs .textlink:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.mini .iconbtn:focus-visible,.mini .ctl:focus-visible,.mini [role="slider"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mini .iconbtn:focus-visible,.mini .ctl:focus-visible,.mini [role="slider"]:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .fs-body{position:relative;z-index:1;flex:1;min-height:0;display:flex}
 .fs-main{flex:1;min-width:0;overflow-y:auto;container:fsmain/inline-size;padding:0 40px 60px}
 .fs-grid{min-height:100%;max-width:1336px;margin:0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:40px}
@@ -59,7 +59,7 @@
 .fs-art .blank{display:grid;place-items:center;background:#2A2620}
 .fs-art .blank svg{width:96px;height:58px;opacity:.5}
 .fs-side{width:100%;max-width:620px;display:flex;flex-direction:column;gap:34px;min-width:0}
-.fs-head{display:flex;align-items:flex-start;gap:20px}
+.fs-head{display:flex;flex-wrap:wrap;align-items:flex-start;gap:0 20px}
 .fs-ti{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
 .fs-title{font:700 clamp(32px,3.48cqi,64px)/1.02 var(--display);letter-spacing:-.02em;color:#FFFFFF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-bottom:.06em}
 .fs-by{font:400 20px/1.3 var(--ui);color:rgba(255,255,255,.75)}

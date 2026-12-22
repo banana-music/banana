@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -746,6 +746,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::WindowTheme,
         OpName::WindowMode,
         OpName::WatchLevels,
+        OpName::SleepAt,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -1510,13 +1511,14 @@ fn settings_serialize_to_the_agreed_json() {
             songs: 0,
             skipped: Skipped::default(),
         },
+        library_rev: 0,
         sound: quiet_sound(),
     };
     let frame = encode(&Outbound::Settings(snapshot.clone())).unwrap();
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -3768,4 +3770,34 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})
     );
+}
+
+#[test]
+fn sleep_at_takes_a_time_or_null_and_nothing_else() {
+    let decoded = |payload| decode(&input(&envelope("ui", "sleepAt", payload)), Sender::Ui);
+    for (payload, wanted) in [
+        (
+            json!({"at": 1_800_000_000_000_u64}),
+            Some(1_800_000_000_000),
+        ),
+        (json!({"at": null}), None),
+    ] {
+        assert!(matches!(
+            decoded(payload),
+            Ok((7, Inbound::SleepAt { at })) if at == wanted
+        ));
+    }
+    for payload in [
+        json!({}),
+        json!({"at": -1}),
+        json!({"at": 1.5}),
+        json!({"at": "soon"}),
+        json!({"at": 1, "extra": 1}),
+    ] {
+        assert_eq!(
+            decoded(payload.clone()).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
 }
