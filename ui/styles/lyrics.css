@@ -47,9 +47,12 @@
 .lyrics-fs .lyr-msg{margin:auto;font-size:18px;color:rgba(255,255,255,.72)}
 .lyrics-fs:has(>.lyr-msg){display:flex}
 @container fsmain (min-width:820px){
- .fs.lyr .fs-grid{grid-template-columns:minmax(0,420px) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto auto minmax(0,1fr);grid-template-areas:". lyr" "art lyr" "side lyr" ". lyr";column-gap:clamp(40px,6cqi,96px);row-gap:0}
- .fs.lyr .fs-art{display:block;grid-area:art;width:clamp(140px,calc(var(--ui-view-h) - 540px),100%);margin-bottom:24px}
+ /* The cover, title, slider and controls share one width, so their edges line up. A shorter window narrows all of them
+    together, down to what the five controls need; shorter than that, only the cover shrinks and keeps the left edge. */
+ .fs.lyr .fs-grid{--lyr-col:clamp(320px,calc(var(--ui-view-h) - 480px),420px);grid-template-columns:var(--lyr-col) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto auto minmax(0,1fr);grid-template-areas:". lyr" "art lyr" "side lyr" ". lyr";column-gap:clamp(40px,6cqi,96px);row-gap:0}
+ .fs.lyr .fs-art{display:block;grid-area:art;justify-self:start;width:min(100%,calc(var(--ui-view-h) - 440px));margin-bottom:24px}
  .fs.lyr .fs-side{width:100%}
+ .fs.lyr .ctrls{gap:min(36px,calc((var(--lyr-col) - 260px) / 4))}
 }
 @media (max-height:680px){.fs.lyr .fs-art{display:none}}
 
