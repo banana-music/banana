@@ -28,6 +28,8 @@ Banana brings your own music files and SoundCloud links into one fast Windows pl
 - **A library that stays current.** Optionally watches your music folders for changes, and lets you prefer embedded cover art over folder images.
 - **SoundCloud links.** Plays public SoundCloud links through SoundCloud's own embedded player, with credit and a link back to the track.
 
+[See all Banana features](FEATURES.md)
+
 ## Get Banana
 
 There are no releases yet, so for now you build Banana from source. It runs on Windows only.

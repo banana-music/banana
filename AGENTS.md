@@ -84,6 +84,7 @@ Rust tests sit next to the code: `#[cfg(test)] mod tests` in the file, a `<name>
 ## Rules
 
 Always:
+- If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. Skip this for fixes, refactors and tests that leave features unchanged.
 - Keep moves and splits in commits of their own, apart from logic changes.
 - Keep test counts from falling. A removed test needs a reason in the PR, such as its code being deleted.
 - Before removing anything, show that nothing uses it: by name, through `UI_ASSETS`, behind a feature flag or in tests.

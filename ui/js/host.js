@@ -5,7 +5,9 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, Lib, S, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
+import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
+import {SAVED} from './saved.js';
+import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
@@ -159,6 +161,8 @@ export function onSettings(p) {
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
 }
 
+let listenerSaver = null;
+const tellListener = text => { if (text) toast(text, undefined, undefined, 12000); };
 /* The host refused while the first library was still awaited: say so instead of loading for ever. A library that does
    arrive later replaces this like the loading state. */
 function libraryFailed() {
@@ -214,6 +218,8 @@ export function onBridge(m) {
     }
     break;
    }
+   // What became of the likes, playlists and page settings the page sent to be kept.
+   case 'listenerSaved': listenerSaver?.answer(m.payload); break;
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.
@@ -249,4 +255,7 @@ export const hasOp = op => live && typeof window.banana[op] === 'function';
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();
  window.banana.onMessage(onBridge);
+ if (!SAVED || !hasOp('saveListenerData')) return;
+ listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
+ tellListener(START_PROBLEMS[SAVED.state]);
 }
