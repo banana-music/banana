@@ -182,6 +182,17 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .integ .seg [role=radio][aria-checked="true"]{background:var(--ctl-sel);color:var(--text)}
 .integ .select select{height:36px;padding:0 32px 0 14px;border:1px solid var(--ctl-line);border-radius:12px;background:transparent;font-weight:600;color:var(--text)}
 .integ .select svg{right:10px;top:11px;width:14px;height:14px}
+/* Line order opens Banana's own menu (ui/menu.js). In dark theme the tokens sit on the board's measured colours:
+   line #2A2620, chosen row #24211A, tick #FFD23F and menu #1F1C16; light theme follows the same tokens. */
+.igselect{display:inline-flex;align-items:center;gap:8px;flex:none;height:36px;padding:0 10px 0 14px;border:1px solid var(--ctl-line);border-radius:12px;background:transparent;font:600 14px/1 var(--ui);color:var(--text);white-space:nowrap;transition:border-color var(--t-fast)}
+.igselect:hover:not(:disabled),.igselect.hv:not(:disabled){border-color:var(--b2)}
+.igselect:disabled{opacity:.7}
+.igselect svg{flex:none;width:14px;height:14px;color:var(--text2)}
+.menu[data-kind="line-order"]{width:220px;min-width:0;padding:6px;border:1px solid var(--ctl-line);border-radius:14px;background:var(--s5);box-shadow:var(--shadow);transform-origin:top right;animation:lineOrderIn 140ms cubic-bezier(.2,.8,.2,1)}
+.menu[data-kind="line-order"] [role^="menuitem"]{height:38px;padding:0 10px;border-radius:9px;font-weight:600;color:var(--text)}
+.menu[data-kind="line-order"] [role^="menuitem"]+[role^="menuitem"]{margin-top:2px}
+.menu[data-kind="line-order"] [role^="menuitem"][aria-checked="true"]{background:var(--ctl-sel)}
+@keyframes lineOrderIn{from{opacity:0;transform:translateY(-6px) scale(.98)}}
 /* The preview: Discord's own card and member row, in Discord's colours in either theme. */
 .igpreview{flex:none;width:312px;display:flex;flex-direction:column;gap:12px}
 .igpreview h3{margin-bottom:-10px}

@@ -22,7 +22,8 @@ const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
-const { cleanDiscordPreview, discordPreviewState, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
+const { LINE_ORDERS, cleanDiscordPreview, discordPreviewState, lineOrderMenu, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
+const { closeMenu } = await import('../../ui/js/ui/menu.js');
 const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
@@ -159,7 +160,8 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  settings();
  assert.doesNotMatch(sectionHtml('system'), /Discord/, 'the switch moved here from System');
  for (const key of keys) {
-  assert.ok(controls(key).length, key);
+  if (key === 'discordOrder') assert.match(page(), /data-act="lineOrderMenu"[^>]*aria-label="Line order: Song, artist, album"/);
+  else assert.ok(controls(key).length, key);
   for (const c of controls(key)) assert.doesNotMatch(c, / disabled/, key);
  }
  // Short labels and no descriptions; the old long names stay the controls' accessible names.
@@ -172,12 +174,14 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  // Every value a control offers is one the host takes, and the default is the one shown.
  for (const [key, [, values]] of Object.entries(DISCORD_CHOICES)) {
   assert.equal(valueOf(key), values[0], key);
-  const offered = key === 'discordOrder' || key === 'discordOpenIn' ? options(key) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
+  const offered = key === 'discordOrder' ? LINE_ORDERS.map(([id]) => id) : key === 'discordOpenIn' ? options(key) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
   // Apple Music is offered only where Banana has it, as everywhere else.
   if (typeof values[0] === 'string') assert.deepEqual(offered, key === 'discordOpenIn' ? values.filter(v => v !== 'apple') : values, key);
  }
- // The line orders keep their wording.
- assert.match(page(), /<option value="songAlbumArtist">Song, album, artist<\/option>/);
+ // The line orders keep their wording, and the current one names and shows on its button.
+ assert.doesNotMatch(page(), /<select data-set="discordOrder"/);
+ for (const [, label] of LINE_ORDERS) assert.ok(label);
+ assert.match(page(), /<button type="button" class="igselect" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album"><span class="igselect-value">Song, artist, album<\/span><svg[^>]*>/);
  // A saved Apple Music choice still shows as chosen.
  settings({ discordCard: { ...card, openSongIn: 'apple' } });
  assert.match(page(), /<option value="apple" selected>Apple Music<\/option>/);
@@ -220,6 +224,61 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  assert.deepEqual(env.take(), [], 'a locked control sends nothing');
  assert.match(controls('lastfm')[0], /aria-checked="false"[^>]* disabled data-locked="true"/);
  assert.match(page(), /Last\.fm[\s\S]*Not available yet/);
+});
+
+test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
+ const page = () => sectionHtml('integrations');
+ settings();
+ assert.match(page(), /<button type="button" class="igselect" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album"><span class="igselect-value">Song, artist, album<\/span><svg/);
+ // The app's own menu: radio items in today's order and wording, the current one checked.
+ const btn = { disabled: false, attrs: {}, getBoundingClientRect: () => ({ left: 900, right: 1000, top: 300, bottom: 336 }), setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused = true; } };
+ env.el('#menu').offsetWidth = 220; env.el('#menu').offsetHeight = 250;
+ globalThis.innerWidth = 1280; globalThis.innerHeight = 820;
+ lineOrderMenu(btn);
+ const menu = env.el('#menu');
+ assert.equal(menu.hidden, false);
+ assert.equal(menu.dataset.kind, 'line-order');
+ assert.equal(menu.style.left, '780px', 'the menu right edge sits on the button right edge');
+ assert.equal(menu.style.top, '342px', 'the menu sits 6px under the button');
+ assert.equal(btn.attrs['aria-expanded'], 'true');
+ assert.equal(btn.focused, undefined, 'the menu item, not the button, takes focus while open');
+ const html = menu.innerHTML;
+ assert.deepEqual([...html.matchAll(/data-mi="([^"]+)"/g)].map(m => m[1]), LINE_ORDERS.map(([id]) => id));
+ assert.deepEqual([...html.matchAll(/<span class="mi-t">([^<]+)<\/span>/g)].map(m => m[1]), LINE_ORDERS.map(([, label]) => label));
+ assert.equal((html.match(/role="menuitemradio"/g) || []).length, 6);
+ assert.match(html, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="songArtistAlbum"><span class="mi-t">Song, artist, album<\/span><svg[^>]*class="tick"/);
+ assert.equal((html.match(/aria-checked="true"/g) || []).length, 1);
+ // Picking an option sends the same Discord card value as the old select, and only for a real order.
+ env.take();
+ menu._onPick('albumArtistSong');
+ assert.deepEqual(env.take(), [['setSetting', { key: 'discordCard', value: { order: 'albumArtistSong' } }]]);
+ env.take();
+ menu._onPick('notAnOrder');
+ assert.deepEqual(env.take(), []);
+ closeMenu();
+ assert.equal(btn.attrs['aria-expanded'], 'false');
+ // The host answers with the new card: the button names and shows the choice, and the menu checks it.
+ settings({ discordCard: { ...card, order: 'albumArtistSong' } });
+ assert.match(page(), /aria-label="Line order: Album, artist, song"><span class="igselect-value">Album, artist, song<\/span>/);
+ lineOrderMenu(btn);
+ assert.match(menu.innerHTML, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="albumArtistSong">/);
+ closeMenu();
+ // Locked (Discord choices locked with the switch): nothing opens.
+ settings({ discord: false, locked: ['discord', 'autoUpdate'] });
+ menu.hidden = true;
+ lineOrderMenu({ ...btn, disabled: false });
+ assert.equal(menu.hidden, true, 'a locked key opens nothing');
+ lineOrderMenu({ ...btn, disabled: true });
+ assert.equal(menu.hidden, true, 'a disabled button opens nothing');
+ // The button and menu carry the design sizes shipped in the settings stylesheet.
+ const css = readFileSync(new URL('../../ui/styles/settings.css', import.meta.url), 'utf8');
+ assert.match(css, /\.igselect\{display:inline-flex;align-items:center;gap:8px;flex:none;height:36px;padding:0 10px 0 14px;border:1px solid var\(--ctl-line\);border-radius:12px/);
+ assert.match(css, /\.menu\[data-kind="line-order"\]\{width:220px;min-width:0;padding:6px;border:1px solid var\(--ctl-line\);border-radius:14px;background:var\(--s5\)/);
+ assert.match(css, /\.menu\[data-kind="line-order"\] \[role\^="menuitem"\]\{height:38px;padding:0 10px;border-radius:9px;font-weight:600;color:var\(--text\)\}/);
+ assert.match(css, /@keyframes lineOrderIn\{from\{opacity:0;transform:translateY\(-6px\) scale\(\.98\)\}\}/);
+ assert.doesNotMatch(sectionHtml('integrations'), /data-set="discordOrder"/);
 });
 
 test('the Discord preview draws what the desktop would send, playing or paused, and only switches the preview', () => {
