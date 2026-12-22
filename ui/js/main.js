@@ -45,7 +45,7 @@ import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
-import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
+import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {setDiscordPreviewMode} from './views/integrations.js';
@@ -293,7 +293,7 @@ document.addEventListener('change', e => {
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => bandEnd(), true);
 document.addEventListener('focusout', e => {
  const t = e.target;
- if (t.id === 'plTitle') {
+ if (t.id === 'plTitle' && !keepingPlaylistName()) {
   const p = store.playlists.find(x => x.id === t.dataset.id);
   if (plRename && plRename.id === t.dataset.id && plRename.cancelled) {
    // Escape cancelled the rename: restore the old title and never save the edited text.
