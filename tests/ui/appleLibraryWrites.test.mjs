@@ -124,6 +124,23 @@ test('saving can be tried again, because Apple keeps one copy', () => {
  assert.match(text(), /Nothing was saved/);
 });
 
+test('a save is not offered again once the account it was meant for is gone', () => {
+ setup();
+ saveToAppleLibrary([apple(9001)]);
+ status('signedOut');
+ answer('unconfirmed');
+ assert.match(text(), /did not confirm/);
+ assert.doesNotMatch(text(), /Try again/);
+ setup();
+ saveToAppleLibrary([apple(9001)]);
+ answer('unconfirmed');
+ const again = toastEl._undo;
+ status('signedOut');
+ connectApple();
+ again();
+ assert.equal(sent.length, 1, 'a click on the old message sends nothing to the new account');
+});
+
 test('a new playlist asks for its name first and sends it clean', () => {
  setup();
  const name = env.el('#applePlName');

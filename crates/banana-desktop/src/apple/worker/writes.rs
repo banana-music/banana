@@ -8,8 +8,9 @@ use super::*;
 use banana_apple::protocol::LibraryKind;
 use banana_ipc::AppleLibraryWrite;
 
-/// How long a change may wait for its turn before the page is told that Apple Music is busy.
-const WRITE_WAIT: Duration = Duration::from_secs(15);
+/// How long after the click a change may still be sent. Later the page is told that Apple Music is busy. With the time a change
+/// and its check take, this stays below the time the page itself waits (60 s for a like, 90 s for a library change).
+pub(super) const WRITE_WAIT: Duration = Duration::from_secs(35);
 /// How long the pages of a playlist may be read to find its end. No further page starts after this.
 const CHECK_TIME: Duration = Duration::from_secs(30);
 
@@ -116,25 +117,31 @@ impl<P: HelperPort> Worker<P> {
         self.drive_writes(out);
     }
 
-    /// Sends the next change once the one before it has settled and the catalog has room.
+    /// Sends the next change once the one before it has settled and the catalog has room. The long look at the end of a playlist
+    /// holds back only further additions to playlists, because those would change the end it looks at.
     pub(super) fn drive_writes(&mut self, out: &mut Vec<WorkerOut>) {
-        while let Some(next) = self.writes.front() {
-            if next.asked.elapsed() >= WRITE_WAIT {
-                out.push(told(
-                    next.request,
-                    &next.write,
-                    AppleFavoriteResult::AppleBusy,
-                ));
-                self.writes.pop_front();
-                continue;
+        self.writes.retain(|queued| {
+            let late = queued.asked.elapsed() >= WRITE_WAIT;
+            if late {
+                let busy = AppleFavoriteResult::AppleBusy;
+                out.push(told(queued.request, &queued.write, busy));
             }
-            let busy = self
-                .waiting
-                .iter()
-                .any(|waiting| matches!(waiting, Waiting::Write(..) | Waiting::WriteCheck(..)));
-            if busy {
-                return;
+            !late
+        });
+        loop {
+            let mut reading_end = false;
+            for waiting in &self.waiting {
+                match waiting {
+                    Waiting::WriteCheck(_, WriteCheck::PlaylistEnd(_)) => reading_end = true,
+                    Waiting::Write(..) | Waiting::WriteCheck(..) => return,
+                    _ => {}
+                }
             }
+            let next = self.writes.iter().position(|queued| {
+                !(reading_end && matches!(queued.write, Write::AddToPlaylist { .. }))
+            });
+            let Some(at) = next else { return };
+            let next = &self.writes[at];
             let sent = match &next.write {
                 Write::Favorite(song) => self.catalog.favorite_song(song),
                 Write::AddToPlaylist { playlist, songs } => {
@@ -152,7 +159,7 @@ impl<P: HelperPort> Worker<P> {
                 Err(CatalogError::TooManyInFlight) => return,
                 Err(error) => out.extend(failed(next.request, &next.write, &error)),
             }
-            self.writes.pop_front();
+            self.writes.remove(at);
         }
     }
 

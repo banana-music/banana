@@ -174,7 +174,11 @@ test('a song without an answer stops the ones behind it', () => {
  assert.equal(sent.length, 1);
  assert.equal(FAV.waiting.length, 0);
  assert.deepEqual([9001, 9002, 9003].map(liked), [true, true, true]);
- assert.match(text(), /3 songs stay liked in Banana. Apple Music did not confirm them/);
+ assert.match(text(), /did not confirm 1 song, and 2 songs were not sent/);
+ toastEl._undo();
+ for (const song of ['9001', '9002', '9003'].slice(1)) {
+  assert.equal(FAV.waiting.some(job => job.catalog === song), true, 'Try again takes the ones that were not sent too');
+ }
 });
 
 test('likes waiting when the connection goes never reach the next sign-in', () => {
@@ -232,6 +236,12 @@ test('no more than a set number of songs wait', () => {
  answer('appleUnavailable');
  assert.match(text(), /220 songs are liked in Banana only/);
  resetFavorites();
+ sendLikes(ids);
+ answer('added');
+ status('recovering');
+ assert.match(text(), /219 songs are liked in Banana only\.</, 'the limit is not blamed for a lost connection');
+ setup();
+ for (const id of ids) setLiked(id, true);
  const one = Array.from({ length: FAVORITES_WAITING + 1 }, (_, i) => apple(20000 + i));
  sendLikes(one);
  for (const job of FAV.waiting.splice(0)) job.group.left--;

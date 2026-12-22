@@ -116,8 +116,12 @@ function save(payload, what, view) {
  const sent = ask(payload, (result, current) => {
   if (result === 'refused') { toast('Apple Music did not accept this. Nothing was saved.'); return; }
   if (result === 'added') toast('Saved ' + what + ' to your Apple Music library');
-  // Saving something twice changes nothing on Apple Music, so trying again is safe.
-  else toast('Apple Music did not confirm that ' + what + ' was saved.', () => save(payload, what, view), undefined, 'Try again');
+  // Saving something twice changes nothing on Apple Music, so trying again is safe. Only in the account it was meant for.
+  else {
+   const gen = AB.gen, text = 'Apple Music did not confirm that ' + what + ' was saved.';
+   if (current) toast(text, () => { if (AB.gen === gen) save(payload, what, view); }, undefined, 'Try again');
+   else toast(text);
+  }
   if (current) rereadLater(() => [colOf(view)]);
  });
  if (sent) toast('Saving ' + what + ' to your Apple Music library…');

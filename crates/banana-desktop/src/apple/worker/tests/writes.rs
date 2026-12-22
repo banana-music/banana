@@ -205,3 +205,44 @@ fn a_library_change_dies_with_its_account() {
     assert!(told(&out).is_empty(), "the host ended both requests itself");
     assert_eq!(sent(&rig).len(), 1);
 }
+
+/// A like clicked while the end of a playlist is read goes out at once. Another addition to a playlist waits for that reading.
+#[test]
+fn a_like_does_not_wait_for_the_end_of_a_playlist_but_the_next_addition_does() {
+    let mut rig = signed_in(Duration::from_millis(400), &["1"]);
+    let mine = card(&mut rig, 201, "Mine");
+    rig.link
+        .0
+        .lock()
+        .unwrap()
+        .write_replies
+        .push_back(Some(500));
+    rig.link.0.lock().unwrap().browse_hold = true;
+    for (request, song) in [(7, "101"), (8, "102")] {
+        rig.send(WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+            request,
+            write: add(&mine, &[song]),
+        }]));
+    }
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::Favorite {
+        request: 9,
+        song: CatalogId::new("103").expect("id"),
+    }]));
+    let liked = |seen: &[WorkerOut]| {
+        events(seen).into_iter().any(|event| {
+            matches!(
+                event,
+                AppleEvent::Favorite {
+                    request: 9,
+                    result: Told::Added
+                }
+            )
+        })
+    };
+    let out = rig.until(liked);
+    assert!(told(&out).is_empty(), "the end is still being read");
+    assert_eq!(sent(&rig).len(), 1, "the second addition waits");
+    let out = rig.until(|seen| told(seen).len() == 2);
+    assert_eq!(told(&out), [(7, Told::Unconfirmed), (8, Told::Added)]);
+    assert_eq!(sent(&rig).len(), 2);
+}
