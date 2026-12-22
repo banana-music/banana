@@ -311,3 +311,65 @@ fn a_quick_volume_reversal_to_the_reported_level_is_still_sent() {
         "25% is the newest request and the page reports it"
     );
 }
+
+/// The commands of a load, by id: the queue first, the play last.
+fn load_dropped(
+    engine: &mut AppleEngine,
+    helper: &mut FakeHelper,
+    now: Duration,
+    reason: DropReason,
+) -> Vec<EngineOut> {
+    let play = helper.last_id;
+    let mut out = engine.notice(now, dropped(play - 1, reason), helper);
+    out.extend(engine.notice(now, dropped(play, reason), helper));
+    out
+}
+
+/// Pressing Next quickly fills the supervisor's limit of waiting commands, and the song that ends up current is refused.
+#[test]
+fn a_song_refused_as_busy_is_loaded_again_and_plays() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(5_000),
+        window(2, Some(slot(2, "a2")), [None, None], true, 0),
+        &mut helper,
+    );
+    helper.take();
+    let out = load_dropped(&mut engine, &mut helper, ms(5_010), DropReason::Busy);
+    assert!(reports(&out).is_empty(), "still starting: {out:?}");
+    engine.tick(ms(5_020), &mut helper);
+    assert!(helper.take().is_empty(), "not at once");
+    engine.tick(ms(6_000), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a2 0 playing", "setQueue a2", "play"]
+    );
+    engine.tick(ms(9_000), &mut helper);
+    assert!(helper.take().is_empty(), "once per refusal");
+    engine.notice(ms(9_100), now_playing("a2"), &mut helper);
+    let out = engine.notice(ms(9_200), state(Playback::Playing), &mut helper);
+    assert_eq!(reports(&out), [PlayerReport::Started { entry: entry(2) }]);
+}
+
+/// A song picked while the helper restarts: the supervisor restores the queue but plays only what played before.
+#[test]
+fn a_song_picked_while_the_helper_restarts_plays_once_it_is_ready() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(1_000), Notice::Status(Status::Recovering), &mut helper);
+    engine.player(
+        ms(2_000),
+        window(1, Some(slot(1, "a1")), [None, None], true, 7_000),
+        &mut helper,
+    );
+    helper.take();
+    load_dropped(&mut engine, &mut helper, ms(2_010), DropReason::NotReady);
+    engine.tick(ms(4_000), &mut helper);
+    assert!(helper.take().is_empty(), "nothing before it is ready");
+    engine.notice(ms(6_000), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a1 7 playing", "setQueue a1", "seek 7", "play"]
+    );
+}

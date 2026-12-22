@@ -1,5 +1,5 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
-import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, providerCollectionState, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop, transferRow} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -12,7 +12,7 @@ import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
 import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -23,11 +23,13 @@ import {autoPlaylistCoverInEditor, cancelPlaylistEditor, deletePlaylistRecord, d
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
+import {followLyrics} from './player/lyrics.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
+import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, fwd, go, route} from './router.js';
@@ -35,20 +37,22 @@ import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openSc
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
-import {playPage} from './scPlay.js';
+import {playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
-import {addLink, cancelRun, looksLikeSoundCloud, playLink, queueLinks, scLink, scUserLink} from './soundcloud.js';
+import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
-import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
+import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
-import {toast} from './ui/toast.js';
+import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
-import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
+import {initAutoTip} from './ui/autoMark.js';
+import {initTitleAlign} from './ui/titleAlign.js';
+import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
-import {setDiscordPreviewMode} from './views/integrations.js';
+import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
@@ -69,7 +73,7 @@ function providerAccountAction(service, action, trusted) {
 }
 /* Clearing Up next is one host command with its own Undo notice; the dialog keeps a stray click from wiping the list. */
 function askClearQ() {
- const d = $('#clearQ'), n = S.up.length;
+ const d = $('#clearQ'), n = upTotal();
  if (!d || !n) return;
  d.innerHTML = '<div class="prompt"><h2 id="clearQTitle">Clear Up next?</h2><p>' + (n === 1 ? 'This removes the 1 song waiting in Up next.' : 'This removes all ' + n + ' songs waiting in Up next.') + ' Your current song keeps playing. You can undo this right after.</p><div class="acts"><button class="btn primary" data-clear="cancel">Cancel</button><button class="btn ghost" data-clear="confirm">Clear Up next</button></div></div>';
  if (!d.open) d.showModal();
@@ -111,6 +115,8 @@ document.addEventListener('click', e => {
   case 'closeSettings': closeSettings(); break;
   // Playing or Paused only switches the Discord preview in Settings; it changes nothing else.
   case 'discordPreview': setDiscordPreviewMode(b.dataset.val); refreshSettings(); break;
+  // Line order opens the app's menu under its button, with the current choice checked.
+  case 'lineOrderMenu': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(true); break; } lineOrderMenu(b); break;
   case 'shortcutHelp': openShortcutSheet(); break;
   case 'closeShortcuts': closeShortcutSheet(); break;
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
@@ -211,6 +217,9 @@ document.addEventListener('click', e => {
   case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
+  case 'lyrics': toggleNPLyrics(); break;
+  // A clicked line moves the song to where it starts.
+  case 'lyricSeek': if (S.cur) { A.seek(+b.dataset.ms); followLyrics(); } break;
   case 'jump': A.jump(+b.dataset.key); break;
   case 'removeQ': A.remove(+b.dataset.key); break;
   case 'clearQ': askClearQ(); break;
@@ -240,12 +249,7 @@ document.addEventListener('click', e => {
   case 'spotifyAlbumMore': openSpotifyAlbumMenu(b, id); break;
   case 'scBrowsePlay': if (b.dataset.link) { cancelRun(); playLink(b.dataset.link); } break;
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
-  case 'scBrowseQueue': {
-   const col = providerCollectionState('soundcloud', id);
-   const links = (col?.tracks || []).map(t => scLink(t?.identity?.soundCloud)).filter(Boolean);
-   if (links.length) queueLinks(links);
-   break;
-  }
+  case 'scBrowseQueue': queuePage(id); break;
   case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
   case 'librarySettings': openSettingsAt('library'); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
@@ -298,7 +302,7 @@ document.addEventListener('change', e => {
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => bandEnd(), true);
 document.addEventListener('focusout', e => {
  const t = e.target;
- if (t.id === 'plTitle') {
+ if (t.id === 'plTitle' && !keepingPlaylistName()) {
   const p = store.playlists.find(x => x.id === t.dataset.id);
   if (plRename && plRename.id === t.dataset.id && plRename.cancelled) {
    // Escape cancelled the rename: restore the old title and never save the edited text.
@@ -346,6 +350,7 @@ function runShortcut(action, target) {
   }
   case 'focusQueue': {
    if (store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
+   toggleNPLyrics(false);
    const first = $('#np .uprow .upbtn');
    if (npShown() && first) { first.focus(); return true; }
    if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus(); return true; } }
@@ -418,6 +423,7 @@ document.addEventListener('keydown', e => {
  }
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  if (e.key === 'End') drawAllRows();
   const rows = $$('.tt tbody tr', t.closest('.tt'));
   if (moveRowFocus(rows, t, e.key)) { e.preventDefault(); return; }
  }
@@ -444,10 +450,17 @@ document.addEventListener('keydown', e => {
  }
  if (rowTypeAheadKey(t, e)) return;
 });
-document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
+document.addEventListener('mouseup', e => {
+ if (e.button !== 3 && e.button !== 4) return;
+ e.preventDefault();
+ // Like Back and Forward on the keyboard, these leave the page alone while a dialog, full screen or the mini player covers it.
+ if (document.querySelector('dialog[open]') || fsOpen() || miniActive()) return;
+ if (e.button === 3) back(); else fwd();
+});
 bindSettingsDialog();
 bindShortcutSheet();
 initSliders();
+watchDialogs();
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
@@ -464,9 +477,11 @@ $('#main').addEventListener('scroll', e => { if (e.target.classList && e.target.
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);
 initMotion();
+initTitleAlign($('#view'));
 initSlingshot();
 initHover();
 initScrollbars();
+initAutoTip();
 initShellResize();
 initShellZoom();
 installHiRes(document);
@@ -493,19 +508,21 @@ $('#qSuggest').addEventListener('mousedown', e => e.preventDefault());
 $('#q').addEventListener('blur', e => { if (!e.relatedTarget || typeof e.relatedTarget.closest !== 'function' || !e.relatedTarget.closest('.search')) closeSuggest(); });
 $('#searchIcon').outerHTML = icon('search');
 renderSourcePill();
-loadLibrary(DEMO);
+// A desktop host sends the library, demo or real, so the made-up one is only for a page that has no host to ask.
+loadLibrary(servesLibrary ? {loading: true, local: true, artists: [], albums: [], songs: [], playlists: []} : DEMO);
 renderDemoNote();
 renderPlSearch();
 if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
  S.cur = Sim.entry(store.resume.song); S.posMs = Math.min(+store.resume.posMs || 0, song(store.resume.song).durationMs || 0); S.up = (store.resume.up || []).filter(id => song(id)).map(id => Sim.entry(id)); S.canNext = S.up.length > 0;
 }
 applySettings();
+initListRows();
 if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
-initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, change: updateSleepButton, tick: updateSleepButton});
+initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, hold: holdSleepPause, change: updateSleepButton, tick: updateSleepButton});
 onPlayerChange();
 if (live) {
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";

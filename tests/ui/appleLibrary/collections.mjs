@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { eachSong } from '../env.mjs';
 import {
   env, browseAct, browseRowPlay, router, back, esc, L, BAD, ESCAPED, view, browses, lastId, ALL, ref,
   songRow, card, page, tok, el, tableOf, titlesOf, connectApple, openLibrary
@@ -96,13 +97,13 @@ test('an Apple playlist detail header shows only supplied values, labels partial
  let calls = env.take();
  assert.deepEqual(calls.filter(c => c[0] === 'appleBrowse'), [], 'the loaded list is reused');
  assert.deepEqual(calls.filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['c11', 'c11', 'c13', 'c14'], 'addToEnd is sent first to last; the upload is skipped and the repeat is kept');
- assert.deepEqual(calls.filter(c => c[0] === 'playNow'), [], 'Add to queue never interrupts current playback');
+ assert.deepEqual(calls.filter(c => c[0] === 'playNow' || c[0] === 'startList'), [], 'Add to queue never interrupts current playback');
  // Row Play on the repeated occurrence starts at that occurrence.
  env.take();
  const rowAi = /data-ai="(a\d+)" data-fk="i2"/.exec(tableOf(view()))[1];
  browseRowPlay({ dataset: { ai: rowAi } });
- calls = env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext');
- assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c11'], ['playNext', 'c14'], ['playNext', 'c13']], 'the picked third row starts the queue, with only what follows');
+ calls = eachSong(env.take());
+ assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['startList', 'c11'], ['startList', 'c13'], ['startList', 'c14']], 'the picked third row starts the queue, with only what follows');
 });
 
 test('an Apple album detail from the Albums grid omits an unknown duration and escapes hostile supplied text', () => {

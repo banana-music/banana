@@ -1,7 +1,9 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
+use banana_audio::PathResolver;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
     ids::{EntryId, TrackIdentity},
+    lyrics::{Lyrics, SongNames},
     session::ResumeState,
 };
 use banana_host::{
@@ -9,8 +11,8 @@ use banana_host::{
     ResolvedPlaylist, Router, StartupRegistration, resolve_link, resolve_playlist,
 };
 use banana_ipc::{
-    IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
-    encode_shell_tray_action, encode_shell_window_closed,
+    IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
+    encode_shell_quit, encode_shell_tray_action, encode_shell_window_closed,
 };
 use banana_store::{
     FileBackend, MemoryPrefsBackend, Preferences, PrefsBackend, load_resume, resume_backend,
@@ -36,6 +38,9 @@ use crate::{
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
+    listener::ListenerData,
+    lyrics_worker::LyricsWorker,
+    online_lyrics::{OnlineLyrics, Outcome},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -132,6 +137,8 @@ pub enum CoreMsg {
     Frame(Sender, Vec<u8>),
     /// The shell's open-at-sign-in control. Without one the setting stays locked.
     Startup(StartupControl),
+    /// The file that keeps the listener's likes, playlists and page settings. Without one nothing the page sends is kept.
+    Listener(Box<ListenerData>),
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
     /// The shell's answer to a playlist it was asked to list.
@@ -154,6 +161,17 @@ pub enum CoreMsg {
     PickerClosed,
     /// From the scan worker.
     Scan(WorkerEvent),
+    /// From the lyrics worker: what it found for a queue entry.
+    Lyrics {
+        entry: EntryId,
+        lyrics: Option<Lyrics>,
+        names: Option<SongNames>,
+    },
+    /// From the LRCLIB worker: how the lookup for a queue entry ended.
+    OnlineLyrics {
+        entry: banana_core::ids::EntryId,
+        outcome: Outcome,
+    },
     /// From the Apple worker.
     Apple(AppleEvent),
     /// A line for the local log from the Apple worker. It never reaches the page.
@@ -179,7 +197,8 @@ pub enum CoreMsg {
     SoundCloudSignInCleared,
     /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
     SignInWindowClosed,
-    Stop,
+    /// Save and end. The sender is dropped as soon as the last save is done.
+    Stop(Option<mpsc::Sender<()>>),
 }
 
 #[derive(Debug)]
@@ -240,7 +259,8 @@ impl CoreHandle {
     }
 
     /// Like [`CoreHandle::spawn`], with the preferences loaded at startup and
-    /// the backend that saves them. The core thread writes after every change.
+    /// the backend that saves them. The core thread writes after every change;
+    /// a volume change is written about a second after the last step and on quit.
     pub fn spawn_with_prefs(
         mode: HostMode,
         prefs: Preferences,
@@ -356,7 +376,16 @@ impl CoreHandle {
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        self.send(CoreMsg::Stop)
+        self.send(CoreMsg::Stop(None))
+    }
+
+    /// Asks the core thread to save and end, and waits at most `limit` for the save. Join the thread to wait for the
+    /// rest, such as closing the add-ons. False when the save was still running at the limit.
+    pub fn save_and_stop(&self, limit: Duration) -> bool {
+        let (saving, saved) = mpsc::channel();
+        // A thread that is gone has saved already.
+        self.send(CoreMsg::Stop(Some(saving))).is_err()
+            || saved.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
     }
 
     /// The way an add-on's reader thread hands its events to this core thread.
@@ -394,26 +423,113 @@ fn log_line(line: &str) {
     let _ = writeln!(io::stderr().lock(), "core {line}");
 }
 
-/// Hands a changed preference document to the main thread, then writes it.
-/// The change applies even when the write fails; the page is told once with
+/// How long a volume change waits before it is written, so a drag is one disk write.
+const PREFS_VOLUME_WRITE_DELAY: Duration = Duration::from_secs(1);
+
+/// What is on disk and the one volume change still waiting for its second.
+#[derive(Debug)]
+pub struct PrefsSave {
+    saved: Preferences,
+    pending: Option<(Preferences, Instant)>,
+}
+
+impl PrefsSave {
+    pub fn new(saved: Preferences) -> Self {
+        Self {
+            saved,
+            pending: None,
+        }
+    }
+}
+
+fn only_volume_changed(saved: &Preferences, next: &Preferences) -> bool {
+    let mut rest = next.clone();
+    rest.volume = saved.volume;
+    rest.muted = saved.muted;
+    rest == *saved
+}
+
+/// Hands a preference document to the main thread, then writes it. The change
+/// applies even when the write fails; the page is told once with
 /// `SettingsSaveFailed`. Returns false when the sink is gone.
-pub fn flush_prefs(
-    router: &mut Router,
+fn write_prefs(
+    prefs: &Preferences,
     store: &mut dyn PrefsBackend,
     sink: &mut impl FnMut(CoreEvent) -> bool,
 ) -> bool {
-    let Some(prefs) = router.take_prefs_to_save() else {
-        return true;
-    };
     if !sink(CoreEvent::Settings {
         keep_in_tray: prefs.close_to_tray,
         media_keys: prefs.media_keys,
     }) {
         return false;
     }
-    if save_prefs(store, &prefs).is_err() {
+    if save_prefs(store, prefs).is_err() {
         let _ = writeln!(io::stderr().lock(), "core settings save failed");
         return sink(CoreEvent::Deliver(vec![Outbound::SettingsSaveFailed]));
+    }
+    true
+}
+
+/// Hands the page's newest document to the file and writes it when it is due. Returns the answers for the page.
+fn flush_listener(
+    router: &mut Router,
+    listener: &mut Option<Box<ListenerData>>,
+    now: Instant,
+    quitting: bool,
+) -> Vec<Outbound> {
+    let sent = router.take_listener_text();
+    let Some(listener) = listener else {
+        return sent
+            .map(|sent| Outbound::ListenerSaved {
+                save: sent.save,
+                state: ListenerSave::Off,
+            })
+            .into_iter()
+            .collect();
+    };
+    let refused = sent.and_then(|sent| listener.accept(&sent));
+    let written = listener.flush(now, quitting);
+    if let Some(Outbound::ListenerSaved { state, .. }) = &written
+        && *state != ListenerSave::Saved
+    {
+        log_line("listener data save failed");
+    }
+    refused.into_iter().chain(written).collect()
+}
+
+/// Flushes changed settings. A change that only moved the volume or mute is
+/// written about a second after the last step; any other setting is written at
+/// once, and `quitting` writes a waiting volume change straight away.
+pub fn flush_prefs(
+    router: &mut Router,
+    store: &mut dyn PrefsBackend,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+    save: &mut PrefsSave,
+    now: Instant,
+    quitting: bool,
+) -> bool {
+    if let Some(prefs) = router.take_prefs_to_save() {
+        if prefs == save.saved {
+            save.pending = None;
+        } else if only_volume_changed(&save.saved, &prefs) {
+            save.pending = Some((prefs, now + PREFS_VOLUME_WRITE_DELAY));
+        } else {
+            save.saved = prefs.clone();
+            save.pending = None;
+            if !write_prefs(&prefs, store, sink) {
+                return false;
+            }
+        }
+    }
+    if let Some((prefs, due)) = save.pending.take() {
+        if quitting || now >= due {
+            save.saved = prefs.clone();
+            if !write_prefs(&prefs, store, sink) {
+                return false;
+            }
+        } else {
+            save.pending = Some((prefs, due));
+        }
     }
     true
 }
@@ -819,6 +935,24 @@ fn run(
         .as_ref()
         .map(|setup| resume_backend(&setup.data_dir));
     // live slice: take_wiped
+    // Lyrics come from the files of the local library, so there is a reader only when there is one.
+    let lyrics_reader = scan_tx.clone().and_then(|tx| {
+        LyricsWorker::spawn(move |entry, lyrics, names| {
+            tx.send(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            })
+            .is_ok()
+        })
+        .ok()
+    });
+    let online_lyrics = scan_tx.clone().and_then(|tx| {
+        OnlineLyrics::spawn(move |entry, outcome| {
+            tx.send(CoreMsg::OnlineLyrics { entry, outcome }).is_ok()
+        })
+        .ok()
+    });
     let mut library = match (library, scan_tx) {
         (Some(setup), Some(tx)) => {
             match LibraryRuntime::start(setup, move |event| tx.send(CoreMsg::Scan(event)).is_ok()) {
@@ -862,6 +996,7 @@ fn run(
         router.stage_resume(saved.clone());
         PlaybackFile::new(backend, saved, enabled)
     });
+    let mut listener: Option<Box<ListenerData>> = None;
     let mut gate = RequestGate::default();
     let discord = if crate::discord_rpc::configured_client_id().is_some() {
         router.enable_discord();
@@ -878,6 +1013,8 @@ fn run(
     let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
+    let mut prefs_save = PrefsSave::new(router.preferences().clone());
+    let mut saving = None;
 
     loop {
         match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
@@ -909,16 +1046,32 @@ fn run(
                 if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                     break;
                 }
-                if !flush_prefs(&mut router, &mut *store, &mut sink) {
+                if !flush_prefs(
+                    &mut router,
+                    &mut *store,
+                    &mut sink,
+                    &mut prefs_save,
+                    Instant::now(),
+                    false,
+                ) {
                     break;
                 }
                 if !apply_queued_requests(&mut router, &mut library, &mut gate, &mut sink) {
                     break;
                 }
                 if router.quit_requested() {
+                    let _ = flush_prefs(
+                        &mut router,
+                        &mut *store,
+                        &mut sink,
+                        &mut prefs_save,
+                        Instant::now(),
+                        true,
+                    );
                     if let Some(file) = &mut playback_file {
                         file.flush(&mut router, Instant::now(), true);
                     }
+                    flush_listener(&mut router, &mut listener, Instant::now(), true);
                     let _ = sink(CoreEvent::Quit);
                     return;
                 }
@@ -988,6 +1141,7 @@ fn run(
                 }
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
+            Ok(CoreMsg::Listener(data)) => listener = Some(data),
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
             Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
                 preview.picture.arrived(&address, path);
@@ -1087,7 +1241,25 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            }) => {
+                if !deliver(&mut sink, router.finish_lyrics(entry, lyrics, names)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => {
+                if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::Stop(waiting)) => {
+                saving = waiting;
+                break;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
 
@@ -1128,7 +1300,7 @@ fn run(
                         };
                         let address_of = |path: &str| discord_art.as_ref()?.address_of(path);
                         let card = router.preferences().discord_card;
-                        let snapshot = router.snapshot_with_art();
+                        let snapshot = router.current_with_art();
                         // Settings shows the card as it is built here; the last song stays in it when nothing plays.
                         preview.kept = match preview_from_snapshot(
                             &snapshot,
@@ -1196,10 +1368,29 @@ fn run(
             {
                 break;
             }
+            if !flush_prefs(
+                &mut router,
+                &mut *store,
+                &mut sink,
+                &mut prefs_save,
+                now,
+                false,
+            ) {
+                break;
+            }
             if router.quit_requested() {
+                let _ = flush_prefs(
+                    &mut router,
+                    &mut *store,
+                    &mut sink,
+                    &mut prefs_save,
+                    Instant::now(),
+                    true,
+                );
                 if let Some(file) = &mut playback_file {
                     file.flush(&mut router, Instant::now(), true);
                 }
+                flush_listener(&mut router, &mut listener, Instant::now(), true);
                 let _ = sink(CoreEvent::Quit);
                 return;
             }
@@ -1207,11 +1398,50 @@ fn run(
         if let Some(file) = &mut playback_file {
             file.flush(&mut router, now, false);
         }
+        let saved = flush_listener(&mut router, &mut listener, now, false);
+        if !deliver(&mut sink, saved) {
+            break;
+        }
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
             break;
         }
         router.sync_queue_art();
+        if let Some(request) = router.take_lyrics_request() {
+            let path = library
+                .as_ref()
+                .and_then(|runtime| runtime.indexes().resolve(&request.song));
+            match (path, &lyrics_reader) {
+                (Some(path), Some(reader)) => reader.read(request.entry, path),
+                _ => {
+                    if !deliver(&mut sink, router.finish_lyrics(request.entry, None, None)) {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(worker) = &online_lyrics {
+            worker.allow(router.preferences().online_lyrics);
+        }
+        if let Some(request) = router.take_online_lyrics_request() {
+            let entry = request.entry;
+            match &online_lyrics {
+                Some(worker) => worker.find(
+                    entry,
+                    banana_api::lrclib::Song {
+                        title: request.names.title,
+                        artist: request.names.artist,
+                        album: request.names.album,
+                        duration_secs: request.duration_secs,
+                    },
+                ),
+                None => {
+                    if !deliver(&mut sink, router.finish_online_lyrics(entry, Err(()))) {
+                        break;
+                    }
+                }
+            }
+        }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()
             && !requests.is_empty()
@@ -1253,7 +1483,18 @@ fn run(
             side.send(requests);
         }
     }
+    let _ = flush_prefs(
+        &mut router,
+        &mut *store,
+        &mut sink,
+        &mut prefs_save,
+        Instant::now(),
+        true,
+    );
     if let Some(file) = &mut playback_file {
         file.flush(&mut router, Instant::now(), true);
     }
+    flush_listener(&mut router, &mut listener, Instant::now(), true);
+    // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
+    drop(saving);
 }

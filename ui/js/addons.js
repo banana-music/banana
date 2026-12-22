@@ -1,3 +1,4 @@
+import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
@@ -16,8 +17,8 @@ import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
- 'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
- 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
+ 'manifest', 'executable', 'tooMany', 'newerSchema', 'tooOld', 'didNotStart', 'stopped', 'sourceTaken',
+ 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch']);
@@ -31,7 +32,10 @@ const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
 const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
-const SEARCH_DEBOUNCE_MS = 250;
+/* Songs follow the typing at the pace of logic/pace.js. */
+/* Artists and albums are asked for only once the text has not changed for this long, whenever its songs were asked for. A word
+   typed quickly then costs no lookups, and the songs are not slowed by them. */
+const CATALOG_IDLE_MS = 400;
 const SEARCH_TIMEOUT_MS = 15000;
 /* The host sends one request for artists and albums at a time. This one may first wait out the 15 s of the one before it and
    then has 15 s of its own, so the page gives up only after both, with some room for the host's own clock. */
@@ -51,14 +55,16 @@ const PROBLEM_TEXT = {
  executable: 'This add-on is missing a valid executable.',
  tooMany: 'Banana already loaded the maximum number of add-ons.',
  newerSchema: 'This add-on needs a newer version of Banana.',
+ tooOld: 'This add-on release is too old to install. Nothing was installed.',
  didNotStart: 'This add-on did not start.',
- stopped: 'This add-on stopped unexpectedly. Turn it off and on again to restart it.',
+ stopped: 'This add-on stopped unexpectedly.',
  sourceTaken: 'Another add-on already serves this source.',
  notPublished: 'Not published yet.',
  downloadFailed: 'Download failed. Check your connection and try again.',
  badSignature: 'Download could not be verified. Nothing was installed.',
  badPackage: 'The download was incomplete or invalid. Nothing was installed.',
- sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.'
+ sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.',
+ oldDataNotRemoved: 'Data from the last install is still in use, so nothing was installed. Try again, or restart your PC first.'
 };
 
 const NOTICE_TEXT = {
@@ -82,7 +88,7 @@ let postUninstallFocusId = null;
 const addonNotices = new Map();
 
 function cleanText(value, max) {
- return typeof value === 'string' ? value.trim().slice(0, max) : '';
+ return typeof value === 'string' ? Array.from(value.trim()).slice(0, max).join('') : '';
 }
 
 function cleanHomepage(value) {
@@ -461,7 +467,9 @@ const ROW_PROBLEM = {
  badSignature: 'Couldn\'t verify the download. Nothing was installed.',
  badPackage: 'The download was incomplete. Nothing was installed.',
  newerSchema: 'Needs a newer version of Banana.',
- sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.'
+ tooOld: 'This release is too old to install. Nothing was installed.',
+ sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.',
+ oldDataNotRemoved: 'Data from the last install is still in use. Try again, or restart your PC first.'
 };
 const FAILED_TEXT = {
  didNotStart: 'Didn\'t start.',
@@ -703,9 +711,20 @@ function clearProviderEntry(entry) {
  if (entry?.found?.timer) clearTimeout(entry.found.timer);
 }
 
+/* By source: the last answered search, shown while a newer one loads, and the text waiting for its turn. */
+const heldSearches = new Map();
+const paces = new Map();
+function paceOf(source) {
+ if (!paces.has(source)) paces.set(source, pacer(term => { if (canProviderSearch(source)) startProviderSearch(source, term); }));
+ return paces.get(source);
+}
+
 export function resetProviderSearch() {
  for (const entry of providerSearches.values()) clearProviderEntry(entry);
+ for (const pace of paces.values()) pace.reset();
+ heldSearches.clear();
  providerSearches.clear();
+ lastTyped.clear();
  evictProviderSearchSongs();
 }
 
@@ -746,55 +765,74 @@ function askCatalog(entry) {
  found.timer = setTimeout(() => { if (providerSearches.get(entry.source) === entry) failed(); }, CATALOG_TIMEOUT_MS);
 }
 
+/* By source: the text last typed and when, so the pause counts from the last keystroke and not from the song request. */
+const lastTyped = new Map();
+function catalogWhenIdle(entry) {
+ const typed = lastTyped.get(entry.source), left = typed ? typed.at + CATALOG_IDLE_MS - Date.now() : 0;
+ // On its way from here on, so a search without songs does not say "No results" before the rest was asked for.
+ entry.found.state = 'loading';
+ clearTimeout(entry.found.timer);
+ entry.found.timer = setTimeout(() => {
+  entry.found.timer = 0;
+  if (providerSearches.get(entry.source) === entry && lastTyped.get(entry.source)?.term === entry.term) askCatalog(entry);
+ }, Math.max(0, Math.min(left, CATALOG_IDLE_MS)));
+}
+
 function startProviderSearch(source, term, fresh = false) {
- clearProviderEntry(providerSearches.get(source));
+ const before = providerSearches.get(source);
+ clearProviderEntry(before);
+ if (before?.state === 'done') heldSearches.set(source, before);
  evictProviderSearchSongs(source);
  const hit = fresh ? null : cachedSearch(source, term);
  if (hit) {
   // The user typed on before the artists landed, or they failed: the kept songs show at once and only those are asked for.
   const ask = hit.found.state !== 'done' && canCatalogSearch(source);
   // They count as on their way from the first drawing on, so a kept answer without songs does not say "No results" yet.
-  if (ask) hit.found = {...newFound(), state: 'loading'};
+  if (ask) hit.found = newFound();
   const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
-  if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);
+  if (ask) catalogWhenIdle(kept);
   return;
  }
  const entry = {source, term, request: null, tracks: [], found: newFound(), state: 'loading', timer: 0};
  providerSearches.set(source, entry);
- entry.timer = setTimeout(() => {
-  if (providerSearches.get(source) !== entry) return;
-  entry.request = send('providerSearch', {source, query: term});
-  if (entry.request === null) {
-   entry.state = 'failed';
-   if (route.name === 'search') renderView({keepFocus: true});
-   return;
-  }
-  askCatalog(entry);
-  entry.timer = setTimeout(() => {
-   if (providerSearches.get(source) !== entry) return;
-   entry.request = null;
-   entry.state = 'failed';
-   if (route.name === 'search') renderView({keepFocus: true});
-  }, SEARCH_TIMEOUT_MS);
- }, SEARCH_DEBOUNCE_MS);
+ const failed = () => {
+  entry.request = null;
+  entry.state = 'failed';
+  if (entry.found.request === null) { clearTimeout(entry.found.timer); entry.found.state = 'idle'; }
+  paceOf(source).settled();
+  if (route.name === 'search') renderView({keepFocus: true});
+ };
+ entry.request = send('providerSearch', {source, query: term});
+ if (entry.request === null) return failed();
+ entry.timer = setTimeout(() => { if (providerSearches.get(source) === entry) failed(); }, SEARCH_TIMEOUT_MS);
+ if (canCatalogSearch(source)) catalogWhenIdle(entry);
 }
 
 export function scheduleProviderSearch(source, raw) {
  if (!canProviderSearch(source)) return;
  const term = String(raw || '').trim();
  if (!term || new TextEncoder().encode(term).length > MAX_QUERY_BYTES) return;
- const cur = providerSearches.get(source);
- if (cur && cur.term === term) return;
- startProviderSearch(source, term);
+ if (lastTyped.get(source)?.term !== term) lastTyped.set(source, {term, at: Date.now()});
+ const cur = providerSearches.get(source), pace = paceOf(source);
+ if (cur && cur.term === term) {
+  pace.cancel();
+  // Typed on and back again before the artists were asked for.
+  if (cur.found.state === 'loading' && cur.found.request === null && !cur.found.timer) catalogWhenIdle(cur);
+  return;
+ }
+ // A kept answer is shown at once. It replaces the request on the way, so nothing waits for that one any more.
+ if (cachedSearch(source, term)) { pace.cancel(); startProviderSearch(source, term); pace.settled(); return; }
+ pace.push(term);
 }
 
-export function retryProviderSearch(source) {
- const targets = source ? [source] : [...providerSearches.keys()];
+export function retryProviderSearch(source, term, sources) {
+ const targets = source ? [source] : sources ?? [...providerSearches.keys()];
  let retried = false;
  for (const src of targets) {
   const entry = providerSearches.get(src);
   if (!entry || !entry.term || !canProviderSearch(src)) continue;
+  if (term !== undefined && entry.term !== term) continue;
   // The songs are there and only the artists and albums failed: the songs stay, and only the rest is asked for again.
   const foundFailed = entry.state === 'done' && entry.found.state === 'failed' && canCatalogSearch(src);
   if (!source && entry.state !== 'failed' && !foundFailed) continue;
@@ -819,6 +857,7 @@ export function onProviderSearchResults(payload) {
  entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
+ paceOf(payload.source).settled();
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
@@ -869,7 +908,10 @@ function cleanSearchCollections(source, raw) {
 /* The artists, albums and playlists found for `raw` so far, with the covers that arrived. */
 export function providerSearchCatalog(source, raw) {
  const entry = providerSearches.get(source);
- return entry && entry.term === String(raw || '').trim() ? entry.found : newFound();
+ if (entry && entry.term === String(raw || '').trim() && entry.found.state === 'done') return entry.found;
+ // Until the new artists and albums land, the ones found before stay. The page shows those that match the new text.
+ const older = entry?.found.state === 'done' ? entry.found : heldSearches.get(source)?.found;
+ return older?.state === 'done' ? {...older, stale: true} : entry?.found || newFound();
 }
 
 /* The page's id of a SoundCloud search result. */
@@ -927,8 +969,11 @@ export function onProviderSearchArt(payload) {
 
 export function providerSearchTracks(source, raw) {
  const term = String(raw || '').trim();
- const entry = providerSearches.get(source);
- if (!entry || entry.term !== term || entry.state !== 'done') return [];
+ const cur = providerSearches.get(source);
+ const entry = cur?.state === 'done' ? cur : heldSearches.get(source);
+ if (!term || !entry) return [];
+ // An answer for other text is marked, so that only its songs that match the new text are shown.
+ const stale = entry.term !== term;
  if (source === 'soundcloud') {
   return entry.tracks.flatMap((track, index) => {
    const link = scLink(track?.identity?.soundCloud);
@@ -938,7 +983,7 @@ export function providerSearchTracks(source, raw) {
    const album = typeof track.album === 'string' ? track.album.trim() : '';
    const rawMs = +(track.durationMs ?? track.duration_ms);
    const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
-   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null}];
+   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null, stale}];
   });
  }
  return entry.tracks.flatMap((track, index) => {
@@ -951,7 +996,7 @@ export function providerSearchTracks(source, raw) {
   const identity = track?.identity && typeof track.identity === 'object' && !Array.isArray(track.identity) ? track.identity : null;
   const rawServiceId = identity && typeof identity[source] === 'string' ? identity[source].trim() : '';
   const idKey = rawServiceId || String(index);
-  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), art: entry.art?.[index] || null}];
+  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), art: entry.art?.[index] || null, stale}];
  });
 }
 
@@ -964,6 +1009,7 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
   return singleSource ? '<p class="scmsg" role="status">Shorten your search and try again.</p>' : '';
  }
  const entry = providerSearches.get(source);
+ if (paces.get(source)?.pending === term) return '<p class="scmsg" role="status">Searching ' + esc(label) + '...</p>';
  if (!entry || entry.term !== term) return '';
  // With no songs, artists or albums may still come: it is too early to say that nothing was found.
  const more = entry.state === 'done' && !entry.tracks.length && entry.found.state === 'loading';
@@ -990,7 +1036,7 @@ function pageSong(source, track) {
  if (source === 'soundcloud') return link ? Lib.songs.get('sc.browse.' + link) : undefined;
  return track?.identity ? Lib.songs.get(Lib.byIdent.get(identKey(track.identity))) : undefined;
 }
-/* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 1000 songs. Older
+/* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 5000 songs. Older
    Spotify pages are let go before that and load again when they are opened. The add-on answers those from memory. */
 const MAX_SPOTIFY_PAGES = 12;
 function dropPages(source, keep = 0) {
@@ -1088,12 +1134,17 @@ export function requestProviderCollection(source, rawRef, force = false) {
  return entry;
 }
 
-/* All of an artist's tracks, newest first, a page at a time. Each page is asked for with the cursor the one before named, so a big
-   catalog never loads at once. A page keeps its own pictures, which the host numbers from 1 like any artist page. */
+/* All of an artist's tracks, newest first, or all the songs of an album or playlist in its own order, a page at a time. Each page is
+   asked for with the cursor the one before named, so a big catalog never loads at once. A page keeps its own pictures, which the
+   host numbers from 1 like any artist page. The list hangs on the page's entry (the artist's, or the release's), found by its link. */
 const MAX_FEED_PAGES = 40;
 
+const feedOwner = (source, ref) => providerArtists.get(browseKey(source, ref)) || providerCollections.get(browseKey(source, ref)) || null;
+const feedOwners = () => [...providerArtists.values(), ...providerCollections.values()];
+const showingFeed = ref => (route.name === 'scArtist' || route.name === 'scCollection') && route.id === ref;
+
 export function providerFeedState(source, ref) {
- return providerArtists.get(browseKey(source, ref))?.feed || null;
+ return feedOwner(source, ref)?.feed || null;
 }
 
 /* The feed names another page and the page limit has not been reached. A list that names one beyond the limit is cut short
@@ -1103,7 +1154,7 @@ export const feedCapped = feed => !!feed && !!feed.next && feed.pages.length >= 
 
 export function requestProviderArtistTracks(source, rawRef) {
  const ref = String(rawRef || '').trim();
- const entry = providerArtists.get(browseKey(source, ref));
+ const entry = feedOwner(source, ref);
  if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
  const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
  if (feed.state === 'loading') return feed;
@@ -1118,7 +1169,7 @@ export function requestProviderArtistTracks(source, rawRef) {
    if (entry.feed !== feed || feed.request !== request) return;
    feed.request = null;
    feed.state = 'failed';
-   if (route.name === 'scArtist' && route.id === ref) renderView({keepFocus: true});
+   if (showingFeed(ref)) renderView({keepFocus: true});
    runBus.wake();
   }, SEARCH_TIMEOUT_MS);
  }
@@ -1127,7 +1178,7 @@ export function requestProviderArtistTracks(source, rawRef) {
 
 export function onProviderArtistTracks(payload) {
  if (!payload || typeof payload !== 'object') return;
- const entry = [...providerArtists.values()].find(
+ const entry = feedOwners().find(
   e => e.source === payload.source && e.feed && e.feed.request !== null && e.feed.request === payload.query_id
  );
  if (!entry) return;
@@ -1146,7 +1197,7 @@ export function onProviderArtistTracks(payload) {
   if (payload.partial === true) feed.partial = true;
   feed.state = 'ready';
  }
- if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
+ if (showingFeed(entry.ref)) renderView({keepFocus: true});
  runBus.wake();
 }
 
@@ -1204,7 +1255,7 @@ export function onProviderCollection(payload) {
 
 /* The pictures of one page of an artist's tracks: `index` 1 is its first track, and each place on the page is named `p<query>.<index>`. */
 function feedArt(entry, page, covers) {
- const shown = route.name === 'scArtist' && route.id === entry.ref;
+ const shown = showingFeed(entry.ref);
  for (const cover of covers.slice(0, 1 + MAX_RESULTS)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 1) continue;
@@ -1225,7 +1276,7 @@ function feedArt(entry, page, covers) {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- const page = [...providerArtists.values()].flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
+ const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);
  const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;
  const artist = [...providerArtists.values()].find(holds);

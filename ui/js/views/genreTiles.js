@@ -80,7 +80,19 @@ function sync() {
  clearTimeout(GENRE.watch); GENRE.watch = 0;
 }
 export function dropGenreCovers() { GENRE.gen = undefined; sync(); GENRE.models.clear(); }
-const feedsSettled = () => HOME_FEEDS.every(v => { const e = colOf(v); return !e || (e.state !== 'loading' && e.state !== 'idle'); });
+const PARKED = new WeakSet();
+/* False while a Home feed still loads; the reads then start when it ends, also on a page that does not repaint for it. */
+function feedsSettled() {
+ const feed = HOME_FEEDS.map(v => colOf(v)).find(e => e && (e.state === 'loading' || e.state === 'idle'));
+ if (!feed) return true;
+ if (!PARKED.has(feed)) {
+  PARKED.add(feed);
+  const run = () => { PARKED.delete(feed); pump(); };
+  run.fail = run;
+  feed.after.push(run);
+ }
+ return false;
+}
 
 /* A read that failed may be tried once more, a while later: on a later draw of the page, never in a loop. */
 const retryable = rec => rec.state === 'failed' && rec.tries < RETRIES && Date.now() - rec.at >= RETRY_MS;

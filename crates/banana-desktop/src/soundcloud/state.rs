@@ -22,7 +22,9 @@ impl BridgeState {
                 WidgetCommand::Seek { position_ms } => {
                     *position_ms <= MAX_TIME_MS && self.current.is_some()
                 }
-                WidgetCommand::Play | WidgetCommand::Pause => self.current.is_some(),
+                WidgetCommand::Play | WidgetCommand::Pause | WidgetCommand::Check => {
+                    self.current.is_some()
+                }
                 WidgetCommand::Clear => true,
                 WidgetCommand::List { list_id, .. } => *list_id > self.last_list_id,
             }

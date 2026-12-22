@@ -90,6 +90,10 @@
       publish("error", { reason });
     };
     player.fail = fail;
+    // A song that waits for the network is not paused. One that stopped by itself is, and counts as quiet.
+    player.check = () => widget.isPaused(paused => {
+      if (current === player && paused === false) publish("alive");
+    });
     player.timeout = setTimeout(() => fail("widgetTimeout"), 12000);
     let lastProgress = -Infinity;
     bind(events.PLAY_PROGRESS, data => {
@@ -308,6 +312,11 @@
       return;
     }
     if (!current) return;
+    // Only an answer from the player itself counts. While it loads, its own time limit speaks for it.
+    if (command.type === "check") {
+      if (current.ready) current.check();
+      return;
+    }
     if (current.ready) apply(current, command);
     else if (command.type === "volume") current.volume = command.percent;
     else {

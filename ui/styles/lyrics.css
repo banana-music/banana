@@ -1,0 +1,63 @@
+/* Lyrics in the Now playing panel and the full-screen view (player/lyrics.js). The current line is bright and the others
+   are dimmed; the view scrolls itself, and Reduce motion (motion.css) stops the colour fades. */
+.lyrics{position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;container-type:size;scrollbar-gutter:stable}
+.lyrics::-webkit-scrollbar{width:4px}
+.lyrics::-webkit-scrollbar-track{background:transparent}
+.lyrics::-webkit-scrollbar-thumb{background:transparent;border-radius:4px}
+.lyrics:hover::-webkit-scrollbar-thumb,.lyrics:focus-within::-webkit-scrollbar-thumb{background:var(--b3)}
+.lyrics:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+/* The first and last lines fade into the edges. */
+.lyrics.is-synced{mask-image:linear-gradient(to bottom,transparent 0,#000 16px,#000 calc(100% - 40px),transparent)}
+.lyr-lines{display:flex;flex-direction:column;padding:8px 0 24px}
+/* Room under the last line, so it can rest where the current line does. */
+.lyrics.is-synced .lyr-lines{padding-bottom:62cqh}
+.lyr-line{display:block;flex:none;width:100%;padding:6px 8px;border-radius:8px;text-align:left;font-family:var(--display);font-weight:700;letter-spacing:-.01em;overflow-wrap:anywhere;color:var(--faint);transition:color var(--t) var(--ease)}
+.lyr-line:hover{color:var(--text2)}
+.lyr-line.is-now{color:var(--text)}
+.lyr-line:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.lyr-plain{margin:0;padding:3px 8px;flex:none;overflow-wrap:anywhere;color:var(--text)}
+.lyr-blank{height:16px}
+.lyr-msg{margin:0;padding:8px;color:var(--text2)}
+.lyr-from{margin:0;padding:8px;flex:none;font-size:12px;color:var(--text2)}
+
+/* The panel: everything under the header, edge to edge. */
+.np .nplyrics{flex:1;min-height:0;display:flex;flex-direction:column;margin:0 -23px 0 -24px}
+.np.lyrics-on .npwarn{margin:0 0 12px}
+.np.lyrics-on .sccredit{margin:0 0 12px}
+.nphead [data-act="lyrics"][aria-pressed="true"]{color:var(--accent-text);background:var(--s5)}
+.lyrics-np{padding:0 12px 0 16px}
+.lyrics-np .lyr-line{font-size:20px;line-height:26px}
+.lyrics-np .lyr-gap{font-size:14px}
+.lyrics-np .lyr-plain{font-size:15px;line-height:22px}
+.lyrics-np .lyr-msg{font-size:14px}
+
+/* The full-screen view is dark in both themes. Lyrics take the column beside the cover and the controls, or, in a narrow
+   window, the room above the controls. The cards under the controls wait until lyrics are closed. */
+.fs-lyrics{display:none}
+.fs.lyr .fs-main{overflow:hidden;padding-bottom:32px}
+.fs.lyr .fs-grid{display:grid;height:100%;min-height:0;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"lyr" "side";justify-items:center;gap:20px}
+.fs.lyr .fs-lyrics{grid-area:lyr;justify-self:stretch;align-self:stretch;display:flex;flex-direction:column;min-width:0;min-height:0;width:100%;max-width:720px;margin:0 auto}
+.fs.lyr .fs-art,.fs.lyr .fs-slots{display:none}
+.fs.lyr .fs-side{grid-area:side;gap:18px}
+.fs.lyr .fs-title{font-size:clamp(24px,2.6cqi,36px)}
+.lyrics-fs .lyr-line{padding:10px 12px;font-size:clamp(22px,5.4cqi,40px);line-height:1.25;color:rgba(255,255,255,.4)}
+.lyrics-fs .lyr-line:hover{color:rgba(255,255,255,.7)}
+.lyrics-fs .lyr-line.is-now{color:#FFFFFF}
+.lyrics-fs .lyr-line:focus-visible,.lyrics-fs:focus-visible{outline-color:var(--accent)}
+.lyrics-fs .lyr-plain{padding:4px 12px;font-size:clamp(17px,3cqi,24px);line-height:1.5;color:rgba(255,255,255,.92)}
+.lyrics-fs .lyr-from{padding:4px 12px;color:rgba(255,255,255,.6)}
+.lyrics-fs .lyr-msg{margin:auto;font-size:18px;color:rgba(255,255,255,.72)}
+.lyrics-fs:has(>.lyr-msg){display:flex}
+@container fsmain (min-width:820px){
+ /* The cover, title, slider and controls share one width, so their edges line up. A shorter window narrows all of them
+    together, down to what the five controls need; shorter than that, only the cover shrinks and keeps the left edge. */
+ .fs.lyr .fs-grid{--lyr-col:clamp(320px,calc(var(--ui-view-h) - 480px),420px);grid-template-columns:var(--lyr-col) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto auto minmax(0,1fr);grid-template-areas:". lyr" "art lyr" "side lyr" ". lyr";column-gap:clamp(40px,6cqi,96px);row-gap:0}
+ .fs.lyr .fs-art{display:block;grid-area:art;justify-self:start;width:min(100%,calc(var(--ui-view-h) - 440px));margin-bottom:24px}
+ .fs.lyr .fs-side{width:100%}
+ .fs.lyr .ctrls{gap:min(36px,calc((var(--lyr-col) - 260px) / 4))}
+}
+@media (max-height:680px){.fs.lyr .fs-art{display:none}}
+
+/* Reduced motion keeps the edges plain too. */
+.reduce-motion .lyrics.is-synced{mask-image:none}
+@media (prefers-reduced-motion:reduce){.lyrics.is-synced{mask-image:none}}

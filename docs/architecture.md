@@ -2,7 +2,7 @@
 
 ## Overview
 
-Banana is one Windows process with a native window. The window shows a web page, the interface, served from memory. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
+Banana is one Windows process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
 
 The page never touches files, the network or the audio device. It sends small JSON commands to the app and redraws from what the app sends back.
 
@@ -61,7 +61,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 | `banana-core` | The session: queue, history, shuffle, repeat, undo, player commands and reports, sound settings |
 | `banana-playback` | The `PlaybackEngine` trait and a virtual-time fake engine |
 | `banana-audio` | The native engine: decoding, output, equalizer, loudness and crossfade |
-| `banana-library` | Folder scanning, tag and cover reading, the scan cache |
+| `banana-library` | Folder scanning, tag, cover and lyrics reading, the scan cache |
 | `banana-api` | Apple catalog JSON parsing and SoundCloud oEmbed |
 | `banana-apple` | Starts and supervises the Apple helper process and speaks its protocol |
 | `banana-addon` | Optional add-ons: manifest checks, finding them, which are on, their stdio protocol, track checks, the official list and the checks on its signed releases |
