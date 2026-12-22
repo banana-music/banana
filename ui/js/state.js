@@ -262,6 +262,7 @@ export const store = (() => {
   plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
    ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   coverInSidebar: s.coverInSidebar === true,
+  npLyrics: s.npLyrics === true,
   miniOnTop: s.miniOnTop !== false,
   appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
@@ -287,7 +288,7 @@ export function listenerDocument(keep) {
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
   plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
   plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
-  coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
 function write(urgent = false) {
@@ -333,6 +334,6 @@ export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
    from Windows each time and lists it as locked where it cannot. */
 export const H = {settings: null};
-export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume'];
+export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume', 'onlineLyrics'];
 export let seekDrag = false;
 export function setSeekDrag(v) { seekDrag = v; }

@@ -82,6 +82,8 @@ pub enum OpName {
     WindowMode,
     /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
     WatchLevels,
+    /// The lyrics of the queue entry that is playing. The answer is a `lyrics` message.
+    RequestLyrics,
     /// When the host pauses for the sleep timer, or that it no longer should.
     SleepAt,
     AddFolder,
@@ -224,6 +226,9 @@ pub enum Inbound {
     /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
     WatchLevels {
         on: bool,
+    },
+    RequestLyrics {
+        entry: banana_core::ids::EntryId,
     },
     /// Pause at this time, in milliseconds since 1970. `None` drops the sleep timer. The page draws the countdown; the
     /// host keeps the time, because a hidden page's timers can run a minute late.
@@ -382,6 +387,10 @@ impl fmt::Debug for Inbound {
                 .field("on_top", on_top)
                 .finish(),
             Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
+            Self::RequestLyrics { entry } => f
+                .debug_struct("RequestLyrics")
+                .field("entry", entry)
+                .finish(),
             Self::SleepAt { at } => f.debug_struct("SleepAt").field("at", at).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
@@ -594,6 +603,14 @@ pub enum IpcError {
     AppleBusy,
 }
 
+/// Where an online lyrics lookup stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricsOnline {
+    Searching,
+    Unreachable,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
@@ -633,6 +650,14 @@ pub enum Outbound {
     /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
     /// not hear).
     AudioLevels(Option<banana_core::sound::AudioLevels>),
+    /// The answer to `requestLyrics`: the lyrics of that queue entry, or null when Banana has none for it. `online` says
+    /// that a lookup is still running (a second answer follows) or that LRCLIB could not be reached.
+    Lyrics {
+        entry: banana_core::ids::EntryId,
+        lyrics: Option<banana_core::lyrics::Lyrics>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        online: Option<LyricsOnline>,
+    },
     Snapshot(banana_core::session::QueueSnapshot),
     /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
     /// while the seek bar is dragged.
@@ -1581,6 +1606,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WindowTheme
                 | WindowMode
                 | WatchLevels
+                | RequestLyrics
                 | SleepAt
                 | AddFolder
                 | RemoveFolder
@@ -1729,6 +1755,12 @@ struct WindowModePayload {
 #[serde(deny_unknown_fields)]
 struct WatchLevelsPayload {
     on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestLyricsPayload {
+    entry: banana_core::ids::EntryId,
 }
 
 #[derive(Deserialize)]
@@ -2202,6 +2234,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WatchLevels => {
             let WatchLevelsPayload { on } = parse(payload)?;
             Inbound::WatchLevels { on }
+        }
+        RequestLyrics => {
+            let RequestLyricsPayload { entry } = parse(payload)?;
+            Inbound::RequestLyrics { entry }
         }
         SleepAt => {
             let SleepAtPayload { at } = parse(payload)?;

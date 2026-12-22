@@ -4,6 +4,7 @@ pub mod account;
 pub mod discord;
 pub mod history;
 pub mod ids;
+pub mod lyrics;
 pub mod notice;
 pub mod player;
 pub mod queue;

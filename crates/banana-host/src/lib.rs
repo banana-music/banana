@@ -27,6 +27,7 @@ mod apple;
 mod demo_library;
 mod listener;
 mod local;
+mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
@@ -34,6 +35,7 @@ pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
+pub use lyrics::{LyricsRequest, OnlineRequest, STARTED_MS};
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
 pub use startup::StartupRegistration;
@@ -109,6 +111,8 @@ pub struct Router {
     /// True when the build supplies a public Discord application ID for local RPC.
     discord_available: bool,
     addons: addons::Addons,
+    lyrics_request: Option<LyricsRequest>,
+    online: lyrics::Online,
 }
 
 impl std::fmt::Debug for Router {
@@ -217,6 +221,8 @@ impl Router {
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
+            lyrics_request: None,
+            online: lyrics::Online::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -518,6 +524,7 @@ impl Router {
             watch_folders: self.prefs.watch_folders,
             discord: self.discord_available && self.prefs.discord,
             discord_card: self.prefs.discord_card,
+            online_lyrics: self.prefs.online_lyrics,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -707,6 +714,7 @@ impl Router {
             SettingKey::OpenAtStartup => return self.set_open_at_startup(value),
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
+            SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
             SettingKey::Discord => {
                 if !self.discord_available {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -727,7 +735,11 @@ impl Router {
                 self.shell_requests.push(ShellRequest::RescanArtwork);
             }
         }
-        vec![Outbound::Settings(self.settings_snapshot())]
+        let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
+        if key == SettingKey::OnlineLyrics && !value {
+            outbound.extend(self.drop_online_lyrics());
+        }
+        outbound
     }
 
     fn set_discord_card(
@@ -957,6 +969,7 @@ impl Router {
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
+            Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
@@ -1079,6 +1092,7 @@ impl Router {
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
         outbound.extend(self.soundcloud_covers());
+        self.tick_online_lyrics(now_ms);
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;
