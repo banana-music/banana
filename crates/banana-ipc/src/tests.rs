@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -629,6 +629,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         ("removeFolder", json!({"index":15})),
         ("rescan", json!({})),
         ("clearArtCache", json!({})),
+        ("requestThemes", json!({})),
     ] {
         let bytes = input(&envelope("ui", op, payload.clone()));
         let (7, request) = decode(&bytes, Sender::Ui).unwrap() else {
@@ -640,6 +641,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
                 | ("removeFolder", Inbound::RemoveFolder { index: 15 })
                 | ("rescan", Inbound::Rescan)
                 | ("clearArtCache", Inbound::ClearArtCache)
+                | ("requestThemes", Inbound::RequestThemes)
         ));
         for (channel, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
             let bytes = input(&envelope(name, op, payload.clone()));
@@ -663,7 +665,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         .split_once("]);")
         .unwrap()
         .0;
-    for name in ["addFolder", "rescan", "clearArtCache"] {
+    for name in ["addFolder", "rescan", "clearArtCache", "requestThemes"] {
         assert!(empty.contains(&format!("{name:?}")));
     }
     assert!(!empty.contains("\"removeFolder\""));
@@ -761,6 +763,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RemoveFolder,
         OpName::Rescan,
         OpName::ClearArtCache,
+        OpName::RequestThemes,
         OpName::AppleSignIn,
         OpName::AppleSignOut,
         OpName::AppleRetry,
@@ -2116,6 +2119,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::SignedOut,
         reason: None,
         click: Some(9),
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -2125,6 +2129,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::Unavailable,
         reason: Some(AppleReason::HelperFailing),
         click: None,
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -2146,6 +2151,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleReason::SignInDenied, "signInDenied"),
         (AppleReason::SignInUnsupported, "signInUnsupported"),
         (AppleReason::SignInFailed, "signInFailed"),
+        (AppleReason::SignOutFailed, "signOutFailed"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
     }
@@ -2153,6 +2159,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::Connected,
         reason: Some(AppleReason::TokenExpiring),
         click: None,
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),

@@ -81,6 +81,72 @@ fn sign_in_and_sign_out_reach_the_helper() {
 }
 
 #[test]
+fn the_core_thread_hears_who_is_signed_in_and_again_after_a_refused_sign_out() {
+    use banana_apple::protocol::{AuthStatus, Received};
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let auth = |state, reply_to| {
+        WorkerMsg::Notice(Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state,
+                reason: None,
+            }),
+            reply_to,
+        }))
+    };
+    rig.worker.handle(auth(AuthState::SignedIn, None), &mut out);
+    rig.worker.handle(auth(AuthState::SignedIn, None), &mut out);
+    rig.worker
+        .handle(WorkerMsg::Requests(vec![AppleRequest::SignOut]), &mut out);
+    // Apple's script refused.
+    rig.worker
+        .handle(auth(AuthState::SignedIn, Some(1)), &mut out);
+    rig.worker
+        .handle(auth(AuthState::SignedOut, None), &mut out);
+    let told: Vec<bool> = out
+        .iter()
+        .filter_map(|o| match o {
+            WorkerOut::SignedIn(signed_in) => Some(*signed_in),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [true, true, false]);
+}
+
+#[test]
+fn the_core_thread_hears_when_a_sign_out_is_owed_and_when_it_is_done() {
+    use banana_apple::protocol::{AuthStatus, Received};
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let owed = |out: &[WorkerOut]| -> Vec<bool> {
+        out.iter()
+            .filter_map(|o| match o {
+                WorkerOut::SignOutOwed(owed) => Some(*owed),
+                _ => None,
+            })
+            .collect()
+    };
+    rig.worker
+        .handle(WorkerMsg::Requests(vec![AppleRequest::SignOut]), &mut out);
+    assert_eq!(owed(&out), [true]);
+    out.clear();
+    // The port numbers its commands from one.
+    rig.worker.handle(
+        WorkerMsg::Notice(Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state: AuthState::SignedOut,
+                reason: None,
+            }),
+            reply_to: Some(1),
+        })),
+        &mut out,
+    );
+    assert_eq!(owed(&out), [false]);
+}
+
+#[test]
 fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
     for new_sign_in in [false, true] {
         let mut rig = new_rig(&[]).showing();
@@ -378,6 +444,37 @@ fn the_page_s_sign_out_forgets_the_storefront_of_the_account() {
     assert!(rig.worker.storefront.is_some(), "read for the evidence");
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     assert!(rig.worker.storefront.is_none());
+}
+
+/// A restarted helper signs the account in again before the owed sign-out reaches it.
+#[test]
+fn an_account_with_an_owed_sign_out_is_not_used_until_the_helper_answers() {
+    let account = |out: &[WorkerOut]| {
+        (events(out).iter()).any(|e| matches!(e, AppleEvent::Account(AppleAccount::SignedIn(_))))
+    };
+    let mut rig = new_rig(&[]);
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(account);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Recovering)));
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Ready)));
+    assert_eq!(rig.port.take(), ["signOut", "signOut"]);
+    let before = rig.sent();
+    let mut out = rig.send(auth(AuthState::SignedIn));
+    out.extend(rig.drain(Duration::from_millis(100)));
+    assert!(!account(&out), "{out:?}");
+    assert_eq!(rig.sent(), before, "no storefront read");
+    // Its refusal names the sign-out: the account is in use again.
+    rig.send(WorkerMsg::Notice(Notice::Event(Received {
+        event: Event::AuthStatus(AuthStatus {
+            configured: true,
+            state: AuthState::SignedIn,
+            reason: None,
+        }),
+        reply_to: Some(1),
+    })));
+    rig.until(account);
+    assert!(rig.sent().len() > before.len());
 }
 
 #[test]

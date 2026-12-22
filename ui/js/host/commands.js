@@ -416,7 +416,11 @@ export const NOTICE = {
  endOfQueue: () => 'End of queue', playbackCorrected: k => 'Now playing ' + field(k, 'nowTitle', 'now_title') + '. The queue was updated to match.',
  playerRestarted: () => 'The player restarted. Your queue is intact. Press play to continue.',
  accountSuspended: () => 'Sign in again to keep listening. Your queue is paused.',
- accountCleared: () => 'Signed out. This session was cleared.'
+ accountCleared: () => 'Signed out. This session was cleared.',
+ appleSetAside: () => 'Sign in to Apple Music again to get its songs back. Your other songs stay.',
+ appleCleared: k => k.reason === 'accountChanged' ? 'A different Apple Music account signed in.' + (k.removed ? ' The earlier account\'s songs were removed from your queue.' : '')
+  : k.reason === 'accountUnmatched' ? 'Banana could not confirm this is the same Apple Music account' + (k.removed ? ', so the earlier Apple songs were removed from your queue.' : '.')
+  : k.removed ? 'Signed out of Apple Music. Its songs were removed from your queue.' : 'Signed out of Apple Music.'
 };
 export function onNotice(p) {
  const k = p && p.kind; if (!k || !NOTICE[k.kind]) return;
