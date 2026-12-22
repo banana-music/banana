@@ -54,6 +54,7 @@
 - Play FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis files.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
+- See an artist's singles and EPs apart from their albums when the files carry a release type tag.
 - See Opus files greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
@@ -91,7 +92,7 @@
 - Change the order of songs in your Apple Music playlists.
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
-- Explore an artist's top songs, latest release, albums and similar artists.
+- Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Read Apple's own description under each of your personal mixes on Home.
@@ -108,7 +109,7 @@
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
 
 ### Unofficial SoundCloud add-on
-- Browse an artist's top tracks, albums, EPs and playlists without signing in.
+- Browse an artist's top tracks, albums, singles, EPs and playlists without signing in.
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
 - Play or shuffle tracks from an artist page, album or playlist.

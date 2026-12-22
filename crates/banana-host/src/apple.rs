@@ -193,6 +193,8 @@ pub enum AppleEvent {
         play_excluded: Vec<CatalogId>,
         motion: bool,
         banner: bool,
+        /// Reads the artist's singles and EPs; `None` when browse reads are not ready.
+        singles: Option<ResourceRef>,
     },
     /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
     ArtistMotion {

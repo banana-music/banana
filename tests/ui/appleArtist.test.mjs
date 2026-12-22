@@ -1253,6 +1253,111 @@ test('a motion header that cannot be had gives way to the banner', () => withSta
  assert.doesNotMatch(view(), /art avatar|motionslot/);
 }));
 
+/* ---------- Singles and EPs ---------- */
+const singlesRef = id => ({ provider: 'appleMusic', namespace: 'catalog', kind: 'artist', id });
+const singleCard = (n, year, id = String(7000 + n)) => ({ kind: 'card', reference: albumRef('s' + n), title: 'Single ' + n, subtitle: 'Mitski', trackCount: 1, catalogId: id, year, artKey: 'b1-' + n });
+/* The host's side of the artistSingles read: `sent` holds what the page asked, `answer` and `refuse` settle the last ask. */
+function singlesHost(run) {
+  const sent = [];
+  let id = 8000;
+  window.banana.appleBrowse = payload => { sent.push(payload); return ++id; };
+  const scope = () => ({ id, provider: 'appleMusic', generation: 1, view: 'artistSingles', detail: singlesRef('d50') });
+  const answer = (items, cursor) => withTimers(() => onBridge({ op: 'appleBrowsePage', payload: { ...scope(), collection: { provider: 'appleMusic', key: 'c9', revision: 1 }, items, next_cursor: cursor } }));
+  const refuse = code => withTimers(() => onBridge({ op: 'appleBrowseFailed', payload: { ...scope(), code } }));
+  reset();
+  onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: 1, enabled: { albumTracks: true, artistSingles: true } } });
+  wide();
+  const show = (extra = {}) => { const { request } = open('5765'); withTimers(() => designed(request, { singles: singlesRef('d50'), ...extra })); };
+  const asked = () => sent.filter(p => p.view === 'artistSingles');
+  try { return run({ show, answer, refuse, asked }); } finally { delete window.banana.appleBrowse; }
+}
+const singlesShelf = () => /<section class="sec" aria-label="Singles and EPs">([^]*?)<\/section>/.exec(view())?.[1];
+const openLabels = html => [...html.matchAll(/data-act="appleOpen"[^>]*aria-label="Open ([^"]+)"/g)].map(m => m[1]);
+
+test('the wire keeps a catalog artist reference for singles, and only catalog album cards with Apple\'s id', () => {
+  const base = { request: 7, artist: '5765', name: 'Band', songs: [], albums: [] };
+  assert.deepEqual(wire.cleanArtistPage({ ...base, singles: { ...singlesRef('d1'), url: 'https://x' } }).singles, singlesRef('d1'));
+  for (const bad of [undefined, null, 'd1', albumRef('d1'), { ...singlesRef('d1'), namespace: 'library' }, singlesRef(BAD)]) assert.equal('singles' in wire.cleanArtistPage({ ...base, singles: bad }), false);
+  assert.deepEqual(wire.browsePayload('artistSingles', singlesRef('d1')), { view: 'artistSingles', detail: singlesRef('d1'), refresh: false });
+  for (const bad of [null, albumRef('d1'), { ...singlesRef('d1'), namespace: 'library' }]) assert.equal(wire.browsePayload('artistSingles', bad), null);
+  const page = wire.cleanBrowsePage({ id: 1, provider: 'appleMusic', generation: 1, view: 'artistSingles', detail: singlesRef('d1'), collection: { provider: 'appleMusic', key: 'c1', revision: 1 },
+    items: [singleCard(1, 2020), { ...singleCard(2, 99999) }, { ...singleCard(3, 2020), catalogId: BAD }, { ...singleCard(4, 2020), reference: singlesRef('d3') }, null] });
+  assert.deepEqual(page.items.map(it => [it.title, it.catalogId, it.year]), [['Single 1', '7001', 2020], ['Single 2', '7002', undefined]]);
+});
+
+test('singles are asked for after the page shows and fill their own shelf under Albums, newest first, each release once', () => singlesHost(({ show, answer, asked }) => {
+  show();
+  assert.match(view(), /<h1>Mitski<\/h1>[^]*<h2>Top songs<\/h2>[^]*<h2>Albums<\/h2>/, 'the page does not wait');
+  assert.equal(singlesShelf(), undefined, 'no shelf while they are on their way');
+  assert.deepEqual(asked(), [{ view: 'artistSingles', detail: singlesRef('d50'), refresh: false }]);
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.equal(asked().length, 1, 'a redraw asks nothing again');
+  answer([singleCard(1, 2019), singleCard(2, 2024), singleCard(3, 2018, '900'), singleCard(4, 2024), singleCard(5)]);
+  const shelf = singlesShelf();
+  assert.deepEqual(openLabels(shelf), ['Single 2', 'Single 4', 'Single 1', 'Single 5'], 'newest first, and the one under Albums is left out');
+  assert.match(shelf, /<span class="s">Mitski · 2024<\/span>/);
+  assert.match(shelf, /<span class="s">Mitski<\/span>/, 'no loose dot without a year');
+  const html = view();
+  assert.ok(html.indexOf('<h2>Albums</h2>') < html.indexOf('<h2>Singles and EPs</h2>') && html.indexOf('<h2>Singles and EPs</h2>') < html.indexOf('<h2>Fans also like</h2>'));
+  withTimers(() => browseAct('appleOpen', elOf(aiOf(html, 'Open Single 2'))));
+  assert.equal(router.route.view, 'albumTracks');
+  assert.deepEqual(router.route.ref, albumRef('s2'), 'a single opens as its album page');
+}));
+
+test('more singles than one answer holds come with Load more', () => singlesHost(({ show, answer, asked }) => {
+  show();
+  answer(Array.from({ length: 25 }, (_, n) => singleCard(n + 1, 2020)), 'k1');
+  assert.equal(openLabels(singlesShelf()).length, 25);
+  const ai = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(singlesShelf())[1];
+  withTimers(() => browseAct('appleLoadMore', elOf(ai)));
+  assert.deepEqual(asked().at(-1), { view: 'artistSingles', detail: singlesRef('d50'), cursor: 'k1', refresh: false });
+  answer([singleCard(26, 2019), singleCard(1, 2020)], null);
+  assert.equal(openLabels(singlesShelf()).length, 26, 'the same single is not added twice');
+  assert.doesNotMatch(singlesShelf(), /appleLoadMore/);
+}));
+
+test('a first page of singles that are all under Albums keeps Load more', () => singlesHost(({ show, answer }) => {
+  show();
+  answer([singleCard(1, 2019, '900')], 'k1');
+  assert.deepEqual(openLabels(singlesShelf()), []);
+  const ai = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(singlesShelf())[1];
+  withTimers(() => browseAct('appleLoadMore', elOf(ai)));
+  answer([singleCard(2, 2018)], null);
+  assert.deepEqual(openLabels(singlesShelf()), ['Single 2']);
+}));
+
+test('no singles leave no shelf', () => singlesHost(({ show, answer }) => {
+  show();
+  answer([]);
+  assert.equal(singlesShelf(), undefined);
+  assert.match(view(), /<h2>Albums<\/h2>[^]*<h2>Fans also like<\/h2>/);
+}));
+
+test('singles that cannot be read say so and can be tried again, and the rest of the page stays', () => singlesHost(({ show, answer, refuse, asked }) => {
+  show();
+  refuse('unavailable');
+  assert.match(singlesShelf() || '', /Couldn&#39;t load Singles and EPs|Couldn't load Singles and EPs/);
+  assert.match(view(), /<h2>Albums<\/h2>/);
+  const before = asked().length;
+  withTimers(() => browseAct('browseRetry', elOf(/data-act="browseRetry" data-ai="(a\d+)"/.exec(singlesShelf())[1])));
+  assert.equal(asked().length, before + 1);
+  answer([singleCard(1, 2020)]);
+  assert.deepEqual(openLabels(singlesShelf()), ['Single 1']);
+}));
+
+test('an artist with nothing but singles is not called empty', () => singlesHost(({ show, answer }) => {
+  show({ songs: [], albums: [], latest: undefined, similar: [], years: [] });
+  assert.doesNotMatch(view(), /has no songs or albums/);
+  answer([singleCard(1, 2020)]);
+  assert.deepEqual(openLabels(singlesShelf()), ['Single 1']);
+}));
+
+test('an older host that names no singles is asked for none', () => singlesHost(({ show, asked }) => {
+  show({ singles: undefined });
+  assert.deepEqual(asked(), []);
+  assert.equal(singlesShelf(), undefined);
+}));
+
 test('artists named before the page holds the song, or before it knows Apple is on, still link when it arrives', () => {
   reset();
   trackArtists([{ id: '8801', artist: '5765', artists: [{ id: '5765', name: 'The Band' }] }]);

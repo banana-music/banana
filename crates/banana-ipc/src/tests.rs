@@ -2239,6 +2239,7 @@ fn apple_outbound_messages_have_exact_json() {
         play_excluded: Vec::new(),
         motion: false,
         banner: false,
+        singles: None,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -2281,6 +2282,12 @@ fn apple_outbound_messages_have_exact_json() {
         play_excluded: Vec::new(),
         motion: false,
         banner: true,
+        singles: Some(ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace: ResourceNamespace::Catalog,
+            kind: ResourceKind::Artist,
+            id: "d9".to_owned(),
+        }),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -2308,7 +2315,8 @@ fn apple_outbound_messages_have_exact_json() {
         json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "banner": true, "songs": [], "albums": [],
             "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
             "similar": [{"id": "77", "name": "Other"}],
-            "years": [{"id": "301", "year": 2018}]}})
+            "years": [{"id": "301", "year": 2018}],
+            "singles": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d9"}}})
     );
     for (kind, wire) in [
         (ArtistArtKind::Artist, "artist"),
@@ -2443,6 +2451,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
         (AppleBrowseView::PlaylistTracks, "playlistTracks"),
         (AppleBrowseView::AlbumTracks, "albumTracks"),
         (AppleBrowseView::ArtistAlbums, "artistAlbums"),
+        (AppleBrowseView::ArtistSingles, "artistSingles"),
         (AppleBrowseView::Genres, "genres"),
         (AppleBrowseView::Charts, "charts"),
     ] {
@@ -2454,6 +2463,8 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d4"});
     let artist_ref =
         json!({"provider": "appleMusic", "namespace": "library", "kind": "artist", "id": "d8"});
+    let catalog_artist_ref =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d10"});
     let genre_ref =
         json!({"provider": "appleMusic", "namespace": "catalog", "kind": "genre", "id": "d9"});
     // Recommendations accepts an optional shelf detail; charts accept an optional catalog genre reference; library
@@ -2463,6 +2474,8 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"view": "recommendations", "cursor": "k3", "refresh": false}),
         json!({"view": "albumTracks", "detail": album_ref, "refresh": true}),
         json!({"view": "artistAlbums", "detail": artist_ref, "refresh": true}),
+        json!({"view": "artistSingles", "detail": catalog_artist_ref, "refresh": false}),
+        json!({"view": "artistSingles", "detail": catalog_artist_ref, "cursor": "k5", "refresh": false}),
         json!({"view": "recent", "refresh": true}),
         json!({"view": "libraryAlbums", "refresh": false}),
         json!({"view": "libraryArtists", "refresh": false}),
@@ -2495,6 +2508,18 @@ fn apple_browse_payload_is_exact_and_bounded() {
         ),
         (
             json!({"view": "artistAlbums", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistSingles", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistSingles", "detail": artist_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistSingles", "detail": album_ref, "refresh": false}),
             IpcError::Schema,
         ),
         (
@@ -3018,6 +3043,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "playlistTracks": true,
                     "albumTracks": true,
                     "artistAlbums": true,
+                    "artistSingles": true,
                     "search": true,
                     "genres": true,
                     "charts": true

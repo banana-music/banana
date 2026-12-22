@@ -14,6 +14,8 @@ pub(super) enum DetailTarget {
     /// A catalog artist of a search page. An identity handle only: the page opens the artist with `appleArtist` and
     /// its catalog id, so no browse view reads it.
     CatalogArtist(String),
+    /// The singles and EPs of a catalog artist whose page is open.
+    ArtistSingles(String),
     /// One kind's shelf of a search page (`songs`, `artists`, `albums`, `playlists`). Never read on its own.
     SearchShelf(&'static str),
     /// One catalog genre of the genres page. Opening it reads its most-played songs chart.
@@ -27,6 +29,7 @@ impl DetailTarget {
             Self::LibraryPlaylist(_) | Self::CatalogPlaylist(_) => AppleBrowseView::PlaylistTracks,
             Self::LibraryAlbum(_) | Self::CatalogAlbum(_) => AppleBrowseView::AlbumTracks,
             Self::LibraryArtist(_) | Self::CatalogArtist(_) => AppleBrowseView::ArtistAlbums,
+            Self::ArtistSingles(_) => AppleBrowseView::ArtistSingles,
             Self::RecommendationGroup(_) => AppleBrowseView::Recommendations,
             Self::SearchShelf(_) => AppleBrowseView::Search,
             Self::Genre(_) => AppleBrowseView::Charts,
@@ -48,7 +51,9 @@ impl DetailTarget {
             Self::CatalogAlbum(_) => (ResourceNamespace::Catalog, ResourceKind::Album),
             Self::LibraryArtist(_) => (ResourceNamespace::Library, ResourceKind::Artist),
             Self::RecommendationGroup(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
-            Self::CatalogArtist(_) => (ResourceNamespace::Catalog, ResourceKind::Artist),
+            Self::CatalogArtist(_) | Self::ArtistSingles(_) => {
+                (ResourceNamespace::Catalog, ResourceKind::Artist)
+            }
             Self::SearchShelf(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
             Self::Genre(_) => (ResourceNamespace::Catalog, ResourceKind::Genre),
         }
@@ -437,17 +442,16 @@ impl Browse {
         (owner, scope)
     }
 
-    /// A reference that opens the catalog album's page, owned by one artist page. None while browse is not connected.
-    pub(super) fn artist_album_ref(
+    /// A reference to an album or the singles of one artist page, owned by it. None while browse is not connected.
+    pub(super) fn artist_page_ref(
         &mut self,
         owner: &BrowseCollectionKey,
         scope: u64,
-        album: &str,
+        target: DetailTarget,
     ) -> Option<ResourceRef> {
         if !self.connected {
             return None;
         }
-        let target = DetailTarget::CatalogAlbum(album.to_owned());
         let handle = self.handle("d");
         let reference = target.reference(&handle);
         self.detail_refs.insert(

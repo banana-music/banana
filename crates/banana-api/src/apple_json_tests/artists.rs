@@ -500,6 +500,39 @@ fn a_latest_release_with_no_artwork_takes_the_cover_of_the_album_with_the_same_i
 }
 
 #[test]
+fn artist_singles_pages_keep_catalog_albums_and_follow_only_their_own_next() {
+    let single = |id: &str, released: &str| json!({"id": id, "type": "albums", "attributes": {"name": "A single", "artistName": "Band", "releaseDate": released, "trackCount": 1}});
+    let mut body = json!({
+        "data": [single("123", "2024-02-01"), single("124", "1999"), {"type": "music-videos", "id": "125"},
+            {"type": "playlists", "id": "pl.1", "attributes": {"name": "A playlist"}}, single("../bad", "2020")],
+        "next": "/v1/catalog/us/artists/10/view/singles?offset=25"
+    });
+    let page = parse_artist_singles(&body, "us", "10", 25, 0).unwrap();
+    let found: Vec<_> = page
+        .items
+        .iter()
+        .map(|item| match item {
+            BrowseItem::Album(album) => (album.id.as_str(), album.year),
+            other => panic!("only albums: {other:?}"),
+        })
+        .collect();
+    assert_eq!(found, [("123", Some(2024)), ("124", Some(1999))]);
+    assert_eq!((page.unsupported, page.malformed), (2, 1));
+    assert_eq!(page.next_offset, Some(25));
+    for next in [
+        "/v1/catalog/us/artists/11/view/singles?offset=25",
+        "/v1/catalog/us/artists/10/view/full-albums?offset=25",
+        "/v1/catalog/us/artists/10/view/singles?offset=0",
+        "https://example.test/v1/catalog/us/artists/10/view/singles?offset=25",
+    ] {
+        body["next"] = json!(next);
+        let page = parse_artist_singles(&body, "us", "10", 25, 0).unwrap();
+        assert_eq!(page.next_offset, None, "{next}");
+    }
+    assert!(parse_artist_singles(&json!({"data": "bad"}), "us", "10", 25, 0).is_err());
+}
+
+#[test]
 fn artist_album_pages_skip_other_resources_and_compilations_and_validate_next() {
     let album = |id: &str, compilation: bool| {
         json!({
