@@ -24,6 +24,7 @@ impl<P: HelperPort> Worker<P> {
         // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
         self.evidence_retries = 0;
         self.evidence_retry_at = None;
+        self.evidence_since = self.now();
         self.artist_play = None;
         self.artist_play_seeds.clear();
         self.artist_motion.clear();

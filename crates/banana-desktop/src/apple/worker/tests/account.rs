@@ -779,3 +779,17 @@ fn reads_of_a_lost_helper_free_their_slots_at_once() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// An account nobody could check keeps the old queue only for a short while, however slowly the reads fail.
+#[test]
+fn the_evidence_is_not_asked_for_again_long_after_the_sign_in() {
+    let mut rig = new_rig(&[]);
+    rig.worker.evidence_since = rig.worker.now();
+    assert!(!rig.worker.ask_evidence_again(&CatalogError::Forbidden));
+    assert!(rig.worker.ask_evidence_again(&CatalogError::Timeout));
+    rig.worker.clock = Instant::now()
+        .checked_sub(EVIDENCE_WINDOW + Duration::from_secs(1))
+        .expect("the computer has been on for a while");
+    rig.worker.evidence_since = Duration::ZERO;
+    assert!(!rig.worker.ask_evidence_again(&CatalogError::Timeout));
+}

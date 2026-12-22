@@ -205,12 +205,15 @@ impl<P: HelperPort> Worker<P> {
     /// Whether the evidence of this sign-in is asked for again. The router clears the whole queue when it cannot tell that
     /// the account is still the same, so a read that failed in passing must not decide that. A refusal by Apple, or the last
     /// try, does.
-    fn ask_evidence_again(&mut self, error: &CatalogError) -> bool {
-        if !browse_retryable(error) || self.evidence_retries >= EVIDENCE_RETRIES {
+    pub(super) fn ask_evidence_again(&mut self, error: &CatalogError) -> bool {
+        let at = self.now() + self.evidence_retry * (1 << self.evidence_retries);
+        if !browse_retryable(error)
+            || self.evidence_retries >= EVIDENCE_RETRIES
+            || at > self.evidence_since + EVIDENCE_WINDOW
+        {
             return false;
         }
-        self.evidence_retry_at =
-            Some(self.now() + self.evidence_retry * (1 << self.evidence_retries));
+        self.evidence_retry_at = Some(at);
         self.evidence_retries += 1;
         true
     }
