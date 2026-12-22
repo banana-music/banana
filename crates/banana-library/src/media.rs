@@ -41,6 +41,9 @@ pub(crate) struct Track {
     pub disc: u16,
     pub duration_ms: u32,
     pub embedded_art: Option<String>,
+    /// The file's release type tag says single or EP.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single: bool,
 }
 
 pub(crate) fn configure_tags() {
@@ -116,6 +119,9 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
             performer,
             genre,
             embedded_art: None,
+            single: tag
+                .and_then(|tag| tag.get_string(ItemKey::MusicBrainzReleaseType))
+                .is_some_and(is_single),
             duration_ms,
             released: tag.map_or_else(String::new, release_date),
             disc: tag.and_then(Accessor::disk).unwrap_or(0).min(999) as u16,
@@ -227,6 +233,18 @@ fn display_text(text: &str) -> Option<PlainText> {
     (!value.is_empty()).then(|| PlainText::sanitize(&value[..end]))
 }
 
+/// Whether a release type tag names a single or an EP. MusicBrainz writes the main type first (`single`, `ep; live`).
+fn is_single(kind: &str) -> bool {
+    let main = kind
+        .split(|ch: char| !ch.is_alphanumeric())
+        .find(|word| !word.is_empty());
+    main.is_some_and(|word| {
+        ["single", "ep"]
+            .iter()
+            .any(|k| word.eq_ignore_ascii_case(k))
+    })
+}
+
 fn release_date(tag: &Tag) -> String {
     if let Some(raw) = tag
         .get_string(ItemKey::RecordingDate)
@@ -261,6 +279,16 @@ mod tests {
         let title = display_text(&title).unwrap();
         assert_eq!(title.as_str().chars().count(), 256);
         assert!(title.as_str().starts_with("<x>\u{00e9}"));
+    }
+
+    #[test]
+    fn only_a_main_type_of_single_or_ep_counts() {
+        for kind in ["single", "Single", "EP", "ep; live", "Single/Remix", " ep"] {
+            assert!(is_single(kind), "{kind}");
+        }
+        for kind in ["album", "Album; EP", "", ";", "singles collection", "epic"] {
+            assert!(!is_single(kind), "{kind}");
+        }
     }
 
     #[test]

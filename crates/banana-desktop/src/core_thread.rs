@@ -40,7 +40,7 @@ use crate::{
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
     listener::ListenerData,
     lyrics_worker::LyricsWorker,
-    online_lyrics::{OnlineLyrics, Report},
+    online_lyrics::{OnlineLyrics, Outcome},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -192,7 +192,7 @@ pub enum CoreMsg {
     /// From the LRCLIB worker: how the lookup for a queue entry ended.
     OnlineLyrics {
         entry: banana_core::ids::EntryId,
-        outcome: Report,
+        outcome: Outcome,
     },
     /// From the Apple worker.
     Apple(AppleEvent),
@@ -960,6 +960,7 @@ fn run(
     let resume_store = library
         .as_ref()
         .map(|setup| resume_backend(&setup.data_dir));
+    let data_dir = library.as_ref().map(|setup| setup.data_dir.clone());
     // live slice: take_wiped
     // Lyrics come from the files of the local library, so there is a reader only when there is one.
     let lyrics_reader = scan_tx.clone().and_then(|tx| {
@@ -1090,6 +1091,12 @@ fn run(
                     break;
                 }
                 if !apply_queued_requests(&mut router, &mut library, &mut gate, &mut sink) {
+                    break;
+                }
+                if router.take_themes_request()
+                    && let Some(dir) = &data_dir
+                    && !deliver(&mut sink, vec![Outbound::Themes(crate::themes::read(dir))])
+                {
                     break;
                 }
                 if router.quit_requested() {
@@ -1300,14 +1307,11 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => match outcome {
-                Some(outcome) => {
-                    if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
-                        break;
-                    }
+            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => {
+                if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
+                    break;
                 }
-                None => router.skip_online_lyrics(entry),
-            },
+            }
             Ok(CoreMsg::Stop(waiting)) => {
                 saving = waiting;
                 break;
@@ -1487,9 +1491,12 @@ fn run(
         }
         if let Some(worker) = &online_lyrics {
             worker.allow(router.preferences().online_lyrics);
-            worker.allow_card(router.card_wants_lyrics());
         }
-        let for_card = router.lookup_is_for_card();
+        // The list goes to the worker before the job does: an idle worker wakes on the job at once and drops one the list
+        // does not name. A song skipped meanwhile is left out, so it is not sent.
+        if let Some(worker) = &online_lyrics {
+            worker.want(router.online_lyrics_wanted());
+        }
         if let Some(request) = router.take_online_lyrics_request() {
             let entry = request.entry;
             match &online_lyrics {
@@ -1501,7 +1508,6 @@ fn run(
                         album: request.names.album,
                         duration_secs: request.duration_secs,
                     },
-                    for_card,
                 ),
                 None => {
                     if !deliver(&mut sink, router.finish_online_lyrics(entry, Err(()))) {

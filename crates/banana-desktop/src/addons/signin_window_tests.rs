@@ -167,6 +167,11 @@ fn settle(harness: &mut Harness) {
     }
 }
 
+/// The `action` of the last `account` request the add-on read.
+fn last_action(harness: &Harness) -> Option<String> {
+    harness.spy.account_actions.lock().unwrap().last().cloned()
+}
+
 #[test]
 fn a_window_sign_in_opens_the_window_hands_over_the_session_and_keeps_it_once_the_add_on_signs_in()
 {
@@ -190,10 +195,12 @@ fn a_window_sign_in_opens_the_window_hands_over_the_session_and_keeps_it_once_th
     // Settings' Open asks for the window again instead of a browser link.
     harness.request(AddonRequest::OpenSignIn { id: ADDON.into() });
     assert_eq!(harness.addons.take_sign_in_link(), None);
+    // That only raises the window. One that closed in the meantime must not come back.
     assert_eq!(
         harness.addons.take_sign_in_window(),
-        Some(SignInWindowCommand::Open(ADDON.into()))
+        Some(SignInWindowCommand::Raise)
     );
+    assert_eq!(harness.addons.take_sign_in_window(), None);
     // The window sign-in does not ask the add-on anything while the user signs in.
     assert!(
         harness
@@ -328,6 +335,21 @@ fn a_session_check_that_never_answers_fails_the_sign_in() {
         (AccountState::SignedOut, Some("signInFailed"))
     );
     assert_eq!(sessions.saved(), None);
+    // The add-on is told to drop the session it may still be checking, and its answer leaves the problem shown.
+    settle(&mut harness);
+    assert_eq!(last_action(&harness).as_deref(), Some("signOut"));
+    let out = harness.request(AddonRequest::Refresh);
+    let account = account_for(&out, ADDON).unwrap();
+    assert_eq!(
+        (account.state, account.problem),
+        (AccountState::SignedOut, Some("signInFailed"))
+    );
+    // The next sign-in starts from the window again.
+    sign_in(&mut harness, ADDON);
+    assert_eq!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Open(ADDON.into()))
+    );
 }
 
 #[test]
@@ -446,7 +468,7 @@ fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
     harness.until(has_account(AccountState::SignedOut));
     assert_eq!(
         hello_of(&harness),
-        json!({"type": "hello", "protocol": 1, "banana": "0.0.0", "signInWindow": true})
+        json!({"type": "hello", "protocol": 1, "banana": env!("CARGO_PKG_VERSION"), "signInWindow": true})
     );
 
     // A SoundCloud release from before gets the hello it always did, and a window answer from it is a failed sign-in.
@@ -454,7 +476,7 @@ fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
     harness.until(has_account(AccountState::SignedOut));
     assert_eq!(
         hello_of(&harness),
-        json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+        json!({"type": "hello", "protocol": 1, "banana": env!("CARGO_PKG_VERSION")})
     );
     let out = sign_in(&mut harness, ADDON);
     let account = account_for(&out, ADDON).unwrap();
@@ -473,7 +495,7 @@ fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
     }
     assert_eq!(
         hello_of(&harness),
-        json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+        json!({"type": "hello", "protocol": 1, "banana": env!("CARGO_PKG_VERSION")})
     );
 }
 
@@ -682,6 +704,10 @@ fn an_unanswered_restore_can_be_forgotten_from_the_signed_out_row() {
     let account = account_for(&out, ADDON).unwrap();
     assert_eq!(account.state, AccountState::SignedOut);
     assert_eq!(account.problem, Some(SESSION_RESTORE_FAILED));
+    // The add-on is told to drop the session, but Banana still keeps it for the next start.
+    settle(&mut harness);
+    assert_eq!(last_action(&harness).as_deref(), Some("signOut"));
+    assert_eq!(sessions.saved().as_deref(), Some(GOOD));
 
     sessions.stuck(true);
     let out = ask(&mut harness, false);
@@ -719,6 +745,8 @@ fn a_new_window_sign_in_forgets_the_prior_session_before_opening() {
     settle(&mut harness);
     harness.now += REQUEST_TIMEOUT;
     harness.addons.tick(harness.now);
+    // The add-on answers the sign-out that follows an unanswered session.
+    settle(&mut harness);
 
     sign_in(&mut harness, ADDON);
     assert_eq!(sessions.saved(), None);
