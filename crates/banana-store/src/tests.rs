@@ -97,6 +97,7 @@ fn save_then_load_round_trips() {
         },
         playlist_genres: Vec::new(),
         apple_sign_out_owed: false,
+        apple_signed_in: None,
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
@@ -991,4 +992,26 @@ fn an_owed_apple_sign_out_is_kept_and_a_bad_mark_is_no_mark() {
     let (loaded, warning) = load_prefs(&backend);
     assert_eq!(warning, None);
     assert_eq!((loaded.apple_sign_out_owed, loaded.volume), (false, 33));
+}
+
+#[test]
+fn the_apple_sign_in_mark_is_kept_and_a_bad_one_is_not_known() {
+    let mut backend = MemoryPrefsBackend::default();
+    save_prefs(&mut backend, &Preferences::default()).unwrap();
+    let raw = String::from_utf8(backend.read().unwrap().unwrap()).unwrap();
+    assert!(!raw.contains("appleSignedIn"), "{raw}");
+    for mark in [true, false] {
+        let prefs = Preferences {
+            apple_signed_in: Some(mark),
+            ..Preferences::default()
+        };
+        save_prefs(&mut backend, &prefs).unwrap();
+        assert_eq!(load_prefs(&backend), (prefs, None));
+    }
+    backend
+        .write_atomic(br#"{"schema":1,"volume":33,"appleSignedIn":"perhaps"}"#)
+        .unwrap();
+    let (loaded, warning) = load_prefs(&backend);
+    assert_eq!(warning, None);
+    assert_eq!((loaded.apple_signed_in, loaded.volume), (None, 33));
 }

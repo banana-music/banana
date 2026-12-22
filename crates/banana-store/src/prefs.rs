@@ -63,6 +63,13 @@ pub struct Preferences {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub apple_sign_out_owed: bool,
+    /// What the Apple Music player last said about a sign-in on this PC: yes, no, or not known. Banana starts the player by
+    /// itself only when there may be one. Yes or no only.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub apple_signed_in: Option<bool>,
 }
 
 impl Default for Preferences {
@@ -85,6 +92,7 @@ impl Default for Preferences {
             discord_card: DiscordCard::default(),
             playlist_genres: Vec::new(),
             apple_sign_out_owed: false,
+            apple_signed_in: None,
         }
     }
 }

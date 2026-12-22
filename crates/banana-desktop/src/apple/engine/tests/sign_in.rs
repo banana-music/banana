@@ -503,3 +503,70 @@ fn the_card_warns_days_before_the_token_runs_out() {
         }
     ));
 }
+
+/// The helper starts for a Sign in: nothing is sent before it says that nobody is signed in, and the card offers no second
+/// Sign in meanwhile.
+#[test]
+fn a_sign_in_that_starts_the_helper_goes_out_once_nobody_is_signed_in() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.sign_in_when_ready();
+    let mut out = engine.notice(ms(0), Notice::Status(Status::Starting), &mut helper);
+    out.extend(engine.notice(ms(1), Notice::Status(Status::Recovering), &mut helper));
+    out.extend(engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper));
+    assert!(helper.take().is_empty(), "the account is not known yet");
+    out.extend(engine.notice(ms(3), auth_status(AuthState::SignedOut), &mut helper));
+    assert_eq!(helper.take(), ["other"], "the authorize");
+    assert!(
+        status_events(&out)
+            .iter()
+            .all(|(state, _)| *state != AppleState::SignedOut)
+    );
+    assert_eq!(out.last(), Some(&EngineOut::Event(AppleEvent::SigningIn)));
+    // It ends like any other attempt, and a later report opens no window.
+    let id = helper.last_id;
+    let out = engine.notice(
+        ms(4),
+        Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state: AuthState::SignedOut,
+                reason: Some(AuthReason::Cancelled),
+            }),
+            reply_to: Some(id),
+        }),
+        &mut helper,
+    );
+    assert_eq!(
+        status_events(&out),
+        [(AppleState::SignedOut, Some(AppleReason::SignInCancelled))]
+    );
+    engine.notice(ms(5), Notice::Status(Status::Recovering), &mut helper);
+    engine.notice(ms(6), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(7), auth_status(AuthState::SignedOut), &mut helper);
+    assert!(helper.take().is_empty());
+}
+
+#[test]
+fn a_waiting_sign_in_is_not_needed_when_signed_in_and_ends_when_the_helper_fails() {
+    use banana_apple::machine::UnavailableReason as Why;
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.sign_in_when_ready();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    let out = engine.notice(ms(1), auth_status(AuthState::SignedIn), &mut helper);
+    assert!(helper.take().is_empty());
+    assert_eq!(status_events(&out), [(AppleState::Connected, None)]);
+    for failed in [
+        Status::Unavailable(Why::HelperFailing),
+        Status::CdmUnavailable(None),
+    ] {
+        let mut engine = AppleEngine::default();
+        engine.sign_in_when_ready();
+        engine.notice(ms(0), Notice::Status(failed), &mut helper);
+        engine.notice(ms(1), Notice::Status(Status::Ready), &mut helper);
+        let out = engine.notice(ms(2), auth_status(AuthState::SignedOut), &mut helper);
+        assert!(helper.take().is_empty(), "no window long after the click");
+        assert_eq!(status_events(&out), [(AppleState::SignedOut, None)]);
+    }
+}

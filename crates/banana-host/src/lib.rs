@@ -472,8 +472,23 @@ impl Router {
 
     /// Marks or clears the Apple sign out the next start still has to do.
     pub fn set_apple_sign_out_owed(&mut self, owed: bool) {
+        if owed && self.prefs.apple_signed_in.take().is_some() {
+            // Not known again until the player answers: Apple can refuse the sign out.
+            self.prefs_dirty = true;
+        }
         if self.prefs.apple_sign_out_owed != owed {
             self.prefs.apple_sign_out_owed = owed;
+            self.prefs_dirty = true;
+        }
+    }
+
+    /// The Apple player said whether somebody is signed in. A signed out report only counts when nothing was known, as after a
+    /// sign out: the player also gives one when it could not read a sign-in that is still there.
+    pub fn set_apple_signed_in(&mut self, signed_in: bool) {
+        if self.prefs.apple_signed_in != Some(signed_in)
+            && (signed_in || self.prefs.apple_signed_in.is_none())
+        {
+            self.prefs.apple_signed_in = Some(signed_in);
             self.prefs_dirty = true;
         }
     }

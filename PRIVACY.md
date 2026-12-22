@@ -26,7 +26,7 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 - Banana runs on your device and has no Banana servers or accounts that collect data. It has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. Its window also uses browser web storage while it runs.
-- Banana contacts other services for its features. With the Apple Music helper installed, every start of Banana loads Apple's music page and MusicKit and tests the web player token with Apple, even before you sign in. Google's Widevine component updater can also be contacted. Other contacts are SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an installed add-on.
+- Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an installed add-on.
 - Discord sharing is off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
@@ -35,7 +35,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 
 | File or folder | What it holds |
 | --- | --- |
-| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord switch and whether the first-run tour was dismissed. |
+| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord switch, whether the first-run tour was dismissed, and a yes or no for whether you are signed in to Apple Music on this PC. |
 | `library.json` | The music folder paths you added, up to 16. |
 | `library-cache.json` | A scan cache: file paths, file sizes and modification times, tags read from your files (title, album, artist, genre, release date, track and disc numbers, duration), cover references and counts of skipped files. |
 | `art\` | Cached cover images taken from your files or their folders. Banana does not look up local covers online. The cache is capped at about 512 MB. |
@@ -43,7 +43,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud and Spotify sign-in windows. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
-| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. If Banana closes before the helper has signed out, it does so at the next start; `prefs.json` holds only a yes or no for that. |
+| `apple-player\` | Profile folder for the hidden Apple Music helper, created when the helper first starts. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. If Banana closes before the helper has signed out, it does so at the next start; `prefs.json` holds only a yes or no for that. |
 
 While the interface is open, the page uses browser web storage: `localStorage` and `sessionStorage`. The interface runs WebView2 in InPrivate mode, so treat these keys as web storage used while the view runs. Whether any of it survives a full quit has not been measured here, and Banana does not promise that it does.
 
@@ -135,9 +135,9 @@ Banana displays its interface, the SoundCloud widget and the SoundCloud and Spot
 
 ### Apple Music
 
-The Apple Music integration is on. When the helper is installed next to the app, Banana starts it at startup; without the helper, the Apple side reports that it is not installed. The helper is a hidden Electron window that loads Apple's MusicKit JS and talks to Apple's music hosts. It uses the developer token that Apple's own web player sends to visitors, and falls back to a token stored in Windows Credential Manager if one was saved.
+The Apple Music integration is on. When the helper is installed next to the app, Banana starts it only if you may be signed in, if a sign out still has to be finished, or when you press Sign in; without the helper, the Apple side reports that it is not installed. The helper is a hidden Electron window that loads Apple's MusicKit JS and talks to Apple's music hosts. It uses the developer token that Apple's own web player sends to visitors, and falls back to a token stored in Windows Credential Manager if one was saved.
 
-With the helper installed, every start of Banana loads Apple's music page and MusicKit and tests that web player token with Apple, even before you sign in. Apple receives normal request information for these requests, such as your IP address and client details. The helper can also contact Google's Widevine component updater to download or update the playback component.
+Each time the helper starts, it loads Apple's music page and MusicKit and tests that web player token with Apple. Banana remembers in `prefs.json`, as a yes or no, whether somebody is signed in. If an earlier version of Banana already started the helper, that is not known yet, so Banana starts the helper to find out. Once it knows that nobody is signed in, it does not start the helper until you press Sign in, and until then contacts neither Apple nor Google for it. Apple receives normal request information for these requests, such as your IP address and client details. The helper can also contact Google's Widevine component updater to download or update the playback component.
 
 When you search, browse, sign in to Apple Music or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Apple covers stay in memory in the art store. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
 
@@ -152,7 +152,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 - **Banana:** no Banana account or sign-in exists.
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in.
 - **Spotify:** only through the optional Spotify add-on and its sign-in window described above. The add-on holds any sign-in it stores.
-- **Apple Music:** when the helper is installed, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
+- **Apple Music:** when the helper is installed and you sign in, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.
 - **GitHub:** no sign-in. Add-on downloads and update checks send no GitHub account token.
 

@@ -81,6 +81,40 @@ fn sign_in_and_sign_out_reach_the_helper() {
 }
 
 #[test]
+fn the_core_thread_hears_who_is_signed_in_and_again_after_a_refused_sign_out() {
+    use banana_apple::protocol::{AuthStatus, Received};
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let auth = |state, reply_to| {
+        WorkerMsg::Notice(Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state,
+                reason: None,
+            }),
+            reply_to,
+        }))
+    };
+    rig.worker.handle(auth(AuthState::SignedIn, None), &mut out);
+    rig.worker.handle(auth(AuthState::SignedIn, None), &mut out);
+    rig.worker
+        .handle(WorkerMsg::Requests(vec![AppleRequest::SignOut]), &mut out);
+    // Apple's script refused.
+    rig.worker
+        .handle(auth(AuthState::SignedIn, Some(1)), &mut out);
+    rig.worker
+        .handle(auth(AuthState::SignedOut, None), &mut out);
+    let told: Vec<bool> = out
+        .iter()
+        .filter_map(|o| match o {
+            WorkerOut::SignedIn(signed_in) => Some(*signed_in),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [true, true, false]);
+}
+
+#[test]
 fn the_core_thread_hears_when_a_sign_out_is_owed_and_when_it_is_done() {
     use banana_apple::protocol::{AuthStatus, Received};
     let mut rig = new_rig(&[]);

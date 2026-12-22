@@ -63,15 +63,37 @@ pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Opti
 /// The Apple side as the core thread sees it: the worker that plays Apple items and reads the catalog. The desktop's Apple
 /// module builds it.
 pub trait AppleSide: Send {
-    /// The helper starts this run, so the app starts in Local mode even with no folders. Otherwise the route only shows
-    /// the Apple status, in Demo mode too.
+    /// The helper runs or can start at a Sign in, so the app starts in Local mode even with no folders. Otherwise the route
+    /// only shows the Apple status, in Demo mode too.
     fn wants_local(&self) -> bool;
     /// Work the router queued for the Apple worker, in order.
     fn send(&mut self, requests: Vec<AppleRequest>);
 }
 
 /// Builds the Apple side, given the way back into the core thread's queue for its events and log lines.
-pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide> + Send>;
+pub type AppleStart =
+    Box<dyn FnOnce(mpsc::Sender<CoreMsg>, AppleLeft) -> Box<dyn AppleSide> + Send>;
+
+/// What the last run left of an Apple sign-in. It decides whether the helper starts with Banana or only at a Sign in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppleLeft {
+    /// A sign out the helper still has to do.
+    SignOutOwed,
+    /// Somebody was signed in, or nothing is known.
+    MaybeSignedIn,
+    /// The helper said that nobody is signed in.
+    SignedOut,
+}
+
+impl AppleLeft {
+    fn from_preferences(prefs: &Preferences) -> Self {
+        match prefs.apple_signed_in {
+            _ if prefs.apple_sign_out_owed => Self::SignOutOwed,
+            Some(false) => Self::SignedOut,
+            Some(true) | None => Self::MaybeSignedIn,
+        }
+    }
+}
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -156,6 +178,8 @@ pub enum CoreMsg {
     AppleLog(String),
     /// The Apple worker's word on whether a sign out is still waiting for the player.
     AppleSignOutOwed(bool),
+    /// The Apple player's word on whether somebody is signed in.
+    AppleSignedIn(bool),
     /// The add-on supervisor, handed over once the main window's page has loaded. The core thread then reads the
     /// add-ons, starts the ones that are on, and routes the page's add-on requests to it.
     Addons(Box<Addons>),
@@ -886,7 +910,8 @@ fn run(
         router.enable_soundcloud();
     }
     // Decided once, here: the mode never follows the helper's status later.
-    let mut apple = apple.map(|(start, tx)| start(tx));
+    let mut apple =
+        apple.map(|(start, tx)| start(tx, AppleLeft::from_preferences(router.preferences())));
     if let Some(side) = &apple {
         if side.wants_local() {
             router.start_apple_route();
@@ -1024,8 +1049,12 @@ fn run(
                 }
             }
             Ok(CoreMsg::AppleLog(line)) => log_line(&line),
-            Ok(CoreMsg::AppleSignOutOwed(owed)) => {
-                router.set_apple_sign_out_owed(owed);
+            Ok(message @ (CoreMsg::AppleSignOutOwed(_) | CoreMsg::AppleSignedIn(_))) => {
+                match message {
+                    CoreMsg::AppleSignOutOwed(owed) => router.set_apple_sign_out_owed(owed),
+                    CoreMsg::AppleSignedIn(signed_in) => router.set_apple_signed_in(signed_in),
+                    _ => {}
+                }
                 if !flush_prefs(
                     &mut router,
                     &mut *store,

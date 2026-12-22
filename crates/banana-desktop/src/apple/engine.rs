@@ -180,6 +180,8 @@ pub(crate) struct AppleEngine {
     signing_in: Option<(u32, Duration)>,
     /// A sign out the helper has not answered yet.
     signing_out: sign_out::SignOut,
+    /// The helper was started for a Sign in, which goes out once the helper says that nobody is signed in.
+    sign_in_waits: bool,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -420,6 +422,38 @@ impl AppleEngine {
         out
     }
 
+    /// The helper starts because the listener pressed Sign in.
+    pub(crate) fn sign_in_when_ready(&mut self) {
+        self.sign_in_waits = true;
+    }
+
+    /// The helper's word on the account, once it gave one.
+    pub(crate) fn signed_in(&self) -> Option<bool> {
+        self.signed_in
+    }
+
+    fn send_waiting_sign_in(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        if !self.sign_in_waits || self.owes_sign_out() || self.status != Some(Status::Ready) {
+            return;
+        }
+        let Some(signed_in) = self.signed_in else {
+            return;
+        };
+        self.sign_in_waits = false;
+        // A sign-in kept from an earlier run needs no window.
+        if !signed_in {
+            self.send_authorize(now, helper, out);
+            if self.signing_in.is_some() {
+                out.push(EngineOut::Event(AppleEvent::SigningIn));
+            }
+        }
+    }
+
     fn send_authorize(
         &mut self,
         now: Duration,
@@ -598,6 +632,7 @@ impl AppleEngine {
                     self.send_sign_out(helper, &mut out);
                 }
                 self.on_status(now, status, helper, &mut out);
+                self.send_waiting_sign_in(now, helper, &mut out);
             }
             // The authorize never reached the helper: the attempt ends here.
             Notice::Dropped { id, .. } if self.signing_in_id() == Some(id) => {
@@ -621,6 +656,7 @@ impl AppleEngine {
             }) => {
                 self.on_auth(&auth, reply_to, &mut out);
                 self.send_held_sign_in(now, helper, &mut out);
+                self.send_waiting_sign_in(now, helper, &mut out);
             }
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
             Notice::RestartSoon => {}
@@ -928,7 +964,12 @@ impl AppleEngine {
                     self.send_load(now, helper, out);
                 }
             }
-            Status::Unavailable(_) => self.report_restarted(out),
+            Status::Unavailable(_) => {
+                self.sign_in_waits = false;
+                self.report_restarted(out);
+            }
+            // The card offers Retry. A sign-in window must not open by itself long after the click.
+            Status::CdmUnavailable(_) => self.sign_in_waits = false,
             _ => {}
         }
         out.push(EngineOut::Event(self.status_event()));
@@ -1030,7 +1071,8 @@ impl AppleEngine {
                 (_, None) => None,
             };
             out.push(self.sign_in_ended(failure));
-        } else if changed {
+        } else if changed && !(self.sign_in_waits && signed_in == Some(false)) {
+            // A Sign in that waited for this answer goes out now, so the card does not offer another.
             out.push(EngineOut::Event(self.status_event()));
         }
     }

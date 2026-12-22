@@ -116,6 +116,8 @@ pub(crate) const COVER_MAX_BYTES: u64 = 256 * 1024;
 #[derive(Debug)]
 pub(crate) enum WorkerMsg {
     Requests(Vec<AppleRequest>),
+    /// The first message of a worker that was started by a Sign in.
+    SignInWhenReady,
     /// A notice the catalog did not take (everything but its own answers).
     Notice(Notice),
     /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
@@ -170,6 +172,8 @@ pub(crate) enum WorkerOut {
     Log(String),
     /// Whether a sign out is still waiting for the player, for the mark kept across a restart.
     SignOutOwed(bool),
+    /// The player's word on whether somebody is signed in, for the mark that decides whether it starts with Banana.
+    SignedIn(bool),
 }
 
 // ---------- Apple Music Home and Library browse (slice 2) ----------
@@ -308,6 +312,8 @@ pub(crate) struct Worker<P: HelperPort> {
     evidence_retry: Duration,
     /// What the core thread was last told about an owed sign out.
     sign_out_owed: bool,
+    /// What it was last told about the sign-in. `None` while a sign out is owed, so the answer to that is told again.
+    signed_in_told: Option<bool>,
     clock: Instant,
     browse: Browse,
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
@@ -420,6 +426,7 @@ impl<P: HelperPort> Worker<P> {
             refresh: refresh::Refresh::default(),
             evidence_retry: EVIDENCE_RETRY,
             sign_out_owed: false,
+            signed_in_told: None,
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
@@ -465,6 +472,11 @@ impl<P: HelperPort> Worker<P> {
             self.sign_out_owed = owed;
             out.push(WorkerOut::SignOutOwed(owed));
         }
+        let signed_in = self.engine.signed_in().filter(|_| !owed);
+        if signed_in != self.signed_in_told {
+            self.signed_in_told = signed_in;
+            out.extend(signed_in.map(WorkerOut::SignedIn));
+        }
     }
 
     fn take(&mut self, message: WorkerMsg, out: &mut Vec<WorkerOut>) {
@@ -478,6 +490,7 @@ impl<P: HelperPort> Worker<P> {
                     self.request(request, out);
                 }
             }
+            WorkerMsg::SignInWhenReady => self.engine.sign_in_when_ready(),
             WorkerMsg::Notice(notice) => self.notice(notice, out),
             WorkerMsg::Art {
                 entry,

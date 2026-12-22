@@ -29,6 +29,7 @@ impl AppleEngine {
     pub(crate) fn sign_out(&mut self, helper: &mut impl HelperPort) -> Vec<EngineOut> {
         let mut out = Vec::new();
         self.signing_in = None;
+        self.sign_in_waits = false;
         self.signing_out.sign_in = None;
         self.signing_out.owed = true;
         self.send_sign_out(helper, &mut out);
