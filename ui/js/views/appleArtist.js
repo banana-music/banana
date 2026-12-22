@@ -92,7 +92,9 @@ function singlesHtml(e, entry) {
  const albums = new Set(e.albums.map(a => a.id));
  const cards = entry.items.map((it, i) => ({it, i})).filter(x => !albums.has(x.it.catalogId)).sort((x, y) => (y.it.year || 0) - (x.it.year || 0))
   .map(({it, i}) => appleCard({...it, subtitle: [it.subtitle || e.name, it.year].filter(Boolean).join(' · ')}, entry, 'i' + i));
- return cards.length ? shelfHtml(ARTIST_LINES.singles, cardsHtml(cards) + appleMoreHtml(entry, ARTIST_LINES.singles)) : '';
+ // A first page that only repeats the albums still has its Load more, or the singles after it could not be reached.
+ if (!cards.length && !entry.cursor) return '';
+ return shelfHtml(ARTIST_LINES.singles, (cards.length ? cardsHtml(cards) : '') + appleMoreHtml(entry, ARTIST_LINES.singles));
 }
 
 /* The wide header holds Apple's motion artwork, else Apple's banner. The page knows from the start that a banner is coming,

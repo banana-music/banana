@@ -1316,6 +1316,16 @@ test('more singles than one answer holds come with Load more', () => singlesHost
   assert.doesNotMatch(singlesShelf(), /appleLoadMore/);
 }));
 
+test('a first page of singles that are all under Albums keeps Load more', () => singlesHost(({ show, answer }) => {
+  show();
+  answer([singleCard(1, 2019, '900')], 'k1');
+  assert.deepEqual(openLabels(singlesShelf()), []);
+  const ai = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(singlesShelf())[1];
+  withTimers(() => browseAct('appleLoadMore', elOf(ai)));
+  answer([singleCard(2, 2018)], null);
+  assert.deepEqual(openLabels(singlesShelf()), ['Single 2']);
+}));
+
 test('no singles leave no shelf', () => singlesHost(({ show, answer }) => {
   show();
   answer([]);
