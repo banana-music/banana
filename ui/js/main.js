@@ -31,7 +31,7 @@ import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAc
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountGtaBrand, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, fwd, go, route} from './router.js';
@@ -512,7 +512,8 @@ installGenreTiles(document);
 addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);
 addEventListener('pagehide', unmountSonicBrand);
-addEventListener('pageshow', e => { if (e.persisted) mountSonicBrand(); });
+addEventListener('pagehide', unmountGtaBrand);
+addEventListener('pageshow', e => { if (e.persisted) { mountSonicBrand(); mountGtaBrand(); } });
 addEventListener('pageshow', resumeSyncRetries);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSave(); pauseSyncRetries(); } else resumeSyncRetries(); });
 
@@ -541,6 +542,7 @@ initListRows();
 if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
+mountGtaBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
 initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, hold: holdSleepPause, change: updateSleepButton, tick: updateSleepButton});
