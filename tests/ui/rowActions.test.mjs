@@ -144,7 +144,7 @@ test('Apple search hearts use Banana-owned local likes, update duplicate rows an
   const row = fakeRow(id);
   const inRow = { closest(sel) { return sel === 'button' ? inRow : sel === '.tt tbody tr' ? row : null; } };
   fire('dblclick', { target: inRow });
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'heart clicks never play or open rows');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'heart clicks never play or open rows');
  } finally { document.querySelectorAll = realQ; }
  assert.ok(selectors.some(x => x.includes('.heart[data-like-key="apple:8001"]')));
  assert.equal(hearts[0].attrs['aria-pressed'], 'true');
@@ -423,7 +423,7 @@ test('redesigned search song rows and top song card show hearts and open working
   env.take();
   fire('click', { target: appleHeart });
   assert.equal(store.appleLikes['9101'].title, 'Harbor Nights');
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'the search heart click never starts playback');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'the search heart click never starts playback');
   assert.ok(twoHearts.every(h => h.attrs['aria-pressed'] === 'true'));
   assert.ok(twoHearts.every(h => h.cls.has('pop')));
  } finally { document.querySelectorAll = realQ; }
@@ -726,7 +726,7 @@ test('visible More buttons render on song rows, Up next rows and cards, then ope
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'overflow song menu'), songMenuItems('d101', { playable: true }).filter(x => x !== '-' && !x.heading).map(x => x.id));
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'opening the overflow menu does not play the row');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'opening the overflow menu does not play the row');
   // Clicking the same button again dismisses and focuses the button.
   fire('click', { target: btn });
   assert.equal(menu.hidden, true);
@@ -813,7 +813,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
    assert.equal(menu.hidden, false);
    assert.equal(expanded, 'true');
    assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove']);
-   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
+   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
    fire('keydown', { target: upBtn, key: 'Escape' });
    assert.equal(menu.hidden, true);
    assert.equal(expanded, 'false');

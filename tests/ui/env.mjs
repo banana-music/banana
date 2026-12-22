@@ -51,6 +51,9 @@ export function installEnv() {
   };
 }
 
+// The page sends a list in messages of many songs. This gives one [op, { track }] per song, in the order they play.
+export const eachSong = calls => calls.flatMap(([op, p]) => p && Array.isArray(p.tracks) ? p.tracks.map(track => [op, { track }]) : [[op, p]]);
+
 const hex = n => n.toString(16).padStart(32, '0');
 // A local library as the host sends it. `visible` trims an album's songIds to a prefix, as the host does
 // when an album is too long for one page; every song still arrives.

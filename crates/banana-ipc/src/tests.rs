@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -315,6 +315,52 @@ fn collection_requests_carry_only_a_source_and_start_position() {
     assert_eq!(run(snake_case).unwrap_err(), IpcError::Schema);
     payload["tracks"] = json!([]);
     assert_eq!(run(payload).unwrap_err(), IpcError::Schema);
+}
+
+#[test]
+fn a_page_list_carries_its_number_source_and_tracks_and_nothing_else() {
+    let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
+    let track = json!({
+        "identity": {"local": "l.00000000000000000000000000000001"},
+        "title": "Song", "artist": "Artist", "album": null, "durationMs": 180000
+    });
+    let source = json!({"id": "p1", "kind": "playlist", "title": "Mine"});
+    let start = json!({"list": 4, "source": source, "tracks": [track, track]});
+    let (_, message) = run("startList", start.clone()).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::StartList { list: 4, source, tracks })
+            if source.title.as_str() == "Mine" && tracks.len() == 2
+    ));
+    let more = json!({"list": 4, "tracks": [track]});
+    let (_, message) = run("extendList", more.clone()).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::ExtendList { list: 4, tracks }) if tracks.len() == 1
+    ));
+
+    let with = |base: &Value, path: &str, key: &str, value: Value| {
+        let mut changed = base.clone();
+        changed.pointer_mut(path).unwrap()[key] = value;
+        changed
+    };
+    for (op, bad) in [
+        ("startList", with(&start, "", "startAt", json!(1))),
+        ("startList", with(&start, "", "list", json!(-1))),
+        ("startList", with(&start, "/source", "extra", json!(1))),
+        (
+            "startList",
+            with(&start, "/tracks/0", "origin", json!("pick")),
+        ),
+        ("extendList", with(&more, "", "source", source)),
+        (
+            "extendList",
+            with(&more, "/tracks/0", "origin", json!("pick")),
+        ),
+        ("extendList", json!({"tracks": [track]})),
+    ] {
+        assert_eq!(run(op, bad).unwrap_err(), IpcError::Schema, "{op}");
+    }
 }
 
 #[test]
@@ -668,6 +714,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppendArtistTrack,
         OpName::PlayNow,
         OpName::StartCollection,
+        OpName::StartList,
+        OpName::ExtendList,
         OpName::ResolveKeepQueue,
         OpName::Move,
         OpName::MoveTo,

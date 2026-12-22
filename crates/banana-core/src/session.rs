@@ -83,6 +83,19 @@ pub enum Command {
         tracks: Vec<TrackMeta>,
         start_at: u32,
     },
+    /// Start a list the page put together, such as a playlist made in Banana or a filtered table: its first song plays now
+    /// and the rest become the collection lane, so Repeat all and Shuffle treat it like an album. It takes the place of
+    /// what was left of the collection before it; songs the listener queued stay. `list` is the page's number for it.
+    StartList {
+        list: u32,
+        source: SourceRef,
+        tracks: Vec<TrackMeta>,
+    },
+    /// More songs of the list started last, in order. Ignored once that list was cleared, undone or replaced.
+    ExtendList {
+        list: u32,
+        tracks: Vec<TrackMeta>,
+    },
     ResolveKeepQueue {
         prompt: PromptId,
         choice: KeepQueueChoice,
@@ -285,6 +298,17 @@ struct PendingCollection {
     start_at: u32,
 }
 
+/// The list that [`Command::ExtendList`] may still add songs to.
+#[derive(Debug)]
+struct OpenList {
+    list: u32,
+    source: SourceRef,
+    /// The place in the list of the next song.
+    position: u32,
+    /// The step that puts back the collection this list replaced.
+    undo: Option<UndoToken>,
+}
+
 #[derive(Debug)]
 struct UndoStep {
     token: UndoToken,
@@ -339,12 +363,15 @@ pub struct Session {
     last_undo: u64,
     evicted_through: u64,
     pending: Option<PendingCollection>,
+    open_list: Option<OpenList>,
     last_prompt: u64,
     lane_seq: u64,
     shuffle: bool,
     shuffle_generation: u64,
     repeat: RepeatMode,
     cycle_log: Vec<Entry>,
+    /// What Repeat all would have played again before the last collection started, for the Undo step that brings it back.
+    replaced_cycle: Option<(UndoToken, Vec<Entry>)>,
     refilled: BTreeSet<EntryId>,
     playing: bool,
     position_ms: u32,
@@ -532,6 +559,9 @@ impl Session {
                 if *start_at as usize >= tracks.len() {
                     return Err(CoreError::StartOutOfRange);
                 }
+            }
+            StartList { tracks, .. } | ExtendList { tracks, .. } if tracks.is_empty() => {
+                return Err(CoreError::EmptyCollection);
             }
             ResolveKeepQueue { prompt, .. }
                 if self
@@ -770,6 +800,12 @@ impl Session {
                     self.pending = Some(pending);
                 }
             }
+            Command::StartList {
+                list,
+                source,
+                tracks,
+            } => self.start_list(list, source, tracks, changes),
+            Command::ExtendList { list, tracks } => self.extend_list(list, tracks, changes),
             Command::ResolveKeepQueue { choice, .. } => {
                 if let Some(pending) = self.pending.take() {
                     match choice {
@@ -945,6 +981,9 @@ impl Session {
         record: bool,
         changes: &mut Changes,
     ) {
+        self.open_list = None;
+        // Repeat all starts this collection again, not the songs of the one before it.
+        let cycle = std::mem::take(&mut self.cycle_log);
         // Unshuffled, the collection runs forward from the start. Shuffled, the start plays first and
         // every other song of the collection follows in random order, including the ones before it, so
         // a shuffle that starts on the last song still has a queue.
@@ -994,6 +1033,7 @@ impl Session {
         } else {
             None
         };
+        self.replaced_cycle = undo.map(|token| (token, cycle));
         self.start(first, true, changes);
         changes.say(
             NoticeKind::Started {
@@ -1001,6 +1041,81 @@ impl Session {
             },
             undo,
         );
+    }
+
+    fn start_list(
+        &mut self,
+        list: u32,
+        source: SourceRef,
+        tracks: Vec<TrackMeta>,
+        changes: &mut Changes,
+    ) {
+        // A question about another collection is out of date now.
+        self.pending = None;
+        let position = tracks.len() as u32;
+        let pending = PendingCollection {
+            id: PromptId(self.last_prompt),
+            source: source.clone(),
+            tracks,
+            start_at: 0,
+        };
+        let replaces = !self.queue.lane.is_empty();
+        self.start_collection(pending, replaces, changes);
+        self.open_list = Some(OpenList {
+            list,
+            source,
+            position,
+            undo: changes.notice.as_ref().and_then(|notice| notice.undo),
+        });
+    }
+
+    fn extend_list(&mut self, list: u32, tracks: Vec<TrackMeta>, changes: &mut Changes) {
+        let Some(mut open) = self.open_list.take_if(|open| open.list == list) else {
+            return;
+        };
+        let mut entries = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            let origin = Origin::Source {
+                source: open.source.clone(),
+                position: open.position,
+                lane_seq: 0,
+            };
+            open.position += 1;
+            entries.push(self.new_entry(track, origin));
+        }
+        // One Undo takes back the whole list, whichever message a song came in.
+        if let Some(step) = self
+            .undo
+            .iter_mut()
+            .find(|step| Some(step.token) == open.undo)
+            && let UndoAction::RestoreSource { added, .. } = &mut step.action
+        {
+            added.extend(entries.iter().map(|entry| entry.id));
+        }
+        self.open_list = Some(open);
+        if self.shuffle {
+            self.mix_into_lane(entries);
+        } else {
+            self.queue.lane.append(&mut entries);
+        }
+        changes.load();
+    }
+
+    /// Puts each entry at a random place in the lane. The songs that already wait there keep their order.
+    fn mix_into_lane(&mut self, entries: Vec<Entry>) {
+        let waiting = std::mem::take(&mut self.queue.lane);
+        let mut order: Vec<Option<Entry>> = waiting.iter().map(|_| None).collect();
+        order.extend(entries.into_iter().map(Some));
+        self.shuffle_generation += 1;
+        shuffle(
+            &mut order,
+            self.config.shuffle_seed ^ self.shuffle_generation,
+        );
+        let mut waiting = waiting.into_iter();
+        self.queue.lane = order
+            .into_iter()
+            .filter_map(|entry| entry.or_else(|| waiting.next()))
+            .collect();
     }
 
     fn move_entry(&mut self, id: EntryId, direction: MoveDirection, changes: &mut Changes) {
@@ -1240,6 +1355,7 @@ impl Session {
     }
 
     fn clear_queue(&mut self, changes: &mut Changes) {
+        self.open_list = None;
         let picks = std::mem::take(&mut self.queue.picks);
         let lane = std::mem::take(&mut self.queue.lane);
         let tail = std::mem::take(&mut self.queue.tail);
@@ -1512,6 +1628,13 @@ impl Session {
             changes.say(NoticeKind::NothingToUndo, None);
             return;
         };
+        self.open_list.take_if(|open| open.undo == Some(step.token));
+        if let Some((_, cycle)) = self
+            .replaced_cycle
+            .take_if(|(token, _)| *token == step.token)
+        {
+            self.cycle_log = cycle;
+        }
         let position = step.action.apply(&mut self.queue);
 
         changes.load();

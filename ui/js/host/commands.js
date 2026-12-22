@@ -1,5 +1,5 @@
 import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries, localLibraryIds} from '../logic/libraryOrder.js';
-import {clamp, field, shuffleArr} from '../logic/util.js';
+import {clamp, field} from '../logic/util.js';
 import {nudgeSkip, renderVolume} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
@@ -16,7 +16,7 @@ import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
 
 // Commands read the bridge exports only when invoked, after host.js has initialized.
-/* The most songs one batch queues after the one it starts, or adds to Up next. A longer action sends the rest in paced
+/* The most messages one batch sends: songs for Up next, or parts of a list. A longer action sends the rest in paced
    batches (see queueTracks), so a long list reaches the queue in full without flooding the bridge or blocking the page. */
 export const QUEUE_CAP = 60;
 // One batch per half second matches the desktop bridge's message refill rate.
@@ -52,12 +52,50 @@ export function onArtistPlay(payload) {
   artistPlay.ids.add(id);
   return true;
  });
- if (tracks.length) queueTracks('appendArtistTrack', tracks);
+ if (tracks.length) queueListParts(artistPlay.list, listParts(tracks));
  if (payload.done === true) {
   const {artist} = artistPlay;
   artistPlay = null;
   if (route.name === 'appleArtist' && route.id === artist) renderView({keepFocus: true});
  }
+}
+/* A list the host has no collection for (a playlist made in Banana, Liked songs, a filtered or sorted table, an Apple or
+   Spotify list) goes to it as one list, so Repeat all, Shuffle and Undo treat it like an album. startList carries its first
+   songs and starts it; extendList adds the rest in order, under the same number, so the host can drop the songs of a list
+   that was cleared, undone or replaced meanwhile. */
+const LIST_PART_SONGS = 200;
+// Leaves room for the envelope, the source and the number in a 64 KiB frame.
+const LIST_PART_BYTES = 60000;
+const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist'};
+let listNumber = 0;
+function listParts(tracks) {
+ const parts = [], encoder = new TextEncoder();
+ let part = null, bytes = 0;
+ for (const track of tracks) {
+  const size = encoder.encode(JSON.stringify(track)).length + 1;
+  if (!part || part.length >= LIST_PART_SONGS || bytes + size > LIST_PART_BYTES) { parts.push(part = []); bytes = 0; }
+  part.push(track); bytes += size;
+ }
+ return parts;
+}
+// The host takes a source id of up to 128 printable ASCII characters without spaces.
+function listSource(src) {
+ const id = String(src?.id ?? '');
+ return {kind: LIST_KINDS[src?.kind] || 'search', id: /^[\x21-\x7e]{1,128}$/.test(id) ? id : 'list', title: src?.title || ''};
+}
+function startList(tracks, src) {
+ const list = listNumber = listNumber % 0xffffffff + 1;
+ const [first, ...rest] = listParts(tracks);
+ // A mix or a selection has no name to put in "Started ...".
+ if (!src?.title) quiet(1, 'started', '');
+ send('startList', {list, source: listSource(src), tracks: first});
+ queueListParts(list, rest);
+ return list;
+}
+function queueListParts(list, parts) {
+ if (!parts.length) return;
+ queueJobs.push({op: 'extendList', tracks: parts, list, group: null, sent: 0, reverse: false, atomic: false});
+ pumpQueueJobs();
 }
 function queueTracks(op, tracks, group = null) {
  if (!tracks.length) return;
@@ -77,7 +115,9 @@ function pumpQueueJobs() {
   const take = Math.min(budget, job.tracks.length - job.sent);
   for (let n = 0; n < take; n++) {
    const track = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
-   send(job.op, job.op === 'playNextRun' ? {track, join: job.sent > 0} : {track});
+   // Of a list, one message carries many songs.
+   if (job.op === 'extendList') send(job.op, {list: job.list, tracks: track});
+   else send(job.op, job.op === 'playNextRun' ? {track, join: job.sent > 0} : {track});
    job.sent++;
   }
   budget -= take;
@@ -142,7 +182,7 @@ export const A = {
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
   cancelRelated();
-  // The host only accepts a position in its full playlist. Send explicit tracks for a subset.
+  // The host only accepts a position in its full playlist. A subset goes as a list of its own.
   const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
    playable.every((id, index) => id === contextPlaylist.songIds[index]);
   ids = playable;
@@ -185,18 +225,18 @@ export const A = {
     if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
    }
   }
-  // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the whole
-  // rest in order, in paced batches when it is longer than one batch.
-  const rest = shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1);
-  const tracks = rest.map(metaOf).filter(Boolean);
-  const group = quiet(tracks.length, 'added', src ? 'Playing ' + src.title : '');
-  const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
-  queueTracks('playNext', tracks, group);
-  if (m && src?.kind === 'appleArtist' && !shuffle && !pick) {
+  // Every other list goes to the host from its start to its end. With Shuffle on, the host mixes what follows the first
+  // song, so the songs before it go along too.
+  const order = shuffle || S.shuffle ? ids.slice(at).concat(ids.slice(0, at)) : ids.slice(at);
+  const tracks = order.map(metaOf).filter(Boolean);
+  if (!tracks.length) return;
+  const list = startList(tracks, src);
+  if (src?.kind === 'appleArtist' && !shuffle && !pick) {
    const request = send(WIRE.in.artistPlay, {artist: src.id});
    if (Number.isSafeInteger(request)) {
-    const queued = S.up.map(entry => metaOf(entry.song)?.identity?.catalog);
-    artistPlay = {request, artist: src.id, ids: new Set([...queued, ...ids.map(id => metaOf(id)?.identity?.catalog)])};
+    // What is left of the list before this one gives way to it; only the listener's own songs still wait.
+    const queued = S.up.filter(entry => !String(entry.zone).startsWith('l')).map(entry => metaOf(entry.song)?.identity?.catalog);
+    artistPlay = {request, list, artist: src.id, ids: new Set([...queued, ...ids.map(id => metaOf(id)?.identity?.catalog)])};
     if (route.name === 'appleArtist' && route.id === src.id) renderView({keepFocus: true});
    }
   }

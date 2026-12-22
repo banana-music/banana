@@ -2287,3 +2287,161 @@ fn the_resume_revision_moves_with_every_change_and_not_without_one() {
     assert!(s.has_queue());
     assert!(!session().has_queue());
 }
+
+fn metas(names: &[&str]) -> Vec<TrackMeta> {
+    names.iter().map(|name| track(name)).collect()
+}
+
+/// What the page sends when a playlist made in Banana, Liked songs or a filtered table starts.
+fn start_list(s: &mut Session, list: u32, name: &str, names: &[&str]) -> Vec<Effect> {
+    command(
+        s,
+        Command::StartList {
+            list,
+            source: source(name),
+            tracks: metas(names),
+        },
+    )
+}
+
+fn extend_list(s: &mut Session, list: u32, names: &[&str]) -> Vec<Effect> {
+    command(
+        s,
+        Command::ExtendList {
+            list,
+            tracks: metas(names),
+        },
+    )
+}
+
+fn playing(s: &Session) -> &str {
+    s.queue.current.as_ref().unwrap().track.title.as_str()
+}
+
+fn repeat_all(s: &mut Session) {
+    command(
+        s,
+        Command::SetRepeat {
+            mode: RepeatMode::All,
+        },
+    );
+}
+
+#[test]
+fn a_page_list_plays_again_with_repeat_all() {
+    let mut s = session();
+    start_list(&mut s, 1, "mine", &["A", "B"]);
+    extend_list(&mut s, 1, &["C"]);
+    repeat_all(&mut s);
+    let mut order = vec![playing(&s).to_owned()];
+    for _ in 0..6 {
+        let entry = s.queue.current.as_ref().unwrap().id;
+        s.handle(Input::Player(PlayerReport::Ended { entry }));
+        s.handle(Input::Tick { now_ms: 0 });
+        order.push(playing(&s).to_owned());
+    }
+    assert_eq!(order, ["A", "B", "C", "A", "B", "C", "A"]);
+}
+
+#[test]
+fn shuffle_mixes_a_page_list_across_its_messages_and_turns_back() {
+    let first = ["A", "B", "C", "D", "E", "F"];
+    let more = ["G", "H", "I", "J", "K", "L"];
+    let ordered = ["B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
+    // Turned on while the list plays.
+    let mut s = session();
+    start_list(&mut s, 1, "mine", &first);
+    extend_list(&mut s, 1, &more);
+    assert_eq!(titles(&s.queue.lane), ordered);
+    command(&mut s, Command::SetShuffle { on: true });
+    assert_ne!(titles(&s.queue.lane), ordered);
+    command(&mut s, Command::SetShuffle { on: false });
+    assert_eq!(titles(&s.queue.lane), ordered);
+
+    // On from the start: a later message does not end up behind the earlier one as a block.
+    let mut s = session();
+    command(&mut s, Command::SetShuffle { on: true });
+    start_list(&mut s, 1, "mine", &first);
+    assert_eq!(playing(&s), "A");
+    let waiting: Vec<_> = s.queue.lane.iter().map(|entry| entry.id).collect();
+    extend_list(&mut s, 1, &more);
+    let kept: Vec<_> = s
+        .queue
+        .lane
+        .iter()
+        .map(|entry| entry.id)
+        .filter(|id| waiting.contains(id))
+        .collect();
+    assert_eq!(kept, waiting, "the songs already shown keep their order");
+    let place = s.queue.lane.iter().position(|e| !waiting.contains(&e.id));
+    assert!(place.unwrap() < waiting.len());
+    let mut all = titles(&s.queue.lane);
+    all.sort();
+    assert_eq!(all, ordered);
+    command(&mut s, Command::SetShuffle { on: false });
+    assert_eq!(titles(&s.queue.lane), ordered);
+}
+
+#[test]
+fn another_song_of_the_same_page_list_replaces_what_was_left_of_it() {
+    let mut s = session();
+    start_list(&mut s, 1, "mine", &["A", "B", "C", "D"]);
+    pick(&mut s, "P");
+    command(&mut s, Command::AddToEnd { track: track("Z") });
+    repeat_all(&mut s);
+    let effects = start_list(&mut s, 2, "mine", &["B", "C", "D"]);
+    assert_eq!(playing(&s), "B");
+    assert_eq!(titles(&s.queue.lane), ["C", "D"]);
+    assert_eq!(titles(&s.queue.picks), ["P"], "songs the listener queued");
+    assert_eq!(titles(&s.queue.tail), ["Z"], "stay");
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Prompt(_))));
+    assert!(notice(&effects).undo.is_some());
+    // The song of the first start is not part of the new cycle.
+    let mut order = Vec::new();
+    for _ in 0..7 {
+        command(&mut s, Command::Next);
+        order.push(playing(&s).to_owned());
+    }
+    assert_eq!(order, ["P", "C", "D", "Z", "B", "C", "D"]);
+}
+
+#[test]
+fn undo_after_a_page_list_takes_back_every_message_and_drops_the_late_ones() {
+    let mut s = session();
+    start_list(&mut s, 1, "old", &["A", "B", "C"]);
+    let started = start_list(&mut s, 2, "new", &["X", "Y"]);
+    extend_list(&mut s, 2, &["Z"]);
+    let token = notice(&started).undo.unwrap();
+    undo(&mut s, UndoScope::Notice(token));
+    assert_eq!(playing(&s), "X", "playback goes on");
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    assert_eq!(s.queue.lane_source, Some(source("old")));
+    assert!(extend_list(&mut s, 2, &["late"]).is_empty());
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    // Repeat all goes round the list that is back, with its first song and without the other list's.
+    repeat_all(&mut s);
+    for _ in 0..2 {
+        command(&mut s, Command::Next);
+    }
+    assert_eq!(playing(&s), "C");
+    assert_eq!(titles(&s.queue.lane), ["A", "B", "C"]);
+}
+
+#[test]
+fn songs_for_a_page_list_that_is_gone_are_ignored() {
+    let mut s = session();
+    start_list(&mut s, 1, "mine", &["A", "B"]);
+    assert!(extend_list(&mut s, 9, &["late"]).is_empty());
+    command(&mut s, Command::ClearQueue);
+    assert!(extend_list(&mut s, 1, &["late"]).is_empty());
+    start_list(&mut s, 2, "mine", &["A"]);
+    start(&mut s, "album", &["C", "D"], 0);
+    assert!(extend_list(&mut s, 2, &["late"]).is_empty());
+    assert_eq!(titles(&s.queue.lane), ["D"]);
+    let empty = Command::StartList {
+        list: 3,
+        source: source("mine"),
+        tracks: Vec::new(),
+    };
+    assert_eq!(s.validate(&empty), Err(CoreError::EmptyCollection));
+}
