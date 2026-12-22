@@ -9,8 +9,8 @@ use banana_host::{
     resolve_link,
 };
 use banana_ipc::{
-    IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
-    encode_shell_tray_action, encode_shell_window_closed,
+    IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
+    encode_shell_quit, encode_shell_tray_action, encode_shell_window_closed,
 };
 use banana_store::{
     FileBackend, MemoryPrefsBackend, Preferences, PrefsBackend, load_resume, resume_backend,

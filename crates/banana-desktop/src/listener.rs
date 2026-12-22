@@ -37,16 +37,16 @@ impl SavedPage {
     }
 
     /// The answer for `GET` [`SAVED_URL`]; `None` for every other request.
-    pub fn serve(
-        &self,
-        method: &str,
-        uri: &str,
-    ) -> Option<(u16, UiHeaders, Cow<'static, [u8]>)> {
+    pub fn serve(&self, method: &str, uri: &str) -> Option<(u16, UiHeaders, Cow<'static, [u8]>)> {
         if method != "GET" || uri != SAVED_URL {
             return None;
         }
         let text = Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner));
-        Some((200, config::JS_HEADERS, Cow::Owned(text.as_bytes().to_vec())))
+        Some((
+            200,
+            config::JS_HEADERS,
+            Cow::Owned(text.as_bytes().to_vec()),
+        ))
     }
 }
 
@@ -203,7 +203,10 @@ mod tests {
         assert_eq!(start, ListenerStart::Fresh);
         let now = Instant::now();
         assert!(data.accept(&sent(1, r#"{"likes":["1"]}"#)).is_none());
-        assert_eq!(state(data.flush(now, false)), Some((1, ListenerSave::Saved)));
+        assert_eq!(
+            state(data.flush(now, false)),
+            Some((1, ListenerSave::Saved))
+        );
         for (save, id) in [(2, "2"), (3, "3")] {
             let text = format!(r#"{{"likes":["{id}"]}}"#);
             assert!(data.accept(&sent(save, &text)).is_none());
@@ -248,7 +251,10 @@ mod tests {
         fs::create_dir_all(block.join("x")).unwrap();
         let now = Instant::now();
         data.accept(&sent(4, "{}"));
-        assert_eq!(state(data.flush(now, false)), Some((4, ListenerSave::Failed)));
+        assert_eq!(
+            state(data.flush(now, false)),
+            Some((4, ListenerSave::Failed))
+        );
         assert!(data.flush(now + WRITE_INTERVAL, false).is_none());
         assert!(data.flush(now + RETRY_INTERVAL, false).is_none());
         fs::remove_dir_all(&block).unwrap();

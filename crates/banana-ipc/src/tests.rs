@@ -1260,7 +1260,11 @@ fn listener_data_parts_are_bounded_and_come_from_the_ui_only() {
     for (key, value, error) in [
         ("save", json!(0), IpcError::Bounds),
         ("part", json!(2), IpcError::Bounds),
-        ("parts", json!(crate::MAX_LISTENER_PARTS + 1), IpcError::Bounds),
+        (
+            "parts",
+            json!(crate::MAX_LISTENER_PARTS + 1),
+            IpcError::Bounds,
+        ),
         ("text", json!({}), IpcError::Schema),
         ("extra", json!(1), IpcError::Schema),
     ] {

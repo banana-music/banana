@@ -13,8 +13,8 @@ use banana_core::sound::{
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
     Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, ListenerSave, LocalLibrary,
-    LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped,
-    SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
+    LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot,
+    Skipped, SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;

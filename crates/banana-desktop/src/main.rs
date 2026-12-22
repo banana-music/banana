@@ -747,10 +747,7 @@ mod desktop {
 
         // Sent before the page exists, so its first document finds the file ready.
         let (listener, listener_start) = ListenerData::open(&app_dir);
-        if !matches!(
-            listener_start,
-            ListenerStart::Fresh | ListenerStart::Loaded
-        ) {
+        if !matches!(listener_start, ListenerStart::Fresh | ListenerStart::Loaded) {
             log(&format!("listener data start={listener_start:?}"));
         }
         let saved = listener.page();

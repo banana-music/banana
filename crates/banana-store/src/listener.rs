@@ -348,11 +348,7 @@ mod tests {
             assert_eq!(dir.read("listener.json.damaged"), bad, "{tag}");
             // Saving the same document again puts the real file back.
             save(&mut file, r#"{"likes":["l.1"]}"#, Instant::now()).unwrap();
-            assert_eq!(
-                ListenerFile::open(&dir.0).1,
-                ListenerStart::Loaded,
-                "{tag}"
-            );
+            assert_eq!(ListenerFile::open(&dir.0).1, ListenerStart::Loaded, "{tag}");
         }
     }
 
