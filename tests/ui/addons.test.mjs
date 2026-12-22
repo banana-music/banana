@@ -1174,3 +1174,45 @@ test('Settings can forget a SoundCloud session that failed to restore', async ()
  assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));
  resetAddons();
 });
+
+test('a SoundCloud uploader joins the artist card of the same name, or gets one for the exact search', async () => {
+ resetAddons();
+ const prevLib = Lib.data;
+ loadLibrary({artists: [{id: 'ar1', name: 'Inoqx', avatar: ['#2A2620', '#3A352C', '#4A4438']}], albums: [], songs: [], playlists: []});
+ let nextId = 4000;
+ const track = (path, title, artist) => ({identity: {soundCloud: 'https://soundcloud.com/' + path}, title, artist, durationMs: 100000});
+ try {
+  await withBridge({providerSearch: () => ++nextId}, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse'], disclaimer: 'x', state: 'on'}]});
+   const answered = async (q, tracks) => {
+    setRoute({name: 'search', q});
+    resetProviderSearch();
+    viewSearch(q);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks, failed: false}});
+    return viewSearch(q);
+   };
+   selectSource('all');
+   // Two profiles share the name: the one whose song the add-on ranks first is taken.
+   const joined = await answered('inoqx', [track('inoqx-first/a', 'One', 'inoqx'), track('inoqx-second/b', 'Two', 'inoqx')]);
+   // The card's button is labelled with the card's own spelling of the name; a song's link uses the uploader's.
+   assert.match(joined, /data-id="https:\/\/soundcloud\.com\/inoqx-first"[^>]*aria-label="Inoqx, SoundCloud artist page"/);
+   assert.match(joined, /data-route="artist" data-id="ar1"/, 'the local page keeps its button');
+   assert.doesNotMatch(joined, /inoqx-second"[^>]*aria-label="Inoqx,|data-sc-ref/);
+   // A partial name never joins.
+   const partial = await answered('inoqx', [track('inoqxfan/a', 'Inoqx edit', 'inoqx fan')]);
+   assert.doesNotMatch(partial, /aria-label="Inoqx, SoundCloud artist page"/);
+   // No card of its own name elsewhere: the exact search text makes a SoundCloud card, a part of it does not.
+   const own = await answered('zzzm', [track('zzzm/a', 'Three', 'zzzm')]);
+   assert.match(own, /data-sc-ref="https:\/\/soundcloud\.com\/zzzm"/);
+   assert.doesNotMatch(await answered('zzz', [track('zzzm/a', 'Three', 'zzzm')]), /data-sc-ref/);
+   selectSource('soundcloud');
+   assert.match(await answered('inoqx', [track('inoqx-first/a', 'One', 'inoqx')]), /data-route="scArtist"/);
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+  if (prevLib) loadLibrary(prevLib);
+ }
+});
