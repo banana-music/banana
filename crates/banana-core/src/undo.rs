@@ -61,7 +61,7 @@ pub enum UndoLabel {
 
 /// Each removed row follows the closest surviving entry in its original group.
 /// Adjacent rows share an anchor and keep their order, including repeated songs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct RemovedRows(Vec<RemovedRow>);
 
 #[derive(Clone, Debug)]
@@ -95,7 +95,28 @@ impl RemovedRows {
         Self(removed)
     }
 
-    fn restore(self, items: &mut Vec<Entry>) {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.0.iter().map(|row| &row.entry)
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl Fn(EntryId) -> bool) {
+        self.0.retain(|row| keep(row.entry.id));
+    }
+
+    /// Adds a row that stood behind all the others and behind every entry that stayed.
+    pub(crate) fn push_last(&mut self, entry: Entry, after: Option<EntryId>) {
+        self.0.push(RemovedRow {
+            entry,
+            after,
+            was_played: true,
+        });
+    }
+
+    pub(crate) fn restore(self, items: &mut Vec<Entry>) {
         if self.0.is_empty() {
             return;
         }
