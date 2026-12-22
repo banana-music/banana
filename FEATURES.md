@@ -47,6 +47,7 @@
 - Play FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis files.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
+- See Opus files greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
 ## Playlists and likes
@@ -55,6 +56,7 @@
 - Edit a playlist's name, description, cover style and colors under Edit details.
 - Find a playlist with Ctrl+F while the sidebar has focus.
 - Group playlists by service or show just one service in the sidebar.
+- Keep your likes and playlists after restarting Banana.
 - Like or unlike the current song with L. Find saved songs in Liked songs.
 - Move playlists into folders under Edit details.
 - Rename, duplicate or delete your own playlists from their menu.
