@@ -315,6 +315,8 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_of: HashMap<CatalogId, Vec<AppleArtistCredit>>,
     /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
     artist_asked: HashSet<CatalogId>,
+    /// The playing song while its artists still have to be asked for, because the catalog had no free request.
+    playing_artists: Option<CatalogId>,
     /// The pictures of the artists the answers so far named, for the Discord card. Cleared with the account.
     artist_pictures: HashMap<CatalogId, ArtworkUrl>,
     artist_play: Option<ArtistPlayJob>,
@@ -424,6 +426,7 @@ impl<P: HelperPort> Worker<P> {
             browse: Browse::default(),
             artist_of: HashMap::new(),
             artist_asked: HashSet::new(),
+            playing_artists: None,
             artist_pictures: HashMap::new(),
             artist_play: None,
             artist_play_read: None,
@@ -560,6 +563,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_art_lookup(out);
         self.drive_art_demand(None, out);
         self.tell_art_states(out);
+        self.drive_playing_artists();
     }
 
     /// Retries playback lookups that met a full catalog once room is free. They keep their engine retry budget and are
