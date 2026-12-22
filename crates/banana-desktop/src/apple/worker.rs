@@ -631,6 +631,9 @@ impl<P: HelperPort> Worker<P> {
                 let engine_out = self.engine.player(self.now(), command, &mut self.port);
                 self.engine_out(engine_out, out);
             }
+            AppleRequest::Equalizer(steps) => {
+                self.engine.set_equalizer(self.now(), steps, &mut self.port);
+            }
             AppleRequest::SignIn => {
                 let engine_out = self.engine.sign_in(self.now(), &mut self.port);
                 self.engine_out(engine_out, out);

@@ -1487,6 +1487,7 @@ fn quiet_sound() -> SoundSnapshot {
         preset: banana_core::sound::EqPreset::Flat,
         steps: [0; 10],
         custom: [0; 10],
+        apple_eq: banana_core::sound::AppleEqualizer::Ask,
         normalization: banana_core::sound::Normalization::Off,
         crossfade: false,
         crossfade_secs: 6,
@@ -1517,6 +1518,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
     assert_eq!(value["preset"], "bassBoost");
     assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
     assert_eq!(value["normalization"], "album");
+    assert_eq!(value["appleEq"], "ask");
     assert_eq!(value["crossfade"], false);
     assert_eq!(value["crossfadeSecs"], 6);
     assert_eq!(
@@ -1635,6 +1637,7 @@ fn settings_serialize_to_the_agreed_json() {
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
         folders: Vec::new(),
+        missing: Vec::new(),
         scan: ScanStatus::Idle {
             songs: 0,
             skipped: Skipped::default(),
@@ -1646,7 +1649,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {

@@ -263,6 +263,12 @@ fn every_command_encodes_with_its_exact_wire_shape() {
             r#"{"v":1,"id":7,"op":"volume","payload":{"level":0.5}}"#,
         ),
         (
+            Command::Equalizer {
+                bands: [6.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5, -12.0],
+            },
+            r#"{"v":1,"id":7,"op":"equalizer","payload":{"bands":[6.0,2.5,0.0,0.0,0.0,0.0,0.0,0.0,-0.5,-12.0]}}"#,
+        ),
+        (
             Command::GetState,
             r#"{"v":1,"id":7,"op":"getState","payload":{}}"#,
         ),
@@ -318,6 +324,10 @@ fn out_of_range_commands_are_refused_before_they_are_sent() {
         Command::Volume { level: 1.01 },
         Command::Volume { level: -0.1 },
         Command::Volume { level: f64::NAN },
+        Command::Equalizer { bands: [12.5; 10] },
+        Command::Equalizer {
+            bands: [f64::NAN; 10],
+        },
         Command::SetQueue {
             ids: vec![],
             start_index: None,

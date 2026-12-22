@@ -15,7 +15,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const APP_FILES = [
   'main.js', 'preload.js', 'popup-preload.js', 'package.json',
   'lib/allowlist.js', 'lib/cdm.js', 'lib/guard.js', 'lib/ndjson.js', 'lib/protocol.js', 'lib/ratelimit.js', 'lib/switches.js', 'lib/webtoken.js',
-  'web/controller.js', 'web/index.html', 'web/player.js',
+  'web/controller.js', 'web/equalizer.js', 'web/index.html', 'web/player.js',
 ];
 /** Apple's script and Google's Widevine component load at runtime from their owners. Neither may be shipped. */
 const NOT_OURS = /musickit|widevine/i;
