@@ -200,6 +200,7 @@ fn scripted(config: CatalogConfig) -> (Catalog, ScriptedLink, Forwarded) {
     let catalog = Catalog::with_config(
         link.clone(),
         move |notice| sink.lock().expect("sink").push(notice),
+        || {},
         config,
     )
     .expect("catalog starts");
@@ -761,11 +762,15 @@ fn notices_are_drained_on_a_dedicated_thread() {
     let link = ScriptedLink::default();
     let names: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = Arc::clone(&names);
-    let _catalog = Catalog::new(link.clone(), move |_| {
-        sink.lock()
-            .expect("names")
-            .push(std::thread::current().name().unwrap_or("").to_owned());
-    })
+    let _catalog = Catalog::new(
+        link.clone(),
+        move |_| {
+            sink.lock()
+                .expect("names")
+                .push(std::thread::current().name().unwrap_or("").to_owned());
+        },
+        || {},
+    )
     .expect("starts");
     link.push(Notice::Status(Status::Ready));
     let end = Instant::now() + Duration::from_secs(5);
@@ -847,6 +852,36 @@ fn a_config_with_a_lower_cap_is_honoured() {
         catalog.storefront(),
         Err(CatalogError::TooManyInFlight)
     ));
+}
+
+/// The owner polls its requests, so it is told when there is something to see: the result is there by then.
+#[test]
+fn the_owner_is_told_after_every_answer_and_timeout() {
+    let link = ScriptedLink::default();
+    let (tell, told) = std::sync::mpsc::channel();
+    let catalog = Catalog::with_config(
+        link.clone(),
+        |_| {},
+        move || {
+            let _ = tell.send(());
+        },
+        quick(300),
+    )
+    .expect("starts");
+    let wait = Duration::from_secs(5);
+    let good = catalog.search_songs(&us(), "good", 5, 0).expect("sent");
+    sent_at_least(&link, 1);
+    assert!(told.try_recv().is_err(), "nothing to see yet");
+    link.push(answer_ok(link.id_of(0), search_data(&["good"])));
+    told.recv_timeout(wait).expect("told of the answer");
+    assert!(matches!(good.try_result(), Some(Ok(_))));
+    let lost = catalog.search_songs(&us(), "lost", 5, 0).expect("sent");
+    told.recv_timeout(wait).expect("told of the timeout");
+    assert!(matches!(
+        lost.try_result(),
+        Some(Err(CatalogError::Timeout))
+    ));
+    assert!(told.try_recv().is_err(), "once for each request");
 }
 
 // ---------- timeout and a lost reply ----------
@@ -1928,6 +1963,7 @@ mod wire {
         let catalog = Catalog::with_config(
             helper.link(),
             move |notice| sink.lock().expect("sink").push(notice),
+            || {},
             config,
         )
         .expect("catalog starts");

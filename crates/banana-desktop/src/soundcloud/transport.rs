@@ -21,6 +21,9 @@ const QUIET_TICKS: u8 = 10;
 /// go on by itself.
 const SILENT_TICKS: u8 = 150;
 
+/// How long before the end of a song the player of the next one is loaded. SoundCloud's player takes one to three seconds.
+const PREPARE_AHEAD_MS: u32 = 15_000;
+
 /// The hidden view that plays, as far as the transport needs it.
 pub trait Player {
     /// False when the view did not take the command.
@@ -66,6 +69,11 @@ struct Load {
     position_ms: u32,
     playing: bool,
     sent: bool,
+    /// Zero until the widget says how long the song is.
+    duration_ms: u32,
+    /// The song after this one, when SoundCloud plays it too, and the one whose player was loaded ahead.
+    next: Option<Permalink>,
+    prepared: Option<Permalink>,
     /// The song reached its end: silence is right until Play.
     ended: bool,
     /// The player was lost once during this song and started again. A second time ends the song.
@@ -118,6 +126,11 @@ impl<V: Player> WidgetTransport<V> {
     ) -> Option<PlayerReport> {
         let widget_command = match command {
             PlayerCommand::LoadWindow(window) => {
+                let [next, _] = window.next;
+                let next = next.and_then(|slot| match slot.track.identity {
+                    TrackIdentity::SoundCloud(permalink) => Some(permalink),
+                    _ => None,
+                });
                 let slot = window.current?;
                 // A window that was on its way when the song failed still wants it to play. Retry asks for it paused.
                 if self.failed_entry == Some(slot.entry) && window.playing {
@@ -132,6 +145,7 @@ impl<V: Player> WidgetTransport<V> {
                     .filter(|load| load.entry == slot.entry)
                 {
                     load.rev = window.rev;
+                    load.next = next;
                     return None;
                 }
                 self.failed_entry = None;
@@ -149,6 +163,9 @@ impl<V: Player> WidgetTransport<V> {
                     position_ms: window.position_ms,
                     playing: window.playing,
                     sent: false,
+                    duration_ms: 0,
+                    next,
+                    prepared: None,
                     ended: false,
                     recovered: false,
                 });
@@ -283,6 +300,14 @@ impl<V: Player> WidgetTransport<V> {
             return None;
         }
         let entry = load.entry;
+        if let WidgetEvent::Duration { duration_ms, .. } = event {
+            load.duration_ms = duration_ms;
+        }
+        if let WidgetEvent::Progress { position_ms, .. } = event {
+            load.position_ms = position_ms;
+            self.prepare_next();
+        }
+        let load = self.current.as_mut()?;
         Some(match event {
             WidgetEvent::BridgeReady {} => return None,
             WidgetEvent::Ready { .. } => PlayerReport::Accepted {
@@ -293,7 +318,6 @@ impl<V: Player> WidgetTransport<V> {
                 PlayerReport::Duration { entry, duration_ms }
             }
             WidgetEvent::Progress { position_ms, .. } => {
-                load.position_ms = position_ms;
                 PlayerReport::Position { entry, position_ms }
             }
             WidgetEvent::Play { .. } if load.playing => PlayerReport::Started { entry },
@@ -374,6 +398,7 @@ impl<V: Player> WidgetTransport<V> {
         }
         load.recovered = true;
         load.sent = false;
+        load.prepared = None;
         if load.ended {
             load.ended = false;
             load.playing = false;
@@ -442,6 +467,25 @@ impl<V: Player> WidgetTransport<V> {
             self.silent_ticks = 0;
         }
         loaded
+    }
+
+    /// Near the end of a song, loads the player of the next one. When the queue changes after that, the new next song's
+    /// takes its place.
+    fn prepare_next(&mut self) {
+        let Some(load) = self.current.as_mut() else {
+            return;
+        };
+        let near_end = load.playing
+            && load.duration_ms > 0
+            && load.position_ms.saturating_add(PREPARE_AHEAD_MS) >= load.duration_ms;
+        if !near_end || load.next.is_none() || load.next == load.prepared {
+            return;
+        }
+        load.prepared.clone_from(&load.next);
+        if let Some(permalink) = load.next.clone() {
+            // A player that takes nothing any more is noticed by its silence.
+            self.send(&WidgetCommand::Prepare { permalink });
+        }
     }
 
     fn send(&self, command: &WidgetCommand) -> bool {
@@ -520,6 +564,56 @@ mod tests {
             playing,
             position_ms: 0,
         })
+    }
+
+    /// `window(entry, true)` with the song after it.
+    fn followed_by(entry: u64, next: &str) -> PlayerCommand {
+        let PlayerCommand::LoadWindow(mut window) = window(entry, true) else {
+            unreachable!()
+        };
+        let mut slot = window.current.clone().unwrap();
+        slot.track.identity = TrackIdentity::SoundCloud(Permalink::parse(next).unwrap());
+        window.next[0] = Some(slot);
+        PlayerCommand::LoadWindow(window)
+    }
+
+    #[test]
+    fn the_player_of_the_next_song_is_loaded_near_the_end_and_once() {
+        let prepared = |views: &Views| -> Vec<String> {
+            let sent = views.last();
+            let links = sent.iter().filter_map(|command| match command {
+                WidgetCommand::Prepare { permalink } => Some(permalink.as_str().to_owned()),
+                _ => None,
+            });
+            links.collect()
+        };
+        let (one, two) = (
+            "https://soundcloud.com/artist/one",
+            "https://soundcloud.com/artist/two",
+        );
+        let (mut t, views) = playing();
+        let open = |id| views.open(id);
+        assert_eq!(t.command(followed_by(1, one), open), None);
+        t.event(1, progress(1, 199_000));
+        assert!(prepared(&views).is_empty(), "the length is not known yet");
+        t.event(
+            1,
+            WidgetEvent::Duration {
+                load_id: 1,
+                duration_ms: 200_000,
+            },
+        );
+        t.event(1, progress(1, 184_000));
+        assert!(prepared(&views).is_empty(), "too early");
+        t.event(1, progress(1, 185_000));
+        t.event(1, progress(1, 186_000));
+        assert_eq!(prepared(&views), [one]);
+        // Another song is next now. A queue that ends here asks for nothing.
+        assert_eq!(t.command(followed_by(1, two), open), None);
+        t.event(1, progress(1, 187_000));
+        assert_eq!(t.command(window(1, true), open), None);
+        t.event(1, progress(1, 188_000));
+        assert_eq!(prepared(&views), [one, two]);
     }
 
     fn link() -> Permalink {
