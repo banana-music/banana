@@ -1,12 +1,19 @@
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {wordClock, wordFrames, wordProgress} from '../logic/lyricWords.js';
+import {bezier} from '../shellResize.js';
 import {S, curSong, position} from '../state.js';
+import {createLetters} from './lyricsLetters.js';
 import {LYRICS_MOTION as M, dotFrames, lineStyle} from './lyricsMotion.js';
 
 /* ---------- How synced lyrics move in the Now playing panel ----------
    The numbers and the math are lyricsMotion.js. The lines stay where layout puts them inside the view's own scroll box, so
    the wheel, the keys and a click work on real positions: at a line change the view scrolls at once and every line is
-   animated from where it was. Only the line being sung is split into letters and only it is redrawn each frame. */
+   animated from where it was. Only the line being sung is split into letters and only it is redrawn each frame, on a canvas
+   (lyricsLetters.js).
+   What a line change costs depends on who does the work. The slides, scales and fades are the browser's own animations, which
+   it runs without the page. A blur it can run only with the page's help, on every frame of a fast screen, so the two lines
+   whose blur changes get theirs here, with the letters. Every other blur sits on the text inside the moving line, where the
+   browser draws it once. */
 
 /* The current line's top, as a share of the lyrics area's height (190px on the 572px board). */
 export const FOCUS = 190 / 572;
@@ -15,6 +22,7 @@ export const LAST_LINE_MS = 8000;
 /* The letters are redrawn at most about 60 times a second, the design's rate: a faster screen would pay for it in CPU alone.
    The lines' slides are the browser's own and run at the screen's rate. */
 const FRAME_MS = 1000 / 60 - 2;
+const slideEase = bezier(M.lineEase.match(/[\d.]+/g).map(Number)), fadeEase = bezier([.25, .1, .25, 1]);
 
 export const isGap = text => /^[\s♪♫♬…·•.]*$/u.test(text);
 
@@ -49,10 +57,6 @@ export function lineEnd(lines, i, durationMs) {
  return durationMs > start ? Math.min(durationMs, cap) : cap;
 }
 
-/* The module draws in the board's cream. The page draws the same roles in the theme's own text colours (lyrics.css). */
-const themed = background => background.replaceAll(M.unsungColor, 'var(--lyr-unsung)').replaceAll(M.sungColor, 'var(--lyr-sung)').replaceAll(M.futureColor, 'var(--lyr-future)');
-/* With reduced motion the current line is bright as a whole, from the moment it is current. */
-const BRIGHT = 'linear-gradient(var(--lyr-sung), var(--lyr-sung))';
 const light = () => !!document.documentElement.classList.contains('light');
 
 const span = (className, text) => {
@@ -71,7 +75,7 @@ const set = (el, name, value) => {
 
 export function createPanelMotion({element, visible}) {
  /* One entry per line button: its text wrapper, its letters while it is sung, its dots. */
- let rows = [], lines = [], first = -1, last = -1, request = 0, placed = false, painted = 0;
+ let rows = [], lines = [], first = -1, last = -1, request = 0, wait = 0, placed = false, painted = 0, beat = 0, skipped = 0;
 
  /* A sung line scrolled out of view is left as it is, and drawn again when it comes back. */
  const away = new Set();
@@ -84,13 +88,25 @@ export function createPanelMotion({element, visible}) {
    if (first >= 0) { if (!motionReduced()) draw(); run(); }
   }, {root: element()}) : null;
  }
+ /* A sung line that wraps anew is drawn anew. The browser tells: to ask it on every frame has it work out the page's styles. */
+ const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+  let changed = false;
+  for (const {target, contentRect: {width, height}} of entries) {
+   const row = rows.find(r => r.box === target), size = width + ' ' + height;
+   if (!row || !row.letters) continue;
+   if (row.size ? row.size !== size : !row.art) { row.look = ''; changed = true; }
+   row.size = size;
+  }
+  if (changed && !motionReduced()) draw();
+ }) : null;
  const unseen = () => { for (let k = first; k >= 0 && k <= last; k++) if (!away.has(rows[k].node)) return false; return true; };
 
  function prepare(nodes, synced) {
   stop();
+  if (sizes) sizes.disconnect();
   lines = synced; first = last = -1; placed = false;
   rows = [...nodes].map((node, k) => {
-   const {text, words} = synced[k], row = {node, text, words, clock: null, end: -1, gap: isGap(text), space: 0, box: null, letters: null, dots: null};
+   const {text, words} = synced[k], row = {node, text, words, clock: null, end: -1, gap: isGap(text), space: 0, box: null, letters: null, art: null, look: '', size: '', dots: null, blur: 0, fade: null, moves: []};
    node.textContent = '';
    if (row.gap) {
     node.classList.add('lyr-gap');
@@ -106,7 +122,6 @@ export function createPanelMotion({element, visible}) {
  }
 
  function split(row) {
-  if (row.gap || row.letters) return;
   const parts = splitLine(row.text);
   row.node.setAttribute('aria-label', row.text);
   row.box.textContent = '';
@@ -129,7 +144,8 @@ export function createPanelMotion({element, visible}) {
 
  function join(row) {
   if (!row.letters) return;
-  row.letters = null;
+  row.letters = row.art = null; row.look = row.size = '';
+  if (sizes) sizes.unobserve(row.box);
   row.node.removeAttribute('aria-label');
   row.box.textContent = row.text;
  }
@@ -147,24 +163,28 @@ export function createPanelMotion({element, visible}) {
    });
    return;
   }
-  if (!row.letters) return;
+  // With reduced motion the current line is plain text, bright as a whole from the moment it is current.
+  if (still) return;
+  if (!row.letters) split(row);
   if (!row.count) {
-   const at = still ? 100 : Math.min(1, fill / M.fillEnd) * 100, to = row.rtl ? 270 : 90;
+   const at = Math.min(1, fill / M.fillEnd) * 100, to = row.rtl ? 270 : 90;
    const whole = row.letters[0];
    set(whole, 'backgroundImage', `linear-gradient(${to}deg, var(--lyr-sung) ${at.toFixed(1)}%, var(--lyr-unsung) ${at.toFixed(1)}%)`);
    // The dots' first swell is the line's own.
-   set(row.box, 'transform', still ? 'none' : `translate3d(0, ${px(dotFrames(frame)[0].ty)}px, 0)`);
+   set(row.box, 'transform', `translate3d(0, ${px(dotFrames(frame)[0].ty)}px, 0)`);
    return;
   }
-  const flat = light();
-  wordFrames(row.count, frame, fill).forEach((f, i) => {
-   const letter = row.letters[i];
-   if (!letter) return; // A space: the page leaves it as plain text, so the line can wrap there.
-   set(letter, 'backgroundImage', still ? BRIGHT : themed(f.background));
-   set(letter, 'transform', still ? 'none' : `translate3d(0, ${px(f.ty)}px, 0)`);
-   // The glow is cream light on a dark panel; on the light theme it would only smudge.
-   set(letter, 'filter', still || flat ? 'none' : f.filter);
-  });
+  // The letters are drawn again for another theme, screen or wrapping. The glow is cream light on a dark panel; on the light
+  // theme it would only smudge.
+  const flat = light(), look = flat + ' ' + globalThis.devicePixelRatio;
+  if (row.look !== look) {
+   if (row.art) row.art.remove();
+   row.look = look;
+   row.art = createLetters(row.node, row.box, row.letters, ch => EMOJI.test(ch), !flat);
+   row.box.classList.toggle('lyr-drawn', !!row.art);
+   if (sizes) sizes.observe(row.box);
+  }
+  if (row.art) row.art.draw(wordFrames(row.count, frame, fill), !flat);
  }
 
  /* How far each line being sung is: at a steady pace from its start to its end, or as its words are sung. `p` is the line that
@@ -187,22 +207,47 @@ export function createPanelMotion({element, visible}) {
   return p;
  }
 
- const stop = () => { if (request) cancelAnimationFrame(request); request = 0; };
+ /* The blur of a line that has just become, or stopped being, the current one. Returns whether any is still changing. */
+ function fades(now) {
+  let more = false;
+  for (const row of rows) {
+   const f = row.fade;
+   if (!f) continue;
+   const x = Math.min(1, Math.max(0, now - f.at) / M.lineFadeMs);
+   row.blur = f.from + (f.to - f.from) * fadeEase(x);
+   if (x === 1) row.fade = null; else more = true;
+   blurred(row);
+  }
+  return more;
+ }
+ const blurred = row => set(row.box, 'filter', row.blur ? `blur(${row.blur.toFixed(2)}px)` : 'none');
+
+ const stop = () => { if (request) cancelAnimationFrame(request); clearTimeout(wait); request = wait = skipped = 0; };
+ /* A frame the loop would skip still costs the page a turn, so it asks for the next one only just before that is due: right
+    after the last of the screen's frames it leaves out. `beat` is the time between those, seen when two follow each other. */
+  function next(now) {
+  const idle = beat ? (Math.ceil(FRAME_MS / beat) - 1) * beat + 1 : FRAME_MS - 5;
+  wait = setTimeout(() => { wait = 0; request = requestAnimationFrame(frame); }, Math.max(0, now + idle - performance.now()));
+ }
  const moving = () => first >= 0 && S.playing && !motionReduced() && !unseen() && visible();
  function frame(now) {
   request = 0;
-  if (first < 0 || !S.playing || motionReduced() || unseen()) return;
-  if (now - painted < FRAME_MS) { request = requestAnimationFrame(frame); return; }
+  if (skipped && now > skipped) beat = beat ? Math.min(beat, now - skipped) : now - skipped;
+  skipped = now - painted < FRAME_MS ? now : 0;
+  if (skipped) { request = requestAnimationFrame(frame); return; }
   painted = now;
+  const fading = fades(performance.now());
   // Past the end of its time the line holds still.
-  if (draw() < 1) request = requestAnimationFrame(frame);
+  const singing = first >= 0 && S.playing && !motionReduced() && !unseen() && draw() < 1;
+  if (fading || singing) next(now);
  }
  /* Starts or stops the frame loop to match what is on screen. Reads layout, so never call it from the loop. */
  function run() {
-  if (!moving() || progress().p >= 1) { stop(); return; }
-  if (!request) request = requestAnimationFrame(frame);
+  if (!rows.some(row => row.fade) && (!moving() || progress().p >= 1)) { stop(); return; }
+  if (!request && !wait) request = requestAnimationFrame(frame);
  }
 
+ const blurOf = offset => parseFloat(lineStyle(offset).filter.slice(5)) || 0;
  const gapOf = k => k > last && last >= 0 || first < 0 ? M.futureExtraGap : 0;
 
  /* The lines from `from` to `to` are now being sung (-1 before the first). `scroll` moves the view to rest on them, or is
@@ -210,7 +255,7 @@ export function createPanelMotion({element, visible}) {
  function change(from, to, animate, scroll) {
   const el = element(), still = motionReduced();
   const move = animate && placed && !still;
-  const tops = move ? rows.map((row, k) => row.node.offsetTop - el.scrollTop + gapOf(k)) : null;
+  const tops = move ? rows.map((row, k) => topOf(row, k, el)) : null;
   // Only the lines being sung are watched: the browser checks every watched line on every frame.
   if (watcher) for (let k = first; k >= 0 && k <= last; k++) watcher.unobserve(rows[k].node);
   away.clear();
@@ -219,49 +264,73 @@ export function createPanelMotion({element, visible}) {
   rows.forEach((row, k) => {
    const offset = first < 0 ? k + 1 : k < first ? k - first : k > last ? k - last : 0;
    const look = lineStyle(offset), now = offset === 0;
-   if (!now) join(row);
-   if (now) split(row);
+   if (!now || still) join(row);
    const s = row.node.style;
    s.transition = move ? look.transition : 'none';
    set(row.node, 'transform', `scale(${look.scale})`);
    set(row.node, 'opacity', String(look.opacity));
-   set(row.node, 'filter', look.filter);
    set(row.node, 'translate', `0 ${look.extraGapBefore}px`);
    row.node.classList.toggle('lyr-past', offset < 0);
    // A sung line stays lifted.
-   if (!now) set(row.box, 'transform', offset < 0 && !still ? `translate3d(0, ${-M.restLift}px, 0)` : 'none');
-   else if (row.count) set(row.box, 'transform', 'none');
+   set(row.box, 'transform', offset < 0 && !still ? `translateY(${-M.restLift}px)` : 'none');
    if (!now && row.gap) paint(row, k, offset < 0 ? 'past' : 'future', 0, 0, still);
   });
   // The letters are drawn before the view is measured, so none shows transparent for a frame.
   draw();
   if (scroll) scroll();
   placed = true;
-  if (move) slide(el, tops);
+  settleOn(move ? tops.map((from, k) => ({from, to: topOf(rows[k], k, el), tall: rows[k].node.offsetHeight})) : null, el.clientHeight);
   run();
  }
 
- /* Every line starts where it was and settles where it now is. Animations add up, so a change during a change stays smooth. */
- function slide(el, tops) {
-  const height = el.clientHeight;
+ const topOf = (row, k, el) => row.node.offsetTop - el.scrollTop + gapOf(k);
+
+ /* Every line starts where it was and settles where it now is, and its blur follows. `places` has each line's top before and
+    after, or is null when the lines jump. */
+ function settleOn(places, height) {
+  const now = performance.now();
   rows.forEach((row, k) => {
-   const node = row.node;
-   if (typeof node.animate !== 'function') return;
-   const top = node.offsetTop - el.scrollTop + gapOf(k), by = tops[k] - top;
-   // Lines that are out of sight before and after need nothing, and a long jump is not slid.
-   if (Math.abs(by) < .5 || Math.abs(by) > height || Math.min(top, tops[k]) > height || Math.max(top, tops[k]) < -node.offsetHeight) return;
-   node.animate([{translate: `0 ${by}px`}, {translate: '0 0'}], {duration: M.lineMoveMs, easing: M.lineEase, composite: 'add', fill: 'backwards', delay: lineStyle(Math.max(0, k - Math.max(0, last))).delayMs});
+   const place = places && places[k], blur = blurOf(first < 0 || k > last ? 1 : k < first ? -1 : 0);
+   // Lines that are out of sight before and after need nothing.
+   const seen = !!place && Math.min(place.from, place.to) <= height && Math.max(place.from, place.to) >= -place.tall;
+   if (blur !== (row.fade ? row.fade.to : row.blur)) {
+    row.fade = seen ? {from: row.blur, to: blur, at: now} : null;
+    if (!seen) { row.blur = blur; blurred(row); }
+   }
+   if (seen) slide(row, k, place.from - place.to, height, now);
   });
+ }
+ function slide(row, k, by, height, now) {
+  // A long jump is not slid.
+  if (typeof row.node.animate !== 'function' || Math.abs(by) < .5 || Math.abs(by) > height) return;
+  const gap = gapOf(k), delay = lineStyle(Math.max(0, k - Math.max(0, last))).delayMs, end = m => m.at + m.delay + M.lineMoveMs;
+  const going = row.moves.filter(m => end(m) > now);
+  row.moves = [...going, {by, delay, at: now}];
+  if (row.slide) row.slide.cancel();
+  if (!going.length) {
+   row.slide = row.node.animate([{translate: `0 ${gap + by}px`}, {translate: `0 ${gap}px`}], {duration: M.lineMoveMs, easing: M.lineEase, fill: 'backwards', delay});
+   return;
+  }
+  // A change during a change: the slides add up, so the line never jerks. They are added here, because the browser would need
+  // the page on every frame to do it.
+  const duration = Math.max(...row.moves.map(end)) - now, steps = Math.ceil(duration / 16);
+  const left = (m, t) => m.by * (1 - slideEase(Math.max(0, Math.min(1, (t - m.at - m.delay) / M.lineMoveMs))));
+  const frames = Array.from({length: steps + 1}, (_, i) => ({translate: `0 ${(gap + row.moves.reduce((sum, m) => sum + left(m, now + duration * i / steps), 0)).toFixed(2)}px`}));
+  row.slide = row.node.animate(frames, {duration, fill: 'backwards'});
  }
 
  /* Reduce animations came on mid-song: no movement is left running and the current line turns bright. */
  function settle() {
   stop();
-  for (const {node} of rows) {
+  for (const row of rows) {
+   const {node} = row;
+   if (row.fade) { row.blur = row.fade.to; row.fade = null; blurred(row); }
+   row.moves = [];
+   if (node.classList.contains('is-now')) join(row);
    if (typeof node.getAnimations === 'function') for (const a of node.getAnimations()) a.cancel();
    node.style.transition = 'none';
   }
-  rows.forEach((row, k) => { if (k < first || k > last) set(row.box, 'transform', 'none'); if (row.gap && (k < first || k > last)) paint(row, k, k < first ? 'past' : 'future', 0, 0, true); });
+  rows.forEach((row, k) => { set(row.box, 'transform', 'none'); if (row.gap && (k < first || k > last)) paint(row, k, k < first ? 'past' : 'future', 0, 0, true); });
   draw();
  }
  whenMotionReduced(settle);
@@ -272,9 +341,9 @@ export function createPanelMotion({element, visible}) {
   /* The same line, a new position or a pause: redraw once and keep the loop in step. */
   // With reduced motion nothing changes until the line does.
   // While the loop runs it draws the next frame itself.
-  update() { run(); if (first >= 0 && !request && !motionReduced()) draw(); },
+  update() { run(); if (first >= 0 && !request && !wait && !motionReduced()) draw(); },
   stop,
-  clear() { stop(); if (watcher) watcher.disconnect(); watcher = null; away.clear(); rows = []; lines = []; first = last = -1; placed = false; },
-  get running() { return !!request; }
+  clear() { stop(); if (sizes) sizes.disconnect(); if (watcher) watcher.disconnect(); watcher = null; away.clear(); rows = []; lines = []; first = last = -1; placed = false; },
+  get running() { return !!(request || wait); }
  };
 }

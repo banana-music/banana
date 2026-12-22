@@ -95,8 +95,16 @@ const node = () => {
   const classes = new Set(), attributes = {};
   return { children: [], style: {}, offsetTop: 0, offsetHeight: 44, textContent: '', attributes,
     classList: { add: c => classes.add(c), contains: c => classes.has(c), toggle: (c, on) => on ? classes.add(c) : classes.delete(c) },
-    setAttribute: (k, v) => { attributes[k] = v; }, removeAttribute: k => { delete attributes[k]; }, appendChild(c) { this.children.push(c); return c; } };
+    setAttribute: (k, v) => { attributes[k] = v; }, removeAttribute: k => { delete attributes[k]; }, appendChild(c) { this.children.push(c); return c; }, remove() {},
+    offsetWidth: 200, getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 26 }), getContext() { return this.pen || (this.pen = pen()); } };
 };
+/* A canvas pen that remembers how many fully bright columns it copied. */
+const pen = () => {
+  const g = { bright: 0, clearRect() { this.bright = 0; }, drawImage(...a) { if (this.globalAlpha === 1) this.bright += a[7]; }, measureText: () => ({ fontBoundingBoxAscent: 20, fontBoundingBoxDescent: 6 }) };
+  for (const name of ['setTransform', 'fillText', 'fillRect', 'save', 'restore', 'beginPath', 'rect', 'clip']) g[name] = () => {};
+  return g;
+};
+globalThis.getComputedStyle = () => ({ fontWeight: '700', fontSize: '20px', fontFamily: 'x', color: '#fff' });
 document.createElement = node;
 document.createTextNode = text => ({ text });
 globalThis.requestAnimationFrame = () => 1;
@@ -106,11 +114,12 @@ test('in the panel each line follows its own words, a line without them keeps it
   const lines = [{ atMs: 1000, text: TEXT, words: WORDS }, { atMs: 1000, text: 'Papierboote' }, { atMs: 8000, text: 'Tin roof' }];
   const rows = lines.map(node), motion = createPanelMotion({ element: () => ({ scrollTop: 0, clientHeight: 500 }), visible: () => true });
   const to = ms => { Object.assign(S, { playing: false, posMs: ms, at: performance.now() }); motion.update(); };
-  const bright = row => rows[row].children[0].children.filter(c => c.children).flatMap(w => w.children).filter(l => / 100%, var\(--lyr-unsung\) 1\d\d%/.test(l.style.backgroundImage) || /\) (4|5|6|7|8|9|10)\d%, /.test(l.style.backgroundImage)).length;
+  const bright = row => rows[row].children[0].children.find(c => c.className === 'lyr-canvas').pen.bright;
   motion.prepare(rows, lines);
   to(3800); motion.change(0, 1, false, null);
   const held = bright(0), steady = bright(1);
   to(4200);
+  assert.ok(held > 0);
   assert.equal(bright(0), held, 'the pause holds the fill');
   assert.ok(bright(1) > steady, 'the line without word times goes on');
   to(1000);
