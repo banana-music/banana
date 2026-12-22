@@ -81,6 +81,38 @@ fn sign_in_and_sign_out_reach_the_helper() {
 }
 
 #[test]
+fn the_core_thread_hears_when_a_sign_out_is_owed_and_when_it_is_done() {
+    use banana_apple::protocol::{AuthStatus, Received};
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let owed = |out: &[WorkerOut]| -> Vec<bool> {
+        out.iter()
+            .filter_map(|o| match o {
+                WorkerOut::SignOutOwed(owed) => Some(*owed),
+                _ => None,
+            })
+            .collect()
+    };
+    rig.worker
+        .handle(WorkerMsg::Requests(vec![AppleRequest::SignOut]), &mut out);
+    assert_eq!(owed(&out), [true]);
+    out.clear();
+    // The port numbers its commands from one.
+    rig.worker.handle(
+        WorkerMsg::Notice(Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state: AuthState::SignedOut,
+                reason: None,
+            }),
+            reply_to: Some(1),
+        })),
+        &mut out,
+    );
+    assert_eq!(owed(&out), [false]);
+}
+
+#[test]
 fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
     for new_sign_in in [false, true] {
         let mut rig = new_rig(&[]).showing();

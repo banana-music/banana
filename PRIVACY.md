@@ -33,7 +33,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud and Spotify sign-in windows. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
-| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. A sign out that the helper has not done when Banana closes is not kept. |
+| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. If Banana closes before the helper has signed out, it does so at the next start; `prefs.json` holds only a yes or no for that. |
 
 While the interface is open, the page uses browser web storage: `localStorage` and `sessionStorage`. The interface runs WebView2 in InPrivate mode, so treat these keys as web storage used while the view runs. Whether any of it survives a full quit has not been measured here, and Banana does not promise that it does.
 

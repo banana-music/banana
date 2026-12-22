@@ -41,6 +41,8 @@ impl Router {
             // buttons on again. The worker's status that follows replaces it.
             Inbound::AppleSignOut => {
                 self.apple.requests.push(AppleRequest::SignOut);
+                // Saved before the player has done it, so closing Banana now does not lose it.
+                self.set_apple_sign_out_owed(true);
                 let mut out = self.apple_wipe();
                 out.extend(self.apple_status());
                 out

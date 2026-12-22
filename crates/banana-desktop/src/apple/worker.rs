@@ -167,6 +167,8 @@ pub(crate) enum WorkerOut {
     Event(AppleEvent),
     /// A line for the local log only (stderr), never for the page.
     Log(String),
+    /// Whether a sign out is still waiting for the player, for the mark kept across a restart.
+    SignOutOwed(bool),
 }
 
 // ---------- Apple Music Home and Library browse (slice 2) ----------
@@ -286,6 +288,8 @@ pub(crate) struct Worker<P: HelperPort> {
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
     account_gen: u32,
     signed_in: bool,
+    /// What the core thread was last told about an owed sign out.
+    sign_out_owed: bool,
     clock: Instant,
     browse: Browse,
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
@@ -391,6 +395,7 @@ impl<P: HelperPort> Worker<P> {
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
+            sign_out_owed: false,
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
@@ -430,6 +435,15 @@ impl<P: HelperPort> Worker<P> {
     }
 
     pub(crate) fn handle(&mut self, message: WorkerMsg, out: &mut Vec<WorkerOut>) {
+        self.take(message, out);
+        let owed = self.engine.owes_sign_out();
+        if owed != self.sign_out_owed {
+            self.sign_out_owed = owed;
+            out.push(WorkerOut::SignOutOwed(owed));
+        }
+    }
+
+    fn take(&mut self, message: WorkerMsg, out: &mut Vec<WorkerOut>) {
         match message {
             WorkerMsg::TokenLifetime(remaining) => {
                 let engine_out = self.engine.token_lifetime(self.now(), remaining);

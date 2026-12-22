@@ -214,6 +214,7 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
                 core.send(match out {
                     WorkerOut::Event(event) => CoreMsg::Apple(event),
                     WorkerOut::Log(line) => CoreMsg::AppleLog(line),
+                    WorkerOut::SignOutOwed(owed) => CoreMsg::AppleSignOutOwed(owed),
                 })
                 .is_ok()
             });

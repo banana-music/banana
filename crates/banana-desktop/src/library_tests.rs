@@ -2069,3 +2069,19 @@ fn a_saved_queue_is_deleted_when_resume_is_off_at_start_up() {
     core.shutdown().unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn an_owed_apple_sign_out_is_the_first_thing_the_worker_gets() {
+    let scratch = Scratch::new("apple-owed-sign-out");
+    let prefs = Preferences {
+        apple_sign_out_owed: true,
+        ..Preferences::default()
+    };
+    let (core, worker, _events, requests) = start_core_with_apple_prefs(&scratch, true, prefs);
+    assert_eq!(
+        requests.recv_timeout(WAIT).unwrap(),
+        [banana_host::AppleRequest::SignOut]
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
