@@ -165,6 +165,7 @@ version = "0.0.0"
 dependencies = [
  "banana-api",
  "banana-core",
+ "banana-playback",
  "banana-win32",
  "serde",
  "serde_json",

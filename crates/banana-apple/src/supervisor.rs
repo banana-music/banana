@@ -150,6 +150,7 @@ enum Msg {
         serial: bool,
         /// The requested helper level when this is a `volume` command; that level is kept and synced on every page.
         volume: Option<f64>,
+        output: Option<banana_playback::WebOutput>,
     },
     RestoreTarget(Option<RestoreTarget>),
     Retry,
@@ -207,6 +208,10 @@ impl Commander {
                 transport: UserTransport::of(command),
                 serial: command.is_serial(),
                 volume,
+                output: match command {
+                    Command::Output(output) => Some(output.clone()),
+                    _ => None,
+                },
             })
             .map_err(|_| CommandError::Stopped)?;
         Ok(id)
@@ -464,8 +469,13 @@ impl<T: TokenSource> Core<T> {
                 transport,
                 serial,
                 volume,
+                output,
             } => {
                 self.expire_in_flight();
+                if let Some(output) = output {
+                    // Kept also while the helper is not ready: configure sends it on the next page.
+                    self.machine.set_output(output);
+                }
                 if let Some(level) = volume {
                     // Keep the newest level even while the helper is unavailable: configure sends it on the next page.
                     // A new request starts a fresh set of tries for that level.

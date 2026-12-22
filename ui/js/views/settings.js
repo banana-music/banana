@@ -78,8 +78,9 @@ export const lockOf = k => {
  if (own(DISCORD_CHOICES, k)) return discordLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
  if (QUALITY_KEYS.includes(k) && qualityOf()) return qualityLock(k, qualityOf());
- // While an Apple Music song is current, the local-only settings are locked for it and say why.
+ // The output device applies to every source, so it is never locked while the host offers it.
  if (k === 'outputDevice' && H.settings?.audioOutput && hasOp('setSetting')) return null;
+ // While an Apple Music song is current, the local-only settings are locked for it and say why.
  const apple = appleLocks(k);
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rates coming later.'};
@@ -214,7 +215,7 @@ export function sectionHtml(id) {
    sw('onlineLyrics', 'Find lyrics online', 'Sends the song\'s title, artist, album and length to LRCLIB (lrclib.net). With Discord live lyrics on, also with lyrics closed.')
   ]);
   case 'audio': return group('Output', [
-   pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files; switches while playing.' : '', outputDevices()),
+   pick('outputDevice', 'Output device', outputNote(), outputDevices()),
    sw('exclusive', 'Exclusive mode', qualityOf() ? EXCLUSIVE_NOTE : ''),
    audioPathRow()
   ]) + group('Format', [
@@ -271,6 +272,17 @@ export function sectionHtml(id) {
   ]);
  }
  return '';
+}
+const WEB_PLAYERS = {appleMusic: 'Apple Music', soundcloud: 'SoundCloud'};
+/* What the Output device row says: what it applies to, and where the sound goes when the chosen device cannot be used. */
+export function outputNote() {
+ const audio = H.settings?.audioOutput;
+ if (!audio) return '';
+ const base = 'For local files, Apple Music and SoundCloud; switches while playing.';
+ if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return base + ' The saved device is not connected, so Banana plays on the Windows default.';
+ const names = audio.webFallback.map(k => WEB_PLAYERS[k]);
+ if (!names.length) return base;
+ return base + ' ' + joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on the Windows default. Another program may be holding it.';
 }
 export function outputDevices() {
  const audio = H.settings?.audioOutput;

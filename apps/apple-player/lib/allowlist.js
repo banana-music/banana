@@ -21,6 +21,7 @@ const WEB_PLAYER_ORIGIN = 'https://music.apple.com';
 const PLAYER_FILES = Object.freeze({
   '/index.html': { name: 'index.html', type: 'text/html; charset=utf-8', html: true },
   '/controller.js': { name: 'controller.js', type: 'text/javascript; charset=utf-8', html: false },
+  '/output.js': { name: 'output.js', type: 'text/javascript; charset=utf-8', html: false },
   '/player.js': { name: 'player.js', type: 'text/javascript; charset=utf-8', html: false },
 });
 
@@ -193,10 +194,14 @@ function decideNavigation({ url, role }) {
   return { allow: ok, reason: ok ? 'auth-host' : 'popup-locked' };
 }
 
-/** Only what EME needs, only for the player page. P0 saw no permission request during playback. */
+/**
+ * Only for the player page: what EME needs, and `speaker-selection`, which lets it list the output devices and play on
+ * the chosen one. That is not the microphone, which stays refused (`media`). P0 saw no permission request during playback.
+ */
 function decidePermission({ permission, requestingUrl }) {
-  const ok = permission === 'mediaKeySystem' && isPlayerUrl(requestingUrl);
-  return { allow: ok, reason: ok ? 'eme' : 'denied' };
+  const reason = { mediaKeySystem: 'eme', 'speaker-selection': 'output-device' }[permission];
+  const ok = typeof reason === 'string' && isPlayerUrl(requestingUrl);
+  return { allow: ok, reason: ok ? reason : 'denied' };
 }
 
 /** CSP for the player page, derived from the same table so the two cannot drift apart. */

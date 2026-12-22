@@ -73,7 +73,7 @@
 - Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap. Between songs from your PC, the album cover fades into the next one along with the sound. In full screen the background fades too.
 - Change Crossfade and Volume normalization even while a streaming song plays.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
-- Choose an output device during playback in Settings under Audio quality.
+- Choose an output device during playback in Settings under Audio quality. It applies to local files, Apple Music and SoundCloud. Settings says when a device can't be used and the sound goes to the Windows default.
 - Enable exclusive mode under Audio quality to give Banana sole use of a compatible device. It's off by default.
 - Match the source or choose a sample rate and bit depth where the output device supports them.
 - Pick a resampler quality for files whose sample rate differs from the output.

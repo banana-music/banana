@@ -31,6 +31,7 @@ mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
+mod web_output;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
@@ -109,6 +110,7 @@ pub struct Router {
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
+    web: web_output::WebOutputs,
     /// The system's open-at-sign-in entry, when the shell supplies one.
     startup: Option<Box<dyn StartupRegistration>>,
     /// True when the build supplies a public Discord application ID for local RPC.
@@ -222,6 +224,7 @@ impl Router {
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
+            web: web_output::WebOutputs::default(),
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
@@ -466,6 +469,7 @@ impl Router {
             engine.select_output_device(self.prefs.output_device.clone());
             engine.set_output_quality(self.prefs.output_quality);
         }
+        self.refresh_web_output();
         self.apply_saved_volume();
         self.apply_sound();
     }
@@ -659,6 +663,7 @@ impl Router {
             switch_failed: path.is_some() && output.switch_failed,
             path,
             quality: self.prefs.output_quality,
+            web_fallback: self.web_fallback(),
         })
     }
 
@@ -708,6 +713,8 @@ impl Router {
             self.prefs.output_device = device;
             self.prefs_dirty = true;
         }
+        // Also when the same device is picked again: a player that could not use it gets another try.
+        self.refresh_web_output();
         vec![Outbound::Settings(self.settings_snapshot())]
     }
 
@@ -888,6 +895,7 @@ impl Router {
                 if let Some(engine) = &mut self.local_engine {
                     engine.refresh_output_devices();
                 }
+                self.refresh_web_output();
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 outbound.extend(self.queue_art_messages());
@@ -1490,6 +1498,20 @@ impl Router {
     }
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
+        // A web player's song is on its way: the chosen device may have come or gone since it was last looked at.
+        if self.prefs.output_device.is_some()
+            && let PlayerCommand::LoadWindow(window) = command
+            && window.current.as_ref().is_some_and(|slot| {
+                matches!(
+                    slot.track.identity,
+                    TrackIdentity::Catalog(_)
+                        | TrackIdentity::LibraryUpload(_)
+                        | TrackIdentity::SoundCloud(_)
+                )
+            })
+        {
+            self.refresh_web_output();
+        }
         if !self.soundcloud.enabled && !self.addons.enabled {
             return self.apply_apple_then_base(command, None);
         }

@@ -169,6 +169,17 @@ pub struct AudioOutputSnapshot {
     pub switch_failed: bool,
     /// The saved output choices for local files. A page that gets this may offer them; an older host leaves it out.
     pub quality: OutputQuality,
+    /// The web players that play on the Windows default although another device is chosen. An older host leaves it out.
+    pub web_fallback: Vec<WebPlayer>,
+}
+
+/// A player that is a web page, which gets its output device by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum WebPlayer {
+    #[serde(rename = "appleMusic")]
+    AppleMusic,
+    #[serde(rename = "soundcloud")]
+    SoundCloud,
 }
 
 /// The `setSetting` keys that change the output choices for local files.

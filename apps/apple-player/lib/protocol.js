@@ -214,6 +214,19 @@ const COMMAND_VALIDATORS = {
     exactKeys(p, ['level']);
     return { level: inRangeNumber(p.level, 0, 1) };
   },
+  // The output device: null follows the Windows default, else the device's Windows name and its place among namesakes.
+  output(p) {
+    exactKeys(p, ['seq', 'device']);
+    const out = { seq: inRangeInt(p.seq, 0, 0xffffffff), device: null };
+    if (p.device !== null) {
+      exactKeys(p.device, ['name', 'nth', 'of']);
+      const name = p.device.name;
+      if (typeof name !== 'string' || !name || Buffer.byteLength(name, 'utf8') > 480 || HAS_CONTROL_RE.test(name)) bad();
+      const of = inRangeInt(p.device.of, 1, 32);
+      out.device = { name, nth: inRangeInt(p.device.nth, 0, of - 1), of };
+    }
+    return out;
+  },
   apiRequest(p) {
     exactKeys(p, ['path'], ['params']);
     if (typeof p.path !== 'string' || p.path.length > 256 || p.path.includes('..')) bad();
@@ -369,6 +382,10 @@ const EVENT_VALIDATORS = {
     exactKeys(p, ['state']);
     return { state: oneOf(p.state, WINDOW_STATES) };
   },
+  outputStatus(p) {
+    exactKeys(p, ['seq', 'ok']);
+    return { seq: inRangeInt(p.seq, 0, 0xffffffff), ok: boolean(p.ok) };
+  },
   state(p) {
     exactKeys(p, ['playback', 'volume', 'index']);
     return {
@@ -413,7 +430,7 @@ const EVENT_VALIDATORS = {
 };
 const EVENT_OPS = Object.keys(EVENT_VALIDATORS);
 // Events the page may send. `ready`, `token` and `signInWindow` are composed by the main process. `musickit` is internal to the helper.
-const PAGE_EVENT_OPS = ['authStatus', 'state', 'nowPlaying', 'time', 'queue', 'error', 'apiResult', 'musickit'];
+const PAGE_EVENT_OPS = ['authStatus', 'state', 'nowPlaying', 'time', 'queue', 'error', 'apiResult', 'musickit', 'outputStatus'];
 
 function jsonSafe(value, depth) {
   if (depth > 24) bad();

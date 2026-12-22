@@ -7,6 +7,7 @@ use banana_core::{
     track::PlainText,
 };
 use banana_host::{Access, ListRequest, Listing, Member};
+use banana_playback::WebOutput;
 use std::time::{Duration, Instant};
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -90,6 +91,10 @@ pub struct WidgetTransport<V = WidgetView> {
     /// The playlist being read, and the answer waiting to be taken ([`Self::take_listing`]).
     listing: Option<ListLoad>,
     listed: Option<Listing>,
+    /// The output device to play on. A chosen device needs a view of another kind (see [`Self::wants_device`]).
+    output: WebOutput,
+    /// The player's answer about the output, waiting to be taken ([`Self::take_output_status`]).
+    output_status: Option<(u32, bool)>,
 }
 
 impl<V: Player> WidgetTransport<V> {
@@ -107,6 +112,8 @@ impl<V: Player> WidgetTransport<V> {
             volume: if muted { 0 } else { volume.min(100) },
             listing: None,
             listed: None,
+            output: WebOutput::default(),
+            output_status: None,
         }
     }
 
@@ -200,6 +207,53 @@ impl<V: Player> WidgetTransport<V> {
         None
     }
 
+    /// True while a device other than the Windows default is chosen. The view opened then is the one that may use it.
+    pub fn wants_device(&self) -> bool {
+        self.output.device.is_some()
+    }
+
+    /// Takes the output to play on. A song goes on where it was. Going between the Windows default and a chosen device
+    /// needs a new view; between two devices the running one switches by itself.
+    pub fn set_output(
+        &mut self,
+        output: WebOutput,
+        open: impl FnOnce(u32) -> Option<V>,
+    ) -> Option<PlayerReport> {
+        let new_view = output.device.is_some() != self.wants_device();
+        self.output = output;
+        if self.view.is_none() {
+            return None;
+        }
+        if new_view {
+            self.drop_view_keeping_listing();
+            if let Some(load) = &mut self.current {
+                load.sent = false;
+            }
+            if self.current.is_none() && self.listing.is_none() {
+                return None;
+            }
+            return self.open_view(open);
+        }
+        if self.bridge_ready {
+            self.send_output();
+        }
+        None
+    }
+
+    /// The player's answer about the output of that number.
+    pub fn take_output_status(&mut self) -> Option<(u32, bool)> {
+        self.output_status.take()
+    }
+
+    fn send_output(&self) {
+        if self.output.seq != 0 {
+            self.send(&WidgetCommand::Output {
+                seq: self.output.seq,
+                device: self.output.device.clone(),
+            });
+        }
+    }
+
     /// Starts reading a playlist's songs. The answer comes from [`Self::take_listing`], exactly once for each request.
     pub fn list(&mut self, request: ListRequest, open: impl FnOnce(u32) -> Option<V>) {
         // The router asks for one playlist at a time. An older one that is somehow still open is given up.
@@ -246,8 +300,13 @@ impl<V: Player> WidgetTransport<V> {
         if event == (WidgetEvent::BridgeReady {}) {
             self.bridge_ready = true;
             self.bridge_deadline = None;
+            self.send_output();
             self.send_list();
             return if self.send_load() { None } else { self.fail() };
+        }
+        if let WidgetEvent::Output { seq, ok } = event {
+            self.output_status = Some((seq, ok));
+            return None;
         }
         match &event {
             WidgetEvent::Members {
@@ -284,7 +343,7 @@ impl<V: Player> WidgetTransport<V> {
         }
         let entry = load.entry;
         Some(match event {
-            WidgetEvent::BridgeReady {} => return None,
+            WidgetEvent::BridgeReady {} | WidgetEvent::Output { .. } => return None,
             WidgetEvent::Ready { .. } => PlayerReport::Accepted {
                 rev: load.rev,
                 entry,
@@ -451,6 +510,14 @@ impl<V: Player> WidgetTransport<V> {
     fn drop_view(&mut self) {
         // A playlist being read lives in the page that is going away.
         self.give_up_listing();
+        self.drop_view_keeping_listing();
+    }
+
+    /// For a new view that takes over: a playlist being read is asked for again.
+    fn drop_view_keeping_listing(&mut self) {
+        if let Some(list) = &mut self.listing {
+            list.sent = false;
+        }
         self.view = None;
         self.bridge_deadline = None;
         self.bridge_ready = false;
@@ -520,6 +587,47 @@ mod tests {
             playing,
             position_ms: 0,
         })
+    }
+
+    #[test]
+    fn a_chosen_device_gets_a_new_view_that_goes_on_where_the_song_was() {
+        let (mut t, views) = playing();
+        let device = |name: &str| banana_playback::WebDevice {
+            name: name.into(),
+            nth: 0,
+            of: 1,
+        };
+        let output = |seq, device| WebOutput { seq, device };
+        assert_eq!(
+            t.set_output(output(1, Some(device("Speakers"))), |id| views.open(id)),
+            None
+        );
+        assert!(t.wants_device());
+        assert_eq!(views.count(), 2);
+        assert_eq!(t.event(2, WidgetEvent::BridgeReady {}), None);
+        let sent = views.last();
+        assert!(matches!(sent[0], WidgetCommand::Output { seq: 1, .. }));
+        assert!(matches!(sent[1], WidgetCommand::Load { .. }));
+        assert_eq!(
+            sent[2],
+            WidgetCommand::Seek {
+                position_ms: 60_000
+            }
+        );
+        assert_eq!(sent[3], WidgetCommand::Play);
+        // Between two devices the same view switches.
+        t.set_output(output(2, Some(device("Monitor"))), |id| views.open(id));
+        assert_eq!(views.count(), 2);
+        assert!(matches!(
+            views.last().last(),
+            Some(WidgetCommand::Output { seq: 2, .. })
+        ));
+        assert_eq!(t.event(2, WidgetEvent::Output { seq: 2, ok: false }), None);
+        assert_eq!(t.take_output_status(), Some((2, false)));
+        // Back to the Windows default is the private view again.
+        t.set_output(output(3, None), |id| views.open(id));
+        assert!(!t.wants_device());
+        assert_eq!(views.count(), 3);
     }
 
     fn link() -> Permalink {

@@ -15,6 +15,10 @@ pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundclou
 #[cfg(any(windows, test))]
 const PLAYER_SCRIPT: &str = include_str!("../assets/soundcloud/player.js");
 #[cfg(any(windows, test))]
+const OUTPUT_KIT: &str = include_str!("../../../apps/apple-player/web/output.js");
+#[cfg(any(windows, test))]
+const OUTPUT_SCRIPT: &str = include_str!("../assets/soundcloud/output.js");
+#[cfg(any(windows, test))]
 const PLAYER_ORIGIN: &str = "banana-soundcloud://localhost";
 const PLAYER_URL: &str = "https://banana-soundcloud.localhost/";
 pub const MAX_TIME_MS: u32 = 7 * 24 * 60 * 60 * 1000;
@@ -42,6 +46,11 @@ pub enum WidgetCommand {
     /// Asks the player for an [`WidgetEvent::Alive`].
     Check,
     Clear,
+    /// The output device the song frame should play on. Answered with [`WidgetEvent::Output`].
+    Output {
+        seq: u32,
+        device: Option<banana_playback::WebDevice>,
+    },
     /// Reads the songs of a playlist in a hidden widget of its own, so a song that is playing is not disturbed. Answered
     /// by exactly one `Members` or `ListFailed` event with the same `list_id`.
     List {
@@ -107,6 +116,11 @@ pub enum WidgetEvent {
     /// The player answered [`WidgetCommand::Check`]: it works and is not paused, also when the song waits for the network.
     Alive {
         load_id: u32,
+    },
+    /// Whether the song frame plays on the output of command number `seq`.
+    Output {
+        seq: u32,
+        ok: bool,
     },
     /// The sound playing now inside a playlist, for its credit. Text is
     /// literal and sanitized again into `PlainText` before it leaves the shell.
@@ -180,7 +194,10 @@ pub use banana_host::MAX_LISTED_SONGS;
 impl WidgetEvent {
     pub fn load_id(&self) -> Option<u32> {
         match *self {
-            Self::BridgeReady {} | Self::Members { .. } | Self::ListFailed { .. } => None,
+            Self::BridgeReady {}
+            | Self::Members { .. }
+            | Self::ListFailed { .. }
+            | Self::Output { .. } => None,
             Self::Ready { load_id }
             | Self::Play { load_id }
             | Self::Pause { load_id }
@@ -290,8 +307,19 @@ pub mod windows {
     };
 
     use super::{
-        PLAYER_CSP, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand, WidgetEvent, WidgetSignal, asset,
+        OUTPUT_KIT, OUTPUT_SCRIPT, PLAYER_CSP, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand,
+        WidgetEvent, WidgetSignal, asset,
     };
+
+    fn device_profile(app_data: &Path) -> std::path::PathBuf {
+        app_data.join("WebView2").join("soundcloud-output")
+    }
+
+    /// Removes what the profile for a chosen output device left behind. Files still held by a player that is closing
+    /// stay until the next time.
+    pub fn clear_device_profile(app_data: &Path) {
+        let _ = std::fs::remove_dir_all(device_profile(app_data));
+    }
 
     pub struct WidgetView {
         webview: WebView,
@@ -310,11 +338,19 @@ pub mod windows {
         pub fn new<T>(
             target: &EventLoopWindowTarget<T>,
             app_data: &Path,
+            device: bool,
             deliver: impl Fn(WidgetSignal) + 'static,
         ) -> Result<Self, WidgetViewError> {
             let deliver = Rc::new(deliver);
             let lost = Rc::clone(&deliver);
-            let profile = app_data.join("WebView2").join("soundcloud");
+            // A chosen output device needs a profile that is not InPrivate, or WebView2 does not let the page use it.
+            // It has a folder of its own, emptied before each use, so nothing of SoundCloud's is carried over.
+            let profile = if device {
+                clear_device_profile(app_data);
+                device_profile(app_data)
+            } else {
+                app_data.join("WebView2").join("soundcloud")
+            };
             std::fs::create_dir_all(&profile).map_err(|_| WidgetViewError::Profile)?;
             let window = WindowBuilder::new()
                 .with_title("Banana SoundCloud player")
@@ -326,15 +362,20 @@ pub mod windows {
             let receive_state = Rc::clone(&state);
             let rate = Cell::new((Instant::now(), 0u8));
             let webview = WebViewBuilder::new_with_web_context(&mut context)
-                .with_incognito(true)
+                .with_incognito(!device)
                 .with_autoplay(true)
                 .with_devtools(false)
                 .with_browser_accelerator_keys(false)
                 .with_default_context_menus(false)
                 .with_download_started_handler(|_, _| false)
                 .with_additional_browser_args(format!(
-                    "--autoplay-policy=no-user-gesture-required --disable-features={}",
-                    banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES
+                    "--autoplay-policy=no-user-gesture-required --disable-features={}{}",
+                    banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES,
+                    if device {
+                        " --enable-features=SpeakerSelection"
+                    } else {
+                        ""
+                    }
                 ))
                 .with_https_scheme(true)
                 .with_custom_protocol("banana-soundcloud".into(), |_, request| {
@@ -384,9 +425,19 @@ pub mod windows {
                 // WebView2 also injects initialization scripts into subframes.
                 // The adapter's exact location guard limits it to the local page.
                 .with_initialization_script(PLAYER_SCRIPT)
+                // Both reach into the SoundCloud frame and do nothing anywhere else.
+                .with_initialization_script(OUTPUT_KIT)
+                .with_initialization_script(OUTPUT_SCRIPT)
                 .with_url(format!("{}/", super::PLAYER_ORIGIN))
                 .build(&window)
                 .map_err(|_| WidgetViewError::WebView)?;
+            if device {
+                // Without the grant the frame finds no devices, says so, and plays on the default.
+                let _ = banana_win32::webview_audio::allow_speaker_selection(
+                    &webview.webview(),
+                    PLAYER_URL.trim_end_matches('/'),
+                );
+            }
             // Without the hook the transport still notices a player that went quiet, only later.
             let _ = on_process_failed(&webview.webview(), move |failure, _| {
                 // The embed runs in a frame, often with a process of its own. WebView2 names only frames that are

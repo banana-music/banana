@@ -371,7 +371,7 @@ test('the output device picker and the equalizer share the Audio page and keep t
   page = sectionHtml('audio');
   assert.ok(control(page, 'eq').every(tag => /disabled|data-locked/.test(tag)), 'the equalizer switch is locked');
   assert.match(page, /data-set="outputDevice"/);
-  assert.match(page, /For local files;/);
+  assert.match(page, /For local files, Apple Music and SoundCloud;/);
   assert.match(page, new RegExp(esc(sound.SOUND_NOTES.apple).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
 

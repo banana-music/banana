@@ -59,7 +59,7 @@ function cleanPath(p) {
 function cleanAudioOutput(raw) {
  if (!raw || !Array.isArray(raw.devices)) return null;
  const devices = raw.devices.filter(d => d && typeof d.id === 'string' && d.id.length && d.id.length <= 512 && typeof d.name === 'string').slice(0, 32);
- return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path: cleanPath(raw.path), switchFailed: raw.switchFailed === true, quality: cleanQuality(raw.quality)};
+ return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path: cleanPath(raw.path), switchFailed: raw.switchFailed === true, webFallback: Array.isArray(raw.webFallback) ? ['appleMusic', 'soundcloud'].filter(k => raw.webFallback.includes(k)) : [], quality: cleanQuality(raw.quality)};
 }
 export function cleanSettings(p) {
  if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean' || !Number.isFinite(p.volume) || typeof p.muted !== 'boolean') return null;

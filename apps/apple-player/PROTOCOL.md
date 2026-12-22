@@ -22,6 +22,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `play` `pause` `next` `previous` `getState` | `{}` | `getState` replies with `authStatus`, `state`, `nowPlaying`, `queue`, `time`. |
 | `seek` | `{s}` | 0 to 86400 seconds. |
 | `volume` | `{level}` | 0 to 1. |
+| `output` | `{seq, device}` | The output device to play on. `device` is null for the Windows default, else `{name, nth, of}`: the device's Windows name, and which of the `of` devices with that name it is. Handled by the page itself (`web/output.js`), also before `configure`. Answered with `outputStatus`. |
 | `apiRequest` | `{path, params?}` | Legacy catalog reads: storefront, song search, songs lookup and the library fingerprint. Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
 | `browseRequest` | `{shape, id?, storefront?, genre?, limit?, offset?, language?}` | Closed Home/Library GET list. The helper builds the only path and query the shape allows, then calls `music.api.music(path, params)`. Reply is `apiResult` with `replyTo` set to the command id. See below. |
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
@@ -86,6 +87,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
+| `outputStatus` | `{seq, ok}`. Whether the page plays on the output of the `output` command numbered `seq`. False when it cannot find or use that device and plays on the default. Sent again when the answer changes, for example when the device is unplugged. |
 
 Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded no-token token-rejected`.
 
@@ -147,7 +149,7 @@ The web player's token is read in a second session, `apple-token`. It is in memo
 
 - Player: hidden, sandboxed, context isolated, no Node, no devtools, preload exposes `send(event)` and `onCommand(cb)` only. IPC senders are checked against the player frame.
 - `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed, shares the player session, and uses `popup-preload.js` only (it sets the `ac` sessionStorage key on Apple's authorize page and exposes nothing). It may only navigate to auth hosts.
-- The player may only navigate to its own pages. Permissions: only `mediaKeySystem` for the player page.
+- The player may only navigate to its own pages. Permissions: only `mediaKeySystem` and `speaker-selection` (listing output devices and playing on one; not the microphone), and only for the player page.
 - Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
 - The sign-in popup is brought to the front and flashes the taskbar until it has focus.
 - Chromium is started with `--disable-features=HardwareMediaKeyHandling,MediaSessionService` (the same list as `banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES`), so it does not take the Windows media keys from Banana.
