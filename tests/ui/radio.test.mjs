@@ -348,8 +348,11 @@ test('a song picked in search plays on its own, then related songs follow, even 
  snapshot({ current: localEntry(1001, 2), tail: related.map(([, p], i) => entry(1100 + i, p.track, 'queued')) });
  assert.deepEqual(env.take(), [], 'no second batch for the same song');
  renderNP();
- assert.match(npEl.innerHTML, /aria-description="Added by autoplay"/);
- assert.match(npEl.innerHTML, /class="autospark"/);
+ // Related songs carry the "Related" chip, not Autoplay's sparkle or tooltip row class.
+ const count = re => (npEl.innerHTML.match(re) || []).length;
+ assert.equal(count(/<span class="autotag" title="Related to the song you picked in search">Related<\/span>/g), related.length);
+ assert.equal(count(/aria-description="Related to the song you picked in search"/g), related.length);
+ assert.doesNotMatch(npEl.innerHTML, /autospark|uprow autoplay|Added by autoplay/);
  // The wish is used once: the next song to start does not ask again.
  snapshot({ current: localEntry(1002, 3) });
  assert.deepEqual(env.take(), [], 'with Autoplay off nothing else is added');
