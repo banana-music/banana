@@ -20,15 +20,14 @@ export const SEARCH_RULES = {
   albumBySong: 30,   // album matched only because it holds a matching song
   playlistHit: 20,   // playlist matched only because it holds matching songs
   playlistPerHit: 5, // plus this per matching song, counted up to 3
-  playlistNamePartial: 60, // some query words match a playlist name in a multi-word query
   kindOrder: ['artist', 'song', 'album', 'playlist'], // tie break for the top result
   mergeSeconds: 2,   // same song without ISRC: lengths may differ by up to this
   defaultPrefer: ['apple', 'spotify', 'soundcloud', 'local'], // order of the sources
 };
 const R = SEARCH_RULES;
 
-/* Common words carry no relevance on their own: a multi-word search must match at least one other word for an item to
-   qualify. The words still count towards full coverage once the item qualifies. */
+/* Common words carry no relevance on their own: when a multi-word search matches an item only in part, at least one
+   other word must count (see qualifies). The words still count towards full coverage once the item qualifies. */
 const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'for', 'from', 'i', 'in', 'into', 'is',
   'it', 'its', 'me', 'my', 'of', 'on', 'or', 'she', 'he', 'the', 'they', 'this', 'that', 'these', 'those', 'to', 'was',
   'we', 'were', 'with', 'you', 'your']);
@@ -64,7 +63,11 @@ function wordsCovered(queryWords, fields, significant) {
   const sig = new Set(significant);
   const counts = fields.map(() => 0);
   const sigCounts = fields.map(() => 0);
-  let matched = 0, significantMatched = 0;
+  let matched = 0, significantMatched = 0, solid = false;
+  // A word that can stand for an item on its own: three letters or more (or not Latin), and either a whole word of the
+  // item or the last typed word, which may still be unfinished. So "ele é 157" does not bring in "Electronic".
+  const whole = new Set(fields.flatMap(field => words(field || '')));
+  const standsAlone = (word, q) => !LATIN_SHORT.test(word) && (q === queryWords.length - 1 || whole.has(word));
   for (let f = 0; f < fields.length; f++) {
     const targetWords = words(fields[f] || '');
     const used = new Set();
@@ -77,17 +80,20 @@ function wordsCovered(queryWords, fields, significant) {
       }
       if (found >= 0) {
         used.add(found); counts[f]++; matched++;
-        if (sig.has(word)) { sigCounts[f]++; significantMatched++; }
+        if (sig.has(word)) { sigCounts[f]++; significantMatched++; solid ||= standsAlone(word, q); }
         remaining[q] = '';
       }
     }
   }
-  return {counts, sigCounts, matched, significantMatched, total: queryWords.length};
+  return {counts, sigCounts, matched, significantMatched, solid, total: queryWords.length};
 }
 
+/* An item matching every typed word is in. One matching only some of them needs a word that can stand alone, and a
+   search made of common words only needs them all. */
 function qualifies(cover, allStop) {
   if (!cover.matched) return false;
-  return allStop ? cover.matched === cover.total : cover.significantMatched > 0;
+  if (allStop) return cover.matched === cover.total;
+  return cover.significantMatched > 0 && (fullCover(cover) || cover.solid);
 }
 const fullCover = cover => cover.total > 0 && cover.matched === cover.total;
 const tiered = (base, full) => base + (full ? R.fullMatch : 0);
@@ -297,12 +303,12 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
     const hits = p.songs.filter((id) => hitIds.has(id)).length;
     const cover = coverOf([p.name]);
     const whole = hasContains(p.name);
+    // A playlist is listed for its name only when every typed word is in it, so "Name matches" on its card is true.
     let byName = 0;
-    if (qualifies(cover, allStop) || whole) {
-      const full = fullCover(cover) || whole;
-      let base = full ? (textScore(p.name, query) || (fullCover(cover) ? R.allWords : R.contains)) : R.playlistNamePartial * (cover.matched / cover.total);
+    if (fullCover(cover) || whole) {
+      let base = textScore(p.name, query) || (fullCover(cover) ? R.allWords : R.contains);
       if (whole) base = Math.max(base, R.contains);
-      byName = tiered(base, full);
+      byName = tiered(base, true);
     }
     const bySongs = hits ? R.playlistHit + R.playlistPerHit * Math.min(hits, 3) : 0;
     return { ...p, kind: 'playlist', hits,
