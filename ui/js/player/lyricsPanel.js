@@ -49,6 +49,8 @@ export function lineEnd(lines, i, durationMs) {
 
 /* The module draws in the board's cream. The page draws the same roles in the theme's own text colours (lyrics.css). */
 const themed = background => background.replaceAll(M.unsungColor, 'var(--lyr-unsung)').replaceAll(M.sungColor, 'var(--lyr-sung)').replaceAll(M.futureColor, 'var(--lyr-future)');
+/* With reduced motion the current line is bright as a whole, from the moment it is current. */
+const BRIGHT = 'linear-gradient(var(--lyr-sung), var(--lyr-sung))';
 const light = () => !!document.documentElement.classList.contains('light');
 
 const span = (className, text) => {
@@ -57,6 +59,8 @@ const span = (className, text) => {
  if (text !== undefined) s.textContent = text;
  return s;
 };
+/* A lift in tenths of a pixel: finer steps cannot be seen and would rewrite every letter on every frame. */
+const px = y => (Math.round(y * 10) / 10).toFixed(1);
 /* Writes a style only when it changed, so a letter that holds still is not repainted. */
 const set = (el, name, value) => {
  const seen = el.lyrSeen || (el.lyrSeen = {});
@@ -66,6 +70,20 @@ const set = (el, name, value) => {
 export function createPanelMotion({element, visible}) {
  /* One entry per line button: its text wrapper, its letters while it is sung, its dots. */
  let rows = [], lines = [], first = -1, last = -1, request = 0, placed = false, painted = 0;
+
+ /* A sung line scrolled out of view is left as it is, and drawn again when it comes back. */
+ const away = new Set();
+ let watcher = null;
+ function watch() {
+  if (watcher) watcher.disconnect();
+  away.clear();
+  watcher = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+   for (const e of entries) if (e.isIntersecting) away.delete(e.target); else away.add(e.target);
+   if (first >= 0) { if (!motionReduced()) draw(); run(); }
+  }, {root: element()}) : null;
+  if (watcher) for (const {node} of rows) watcher.observe(node);
+ }
+ const unseen = () => { for (let k = first; k >= 0 && k <= last; k++) if (!away.has(rows[k].node)) return false; return true; };
 
  function prepare(nodes, synced) {
   stop();
@@ -83,6 +101,7 @@ export function createPanelMotion({element, visible}) {
    node.appendChild(row.box);
    return row;
   });
+  watch();
  }
 
  function split(row) {
@@ -116,30 +135,31 @@ export function createPanelMotion({element, visible}) {
 
  /* One line at progress `p`. `t` is the song's own clock, so a pause holds the swell too. */
  function paint(row, k, state, p, t, still) {
-  const frame = {p, t, lineIndex: k, state};
+  // Reduced motion shows the current line finished: nothing fills across it.
+  const frame = {p: still && state === 'active' ? 1 : p, t, lineIndex: k, state};
   if (row.gap) {
    dotFrames(frame).forEach((f, i) => {
     const dot = row.dots[i];
     set(dot, 'opacity', String(f.opacity));
-    set(dot, 'transform', still ? 'none' : `translate3d(0, ${f.ty.toFixed(3)}px, 0) scale(${f.scale.toFixed(3)})`);
+    set(dot, 'transform', still ? 'none' : `translate3d(0, ${px(f.ty)}px, 0) scale(${f.scale.toFixed(3)})`);
    });
    return;
   }
   if (!row.letters) return;
   if (!row.count) {
-   const at = Math.min(1, p / M.fillEnd) * 100, to = row.rtl ? 270 : 90;
+   const at = still ? 100 : Math.min(1, p / M.fillEnd) * 100, to = row.rtl ? 270 : 90;
    const whole = row.letters[0];
    set(whole, 'backgroundImage', `linear-gradient(${to}deg, var(--lyr-sung) ${at.toFixed(1)}%, var(--lyr-unsung) ${at.toFixed(1)}%)`);
    // The dots' first swell is the line's own.
-   set(row.box, 'transform', still ? 'none' : `translate3d(0, ${dotFrames(frame)[0].ty.toFixed(3)}px, 0)`);
+   set(row.box, 'transform', still ? 'none' : `translate3d(0, ${px(dotFrames(frame)[0].ty)}px, 0)`);
    return;
   }
   const flat = light();
   letterFrames('x'.repeat(row.count), frame).forEach((f, i) => {
    const letter = row.letters[i];
    if (!letter) return; // A space: the page leaves it as plain text, so the line can wrap there.
-   set(letter, 'backgroundImage', themed(f.background));
-   set(letter, 'transform', still ? 'none' : `translate3d(0, ${f.ty.toFixed(3)}px, 0)`);
+   set(letter, 'backgroundImage', still ? BRIGHT : themed(f.background));
+   set(letter, 'transform', still ? 'none' : `translate3d(0, ${px(f.ty)}px, 0)`);
    // The glow is cream light on a dark panel; on the light theme it would only smudge.
    set(letter, 'filter', still || flat ? 'none' : f.filter);
   });
@@ -153,15 +173,15 @@ export function createPanelMotion({element, visible}) {
 
  function draw() {
   const {p, t} = progress(), still = motionReduced();
-  for (let k = first; k >= 0 && k <= last; k++) paint(rows[k], k, 'active', p, t, still);
+  for (let k = first; k >= 0 && k <= last; k++) if (!away.has(rows[k].node)) paint(rows[k], k, 'active', p, t, still);
   return p;
  }
 
  const stop = () => { if (request) cancelAnimationFrame(request); request = 0; };
- const moving = () => first >= 0 && S.playing && !motionReduced() && visible();
+ const moving = () => first >= 0 && S.playing && !motionReduced() && !unseen() && visible();
  function frame(now) {
   request = 0;
-  if (first < 0 || !S.playing || motionReduced()) return;
+  if (first < 0 || !S.playing || motionReduced() || unseen()) return;
   if (now - painted < FRAME_MS) { request = requestAnimationFrame(frame); return; }
   painted = now;
   // Past the end of its time the line holds still.
@@ -220,7 +240,7 @@ export function createPanelMotion({element, visible}) {
   });
  }
 
- /* Reduce animations came on mid-song: no movement is left running and only the fill remains. */
+ /* Reduce animations came on mid-song: no movement is left running and the current line turns bright. */
  function settle() {
   stop();
   for (const {node} of rows) {
@@ -236,10 +256,10 @@ export function createPanelMotion({element, visible}) {
   prepare,
   change,
   /* The same line, a new position or a pause: redraw once and keep the loop in step. */
-  // With reduced motion the fill moves only when the line changes.
+  // With reduced motion nothing changes until the line does.
   update() { if (first >= 0 && !motionReduced()) draw(); run(); },
   stop,
-  clear() { stop(); rows = []; lines = []; first = last = -1; placed = false; },
+  clear() { stop(); if (watcher) watcher.disconnect(); watcher = null; away.clear(); rows = []; lines = []; first = last = -1; placed = false; },
   get running() { return !!request; }
  };
 }

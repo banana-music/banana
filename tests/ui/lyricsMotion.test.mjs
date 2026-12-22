@@ -72,6 +72,9 @@ test('only the sung line is split, and the frame loop runs only while it moves',
   assert.ok(motion.running);
   env.classes.add('reduce-motion'); motion.update();
   assert.equal(motion.running, false, 'reduced motion');
+  motion.change(0, 0, false, null);
+  const still = rows[0].children[0].children.filter(c => c.children).flatMap(w => w.children);
+  assert.ok(still.every(l => l.style.backgroundImage === 'linear-gradient(var(--lyr-sung), var(--lyr-sung))' && l.style.transform === 'none'), 'the whole line is bright at once');
   env.classes.delete('reduce-motion');
   S.posMs = 9000; motion.change(2, 2, false, null);
   assert.equal(rows[0].children[0].textContent, 'Paper boats', 'a sung line is plain text again');
@@ -79,6 +82,22 @@ test('only the sung line is split, and the frame loop runs only while it moves',
   S.posMs = 8000 + LAST_LINE_MS; motion.update();
   assert.equal(motion.running, false, 'past the end of the last line');
   motion.stop();
+});
+
+test('a sung line scrolled out of view is not redrawn', () => {
+  let seen;
+  globalThis.IntersectionObserver = class { constructor(f) { seen = f; } observe() {} disconnect() {} };
+  const rows = [node()];
+  const motion = createPanelMotion({ element: () => ({ scrollTop: 0, clientHeight: 500 }), visible: () => true });
+  Object.assign(S, { playing: true, posMs: 1000, at: performance.now() });
+  motion.prepare(rows, [{ atMs: 0, text: 'Paper boats' }]);
+  motion.change(0, 0, false, null);
+  seen([{ target: rows[0], isIntersecting: false }]);
+  assert.equal(motion.running, false);
+  seen([{ target: rows[0], isIntersecting: true }]);
+  assert.ok(motion.running);
+  motion.stop();
+  delete globalThis.IntersectionObserver;
 });
 
 test('an emoji keeps its own colours', () => {
