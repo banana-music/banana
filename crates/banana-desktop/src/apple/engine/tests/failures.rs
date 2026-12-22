@@ -108,6 +108,12 @@ fn playback_failures_name_a_reason_and_an_expired_authorization_suspends() {
             UnavailableReason::NotInStorefront,
         ),
         ("decode failed", UnavailableReason::Unknown),
+        // Words that only look like a region.
+        (
+            "play() is not available in this context",
+            UnavailableReason::Unknown,
+        ),
+        ("region of the buffer", UnavailableReason::Unknown),
         // The helper leads with MusicKit's reason code (and, for a restriction, MusicKit's own web flag). The code
         // decides, whatever language the text after it is in.
         (
