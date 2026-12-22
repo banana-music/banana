@@ -124,6 +124,8 @@ struct Waiting {
     running: Option<Box<dyn AppleSide>>,
     /// The newest volume, for the worker once it runs.
     volume: Option<AppleRequest>,
+    /// The newest output device, likewise. The router hands it over only when it changes.
+    output: Option<AppleRequest>,
     core: Sender<CoreMsg>,
 }
 
@@ -134,6 +136,7 @@ impl Waiting {
             start: Some(start),
             running: None,
             volume: None,
+            output: None,
             core,
         }
     }
@@ -154,6 +157,7 @@ impl AppleSide for Waiting {
                 AppleRequest::Player(PlayerCommand::SetVolume { .. }) => {
                     self.volume = Some(request);
                 }
+                AppleRequest::Output(_) => self.output = Some(request),
                 AppleRequest::SignIn => first.push(WorkerMsg::SignInWhenReady),
                 AppleRequest::SignOut => first.push(WorkerMsg::Requests(vec![request])),
                 // The router asks for songs, pages and covers only while somebody is signed in. What still comes, such as an
@@ -167,8 +171,12 @@ impl AppleSide for Waiting {
         let Some(start) = self.start.take() else {
             return;
         };
-        if let Some(volume) = self.volume.take() {
-            first.insert(0, WorkerMsg::Requests(vec![volume]));
+        let settings: Vec<_> = [self.volume.take(), self.output.take()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !settings.is_empty() {
+            first.insert(0, WorkerMsg::Requests(settings));
         }
         self.running = start(first);
         if self.running.is_none() {
@@ -302,10 +310,16 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
     let handle = banana_apple::supervisor::start(config, tokens).ok()?;
     let commander = handle.sender();
     let handle = Arc::new(Mutex::new(handle));
-    let notices = tx.clone();
-    let catalog = Catalog::new(SharedHandle(Arc::clone(&handle)), move |notice| {
-        let _ = notices.send(WorkerMsg::Notice(notice));
-    })
+    let (notices, answers) = (tx.clone(), tx.clone());
+    let catalog = Catalog::new(
+        SharedHandle(Arc::clone(&handle)),
+        move |notice| {
+            let _ = notices.send(WorkerMsg::Notice(notice));
+        },
+        move || {
+            let _ = answers.send(WorkerMsg::Answered);
+        },
+    )
     .ok()?;
     let diagnostics = Box::new(move || lock(&handle).diagnostics());
     let worker = Worker::new(
@@ -414,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_side_starts_the_helper_once_at_a_sign_in_with_the_newest_volume() {
+    fn a_waiting_side_starts_the_helper_once_at_a_sign_in_with_the_newest_volume_and_output() {
         struct Running(Sender<Vec<AppleRequest>>);
         impl AppleSide for Running {
             fn wants_local(&self) -> bool {
@@ -442,14 +456,19 @@ mod tests {
                 reason: None
             }))
         ));
-        side.send(vec![volume(20), AppleRequest::Retry]);
-        side.send(vec![volume(30), AppleRequest::CancelArtistMotion]);
+        let output = |seq| AppleRequest::Output(banana_playback::WebOutput { seq, device: None });
+        side.send(vec![volume(20), output(1), AppleRequest::Retry]);
+        side.send(vec![
+            volume(30),
+            output(2),
+            AppleRequest::CancelArtistMotion,
+        ]);
         assert!(started.try_recv().is_err(), "nothing starts by itself");
         side.send(vec![AppleRequest::SignIn]);
         let first = started.try_recv().expect("started");
         assert!(matches!(
             first.as_slice(),
-            [WorkerMsg::Requests(seed), WorkerMsg::SignInWhenReady] if *seed == [volume(30)]
+            [WorkerMsg::Requests(seed), WorkerMsg::SignInWhenReady] if *seed == [volume(30), output(2)]
         ));
         side.send(vec![AppleRequest::SignIn]);
         assert_eq!(later.try_recv().unwrap(), [AppleRequest::SignIn]);

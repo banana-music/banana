@@ -25,6 +25,10 @@ pub enum NoticeKind {
         count: u32,
     },
     NothingNew,
+    /// A new start took the songs Banana had added out of Up next.
+    AutoplayCleared {
+        count: u32,
+    },
     Removed {
         title: PlainText,
     },
@@ -93,6 +97,8 @@ impl NoticeKind {
             Self::Cleared { count: 1 } => "Cleared 1 song from Up next.".into(),
             Self::Cleared { count } => format!("Cleared {count} songs from Up next."),
             Self::NothingNew => "All songs already queued".into(),
+            Self::AutoplayCleared { count: 1 } => "Removed 1 autoplay song from Up next.".into(),
+            Self::AutoplayCleared { count } => format!("Removed {count} autoplay songs from Up next."),
             Self::Removed { title } => format!("{title} removed"),
             Self::RemovedMany { count } => format!("{count} songs removed from Up next"),
             Self::Moved { title, position } => format!("{title} moved to {position}"),
@@ -122,6 +128,10 @@ impl NoticeKind {
                     }
                     text
                 }
+                UndoLabel::AutoplayCleared { .. } => match current_title {
+                    Some(current) => format!("Back to {current}."),
+                    None => "Autoplay songs are back in Up next.".into(),
+                },
                 UndoLabel::Clear { cleared: 1 } => "The cleared song is back in Up next.".into(),
                 UndoLabel::Clear { cleared } =>
                     format!("{cleared} cleared songs are back in Up next."),

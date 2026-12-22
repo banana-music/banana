@@ -92,7 +92,19 @@ pub enum Normalization {
     Album,
 }
 
-/// What the listener chose for the local audio path.
+/// Whether the equalizer also changes Apple Music songs. Apple's agreement does not let apps change its music, so the
+/// listener is asked once, the first time it would.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleEqualizer {
+    /// Not asked yet: Apple Music songs play as they are.
+    #[default]
+    Ask,
+    On,
+    Off,
+}
+
+/// What the listener chose for the sound: the equalizer, normalization and crossfade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SoundSettings {
@@ -100,6 +112,8 @@ pub struct SoundSettings {
     pub preset: EqPreset,
     /// The saved Custom curve. Kept while a named preset is selected.
     pub custom: Steps,
+    /// The equalizer for Apple Music songs. The curve is the same one.
+    pub apple_eq: AppleEqualizer,
     pub normalization: Normalization,
     /// Fade the end of a local song into the next one. Off means the songs follow each other without a gap.
     pub crossfade: bool,
@@ -113,6 +127,7 @@ impl Default for SoundSettings {
             eq_on: false,
             preset: EqPreset::Flat,
             custom: [0; BANDS],
+            apple_eq: AppleEqualizer::Ask,
             normalization: Normalization::Off,
             crossfade: false,
             crossfade_secs: CROSSFADE_DEFAULT_SECS,
@@ -143,6 +158,15 @@ impl SoundSettings {
     /// The curve the filters use: flat when the equalizer is off.
     pub fn applied(&self) -> Steps {
         if self.eq_on { self.curve() } else { [0; BANDS] }
+    }
+
+    /// The curve Apple Music songs get: flat until the listener said yes to it.
+    pub fn applied_to_apple(&self) -> Steps {
+        if self.apple_eq == AppleEqualizer::On {
+            self.applied()
+        } else {
+            [0; BANDS]
+        }
     }
 
     /// Brings stored values back inside their limits.
@@ -327,6 +351,25 @@ mod tests {
         sound.preset = EqPreset::Custom;
         sound.custom = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
         assert_eq!(sound.applied(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    }
+
+    #[test]
+    fn apple_music_gets_the_curve_only_after_a_yes() {
+        let mut sound = SoundSettings {
+            eq_on: true,
+            preset: EqPreset::BassBoost,
+            ..SoundSettings::default()
+        };
+        assert_eq!(sound.applied_to_apple(), [0; BANDS], "not asked yet");
+        sound.apple_eq = AppleEqualizer::Off;
+        assert_eq!(sound.applied_to_apple(), [0; BANDS]);
+        sound.apple_eq = AppleEqualizer::On;
+        assert_eq!(sound.applied_to_apple(), sound.applied());
+        sound.eq_on = false;
+        assert_eq!(sound.applied_to_apple(), [0; BANDS]);
+        // A file saved before the question existed.
+        let old: SoundSettings = serde_json::from_str(r#"{"eqOn":true}"#).unwrap();
+        assert_eq!(old.apple_eq, AppleEqualizer::Ask);
     }
 
     #[test]

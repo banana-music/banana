@@ -44,14 +44,15 @@ pub(super) fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArti
 }
 
 impl<P: HelperPort> Worker<P> {
-    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the time
-    /// budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
+    /// The core of an artist page has arrived. Its optional views are `sent` already, or they are read next, when a
+    /// catalog slot and the time budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
     /// deadline inside the page's budget, so a slow or lost optional read never costs the core page.
     pub(super) fn artist_core_ready(
         &mut self,
         request: u32,
         started: Instant,
         page: AppleArtist,
+        sent: Option<Pending<AppleArtist>>,
         out: &mut Vec<WorkerOut>,
     ) {
         let now = Instant::now();
@@ -62,6 +63,12 @@ impl<P: HelperPort> Worker<P> {
                 "apple artist extras skipped: out of time".into(),
             ));
             self.emit_artist_page(request, page, out);
+            return;
+        }
+        if let Some(pending) = sent {
+            // Looked at now: the two answers often arrive together, or this one came first.
+            let extras = Waiting::ArtistExtras(request, deadline, Box::new(page), pending, false);
+            self.settle(extras, out);
             return;
         }
         if self.storefront.is_none() {
@@ -277,6 +284,7 @@ impl<P: HelperPort> Worker<P> {
             banner: editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false).is_some(),
             singles,
         }));
+        self.remember_albums(&page.songs);
         let pairs = artist_pairs(&page.songs);
         self.remember_artists(&pairs);
         if !pairs.is_empty() {
@@ -300,6 +308,7 @@ impl<P: HelperPort> Worker<P> {
     /// Asks Apple for the artists of the results that did not come with one. Only a lookup that fits the catalog's limits
     /// is sent; one that cannot be sent (too many requests waiting) is simply not made, the links just stay off.
     pub(super) fn request_artist_refs(&mut self, songs: &[AppleSong]) {
+        self.remember_albums(songs);
         self.remember_artists(&artist_pairs(songs));
         let ids: Vec<CatalogId> = songs
             .iter()
@@ -349,7 +358,7 @@ impl<P: HelperPort> Worker<P> {
 
     /// Names the artists of songs, and the pictures of their first artists where an answer gave one.
     pub(super) fn tell_track_artists(
-        &self,
+        &mut self,
         pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)>,
         out: &mut Vec<WorkerOut>,
     ) {
@@ -360,6 +369,17 @@ impl<P: HelperPort> Worker<P> {
                 Some((song.clone(), url.as_str().to_owned()))
             })
             .collect();
+        // Before the artists: the host sends each song's album along with them.
+        let albums: Vec<(CatalogId, ResourceRef)> = pairs
+            .iter()
+            .filter_map(|(song, _)| {
+                let album = self.album_of.get(song)?;
+                Some((song.clone(), self.browse.song_album_ref(album.as_str())?))
+            })
+            .collect();
+        if !albums.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::SongAlbums(albums)));
+        }
         out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
         if !pictures.is_empty() {
             out.push(WorkerOut::Event(AppleEvent::ArtistPictures(pictures)));
@@ -377,6 +397,20 @@ impl<P: HelperPort> Worker<P> {
                 self.artist_pictures.clear();
             }
             self.artist_pictures.insert(id.clone(), url);
+        }
+    }
+
+    /// Keeps the albums the songs of an answer named.
+    pub(super) fn remember_albums(&mut self, songs: &[AppleSong]) {
+        if self.album_of.len() + songs.len() > MAX_ARTIST_LINKS {
+            self.album_of.clear();
+        }
+        for song in songs {
+            if let (TrackIdentity::Catalog(id), Some(album)) =
+                (&song.track.identity, &song.album_id)
+            {
+                self.album_of.insert(id.clone(), album.clone());
+            }
         }
     }
 

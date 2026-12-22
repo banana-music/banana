@@ -52,7 +52,8 @@
 /* A song Banana added: a sparkle 6px after the artist, always shown, and a tooltip over the row (ui/autoMark.js). */
 .uprow .marked{display:flex;align-items:center;gap:6px;min-width:0}
 .marked .arname,.marked>.warn{min-width:0}
-.autospark{flex:none;color:var(--accent-text)}
+.autospark{flex:none;color:var(--text2)}
+.autotag{flex:none;padding:0 5px;border:1px solid var(--b2);border-radius:4px;font-size:10px;line-height:14px;font-weight:600;color:var(--text2);white-space:nowrap}
 .autotip{position:fixed;z-index:70;display:flex;align-items:center;gap:6px;box-sizing:border-box;height:28px;padding:0 10px;border:1px solid var(--ctl-line);border-radius:13px;background:var(--ctl-sel);color:var(--text);font:600 12px/1 var(--ui);white-space:nowrap;pointer-events:none;box-shadow:0 8px 20px rgba(0,0,0,.45);animation:autotipIn 140ms cubic-bezier(.2,.8,.2,1)}
 :root.light .autotip{box-shadow:var(--shadow)}
 @keyframes autotipIn{from{opacity:0;transform:translateY(4px)}}
@@ -78,6 +79,8 @@
 .uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key] .upgrip{opacity:0}
 .uprow:hover:has(.upact:not(:disabled)) .tm,.uprow.hv:has(.upact:not(:disabled)) .tm,.uprow:focus-within:has(.upact:not(:disabled)) .tm{opacity:0}
 .uprow:hover .upact:not(:disabled),.uprow.hv .upact:not(:disabled),.uprow:focus-within .upact:not(:disabled){opacity:1;pointer-events:auto}
+.uprow .autotag{display:none}
+.uprow:hover .autotag,.uprow.hv .autotag,.uprow:focus-within .autotag{display:block}
 /* An unavailable row also holds Skip and Retry, so its short status may wrap to a second line instead of being cut
    ("Blocked by Apple" must stay whole); the controls sit on the next flex line below so the title keeps its width.
    Past two lines the status ends in an ellipsis; the full sentence stays the tooltip and screen-reader text. */

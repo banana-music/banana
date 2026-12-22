@@ -75,6 +75,10 @@ pub enum Command {
     AddToEnd {
         track: TrackMeta,
     },
+    /// Append one song Banana chose itself, without a notice or an undo step.
+    AppendAutoplay {
+        track: TrackMeta,
+    },
     /// Append one artist catalog result without a notice or an undo step.
     AppendArtistTrack {
         track: TrackMeta,
@@ -211,6 +215,9 @@ pub struct ResumeState {
     pub current: Option<LocalId>,
     pub position_ms: u32,
     pub up_next: Vec<LocalId>,
+    /// Places in `up_next` of the songs Banana added itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto: Vec<u32>,
     pub shuffle: bool,
     pub repeat: RepeatMode,
 }
@@ -227,6 +234,7 @@ pub enum Input {
         current: Option<TrackMeta>,
         position_ms: u32,
         up_next: Vec<TrackMeta>,
+        auto: Vec<u32>,
         shuffle: bool,
         repeat: RepeatMode,
     },
@@ -566,6 +574,7 @@ impl Session {
                 current,
                 position_ms,
                 up_next,
+                auto,
                 shuffle,
                 repeat,
             } => {
@@ -596,10 +605,14 @@ impl Session {
                         entry
                     };
                     let current = current.map(|track| entry_of(self, track));
-                    let lane: Vec<_> = up_next
-                        .into_iter()
-                        .map(|track| entry_of(self, track))
-                        .collect();
+                    let (mut lane, mut tail) = (Vec::new(), Vec::new());
+                    for (index, track) in up_next.into_iter().enumerate() {
+                        if auto.contains(&(index as u32)) {
+                            tail.push(self.new_entry(track, Origin::Auto));
+                        } else {
+                            lane.push(entry_of(self, track));
+                        }
+                    }
                     if let Some(entry) = &current {
                         // The song that was playing is part of the round Repeat All starts again.
                         self.round.log(entry);
@@ -607,6 +620,7 @@ impl Session {
                     }
                     self.queue.current = current;
                     self.queue.lane = lane;
+                    self.queue.tail = tail;
                     self.queue.lane_source = Some(source);
                     self.playing = false;
                     self.position_ms = if self.queue.current.is_some() {
@@ -668,6 +682,19 @@ impl Session {
         }
         let entry = self.queue.current.as_ref();
         let current = entry.and_then(local);
+        let (mut up_next, mut auto) = (Vec::new(), Vec::new());
+        if current.is_some() {
+            let locals = self
+                .queue
+                .upcoming()
+                .filter_map(|entry| local(entry).map(|id| (entry, id)));
+            for (entry, id) in locals.take(limit) {
+                if entry.origin == Origin::Auto {
+                    auto.push(up_next.len() as u32);
+                }
+                up_next.push(id);
+            }
+        }
         Some((
             entry.map(|entry| entry.id),
             self.playing,
@@ -677,15 +704,8 @@ impl Session {
                 } else {
                     0
                 },
-                up_next: if current.is_some() {
-                    self.queue
-                        .upcoming()
-                        .filter_map(local)
-                        .take(limit)
-                        .collect()
-                } else {
-                    Vec::new()
-                },
+                up_next,
+                auto,
                 current,
                 shuffle: self.shuffle,
                 repeat: self.repeat,
@@ -904,7 +924,9 @@ impl Session {
                     lane_seq: self.lane_seq,
                 }
             }
-            origin @ (Origin::Pick | Origin::Queued | Origin::SoundCloud { .. }) => origin,
+            origin @ (Origin::Pick | Origin::Queued | Origin::Auto | Origin::SoundCloud { .. }) => {
+                origin
+            }
         };
         Entry {
             id: EntryId::from_raw(self.last_id),
@@ -933,6 +955,9 @@ impl Session {
             }
             Command::AppendArtistTrack { track } => {
                 self.queue_add_to_end(track, Origin::Queued, false, changes);
+            }
+            Command::AppendAutoplay { track } => {
+                self.queue_add_to_end(track, Origin::Auto, false, changes);
             }
             Command::ClearQueue => self.clear_queue(changes),
             Command::QueueSoundCloud {
@@ -975,7 +1000,12 @@ impl Session {
                     start_at,
                     picked,
                 };
-                if self.queue.waiting().next().is_none() {
+                // Songs that get no turn, and Autoplay's, are no reason to ask.
+                if self
+                    .queue
+                    .waiting()
+                    .all(|entry| entry.origin == Origin::Auto)
+                {
                     self.pending = None;
                     self.start_collection(pending, false, changes);
                 } else {
@@ -1085,7 +1115,7 @@ impl Session {
         self.queue
             .current
             .iter()
-            .chain(self.queue.upcoming())
+            .chain(self.queue.chosen())
             .map(|entry| &entry.track.identity)
             .collect()
     }
@@ -1102,7 +1132,11 @@ impl Session {
             source: pending.source.clone(),
             total: pending.tracks.len() as u32,
             already_queued,
-            surviving_picks: (self.queue.picks.len() + self.queue.tail.len()) as u32,
+            surviving_picks: self
+                .queue
+                .chosen()
+                .filter(|entry| entry.group() != Group::Lane)
+                .count() as u32,
             only_new_enabled: pending
                 .tracks
                 .iter()
@@ -1183,6 +1217,9 @@ impl Session {
         // Unshuffled, the collection runs forward from the start, and Repeat all begins its next round at the top. Shuffled, the start plays first and
         // every other song of the collection follows in random order, including the ones before it, so
         // a shuffle that starts on the last song still has a queue.
+        let (previous, playing, position_ms) =
+            (self.queue.current.clone(), self.playing, self.position_ms);
+        let autos = self.take_autoplay();
         let start_at = pending.start_at as usize;
         let mut tracks: Vec<_> = pending.tracks.into_iter().enumerate().collect();
         let mut before: Vec<_> = tracks.drain(..start_at.min(tracks.len())).collect();
@@ -1215,23 +1252,39 @@ impl Session {
             .collect();
         let previous_lane = std::mem::replace(&mut self.queue.lane, lane);
         let previous_source = self.queue.lane_source.replace(pending.source.clone());
-        let undo = if record {
-            self.record(
-                UndoLabel::PlaylistChange {
-                    new_source_title: pending.source.title.clone(),
-                    previous_source_title: previous_source
-                        .as_ref()
-                        .map(|source| source.title.clone())
-                        .filter(|title| !title.as_str().is_empty()),
+        let label = UndoLabel::PlaylistChange {
+            new_source_title: pending.source.title.clone(),
+            previous_source_title: previous_source
+                .as_ref()
+                .map(|source| source.title.clone())
+                .filter(|title| !title.as_str().is_empty()),
+        };
+        let returned = previous_lane
+            .iter()
+            .map(|entry| entry.id)
+            .filter(|id| self.queue.played.contains(id))
+            .collect();
+        let source = UndoAction::RestoreSource {
+            added,
+            previous_lane,
+            previous_source,
+            returned,
+        };
+        let undo = match autos {
+            Some(autos) => self.record(
+                label,
+                UndoAction::RestoreStart {
+                    started: first.id,
+                    previous,
+                    playing,
+                    position_ms,
+                    autos,
+                    taken: None,
+                    source: Some(Box::new(source)),
                 },
-                UndoAction::RestoreSource {
-                    added,
-                    previous_lane,
-                    previous_source,
-                },
-            )
-        } else {
-            None
+            ),
+            None if record => self.record(label, source),
+            None => None,
         };
         self.keep_round(undo, replaced, BTreeMap::new());
         let first_id = first.id;
@@ -1298,7 +1351,7 @@ impl Session {
             .undo
             .iter_mut()
             .find(|step| Some(step.token) == open.undo)
-            && let UndoAction::RestoreSource { added, .. } = &mut step.action
+            && let Some(added) = step.action.added_by_start()
         {
             added.extend(entries.iter().map(|entry| entry.id));
         }
@@ -1346,7 +1399,9 @@ impl Session {
         let items = self.queue.group_mut(group);
         let neighbor = items[other].id;
         let title = items[index].track.title.clone();
+        let id_moved = items[index].id;
         items.swap(index, other);
+        self.claim(id_moved);
         let offset = match group {
             Group::Picks => 0,
             Group::Lane => self.queue.picks.len(),
@@ -1383,6 +1438,7 @@ impl Session {
         let Some((group, dest)) = self.queue.move_before(id, before) else {
             return;
         };
+        self.claim(id);
         let position = (self.queue.group_offset(group) + dest + 1) as u32;
         let undo = self.record(
             UndoLabel::Move {
@@ -1405,6 +1461,8 @@ impl Session {
         let prev_neighbor = index.checked_sub(1).map(|previous| items[previous].id);
         let next_neighbor = items.get(index + 1).map(|entry| entry.id);
         let entry = items.remove(index);
+        // Previous can put an already played occurrence back in Up next.
+        let was_played = self.queue.played.contains(&entry.id);
         let title = entry.track.title.clone();
         let label = if skip {
             UndoLabel::SkipUnavailable {
@@ -1423,6 +1481,7 @@ impl Session {
                 prev_neighbor,
                 next_neighbor,
                 was_last: next_neighbor.is_none(),
+                was_played,
             },
         );
         self.refill();
@@ -1502,8 +1561,18 @@ impl Session {
                 skipped: (picks.len() + lane.len() + tail.len()) as u32,
                 first_title: first.track.title.clone(),
             });
-        let undo = label
-            .and_then(|label| self.record(label, UndoAction::RestoreSkipped { picks, lane, tail }));
+        let returned = self.played_among(&[&picks, &lane, &tail]);
+        let undo = label.and_then(|label| {
+            self.record(
+                label,
+                UndoAction::RestoreSkipped {
+                    picks,
+                    lane,
+                    tail,
+                    returned,
+                },
+            )
+        });
         let title = target.track.title.clone();
         self.start(target, true, changes);
         self.by_hand = Some(id);
@@ -1552,18 +1621,69 @@ impl Session {
 
     /// Starts `track` at once. When the first song up next is the same track, that entry is the one that starts.
     fn play_now(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
+        let (previous, playing, position_ms) =
+            (self.queue.current.clone(), self.playing, self.position_ms);
+        let autos = self.take_autoplay();
         let first = self
             .queue
             .upcoming()
             .next()
             .filter(|entry| entry.track.identity == track.identity)
             .map(|entry| entry.id);
-        let entry = first
-            .and_then(|id| self.queue.remove(id))
-            .unwrap_or_else(|| self.new_entry(track, origin));
-        let id = entry.id;
+        let place = first.and_then(|id| self.queue.find(id));
+        let queued = first.and_then(|id| self.queue.remove(id));
+        let taken = queued
+            .clone()
+            .zip(place)
+            .map(|(entry, (group, index))| Box::new((group, index, entry)));
+        let entry = queued.unwrap_or_else(|| self.new_entry(track, origin));
+        let started = entry.id;
         self.start(entry, true, changes);
-        self.by_hand = Some(id);
+        self.by_hand = Some(started);
+        if let Some(autos) = autos {
+            let count = autos.len() as u32;
+            let undo = self.record(
+                UndoLabel::AutoplayCleared { count },
+                UndoAction::RestoreStart {
+                    started,
+                    previous,
+                    playing,
+                    position_ms,
+                    autos,
+                    taken,
+                    source: None,
+                },
+            );
+            changes.say(NoticeKind::AutoplayCleared { count }, undo);
+        }
+    }
+
+    /// Takes the songs Banana added out of Up next, for a new start. `None` when there are none.
+    fn take_autoplay(&mut self) -> Option<RemovedRows> {
+        if let Some(songs) = &mut self.apple_aside {
+            songs.drop_autoplay();
+        }
+        let autos: BTreeSet<_> = self
+            .queue
+            .tail
+            .iter()
+            .filter(|entry| entry.origin == Origin::Auto)
+            .map(|entry| entry.id)
+            .collect();
+        (!autos.is_empty())
+            .then(|| RemovedRows::take(&mut self.queue.tail, &autos, &self.queue.played))
+    }
+
+    /// A song Banana added that the listener moved by hand is theirs.
+    fn claim(&mut self, id: EntryId) {
+        if let Some(entry) = self
+            .queue
+            .tail
+            .iter_mut()
+            .find(|entry| entry.id == id && entry.origin == Origin::Auto)
+        {
+            entry.origin = Origin::Queued;
+        }
     }
 
     fn queue_add_to_end(
@@ -1604,9 +1724,15 @@ impl Session {
         if count == 0 {
             return;
         }
+        let returned = self.played_among(&[&picks, &lane, &tail]);
         let undo = self.record(
             UndoLabel::Clear { cleared: count },
-            UndoAction::RestoreSkipped { picks, lane, tail },
+            UndoAction::RestoreSkipped {
+                picks,
+                lane,
+                tail,
+                returned,
+            },
         );
         self.put_round_away(undo);
         changes.load();
@@ -1676,11 +1802,33 @@ impl Session {
             .collect();
         let title = title.unwrap_or(first);
         if placement == SoundCloudPlacement::Now {
+            // A new start like any other: the songs Autoplay picked leave, and one Undo step puts everything back.
+            let (previous, playing, position_ms) =
+                (self.queue.current.clone(), self.playing, self.position_ms);
+            let autos = self.take_autoplay();
             let current = entries.remove(0);
+            let started = current.id;
+            let rest = entries.iter().map(|entry| entry.id).collect();
             for (at, entry) in entries.into_iter().enumerate() {
                 self.queue.picks.insert(at, entry);
             }
             self.start(current, true, changes);
+            if let Some(autos) = autos {
+                let count = autos.len() as u32;
+                let undo = self.record(
+                    UndoLabel::AutoplayCleared { count },
+                    UndoAction::RestoreStart {
+                        started,
+                        previous,
+                        playing,
+                        position_ms,
+                        autos,
+                        taken: None,
+                        source: Some(Box::new(UndoAction::RemoveInserted { entries: rest })),
+                    },
+                );
+                changes.say(NoticeKind::AutoplayCleared { count }, undo);
+            }
             return;
         }
         let undo = self.record(
@@ -1770,6 +1918,10 @@ impl Session {
         }
         self.history.remove(id);
         self.queue.played.insert(id);
+        // It plays again, so an earlier step must not put it back.
+        for step in &mut self.undo {
+            step.action.played_now(id);
+        }
         self.position_ms = 0;
         self.seek_preview = None;
         self.ended = false;
@@ -1949,6 +2101,14 @@ impl Session {
         });
     }
 
+    /// The songs in `groups` that have played and are upcoming again, for an Undo step to put back.
+    fn played_among(&self, groups: &[&[Entry]]) -> BTreeSet<EntryId> {
+        (groups.iter().copied().flatten())
+            .map(|entry| entry.id)
+            .filter(|id| self.queue.played.contains(id))
+            .collect()
+    }
+
     fn record(&mut self, label: UndoLabel, action: UndoAction) -> Option<UndoToken> {
         let limit = self.config.undo_depth.min(UNDO_DEPTH);
         if limit == 0 {
@@ -2013,7 +2173,14 @@ impl Session {
         {
             let (_, mut round, next_round) = self.replaced_rounds.remove(at);
             self.take_back_next_round();
-            if !matches!(step.action, UndoAction::RestoreSource { .. }) {
+            if !matches!(
+                step.action,
+                UndoAction::RestoreSource { .. }
+                    | UndoAction::RestoreStart {
+                        source: Some(_),
+                        ..
+                    }
+            ) {
                 // Back from a cleared queue: what has played since still belongs to the round.
                 for entry in &self.round.songs {
                     round.log(entry);
@@ -2030,7 +2197,43 @@ impl Session {
             // The song belongs to this round, or plays before the next one.
             self.take_back_next_round();
         }
-        let position = step.action.apply(&mut self.queue);
+        let position = match step.action {
+            UndoAction::RestoreStart {
+                previous,
+                playing,
+                position_ms,
+                autos,
+                taken,
+                source,
+                ..
+            } => {
+                if let Some(source) = source {
+                    source.apply(&mut self.queue);
+                }
+                // The songs added for the song being left go too.
+                self.queue.tail.retain(|entry| entry.origin != Origin::Auto);
+                // Without a song to go back to, the taken one stays current.
+                if previous.is_some()
+                    && let Some(taken) = taken
+                {
+                    let (group, index, entry) = *taken;
+                    self.queue.played.remove(&entry.id);
+                    let items = self.queue.group_mut(group);
+                    items.insert(index.min(items.len()), entry);
+                }
+                autos.restore(&mut self.queue.tail);
+                if let Some(previous) = previous {
+                    // Taken first, so the song being left does not go into history.
+                    self.queue.current = None;
+                    // Previous can have put it back in Up next since.
+                    self.queue.remove(previous.id);
+                    self.start(previous, playing, changes);
+                    self.position_ms = position_ms;
+                }
+                None
+            }
+            action => action.apply(&mut self.queue),
+        };
         self.refill();
 
         changes.load();

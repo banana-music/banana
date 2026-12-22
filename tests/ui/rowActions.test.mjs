@@ -106,8 +106,8 @@ test('song menu omits options that cannot work and keeps Apple local likes hones
  assert.equal(labelsOf(songMenuItems(upload)).includes('Like song'), false, 'an upload without a catalog id has no stable like');
  const sc = { id: 'sc.menu', transient: true, sc: { link: 'https://soundcloud.com/a/b' } };
  Lib.songs.set(sc.id, sc);
- assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud'], 'a SoundCloud item plays through the host link path, is liked on this PC, copies its real link, shares and opens its page, with no library write, playlist or radio');
- assert.deepEqual(labelsOf(songMenuItems(sc.id, { playable: false })), ['Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud'], 'an unavailable SoundCloud row keeps only what works');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'a SoundCloud item plays through the host link path, is liked on this PC, copies its real link, shares and opens its page, with no library write, playlist or radio');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id, { playable: false })), ['Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'an unavailable SoundCloud row keeps only what works');
  const playlist = { id: 'sc.set', transient: true, sc: { link: 'https://soundcloud.com/a/sets/b' } };
  Lib.songs.set(playlist.id, playlist);
  assert.equal(labelsOf(songMenuItems(playlist.id)).includes('Like song'), false, 'a playlist is not a song');
@@ -932,7 +932,7 @@ test('artist top songs, Apple artist circles and Home playlist cards show More a
  // Local artist top songs: every big row gets a focusable More beside it that carries the song and opens the shared song menu.
  Lib.artists.set('ar.mae-ellis', {id: 'ar.mae-ellis', name: 'Mae Ellis', avatar: ['#2C4A60', '#C7D6E2', '#142330']});
  const artistHtml = viewArtist('ar.mae-ellis');
- assert.match(artistHtml, /<div class="toprow" role="listitem"><button class="bigrow[^"]*" data-act="playTop" data-ctx="[^"]+" data-id="[^"]+" data-song="([^"]+)"/);
+ assert.match(artistHtml, /<div class="toprow" role="listitem"><div class="bigrow[^"]*linked" data-song="([^"]+)"><button class="bighit" data-act="playTop" data-ctx="[^"]+" data-id="[^"]+"/);
  const topSong = /<span class="topacts"><button class="iconbtn topmore" data-act="rowMore" data-song="([^"]+)" aria-haspopup="menu" aria-expanded="false" aria-label="More options for [^"]+">/.exec(artistHtml)[1];
  const topMore = fakeRow(topSong, { dataset: { act: 'rowMore', song: topSong }, classList: { contains: () => false } });
  topMore.setAttribute = () => {}; topMore.getAttribute = () => null;

@@ -1,9 +1,8 @@
 import {sleepButtonLabel, sleepStatus} from '../sleepTimer.js';
 import {scCredit} from '../soundcloud.js';
 import {songInfo, openSongInfo} from '../songInfo.js';
-import {album} from '../state.js';
 import {esc} from '../ui/dom.js';
-import {artistLinkHtml} from '../ui/links.js';
+import {albumLinkHtml, artistLinkHtml} from '../ui/links.js';
 import {fsLyricsOpen, registerNowPlayingAction, registerNowPlayingSlot, toggleFsLyrics} from './fullscreen.js';
 import {toggleSleepMenu} from './nowplaying.js';
 
@@ -22,8 +21,7 @@ import {toggleSleepMenu} from './nowplaying.js';
 export function realCreditsHtml(s) {
  const m = songInfo(s.id, s);
  if (!m) return '';
- const al = s.albumId ? album(s.albumId) : null;
- const albumCell = m.album ? (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(m.album)) : '';
+ const albumCell = m.album ? albumLinkHtml(s) || esc(m.album) : '';
  const link = m.link ? '<a class="textlink" href="' + esc(m.link.url) + '" target="_blank" rel="noopener noreferrer">' + esc(m.link.service) + '</a>' : '';
  const rows = [['Artist', artistLinkHtml(s)], ['Album', albumCell], ['Year', esc(m.year)], ['Length', esc(m.duration)], ['From', esc(m.source)],
   ['Label', esc(m.label)], ['Writers', esc(m.writers)], ['Producers', esc(m.producers)], ['Composers', esc(m.composers)], ['Link', link]].filter(r => r[1]);

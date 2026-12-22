@@ -7,8 +7,8 @@ use banana_core::discord::{
     CardTime, DiscordCard, LineOrder, MemberName, OpenSongIn, SmallImage, WhenPaused,
 };
 use banana_core::sound::{
-    BANDS, BitDepthChoice, EqPreset, Loudness, Normalization, OutputQuality, ResamplerQuality,
-    SampleRateChoice, Steps,
+    AppleEqualizer, BANDS, BitDepthChoice, EqPreset, Loudness, Normalization, OutputQuality,
+    ResamplerQuality, SampleRateChoice, Steps,
 };
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,8 @@ pub struct SoundChange {
     pub preset: Option<EqPreset>,
     /// The Custom curve, in half decibels, one value per band.
     pub custom: Option<Steps>,
+    /// The listener's answer about Apple Music songs: the equalizer changes them too, or not.
+    pub apple_eq: Option<bool>,
     pub normalization: Option<Normalization>,
     /// Fade the end of a local song into the next one.
     pub crossfade: Option<bool>,
@@ -114,6 +116,8 @@ pub struct SoundSnapshot {
     pub steps: Steps,
     /// The saved Custom curve.
     pub custom: Steps,
+    /// Whether the equalizer changes Apple Music songs. While this is `ask`, the page asks before the first one it would.
+    pub apple_eq: AppleEqualizer,
     pub normalization: Normalization,
     pub crossfade: bool,
     /// The saved fade length in seconds, whether or not crossfade is on.
@@ -152,6 +156,9 @@ pub struct SettingsSnapshot {
     pub locked: Vec<LockedSetting>,
     /// Folder roots as display text only. Empty until local folders exist.
     pub folders: Vec<PlainText>,
+    /// The entries of `folders` that cannot be reached just now, such as one on an unplugged drive. Their songs stay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<PlainText>,
     pub scan: ScanStatus,
     /// Changes when the local library does. A page asks for the library again after a scan only when it did.
     pub library_rev: u32,
@@ -169,6 +176,17 @@ pub struct AudioOutputSnapshot {
     pub switch_failed: bool,
     /// The saved output choices for local files. A page that gets this may offer them; an older host leaves it out.
     pub quality: OutputQuality,
+    /// The web players that play on the Windows default although another device is chosen. An older host leaves it out.
+    pub web_fallback: Vec<WebPlayer>,
+}
+
+/// A player that is a web page, which gets its output device by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum WebPlayer {
+    #[serde(rename = "appleMusic")]
+    AppleMusic,
+    #[serde(rename = "soundcloud")]
+    SoundCloud,
 }
 
 /// The `setSetting` keys that change the output choices for local files.

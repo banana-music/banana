@@ -839,3 +839,59 @@ mod reading_lyrics {
         assert_eq!(found(&path), None);
     }
 }
+
+#[test]
+fn a_missing_folder_keeps_its_songs_until_it_returns_or_is_removed() {
+    let temp = TempDir::new();
+    let (drive, here) = (temp.0.join("drive"), temp.0.join("here"));
+    for folder in [&drive, &here] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("01.wav"), wav()).unwrap();
+    }
+    fs::write(here.join("02.wav"), wav()).unwrap();
+    let roots = [drive.clone(), here.clone()];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(first.library.songs.len(), 3);
+
+    let unplugged = temp.0.join("unplugged");
+    fs::rename(&drive, &unplugged).unwrap();
+    // A file deleted from a folder that is there still goes.
+    fs::remove_file(here.join("02.wav")).unwrap();
+    let away = scan(&roots, &first.cache, &art, &cancel, |_| {});
+    assert_eq!(away.library.songs.len(), 2);
+
+    // It is still there after a restart, and after another scan.
+    away.cache.save(&temp.0).unwrap();
+    let loaded = ScanCache::load(&temp.0);
+    assert_eq!(loaded.snapshot(&roots, &art).unwrap().0, away.library);
+    let again = scan(&roots, &loaded, &art, &cancel, |_| {});
+    assert_eq!(again.library, away.library);
+
+    // The artwork cache is cleared before any scan noticed the folder had gone.
+    let cleared = scan(&roots, &first.cache.without_art(), &art, &cancel, |_| {});
+    assert_eq!(cleared.library.songs.len(), 2);
+
+    // Removed in Settings: its songs go.
+    let removed = scan(
+        std::slice::from_ref(&here),
+        &again.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(removed.library.songs.len(), 1);
+
+    fs::rename(&unplugged, &drive).unwrap();
+    let back = scan(&roots, &again.cache, &art, &cancel, |_| {});
+    let ids = |library: &LocalLibrary| {
+        library
+            .songs
+            .iter()
+            .map(|song| song.id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(back.library.songs.len(), 2);
+    assert!(ids(&back.library).is_subset(&ids(&first.library)));
+}

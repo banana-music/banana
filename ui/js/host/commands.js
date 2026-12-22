@@ -11,7 +11,7 @@ import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
 import {isSongPlayable} from '../providers.js';
-import {cancelAutoplay, wantRelated, cancelRelated} from '../radio.js';
+import {cancelAutoplay, wantRelated} from '../radio.js';
 import {WIRE, cleanMix} from '../logic/appleWire.js';
 import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
@@ -184,7 +184,8 @@ export const A = {
   if (!playable.length || (pick && pickedAt < 0)) return;
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
-  cancelRelated();
+  // A batch still on its way for the old song must not land in the new queue.
+  cancelAutoplay();
   // The host only accepts a position in its full playlist. A subset goes as a list of its own.
   const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
    playable.every((id, index) => id === contextPlaylist.songIds[index]);
@@ -252,7 +253,7 @@ export const A = {
  startTracks(tracks, src, shuffle = false) {
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
-  cancelRelated();
+  cancelAutoplay();
   cancelQueueJobs();
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
   return startList(tracks, src);
@@ -277,7 +278,7 @@ export const A = {
   }
   noteSongDirection('next');
   PLAY.bounded = false;
-  cancelRelated();
+  cancelAutoplay();
   if (!live) return Sim.now(id);
   cancelQueueJobs();
   const link = scTrackLink(song(id));
@@ -314,6 +315,12 @@ export const A = {
   if (!tracks.length) return;
   const group = tracks.length > 1 ? quiet(tracks.length, 'addedAtEnd', tracks.length + ' songs added to the end of the queue') : null;
   queueTracks('addToEnd', tracks, group);
+ },
+ /* Songs Banana chose itself (radio.js). The host marks them, and takes them out again when the listener starts something
+    else; they come without a toast and without Undo steps of their own. */
+ appendAutoplay(ids) {
+  if (!live) return A.addToQueue(ids);
+  for (const track of ids.map(metaOf).filter(Boolean)) send('appendAutoplay', {track});
  },
  toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
@@ -413,6 +420,7 @@ export const NOTICE = {
  cleared: k => 'Cleared ' + k.count + (k.count === 1 ? ' song' : ' songs') + ' from Up next',
  removedMany: k => k.count + ' songs removed from Up next',
  nothingNew: () => 'All songs already queued',
+ autoplayCleared: k => 'Removed ' + k.count + (k.count === 1 ? ' autoplay song' : ' autoplay songs') + ' from Up next',
  removed: k => k.title + ' removed', moved: k => k.title + ' moved to ' + k.position, jumped: k => 'Jumped to ' + k.title,
  started: k => 'Started ' + field(k, 'sourceTitle', 'source_title'),
  undoApplied: () => 'Undone', undoUnavailable: () => 'That change can no longer be undone', nothingToUndo: () => 'Nothing to undo',
