@@ -792,7 +792,7 @@ fn the_snapshot_says_for_how_long_the_current_song_fades_in() {
             ..
         })
     ));
-    command(&mut s, Command::Pause);
+    command(&mut s, Command::TogglePlay);
     assert_eq!(fading(&s), Some(6_000), "a pause holds it");
     assert!(s.handle(report(a, 0)).is_empty(), "another song");
     assert_eq!(s.handle(report(b, 0)).len(), 1);
