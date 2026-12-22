@@ -703,6 +703,7 @@ fn favorite_tracks_follow_the_next_route_of_whichever_playlist_the_helper_found(
         next("/v1/me/library/playlists/p.fav/tracks?offset=25"),
         Some(25)
     );
+    // Without entries nothing says that the list goes on, whatever the link looks like.
     for bad in [
         "/v1/me/library/playlists/../tracks?offset=25",
         "/v1/me/library/songs?offset=25",
@@ -710,6 +711,26 @@ fn favorite_tracks_follow_the_next_route_of_whichever_playlist_the_helper_found(
     ] {
         assert_eq!(next(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn favorite_tracks_go_on_behind_the_last_entry_until_apples_total_or_an_empty_page() {
+    let page = |entries: usize, offset: u32, next: Value, total: Value| {
+        let mut data = vec![lib_song_item("i.one", "Loved", None); entries];
+        // An entry that is not shown still takes up a place in Apple's list.
+        if let Some(last) = data.last_mut() {
+            last["type"] = json!("library-music-videos");
+        }
+        let body = json!({"data": data, "next": next, "meta": {"total": total}});
+        let page = parse_favorite_tracks(&body, 25, offset, None).expect("parses");
+        (page.next_offset, page.total)
+    };
+    let odd = json!("/v1/me/library/playlists/p.fav/tracks?offset=50&unknown=1");
+    assert_eq!(page(25, 25, Value::Null, json!(812)), (Some(50), Some(812)));
+    assert_eq!(page(25, 25, odd, json!(812)), (Some(50), Some(812)));
+    assert_eq!(page(24, 25, Value::Null, Value::Null), (Some(49), None));
+    assert_eq!(page(12, 800, Value::Null, json!(812)), (None, Some(812)));
+    assert_eq!(page(0, 812, Value::Null, Value::Null), (None, None));
 }
 
 #[test]

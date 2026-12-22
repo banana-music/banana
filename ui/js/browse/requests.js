@@ -9,7 +9,7 @@ import {artKey} from '../ui/art.js';
 import {setSidebarApple} from '../providers.js';
 import {backStack, fwdStack, route, setRoute} from '../router.js';
 import {toast} from '../ui/toast.js';
-import {AB, HOME_FEEDS, SIDEBAR_VIEW, colKey, colOf, detailViewOf, homeOn, isSidebar, isStaleCode, newEntry, purgeSongs, retire, sideItems, touch, viewOn} from './collections.js';
+import {AB, HOME_FEEDS, SIDEBAR_VIEW, colKey, colOf, detailViewOf, homeOn, isSidebar, isStaleCode, listPages, listRows, newEntry, purgeSongs, retire, sideItems, touch, viewOn} from './collections.js';
 import {relinkSaved, savedRowsFor} from './savedPlaylists.js';
 import {announceLoading, repaintFor} from './pageUpdates.js';
 
@@ -438,13 +438,13 @@ export function refreshLiked() {
  const e = colOf('favorites');
  if (e && e.reqId === null && e.state !== 'idle' && Date.now() - (e.askedAt || 0) >= FAVORITES_FRESH_MS) request(e, 'refresh');
 }
-/* Library and Liked first loads quietly follow cursors until enough rows are loaded for the initial view. The host cooldown
+/* Library first loads quietly follow cursors until enough rows are loaded for the initial view, Liked until it has them all. The host cooldown
    is respected through followLater; the page bound mirrors the sidebar follow. */
 export function autoFollow(entry) {
- const home = entry.view === 'recommendations';
+ const home = entry.view === 'recommendations', all = entry.view === 'favorites';
  if (!(home || AUTO_FOLLOW_VIEWS.has(entry.view)) || entry.detail || isSidebar(entry)) return;
  if (!appleConnected() || entry.reqId !== null || entry.follow || entry.state !== 'done' || entry.more !== 'idle') return;
- if (entry.items.length >= (home ? HOME_GROUP_TARGET : LIBRARY_FIRST_TARGET) || entry.cursor === null || (entry.pages || 1) >= (home ? HOME_FOLLOW_MAX_PAGES : LIBRARY_FOLLOW_MAX_PAGES)) return;
+ if (entry.items.length >= (home ? HOME_GROUP_TARGET : all ? listRows(entry.view) : LIBRARY_FIRST_TARGET) || entry.cursor === null || (entry.pages || 1) >= (home ? HOME_FOLLOW_MAX_PAGES : all ? listPages(entry.view) : LIBRARY_FOLLOW_MAX_PAGES)) return;
  followLater(entry, entry.cursor, true, false);
 }
 /* quiet: asked by the sidebar, so a page it brings moves no focus and says nothing. */

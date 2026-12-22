@@ -95,4 +95,5 @@ test('favoriteTracks says not found without a tagged playlist, and is empty when
   await configure(empty.ctl);
   await empty.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
   assert.deepEqual((await askFavorites(empty, 3)).payload, { ok: true, data: { data: [] } });
+  assert.deepEqual((await askFavorites(empty, 4, { offset: 800 })).payload, { ok: true, data: { data: [] } }, 'a page behind the last song ends the list');
 });

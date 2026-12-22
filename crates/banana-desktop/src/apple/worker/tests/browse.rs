@@ -322,7 +322,7 @@ fn recommendations_shelves_and_recent_cards_open_through_opaque_references() {
     assert_eq!(favorites.4.len(), 1);
     assert!(
         rig.browse_sent()
-            .contains(&("favoriteTracks".to_string(), 25, 0))
+            .contains(&("favoriteTracks".to_string(), 100, 0))
     );
 
     // Recent returns typed album and playlist cards; each card's reference opens its own detail view.

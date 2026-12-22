@@ -82,7 +82,9 @@ tells it apart by the `favorited` tag, so the helper does the same. It reads `/v
 `extend[library-playlists]=tags`, 100 at a time and at most 1,000 playlists, from `amp-api.music.apple.com` and then from
 `api.music.apple.com` if that fails. It then reads `/v1/me/library/playlists/<id>/tracks`. A later page reuses the id, a first
 page looks again, and signing out forgets it. With no tagged playlist the answer is `api-failed` with status 404. A tagged
-playlist with no songs, which Apple answers with 404, is an empty page. This is undocumented and can stop working.
+playlist with no songs, and a page behind the last song, which Apple answers with 404, is an empty page. The host reads the
+whole list, 100 songs at a time and up to 2,000. When a page has no usable `next` link, it goes on behind the last entry until
+Apple's total or an empty page. This is undocumented and can stop working.
 
 ### Writes
 

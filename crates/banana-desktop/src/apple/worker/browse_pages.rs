@@ -2,7 +2,90 @@
 
 use super::*;
 
+/// How many page records one collection keeps.
+fn page_limit(key: &BrowseCollectionKey) -> usize {
+    match key {
+        BrowseCollectionKey::Favorites => MAX_FAVORITES_PAGES,
+        _ => MAX_BROWSE_PAGES_PER_COLLECTION,
+    }
+}
+
 impl<P: HelperPort> Worker<P> {
+    /// Stores one answer of the Favorite Songs playlist as pages of [`BROWSE_PAGE_ROWS`] rows. The first one answers the
+    /// request; the others wait in the cache, where the cursor of the page before finds them without another read.
+    pub(super) fn commit_favorites(
+        &mut self,
+        job: BrowseJob,
+        page: TrackPage,
+        out: &mut Vec<WorkerOut>,
+        now: Duration,
+    ) {
+        // Numbers only: enough to tell a list that ended from one that was cut off.
+        out.push(WorkerOut::Log(format!(
+            "apple browse favorites: from {}, {} songs, {} not shown, total {}, next {}",
+            job.offset,
+            page.tracks.len(),
+            page.unplayable + page.unsupported + page.malformed,
+            page.total.map_or("unknown".to_owned(), |n| n.to_string()),
+            page.next_offset
+                .map_or("none".to_owned(), |n| n.to_string()),
+        )));
+        let (first, view, generation, revision, active_id) = (
+            job.offset,
+            job.template.view,
+            job.generation,
+            job.revision,
+            job.active_id,
+        );
+        let (total, next_offset) = (page.total, page.next_offset);
+        let mut hidden = (page.unplayable, page.unsupported, page.malformed);
+        let mut tracks = page.tracks.into_iter().peekable();
+        let (mut job, mut offset) = (Some(job), first);
+        loop {
+            let rows: Vec<_> = tracks.by_ref().take(BROWSE_PAGE_ROWS).collect();
+            let last = tracks.peek().is_none();
+            let following = offset.saturating_add(BROWSE_PAGE_ROWS as u32);
+            // What is not shown counts for the first page, the one whose size says whether the list ended.
+            let (unplayable, unsupported, malformed) = std::mem::take(&mut hidden);
+            let part = TrackPage {
+                tracks: rows,
+                unplayable,
+                unsupported,
+                malformed,
+                next_offset: if last { next_offset } else { Some(following) },
+                total,
+            };
+            let job = job.take().unwrap_or_else(|| BrowseJob {
+                active_id,
+                waiters: Vec::new(),
+                template: AppleBrowseRequest {
+                    view,
+                    detail: None,
+                    cursor: None,
+                    refresh: false,
+                    query: None,
+                },
+                refresh: false,
+                generation,
+                key: BrowseCollectionKey::Favorites,
+                revision,
+                scope: self.browse.scope(),
+                offset,
+                limit: BROWSE_PAGE_ROWS as u8,
+                attempt: 1,
+                search_fallback: None,
+                pending: None,
+                in_flight: false,
+                not_before: now,
+            });
+            self.browse_commit(job, BrowseOutcome::Tracks(part), out, now);
+            if last {
+                return;
+            }
+            offset = following;
+        }
+    }
+
     /// Stores one successful page, issues its opaque next cursor, enforces the bounded cache and answers waiters.
     pub(super) fn browse_commit(
         &mut self,
@@ -123,13 +206,13 @@ impl<P: HelperPort> Worker<P> {
         self.browse.total_bytes += bytes;
         self.browse.touch(&job.key);
 
-        // At most eight page records per collection: the oldest page and its cursor and bindings go first.
+        // A bounded number of page records per collection: the oldest page and its cursor and bindings go first.
         loop {
             let overflow = self
                 .browse
                 .collections
                 .get(&job.key)
-                .is_some_and(|collection| collection.pages.len() > MAX_BROWSE_PAGES_PER_COLLECTION);
+                .is_some_and(|collection| collection.pages.len() > page_limit(&job.key));
             if !overflow {
                 break;
             }
@@ -209,8 +292,8 @@ impl<P: HelperPort> Worker<P> {
             self.browse_artist_links(&items, out);
         }
         // Emit the page first, then name its covers. A page that was not kept in the cache has no live scope to bind its
-        // art to, so it gets placeholder covers.
-        if still_cached {
+        // art to, so it gets placeholder covers. The covers of a page nobody has seen yet are named when it is served.
+        if still_cached && delivered {
             self.tell_browse_art(
                 job.generation,
                 collection_scope.clone(),
@@ -276,12 +359,22 @@ impl<P: HelperPort> Worker<P> {
         keep: &BrowseCollectionKey,
         out: &mut Vec<WorkerOut>,
     ) {
-        while self.browse.total_bytes > BROWSE_CACHE_BYTES {
+        loop {
+            let favorites = self
+                .browse
+                .collections
+                .get(&BrowseCollectionKey::Favorites)
+                .map_or(0, |collection| collection.bytes);
+            if self.browse.total_bytes.saturating_sub(favorites) <= BROWSE_CACHE_BYTES {
+                break;
+            }
             let Some(victim) = self
                 .browse
                 .collections
                 .iter()
-                .filter(|(_, collection)| !collection.pages.is_empty())
+                .filter(|(key, collection)| {
+                    **key != BrowseCollectionKey::Favorites && !collection.pages.is_empty()
+                })
                 .min_by_key(|(_, collection)| collection.last_used)
                 .map(|(key, _)| key.clone())
             else {
@@ -803,6 +896,7 @@ pub(super) fn outcome_total(outcome: &BrowseOutcome) -> Option<u32> {
         BrowseOutcome::LibraryAlbums(page) => page.total,
         BrowseOutcome::LibraryArtists(page) => page.total,
         BrowseOutcome::LibraryPlaylists(page) => page.total,
+        BrowseOutcome::Tracks(page) => page.total,
         _ => None,
     }
 }

@@ -536,7 +536,7 @@
         send('apiResult', out, id);
         return;
       }
-      // Apple answers 404 for the songs of a playlist that has none.
+      // Apple answers 404 for the songs of a playlist that has none, and for a page behind its last song.
       await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, undefined, true);
     }
 
@@ -570,7 +570,7 @@
           send('apiResult', okResult, id);
         }
       } catch (e) {
-        if (emptyOn404 && params.offset === 0 && failedStatus(e) === 404) {
+        if (emptyOn404 && failedStatus(e) === 404) {
           send('apiResult', { ok: true, data: { data: [] } }, id);
           return;
         }
