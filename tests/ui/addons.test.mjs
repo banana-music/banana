@@ -320,8 +320,8 @@ test('SoundCloud artists, albums and playlists from catalogSearch land after the
    selectSource('soundcloud');
    setRoute({name: 'search', q: 'inoqx'});
    viewSearch('inoqx');
-   await new Promise(resolve => setTimeout(resolve, 300));
-   assert.deepEqual(asked, ['songs inoqx', 'found inoqx'], 'both go out at once, the songs first');
+   await new Promise(resolve => setTimeout(resolve, 500));
+   assert.deepEqual(asked, ['songs inoqx', 'found inoqx'], 'the songs go first, the rest once typing has paused');
    songs();
    // The songs are up while the artists are still on their way, and no message says that more is coming.
    const early = viewSearch('inoqx');
@@ -378,7 +378,7 @@ test('SoundCloud artists, albums and playlists from catalogSearch land after the
    onAddons(addon(['search', 'catalogSearch']));
    setRoute({name: 'search', q: 'inoqx b'});
    viewSearch('inoqx b');
-   await new Promise(resolve => setTimeout(resolve, 300));
+   await new Promise(resolve => setTimeout(resolve, 500));
    songs();
    found();
    const noPages = viewSearch('inoqx b');
@@ -390,7 +390,7 @@ test('SoundCloud artists, albums and playlists from catalogSearch land after the
    selectSource('soundcloud');
    setRoute({name: 'search', q: 'inoqx again'});
    viewSearch('inoqx again');
-   await new Promise(resolve => setTimeout(resolve, 300));
+   await new Promise(resolve => setTimeout(resolve, 500));
    assert.equal(asked.at(-1), 'songs inoqx again');
    songs();
    found();
@@ -415,7 +415,7 @@ test('artists that land late push nothing down, and only what is missing is aske
  const songs = tracks => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks}});
  const found = (payload, id = foundId) => onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: id, artists: [], collections: [], failed: false, ...payload}});
  const track = [{identity: {soundCloud: 'https://soundcloud.com/uploader/late-drive'}, title: 'Late Drive', artist: 'uploader', durationMs: 1000}];
- const typed = async (q, wait = 300) => { setRoute({name: 'search', q}); resetProviderSearch(); viewSearch(q); if (wait) await new Promise(resolve => setTimeout(resolve, wait)); };
+ const typed = async (q, wait = 500) => { setRoute({name: 'search', q}); resetProviderSearch(); viewSearch(q); if (wait) await new Promise(resolve => setTimeout(resolve, wait)); };
  try {
   await withBridge({
    providerSearch: payload => { asked.push('songs ' + payload.query); return songsId = ++nextId; },
@@ -455,7 +455,7 @@ test('artists that land late push nothing down, and only what is missing is aske
    asked.length = 0;
    await typed('late driv', 0);
    assert.match(viewSearch('late driv'), /late-drive/);
-   await new Promise(resolve => setTimeout(resolve, 300));
+   await new Promise(resolve => setTimeout(resolve, 500));
    assert.deepEqual(asked, ['found late driv']);
    found({artists: [scArtist(3)]});
    assert.match(viewSearch('late driv'), /data-sc-ref="https:\/\/soundcloud\.com\/late-3"/);
@@ -501,7 +501,7 @@ test('artists that land late push nothing down, and only what is missing is aske
 });
 
 test('a request for artists that gets lost ends after a time limit and can be tried again', async t => {
- t.mock.timers.enable({apis: ['setTimeout']});
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  resetAddons();
  const asked = [];
  let nextId = 800, songsId = 0, foundId = 0;
@@ -519,7 +519,8 @@ test('a request for artists that gets lost ends after a time limit and can be tr
     setRoute({name: 'search', q});
     resetProviderSearch();
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
+    t.mock.timers.tick(150);
     songs(tracks);
     // A healthy request can wait 15 s for the one before it and then take 15 s of its own.
     t.mock.timers.tick(31999);
@@ -548,7 +549,7 @@ test('a request for artists that gets lost ends after a time limit and can be tr
 });
 
 test('going back to a query without songs says it is searching until its artists are answered', async t => {
- t.mock.timers.enable({apis: ['setTimeout']});
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  resetAddons();
  let nextId = 900, songsId = 0, foundId = 0, asked = 0;
  const songs = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks: []}});
@@ -559,23 +560,27 @@ test('going back to a query without songs says it is searching until its artists
    selectSource('soundcloud');
    // Left before the artists were answered, and left after they failed.
    for (const [q, before] of [['quiet', () => {}], ['quiet too', () => found(true)]]) {
+    t.mock.timers.tick(500);
     asked = 0;
     setRoute({name: 'search', q});
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
+    t.mock.timers.tick(150);
     songs();
     before();
     setRoute({name: 'search', q: 'other'});
     viewSearch('other');
+    // Long enough for the other query to be sent.
+    t.mock.timers.tick(500);
     setRoute({name: 'search', q});
     // The first drawing, before the request goes out, and the one after it.
-    for (const wait of [0, 250]) {
+    for (const wait of [0, 400]) {
      t.mock.timers.tick(wait);
      const html = viewSearch(q);
      assert.match(html, /Searching SoundCloud\.\.\./);
      assert.doesNotMatch(html, /No results|Could not/);
     }
-    assert.equal(asked, 2);
+    assert.equal(asked, 3);
     found(false);
     const done = viewSearch(q);
     assert.match(done, /No results/);
@@ -590,7 +595,7 @@ test('going back to a query without songs says it is searching until its artists
 });
 
 test('an add-on without catalogSearch (0.2.0) searches as before even on a Banana that can ask for artists', async t => {
- t.mock.timers.enable({apis: ['setTimeout']});
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  resetAddons();
  const asked = [];
  let nextId = 950, songsId = 0;
@@ -607,7 +612,8 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
    for (const [q, tracks, shown] of [['plain', [track], /data-song=/], ['plain nothing', [], /No results/]]) {
     setRoute({name: 'search', q});
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
+    t.mock.timers.tick(150);
     songs(tracks);
     // The answer is final at once: nothing more is on its way, and no time limit for artists runs out later.
     const done = viewSearch(q);
@@ -618,17 +624,20 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
    }
    // Going back to a kept answer asks for nothing.
    setRoute({name: 'search', q: 'plain'});
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
+   t.mock.timers.tick(150);
    assert.match(viewSearch('plain'), /data-song=/);
    assert.doesNotMatch(viewSearch('plain'), /Searching SoundCloud/);
    // A failed search is tried again as a search, as before.
    setRoute({name: 'search', q: 'plain broken'});
    viewSearch('plain broken');
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
+   t.mock.timers.tick(150);
    songs([], true);
    assert.match(viewSearch('plain broken'), /Could not reach SoundCloud\./);
    searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
+   t.mock.timers.tick(150);
    assert.deepEqual(asked, ['songs plain', 'songs plain nothing', 'songs plain broken', 'songs plain broken']);
   });
  } finally {
@@ -979,10 +988,10 @@ test('Transient provider search songs are evicted on replacement, reset, and lib
    viewSearch('alpha');
    assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
 
-   // Replacing the search with a new query evicts the old transient search song.
+   // The old songs stay until the new query is answered, then they are evicted.
    setRoute({name: 'search', q: 'beta'});
    viewSearch('beta');
-   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), false);
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
    assert.equal(Lib.songs.has('sc.queued-1'), true);
 
    await new Promise(resolve => setTimeout(resolve, 300));
@@ -1153,6 +1162,39 @@ test('Add-on songs play and queue from the standard results, and take the length
  }
 });
 
+test('typing quickly sends no request for artists and albums until it pauses', async t => {
+ resetAddons();
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+ const asked = [];
+ let nextId = 1200, songsId = 0;
+ // A millisecond at a time, so a timer set by another one starts at the right moment.
+ const pass = ms => { while (ms--) t.mock.timers.tick(1); };
+ try {
+  await withBridge({
+   providerSearch: () => songsId = ++nextId,
+   providerSearchCatalog: payload => { asked.push(payload.query); return ++nextId; }
+  }, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
+   selectSource('all');
+   // A key every 300 ms: slow enough for song searches to go out and be answered, too fast for the rest.
+   for (const q of ['lov', 'love', 'lover', 'lovers']) {
+    setRoute({name: 'search', q});
+    viewSearch(q);
+    pass(250);
+    onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks: []}});
+    pass(50);
+   }
+   // The last key was 300 ms ago, and its songs were asked for later than that: only the key counts.
+   pass(99);
+   assert.deepEqual(asked, []);
+   pass(1);
+   assert.deepEqual(asked, ['lovers']);
+  });
+ } finally {
+  resetAddons();
+ }
+});
+
 test('Settings can forget a SoundCloud session that failed to restore', async () => {
  resetAddons();
  const sent = [];
@@ -1169,5 +1211,13 @@ test('Settings can forget a SoundCloud session that failed to restore', async ()
   assert.equal(addonSignOut(addon.id), false);
  });
  assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));
+ resetAddons();
+});
+
+test('a disclaimer is shown whole when its letters take two code units each', () => {
+ resetAddons();
+ const disclaimer = '\u{1f34c}'.repeat(450);
+ onAddons({addons: [{id: 'mine', name: 'Mine', version: '0.1.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer, state: 'off'}]});
+ assert.equal(ADDONS.list[0].disclaimer, disclaimer);
  resetAddons();
 });

@@ -256,7 +256,7 @@ fn recent_tracks_parse_catalog_and_library_rows() {
         lib_song_item("i.upload", "Upload Only", None),
         json!({"id": "songs", "type": "songs", "attributes": {"name": "No Params", "artistName": "A"}}),
         json!({"id": "v", "type": "music-videos", "attributes": {"name": "Video"}}),
-        json!({"id": "bad", "type": "library-songs", "attributes": {"name": "Broken"}}),
+        json!({"id": "bad", "type": "library-songs", "attributes": {"name": "Broken", "artistName": 7}}),
     ];
     let next = "/v1/me/recent/played/tracks?types=songs,library-songs&offset=10&limit=10";
     let page = parse_recent_tracks(&browse_page(items, Some(next)), 10, 0, None).expect("parses");
