@@ -112,14 +112,18 @@ impl<P: HelperPort> Worker<P> {
                 Event::SignInWindow(window) => self.refresh.window(*window),
                 Event::AuthStatus(auth) => {
                     // The answer to the supervisor's own question that only repeats the sign-in is no news about the account.
-                    // Everything else is.
+                    // Everything else is, also while a sign out is owed.
                     let repeats = received.reply_to.is_some_and(is_supervisor_id)
                         && auth.state == AuthState::SignedIn
                         && self.signed_in;
                     if !repeats {
                         self.refresh.account_reported();
                     }
-                    let signed_in = auth.state == AuthState::SignedIn;
+                    // A restarted helper can report the account signed in before the sign out reaches it. Its refusal of
+                    // the sign out answers a command, and then the account is in use again.
+                    let signed_in = auth.state == AuthState::SignedIn
+                        && (!self.engine.owes_sign_out()
+                            || self.engine.answers_sign_out(received.reply_to));
                     // The helper names no account. Another account's sign-in is always preceded by a sign-out or a restart of
                     // the helper, so a repeated "signed in" keeps everything; covers rely on that like the rest of this worker.
                     if signed_in && !self.signed_in {
@@ -136,7 +140,7 @@ impl<P: HelperPort> Worker<P> {
                         self.signed_in = false;
                         self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
                     }
-                    if matches!(auth.state, AuthState::SignedIn | AuthState::SignedOut) {
+                    if signed_in || auth.state == AuthState::SignedOut {
                         self.signed_in = signed_in;
                     }
                 }
