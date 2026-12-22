@@ -119,7 +119,7 @@ pub(super) fn playlist_from(obj: &Map<String, Value>) -> Option<Playlist> {
     })
 }
 
-/// The description of a personal mix: `short`, else `standard`, with markup tags removed. Any other playlist type, or
+/// The description of a personal mix: `short`, else `standard`, as plain text. Any other playlist type, or
 /// a description in another shape, gives `None` and never drops the playlist.
 fn mix_line_of(attrs: &Map<String, Value>) -> Option<PlainText> {
     if attrs.get("playlistType").and_then(Value::as_str) != Some("personal-mix") {
@@ -130,21 +130,7 @@ fn mix_line_of(attrs: &Map<String, Value>) -> Option<PlainText> {
         let Field::Value(raw) = text_field(description, key) else {
             return None;
         };
-        let mut plain = String::new();
-        let mut in_tag = false;
-        for c in raw.chars() {
-            match c {
-                '<' => in_tag = true,
-                '>' if in_tag => {
-                    in_tag = false;
-                    plain.push(' ');
-                }
-                _ if !in_tag => plain.push(if c.is_whitespace() { ' ' } else { c }),
-                _ => {}
-            }
-        }
-        let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-        let text = clean_text(&words);
+        let text = clean_text(crate::editorial_to_plain(raw).as_str());
         (!text.as_str().is_empty()).then_some(text)
     })
 }

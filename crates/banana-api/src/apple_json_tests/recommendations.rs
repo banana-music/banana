@@ -390,7 +390,7 @@ fn only_a_personal_mix_keeps_its_description_as_plain_text() {
             mix(
                 "pl.1",
                 "personal-mix",
-                json!({"short": "A, <b>B</b>\nand C", "standard": "long"}),
+                json!({"short": "A, <b>B</b>\nand C &amp; D&#39;s", "standard": "long"}),
             ),
             mix(
                 "pl.2",
@@ -418,7 +418,7 @@ fn only_a_personal_mix_keeps_its_description_as_plain_text() {
         .collect();
     assert_eq!(
         lines,
-        [Some("A, B and C"), Some("Only this"), None, None, None]
+        [Some("A, B and C & D's"), Some("Only this"), None, None, None]
     );
     assert_eq!(parsed.malformed, 0);
 }

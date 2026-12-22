@@ -282,18 +282,14 @@ test('offline says so once with Retry for both feeds; an expired sign in goes to
   assert.doesNotMatch(html, /browseRetry/);
 });
 
-test('a shelf made only of personal mixes draws tall cards with Apple\'s own text; a mixed shelf stays as it was', () => {
+test('a personal mix shows Apple\'s own text as its one subtitle line, in full on hover; other cards keep the usual line', () => {
   const mix = (id, line) => ({ kind: 'card', reference: ref('playlist', id), title: 'Mix ' + id, subtitle: 'Apple Music', trackCount: null, mixLine: line });
   const { rec } = connect();
-  page(rec, 'recommendations', [
-    shelf('m', 'Playlists Made for You', [mix('a', BAD), mix('b', 'Second artist list')]),
-    shelf('n', 'Partly', [mix('c', 'Third'), card('d9')])
-  ]);
+  page(rec, 'recommendations', [shelf('m', 'Playlists Made for You', [mix('a', BAD), mix('b', 'Second artist list'), card('d9')])]);
   const html = view();
-  assert.equal(html.split('class="shelf hs mixes"').length, 2, 'one tall shelf');
-  assert.ok(html.includes('<span class="s mix">' + ESCAPED + '</span>'), 'Apple\'s text is escaped');
-  assert.ok(html.includes('<span class="s mix">Second artist list</span>'));
-  assert.doesNotMatch(html, /<span class="s mix">Third/, 'a mixed shelf keeps the usual line');
+  assert.ok(html.includes('<span class="s" title="' + ESCAPED + '">' + ESCAPED + '</span>'), 'Apple\'s text is escaped, also in the hover text');
+  assert.ok(html.includes('<span class="s" title="Second artist list">Second artist list</span>'));
+  assert.equal(html.split('<span class="s" title=').length, 3, 'a card without a description has no hover text');
   const kept = wire.cleanBrowseItems([{ ...mix('x', 'y'), reference: ref('album', 'x') }, mix('z', '   ')]);
   assert.ok(kept.every(c => c.mixLine === undefined), 'catalog playlists only, never blank');
 });
