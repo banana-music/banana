@@ -29,6 +29,8 @@ enum Permission {
 
 enum Read {
     Storefront(Pending<StorefrontId>),
+    /// The storefront is the same. The library is asked for once the catalog has room.
+    LibraryNext,
     Library(Pending<Option<String>>),
 }
 
@@ -160,20 +162,26 @@ impl<P: HelperPort> Worker<P> {
             Some(Read::Storefront(pending)) => match pending.try_result() {
                 None => self.refresh.read = Some(Read::Storefront(pending)),
                 Some(Ok(storefront)) if storefront == known.storefront => {
-                    match self.catalog.library_fingerprint() {
-                        Ok(pending) => self.refresh.read = Some(Read::Library(pending)),
-                        Err(error) => self.refresh_failed(error_name(&error), out),
-                    }
+                    self.read_library(out);
                 }
                 Some(Ok(_)) => self.refresh_failed("another storefront", out),
                 Some(Err(error)) => self.refresh_failed(error_name(&error), out),
             },
+            Some(Read::LibraryNext) => self.read_library(out),
             Some(Read::Library(pending)) => match pending.try_result() {
                 None => self.refresh.read = Some(Read::Library(pending)),
                 Some(Ok(Some(fingerprint))) => self.refreshed(known, fingerprint, out),
                 Some(Ok(None)) => self.refresh_failed("empty library", out),
                 Some(Err(error)) => self.refresh_failed(error_name(&error), out),
             },
+        }
+    }
+
+    fn read_library(&mut self, out: &mut Vec<WorkerOut>) {
+        match self.catalog.library_fingerprint() {
+            Ok(pending) => self.refresh.read = Some(Read::Library(pending)),
+            Err(CatalogError::TooManyInFlight) => self.refresh.read = Some(Read::LibraryNext),
+            Err(error) => self.refresh_failed(error_name(&error), out),
         }
     }
 

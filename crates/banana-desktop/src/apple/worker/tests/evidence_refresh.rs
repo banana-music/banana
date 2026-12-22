@@ -375,3 +375,27 @@ fn a_change_waits_for_the_permission() {
     assert_eq!(later(&mut rig, 0), [fingerprint(&["i.two", "i.one"])]);
     assert_eq!(library_reads(&rig), 3);
 }
+
+/// The listener's own change takes the only free slot between the two requests of the read.
+#[test]
+fn a_full_catalog_between_the_two_requests_only_delays_the_read() {
+    let mut rig = new_rig_with_config(&[], 1, Duration::from_secs(5));
+    library(&rig, &["i.one"]);
+    rig.send(window(SignInWindow::Closed));
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    save_song(&mut rig, 7, None, &["i.two", "i.one"]);
+    rig.link.0.lock().unwrap().hold_storefront = true;
+    assert!(later(&mut rig, 6).is_empty());
+    rig.send(save(8));
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        assert_eq!(a.held.len(), 1, "the storefront read");
+        a.hold_storefront = false;
+        let storefront: Vec<_> = a.held.drain(..).collect();
+        a.inbox.extend(storefront);
+    }
+    // Without another wait, so this is not the read for the second change.
+    assert_eq!(later(&mut rig, 0), [fingerprint(&["i.two", "i.one"])]);
+    assert_eq!(library_reads(&rig), 2);
+}
