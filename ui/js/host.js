@@ -5,7 +5,9 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, S, loadLibrary, metaOf, songFromMeta} from './state.js';
+import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
+import {SAVED} from './saved.js';
+import {H, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -144,6 +146,9 @@ export function onSettings(p) {
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
 }
 
+let listenerSaver = null;
+const tellListener = text => { if (text) toast(text, null, 12000); };
+
 export function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -191,6 +196,7 @@ export function onBridge(m) {
     break;
    }
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
+   case 'listenerSaved': listenerSaver?.answer(m.payload); break;
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.
    case WIRE.out.status: onAppleStatus(m.payload); onRadioConnection(); break;
@@ -221,4 +227,9 @@ export function onBridge(m) {
 
 export const hasOp = op => live && typeof window.banana[op] === 'function';
 // Host messages reach the page through here only.
-export function connectHost() { window.banana.onMessage(onBridge); }
+export function connectHost() {
+ window.banana.onMessage(onBridge);
+ if (!SAVED || !hasOp('saveListenerData')) return;
+ listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
+ tellListener(START_PROBLEMS[SAVED.state]);
+}

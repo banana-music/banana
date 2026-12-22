@@ -70,6 +70,7 @@ pub(super) fn write_message(
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
         | Outbound::SettingsSaveFailed
+        | Outbound::ListenerSaved { .. }
         | Outbound::DiscordPreview(_)
         | Outbound::AudioLevels(_)
         | Outbound::AppleStatus { .. }

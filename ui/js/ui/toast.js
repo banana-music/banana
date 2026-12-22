@@ -2,7 +2,7 @@ import {$, esc} from './dom.js';
 
 /* ---------- Toast ---------- */
 export let toastTimer = 0;
-export function toast(text, undo) {
+export function toast(text, undo, ms = undo ? 7000 : 4000) {
  clearTimeout(toastTimer);
  const global = $('#toast');
  const dialog = $('#songInfo');
@@ -12,5 +12,5 @@ export function toast(text, undo) {
  if (inline) global.hidden = true;
  t.innerHTML = '<span>' + esc(text) + '</span>' + (undo && !inline ? '<button data-act="toastUndo">Undo</button>' : '');
  t._undo = undo; t.hidden = false;
- toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 7000 : 4000);
+ toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
