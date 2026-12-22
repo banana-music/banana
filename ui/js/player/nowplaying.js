@@ -139,14 +139,6 @@ export function updateSleepButton() {
  target.setAttribute('aria-label', label); target.setAttribute('title', label);
  target.innerHTML = st.active ? '<span class="sleepleft">' + esc(st.buttonText) + '</span>' : icon('clock');
 }
-/* The artist line of an Up next row. The row is one jump button, so an artist link button would be nested inside it
-   and break the row apart; the name is plain text here. A SoundCloud uploader keeps the attributes the artist menu
-   reads, as search cards do. */
-function upArtistHtml(u) {
- const name = artistName(u);
- if (u.sc && name) return '<span data-artist-name="' + esc(name) + '" data-artist-source="soundcloud">' + esc(name) + '</span>';
- return esc(name);
-}
 /* The row after the last song the page knows of, once `count` rows are drawn. */
 export const upMoreHtml = count => (S.upMore && count >= S.up.length ? '<div class="upmore" role="listitem">and ' + plural(S.upMore, 'more song', 'more songs') + '</div>' : '');
 export function upRowHtml(e, i, list) {
@@ -161,10 +153,16 @@ export function upRowHtml(e, i, list) {
  // The small cloud mark starts the artist line before the uploader's name, the same size and colour as in search rows.
  const credit = u.sc ? scLogoStatic('SoundCloud', 'sclogo-row', true) : '';
  // The artist gives way (ellipsis) before the sparkle does. A row without an artist line carries it after its message.
- const who = credit + upArtistHtml(u);
+ const links = artistLinkHtml(u), who = credit + links;
+ // A row with an artist link cannot be one button, so its jump button lies under the text and the links sit beside it.
+ const linked = links.includes('<button') && !(e.unavailable && !u.sc);
+ const hide = linked ? ' aria-hidden="true"' : '';
  const artist = e.unavailable && !u.sc ? '' : auto ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + '</span>' : '<span class="ar ellipsis db">' + who + '</span>';
  const warn = !e.unavailable ? '' : auto && !u.sc ? '<span class="marked">' + upWarn(e.unavailable) + mark + '</span>' : upWarn(e.unavailable);
- return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : '') + '>' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + artist + warn + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
+ const jump = '<button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : '') + '>';
+ const face = grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db"' + hide + '>' + title + '</span>' + artist + warn + '</span>';
+ const main = linked ? '<span class="upmain">' + jump.replace('"upbtn"', '"upbtn uphit"') + '</button><span class="upface">' + face + '</span></span>' : jump + face + '</button>';
+ return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '">' + main + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
 }
 
 /* Confirming Clear closes the dialog and empties Up next, so its Clear button disappears in the next redraw. The panel's
@@ -182,6 +180,10 @@ export function restoreUpRowFocus(np, spec, fallback = '[data-act="hideNP"]') {
   const rows = typeof np.querySelectorAll === 'function' ? np.querySelectorAll('[data-act="' + spec.act + '"]') : [];
   if (rows.length) target = rows[Math.min(spec.row, rows.length - 1)];
  }
+ if (key && spec.act === 'go') {
+  const jump = find('[data-act="jump"][data-key="' + key + '"]');
+  target = [...jump?.closest('.uprow').querySelectorAll('[data-act="go"]') || []].find(l => l.dataset.id === spec.id) || jump;
+ }
  if (!target) target = find(fallback);
  if (target && typeof target.focus === 'function') target.focus({preventScroll: true});
 }
@@ -193,12 +195,15 @@ export function upFocusSpec(root) {
  if (!(active && root && typeof root.contains === 'function' && root.contains(active) && active.dataset)) return null;
  const act = active.dataset.act;
  const rowAct = act === 'rowMore' || act === 'skipU' || act === 'retryU';
- if (act !== 'jump' && act !== 'removeQ' && act !== 'clearQ' && !rowAct) return null;
+ const link = act === 'go';
+ if (act !== 'jump' && act !== 'removeQ' && act !== 'clearQ' && !rowAct && !link) return null;
  const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
  // Retry also sits beside the current song's warning, outside the list.
- if (rowAct && !row) return null;
+ if ((rowAct || link) && !row) return null;
  const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
- return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
+ // An artist link has no queue key of its own: it is found again by its row's and its artist's id.
+ const key = link ? row.querySelector('.upbtn[data-key]')?.dataset.key : active.dataset.key;
+ return {act, key, id: link ? active.dataset.id : undefined, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
 }
 
 /* Lyrics take over the panel under its header (player/lyrics.js). The choice stays over song changes and restarts. */
