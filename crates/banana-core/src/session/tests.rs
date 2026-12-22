@@ -3122,3 +3122,20 @@ fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
     assert_eq!(playing(&s), "one");
     assert!(!s.current_unavailable());
 }
+
+#[test]
+fn undo_of_a_new_start_never_leaves_the_song_it_brings_back_in_up_next_too() {
+    let mut s = session();
+    start_list(&mut s, 1, "one", &["A", "B"]);
+    start_list(&mut s, 2, "two", &["C", "D"]);
+    command(&mut s, Command::Next);
+    auto(&mut s, "M");
+    play(&mut s, "Three");
+    command(&mut s, Command::Previous);
+    command(&mut s, Command::Previous);
+    play(&mut s, "Three");
+    undo(&mut s, UndoScope::Global);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let upcoming: Vec<_> = s.queue.upcoming().map(|entry| entry.id).collect();
+    assert!(!upcoming.contains(&current), "{upcoming:?}");
+}
