@@ -106,6 +106,7 @@ pub struct Router {
     addons: addons::Addons,
     lyrics_request: Option<LyricsRequest>,
     online: lyrics::Online,
+    wanted: lyrics::Wanted,
 }
 
 impl std::fmt::Debug for Router {
@@ -214,6 +215,7 @@ impl Router {
             addons: addons::Addons::default(),
             lyrics_request: None,
             online: lyrics::Online::default(),
+            wanted: lyrics::Wanted::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -716,8 +718,12 @@ impl Router {
             }
         }
         let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
-        if key == SettingKey::OnlineLyrics && !value {
-            outbound.extend(self.drop_online_lyrics());
+        if key == SettingKey::OnlineLyrics {
+            if value {
+                self.ask_card_lyrics_again();
+            } else {
+                outbound.extend(self.drop_online_lyrics());
+            }
         }
         outbound
     }
@@ -1055,6 +1061,7 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        self.tick_card_lyrics();
         self.tick_online_lyrics(now_ms);
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {

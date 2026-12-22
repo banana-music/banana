@@ -210,6 +210,7 @@ pub struct DiscordCardChange {
     pub banana_button: Option<bool>,
     pub song_button: Option<bool>,
     pub open_song_in: Option<OpenSongIn>,
+    pub live_lyrics: Option<bool>,
 }
 
 impl DiscordCardChange {
@@ -225,6 +226,7 @@ impl DiscordCardChange {
             banana_button: self.banana_button.unwrap_or(card.banana_button),
             song_button: self.song_button.unwrap_or(card.song_button),
             open_song_in: self.open_song_in.unwrap_or(card.open_song_in),
+            live_lyrics: self.live_lyrics.unwrap_or(card.live_lyrics),
         }
     }
 }

@@ -34,7 +34,7 @@ use crate::{
     bridge::ShellIds,
     discord_rpc::{
         ArtistPicture, DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot,
-        preview_payload, unix_now_ms,
+        preview_payload, timed_lines, unix_now_ms,
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
@@ -1131,6 +1131,10 @@ fn run(
                                 .clone()
                                 .unwrap_or_else(|| Preview::sample(card)),
                         );
+                        let lyrics = router.card_lyrics().and_then(timed_lines);
+                        if let Some(current) = &mut preview.current {
+                            current.set_lyrics(lyrics.clone());
+                        }
                         // The page draws only Banana's own pictures, so the artist's is downloaded off this thread: a
                         // SoundCloud one here, an Apple one by the Apple side.
                         if let Some(current) = &mut preview.current
@@ -1161,7 +1165,12 @@ fn run(
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }
-                        presence_from_snapshot(&snapshot, card, address_of, artist_picture)
+                        presence_from_snapshot(&snapshot, card, address_of, artist_picture).map(
+                            |mut track| {
+                                track.lyrics = lyrics;
+                                track
+                            },
+                        )
                     } else {
                         None
                     };
@@ -1213,7 +1222,9 @@ fn run(
         }
         if let Some(worker) = &online_lyrics {
             worker.allow(router.preferences().online_lyrics);
+            worker.allow_card(router.card_wants_lyrics());
         }
+        let for_card = router.lookup_is_for_card();
         if let Some(request) = router.take_online_lyrics_request() {
             let entry = request.entry;
             match &online_lyrics {
@@ -1225,6 +1236,7 @@ fn run(
                         album: request.names.album,
                         duration_secs: request.duration_secs,
                     },
+                    for_card,
                 ),
                 None => {
                     if !deliver(&mut sink, router.finish_online_lyrics(entry, Err(()))) {

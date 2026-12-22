@@ -40,6 +40,7 @@ export const DISCORD_CHOICES = {
  discordPaused: ['whenPaused', ['show', 'hide']],
  discordBananaButton: ['bananaButton', [true, false]],
  discordSongButton: ['songButton', [true, false]],
+ discordLiveLyrics: ['liveLyrics', [false, true]],
  discordOpenIn: ['openSongIn', ['match', 'apple', 'soundcloud', 'spotify']]
 };
 export function cleanDiscordCard(card) {

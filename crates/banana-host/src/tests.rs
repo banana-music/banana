@@ -277,6 +277,92 @@ mod wave5_local {
         assert!(router.finish_online_lyrics(entry, Ok(None)).is_empty());
     }
 
+    /// A playing local song with no lyrics of its own, and the three switches of the card's lyrics on.
+    fn card_with_lyrics() -> (Router, banana_core::ids::EntryId) {
+        let (mut router, entry) = playing_without_lyrics(true);
+        router.enable_discord();
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "discord", "value": true}),
+        );
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "discordCard", "value": {"liveLyrics": true}}),
+        );
+        (router, entry)
+    }
+
+    #[test]
+    fn the_card_gets_lyrics_with_no_view_open_and_tells_the_page_nothing() {
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        assert!(router.finish_lyrics(entry, None, names()).is_empty());
+        router.tick(1_000);
+        router.tick(2_999);
+        assert!(router.take_online_lyrics_request().is_none());
+        router.tick(3_000);
+        assert!(router.lookup_is_for_card());
+        router.take_online_lyrics_request().expect("due");
+        let found = banana_core::lyrics::Lyrics {
+            source: banana_core::lyrics::LyricsSource::Lrclib,
+            text: banana_core::lyrics::LyricsText::Plain(vec!["A made up line".into()]),
+        };
+        assert!(
+            router
+                .finish_online_lyrics(entry, Ok(Some(found)))
+                .is_empty()
+        );
+        assert!(router.card_lyrics().is_some());
+        // Opening lyrics then shows them without a second lookup.
+        let shown = ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        assert_eq!(said(&shown), Some(None));
+        assert!(router.take_lyrics_request().is_none());
+    }
+
+    #[test]
+    fn with_any_switch_off_a_waiting_lookup_for_the_card_is_not_sent() {
+        for (key, value) in [
+            ("discord", json!(false)),
+            ("discordCard", json!({"liveLyrics": false})),
+            ("onlineLyrics", json!(false)),
+        ] {
+            let (mut router, entry) = card_with_lyrics();
+            router.tick(0);
+            router.take_lyrics_request().expect("its own file first");
+            router.finish_lyrics(entry, None, names());
+            router.tick(1_000);
+            ui(
+                &mut router,
+                "setSetting",
+                json!({"key": key, "value": value}),
+            );
+            router.tick(10_000);
+            router.tick(20_000);
+            assert!(router.take_online_lyrics_request().is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_due_lookup_is_taken_back_when_the_card_stops_showing_lyrics() {
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        router.finish_lyrics(entry, None, names());
+        router.tick(1_000);
+        router.tick(3_000);
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "discord", "value": false}),
+        );
+        router.tick(3_250);
+        assert!(!router.lookup_is_for_card());
+        assert!(router.take_online_lyrics_request().is_none());
+    }
+
     #[test]
     fn nothing_is_looked_up_with_the_switch_off_or_without_names() {
         let (mut router, entry) = playing_without_lyrics(false);
@@ -2367,7 +2453,8 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "discord": false,
                 "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
                                 "memberName": "song", "whenPaused": "show", "cover": true,
-                                "bananaButton": true, "songButton": true, "openSongIn": "match"},
+                                "bananaButton": true, "songButton": true, "openSongIn": "match",
+                                "liveLyrics": false},
                 "onlineLyrics": false,
                 "volume": 70,
                 "muted": false,

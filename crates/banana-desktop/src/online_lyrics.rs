@@ -31,8 +31,9 @@ const KEPT: usize = 200;
 pub type Outcome = Result<Option<Lyrics>, ()>;
 
 pub struct OnlineLyrics {
-    jobs: mpsc::Sender<(EntryId, Song)>,
+    jobs: mpsc::Sender<(EntryId, Song, bool)>,
     allowed: Arc<AtomicBool>,
+    card: Arc<AtomicBool>,
 }
 
 impl OnlineLyrics {
@@ -46,9 +47,11 @@ impl OnlineLyrics {
         fetch: impl Fn(&Song) -> Answer + Send + 'static,
         report: impl Fn(EntryId, Outcome) -> bool + Send + 'static,
     ) -> io::Result<Self> {
-        let (jobs, queue) = mpsc::channel::<(EntryId, Song)>();
+        let (jobs, queue) = mpsc::channel::<(EntryId, Song, bool)>();
         let allowed = Arc::new(AtomicBool::new(true));
+        let card = Arc::new(AtomicBool::new(true));
         let switch = Arc::clone(&allowed);
+        let card_switch = Arc::clone(&card);
         thread::Builder::new()
             .name("banana-lrclib".into())
             .spawn(move || {
@@ -62,7 +65,11 @@ impl OnlineLyrics {
                     if !switch.load(Ordering::SeqCst) {
                         continue;
                     }
-                    let (entry, song) = job;
+                    let (entry, song, for_card) = job;
+                    // Nor is one only the Discord card wanted, once the card shows no lyrics.
+                    if for_card && !card_switch.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     let outcome = if let Some(kept) = cache.answers.get(&song) {
                         Ok(kept.clone())
                     } else if Instant::now() < blocked_until {
@@ -87,7 +94,11 @@ impl OnlineLyrics {
                     }
                 }
             })?;
-        Ok(Self { jobs, allowed })
+        Ok(Self {
+            jobs,
+            allowed,
+            card,
+        })
     }
 
     /// Follows the listener's switch.
@@ -95,8 +106,14 @@ impl OnlineLyrics {
         self.allowed.store(on, Ordering::SeqCst);
     }
 
-    pub fn find(&self, entry: EntryId, song: Song) {
-        let _ = self.jobs.send((entry, song));
+    /// Follows whether the Discord card shows lyrics.
+    pub fn allow_card(&self, on: bool) {
+        self.card.store(on, Ordering::SeqCst);
+    }
+
+    /// `for_card`: nothing on screen asked, only the Discord card.
+    pub fn find(&self, entry: EntryId, song: Song, for_card: bool) {
+        let _ = self.jobs.send((entry, song, for_card));
     }
 }
 
@@ -169,14 +186,14 @@ mod tests {
     fn not_found_is_remembered_and_a_failure_is_not() {
         let (lyrics, answers, asked) = worker(Answer::Missing);
         for _ in 0..2 {
-            lyrics.find(entry(), song("one"));
+            lyrics.find(entry(), song("one"), false);
             assert_eq!(next(&answers), Ok(None));
         }
         assert_eq!(asked.load(Ordering::SeqCst), 1);
 
         let (lyrics, answers, asked) = worker(Answer::Failed);
         for _ in 0..2 {
-            lyrics.find(entry(), song("one"));
+            lyrics.find(entry(), song("one"), false);
             assert_eq!(next(&answers), Err(()));
         }
         assert_eq!(asked.load(Ordering::SeqCst), 2);
@@ -185,9 +202,9 @@ mod tests {
     #[test]
     fn nothing_is_sent_while_the_server_asked_for_a_pause() {
         let (lyrics, answers, asked) = worker(Answer::Wait(Duration::from_secs(60)));
-        lyrics.find(entry(), song("one"));
+        lyrics.find(entry(), song("one"), false);
         assert_eq!(next(&answers), Err(()));
-        lyrics.find(entry(), song("two"));
+        lyrics.find(entry(), song("two"), false);
         assert_eq!(next(&answers), Err(()));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
@@ -206,13 +223,39 @@ mod tests {
             move |_, outcome| tx.send(outcome).is_ok(),
         )
         .expect("a thread");
-        lyrics.find(entry(), song("one"));
+        lyrics.find(entry(), song("one"), false);
         assert_eq!(
             starts.recv_timeout(Duration::from_secs(10)).as_deref(),
             Ok("one")
         );
-        lyrics.find(entry(), song("two"));
+        lyrics.find(entry(), song("two"), false);
         lyrics.allow(false);
+        release.send(()).expect("the worker");
+        assert_eq!(next(&answers), Ok(None));
+        assert!(starts.recv_timeout(Duration::from_secs(2)).is_err());
+    }
+
+    #[test]
+    fn a_queued_job_only_the_card_wanted_is_not_sent_once_the_card_stops() {
+        let (started, starts) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (tx, answers) = mpsc::channel();
+        let lyrics = OnlineLyrics::spawn_with(
+            move |song| {
+                let _ = started.send(song.title.clone());
+                let _ = released.recv_timeout(Duration::from_secs(10));
+                Answer::Missing
+            },
+            move |_, outcome| tx.send(outcome).is_ok(),
+        )
+        .expect("a thread");
+        lyrics.find(entry(), song("one"), false);
+        assert_eq!(
+            starts.recv_timeout(Duration::from_secs(10)).as_deref(),
+            Ok("one")
+        );
+        lyrics.find(entry(), song("two"), true);
+        lyrics.allow_card(false);
         release.send(()).expect("the worker");
         assert_eq!(next(&answers), Ok(None));
         assert!(starts.recv_timeout(Duration::from_secs(2)).is_err());
