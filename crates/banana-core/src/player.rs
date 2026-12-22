@@ -64,6 +64,29 @@ pub enum UnavailableReason {
     AddonUnavailable,
 }
 
+impl UnavailableReason {
+    /// Whether the reason is about this one song, so that the next one may well play. The others stop every song of the same
+    /// player: no connection, no sign-in, no subscription, no sound output, no add-on.
+    pub fn is_of_the_song(self) -> bool {
+        match self {
+            Self::NotInStorefront
+            | Self::UploadUnavailable
+            | Self::Restricted
+            | Self::Unknown
+            | Self::FileMissing
+            | Self::UnsupportedFormat
+            | Self::DecodeFailed
+            // SoundCloud gives no reason of its own: see `MAX_FAILS_IN_A_ROW` in the session.
+            | Self::SoundCloudUnavailable => true,
+            Self::SubscriptionInactive
+            | Self::AuthorizationExpired
+            | Self::Connection
+            | Self::OutputUnavailable
+            | Self::AddonUnavailable => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", tag = "type")]
 pub enum PlayerReport {

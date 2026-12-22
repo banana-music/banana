@@ -1,6 +1,7 @@
 import {A, hasOp, live, send, songStarts} from './host.js';
 import {SC_LINK, artPath, scLink} from './logic/clean.js';
 import {onPlayerChange} from './player/nowplaying.js';
+import {cancelAutoplay} from './radio.js';
 import {route} from './router.js';
 import {runBus} from './scRunBus.js';
 import {Lib, S, scTrackLink, song} from './state.js';
@@ -55,6 +56,12 @@ export function scArtistFromTrack(link) {
  if (!canonical) return null;
  const parts = canonical.slice('https://soundcloud.com/'.length).split('/');
  return parts.length === 2 ? scUserLink('https://soundcloud.com/' + parts[0]) : null;
+}
+
+/* The profile of the account that owns a set, read from the set's own address. */
+export function scSetOwner(link) {
+ const set = scSetLink(link);
+ return set ? scUserLink('https://soundcloud.com/' + new URL(set).pathname.split('/')[1]) : null;
 }
 
 /* Text that is meant as a SoundCloud address, so the search box offers to add it instead of searching. */
@@ -175,7 +182,7 @@ export function addLink(text, placement = 'next') {
 /* The three things a page can do with a SoundCloud track link (a public https://soundcloud.com/<owner>/<track> address).
    Each reads the link through the host and answers through SC; none works outside the desktop app. */
 // Playing a song is a new choice: a Play, Shuffle or Add to queue that is still filling the queue stops.
-export const playLink = text => { cancelRun(); cancelAdds(); addLink(text, 'now'); };
+export const playLink = text => { cancelAutoplay(); cancelRun(); cancelAdds(); addLink(text, 'now'); };
 export const playNextLink = text => addLink(text, 'next');
 export const queueLink = text => addLink(text, 'end');
 /* Queues an ordered list of SoundCloud track links one at a time, preserving collection order. */

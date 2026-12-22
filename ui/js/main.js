@@ -6,7 +6,7 @@ import {initDragDrop, transferRow} from './dragdrop.js';
 import {initReorder} from './reorder.js';
 import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
-import {AB, browseAct, browseRowPlay, syncShelfNav} from './appleBrowse.js';
+import {AB, browseAct, browseRowPlay, followScroll, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
 import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
@@ -44,7 +44,8 @@ import {playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
-import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
+import {openList} from './browse/collections.js';
+import {Lib, S, album, albumTitle, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -107,12 +108,14 @@ document.addEventListener('click', e => {
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
  switch (act) {
-  case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
+  case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; leaveOverlay(b); go(r); break; }
+  case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) { leaveOverlay(b); openList('albumTracks', s.appleAlbum, albumTitle(s)); } break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
   // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
   case 'libSource': go(libRoute(cleanLibSource(b.dataset.source))); break;
   case 'libSection': if (route.name === 'library' && ['apple', 'soundcloud'].includes(route.source)) go(libRoute(route.source, b.dataset.section)); break;
-  case 'likedFilter': go(likedRoute(b.dataset.filter)); break;
+  case 'likedFilter': go(likedRoute(b.dataset.filter, store.likedAppleList)); break;
+  case 'likedList': store.likedAppleList = b.dataset.show === 'library' ? 'library' : 'favorites'; save(); go(likedRoute('apple', store.likedAppleList), {focus: false}); $('#view [data-fk="liked:l:' + store.likedAppleList + '"]')?.focus({preventScroll: true}); break;
   case 'back': back(); break;
   case 'fwd': fwd(); break;
   case 'settings': openSettings(); break;
@@ -128,7 +131,7 @@ document.addEventListener('click', e => {
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
   case 'zoomOut': if (nudgeZoom(-1)) refreshSettings(); break;
   case 'zoomIn': if (nudgeZoom(1)) refreshSettings(); break;
-  case 'like': toggleLike(id); break;
+  case 'like': toggleLike(id, {library: b.dataset.library !== undefined}); break;
   case 'playSong': A.playSong(id); break;
   case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b), +tr.dataset.i); break; }
   case 'playTop': A.playSong(id, ctxFromEl(b)); break;
@@ -276,6 +279,11 @@ document.addEventListener('click', e => {
  // Merged search results change which version they play and the order of their logos at once.
  if (setEl.dataset.set === 'playFrom' && route.name === 'search') renderView({keepFocus: true});
 });
+/* A name link in the mini player or Song info covers the page it opens, so that cover goes first. */
+function leaveOverlay(el) {
+ if (el.closest?.('#mini')) exitMini();
+ else if (el.closest?.('#songInfo')) closeSongInfo();
+}
 document.addEventListener('dblclick', e => {
  if (e.ctrlKey || e.metaKey || e.shiftKey) return;
  const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;
@@ -483,6 +491,7 @@ initPlaylistMotion(() => { if (route.name === 'home') renderView({keepFocus: tru
 initReorder(transferRow);
 initBatch();
 initDragDrop();
+$('#main').addEventListener('scroll', followScroll, {passive: true});
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
 // Scroll does not bubble: a capture listener keeps each Home shelf's arrows in step with where its row has been scrolled.
 $('#main').addEventListener('scroll', e => { if (e.target.classList && e.target.classList.contains('hs')) syncShelfNav(e.target); }, {capture: true, passive: true});

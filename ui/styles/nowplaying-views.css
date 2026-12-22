@@ -146,6 +146,7 @@ html.mini-mode section.mini:not([hidden]){display:flex}
 .mini-ti{flex:1;min-width:0}
 .mini-title{font:600 15px/20px var(--ui)}
 .mini-by{font-size:13px;line-height:18px;color:var(--text2)}
+.mini-by .textlink,.fs-from .textlink{color:inherit;vertical-align:top}
 .mini-head .heart{flex:none;width:36px;height:36px}
 .mini-head .heart svg{width:19px;height:19px}
 .mini .prog{margin:0}

@@ -28,9 +28,9 @@ pub struct SessionConfig {
     pub shuffle_seed: u64,         // injected; tests use a constant
 }
 
-/// Songs of a SoundCloud list that may fail in a row before playback stops at one. A removed song is passed over, but when
-/// SoundCloud itself is out of reach the whole list must not run through.
-const MAX_LIST_FAILS: u8 = 3;
+/// Songs that may fail in a row before playback stops at one. A song that can't play is passed over, but a wider fault, such
+/// as SoundCloud out of reach or a drive that is gone, must not run through the whole queue.
+const MAX_FAILS_IN_A_ROW: u8 = 3;
 
 /// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +109,9 @@ pub enum Command {
         source: SourceRef,
         tracks: Vec<TrackMeta>,
         start_at: u32,
+        /// The listener clicked this very song, not Play or Shuffle of the collection.
+        #[serde(default)]
+        picked: bool,
     },
     /// Start a list the page put together, such as a playlist made in Banana or a filtered table: its first song plays now
     /// and the rest become the collection lane, so Repeat all and Shuffle treat it like an album. It takes the place of
@@ -117,6 +120,9 @@ pub enum Command {
         list: u32,
         source: SourceRef,
         tracks: Vec<TrackMeta>,
+        /// See [`Command::StartCollection`].
+        #[serde(default)]
+        picked: bool,
     },
     /// More songs of the list started last, in order. Ignored once that list was cleared, undone or replaced.
     /// With `earlier` they are songs from before the one it started on: Repeat all plays them from its next round on.
@@ -397,6 +403,7 @@ struct PendingCollection {
     source: SourceRef,
     tracks: Vec<TrackMeta>,
     start_at: u32,
+    picked: bool,
 }
 
 /// The list that [`Command::ExtendList`] may still add songs to.
@@ -495,8 +502,12 @@ pub struct Session {
     evicted_through: u64,
     pending: Option<PendingCollection>,
     open_list: Option<OpenList>,
-    /// SoundCloud songs of a list that failed in a row, see [`MAX_LIST_FAILS`].
-    list_fails: u8,
+    /// Songs that failed in a row, see [`MAX_FAILS_IN_A_ROW`].
+    fails_in_a_row: u8,
+    /// The song the listener started by hand, until it plays. When it fails it stays, with its reason.
+    by_hand: Option<EntryId>,
+    /// The catalog said before the turn of the current song that the storefront does not have it.
+    foretold_missing: bool,
     last_prompt: u64,
     lane_seq: u64,
     shuffle: bool,
@@ -786,7 +797,7 @@ impl Session {
             RetryEntry { entry } if self.entry(*entry).is_none() => {
                 return Err(CoreError::UnknownEntry);
             }
-            Next if self.queue.upcoming().next().is_none() => return Err(CoreError::UnknownEntry),
+            Next if self.queue.waiting().next().is_none() => return Err(CoreError::UnknownEntry),
             _ => {}
         }
         Ok(())
@@ -840,7 +851,7 @@ impl Session {
             (self.queue.picks.len() + self.queue.lane.len() + self.queue.tail.len()) as u32;
         let next_two_confirmed = self
             .queue
-            .upcoming()
+            .waiting()
             .take(2)
             .filter(|entry| self.availability(entry) == Availability::Confirmed)
             .count()
@@ -874,7 +885,7 @@ impl Session {
                 .rev()
                 .find(|step| step.action.would_change(&self.queue).is_none())
                 .map(|step| step.label.clone()),
-            can_next: upcoming_count > 0,
+            can_next: self.queue.waiting().next().is_some(),
             can_edit: upcoming_count > 0,
             has_history: !self.history.is_empty(),
             ever_advanced: self.ever_advanced,
@@ -979,6 +990,7 @@ impl Session {
                 source,
                 tracks,
                 start_at,
+                picked,
             } => {
                 self.last_prompt += 1;
                 let pending = PendingCollection {
@@ -986,8 +998,14 @@ impl Session {
                     source,
                     tracks,
                     start_at,
+                    picked,
                 };
-                if self.queue.chosen().next().is_none() {
+                // Songs that get no turn, and Autoplay's, are no reason to ask.
+                if self
+                    .queue
+                    .waiting()
+                    .all(|entry| entry.origin == Origin::Auto)
+                {
                     self.pending = None;
                     self.start_collection(pending, false, changes);
                 } else {
@@ -999,7 +1017,8 @@ impl Session {
                 list,
                 source,
                 tracks,
-            } => self.start_list(list, source, tracks, changes),
+                picked,
+            } => self.start_list(list, source, tracks, picked, changes),
             Command::ExtendList {
                 list,
                 tracks,
@@ -1190,7 +1209,7 @@ impl Session {
         changes: &mut Changes,
     ) {
         self.open_list = None;
-        self.list_fails = 0;
+        self.fails_in_a_row = 0;
         // Repeat all starts this collection again, not the songs of the one before it.
         self.take_back_next_round();
         let replaced = std::mem::take(&mut self.round);
@@ -1240,10 +1259,16 @@ impl Session {
                 .map(|source| source.title.clone())
                 .filter(|title| !title.as_str().is_empty()),
         };
+        let returned = previous_lane
+            .iter()
+            .map(|entry| entry.id)
+            .filter(|id| self.queue.played.contains(id))
+            .collect();
         let source = UndoAction::RestoreSource {
             added,
             previous_lane,
             previous_source,
+            returned,
         };
         let undo = match autos {
             Some(autos) => self.record(
@@ -1262,7 +1287,9 @@ impl Session {
             None => None,
         };
         self.keep_round(undo, replaced, BTreeMap::new());
+        let first_id = first.id;
         self.start(first, true, changes);
+        self.by_hand = pending.picked.then_some(first_id);
         changes.say(
             NoticeKind::Started {
                 source_title: pending.source.title,
@@ -1276,6 +1303,7 @@ impl Session {
         list: u32,
         source: SourceRef,
         tracks: Vec<TrackMeta>,
+        picked: bool,
         changes: &mut Changes,
     ) {
         // A question about another collection is out of date now.
@@ -1286,6 +1314,7 @@ impl Session {
             source: source.clone(),
             tracks,
             start_at: 0,
+            picked,
         };
         let replaces = !self.queue.lane.is_empty();
         self.start_collection(pending, replaces, changes);
@@ -1432,6 +1461,8 @@ impl Session {
         let prev_neighbor = index.checked_sub(1).map(|previous| items[previous].id);
         let next_neighbor = items.get(index + 1).map(|entry| entry.id);
         let entry = items.remove(index);
+        // Previous can put an already played occurrence back in Up next.
+        let was_played = self.queue.played.contains(&entry.id);
         let title = entry.track.title.clone();
         let label = if skip {
             UndoLabel::SkipUnavailable {
@@ -1450,6 +1481,7 @@ impl Session {
                 prev_neighbor,
                 next_neighbor,
                 was_last: next_neighbor.is_none(),
+                was_played,
             },
         );
         self.refill();
@@ -1529,10 +1561,21 @@ impl Session {
                 skipped: (picks.len() + lane.len() + tail.len()) as u32,
                 first_title: first.track.title.clone(),
             });
-        let undo = label
-            .and_then(|label| self.record(label, UndoAction::RestoreSkipped { picks, lane, tail }));
+        let returned = self.played_among(&[&picks, &lane, &tail]);
+        let undo = label.and_then(|label| {
+            self.record(
+                label,
+                UndoAction::RestoreSkipped {
+                    picks,
+                    lane,
+                    tail,
+                    returned,
+                },
+            )
+        });
         let title = target.track.title.clone();
         self.start(target, true, changes);
+        self.by_hand = Some(id);
         changes.say(NoticeKind::Jumped { title }, undo);
     }
 
@@ -1596,6 +1639,7 @@ impl Session {
         let entry = queued.unwrap_or_else(|| self.new_entry(track, origin));
         let started = entry.id;
         self.start(entry, true, changes);
+        self.by_hand = Some(started);
         if let Some(autos) = autos {
             let count = autos.len() as u32;
             let undo = self.record(
@@ -1680,9 +1724,15 @@ impl Session {
         if count == 0 {
             return;
         }
+        let returned = self.played_among(&[&picks, &lane, &tail]);
         let undo = self.record(
             UndoLabel::Clear { cleared: count },
-            UndoAction::RestoreSkipped { picks, lane, tail },
+            UndoAction::RestoreSkipped {
+                picks,
+                lane,
+                tail,
+                returned,
+            },
         );
         self.put_round_away(undo);
         changes.load();
@@ -1702,7 +1752,7 @@ impl Session {
         };
         let then = self
             .queue
-            .upcoming()
+            .waiting()
             .next()
             .map(|entry| entry.track.title.clone());
         let entry = self.new_entry(track, Origin::Pick);
@@ -1734,7 +1784,7 @@ impl Session {
         };
         let then = self
             .queue
-            .upcoming()
+            .waiting()
             .next()
             .map(|entry| entry.track.title.clone());
         let mut entries: Vec<Entry> = songs
@@ -1806,7 +1856,7 @@ impl Session {
     fn queue_pick(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
         let then = self
             .queue
-            .upcoming()
+            .waiting()
             .next()
             .map(|entry| entry.track.title.clone());
         let entry = self.new_entry(track, origin);
@@ -1857,16 +1907,21 @@ impl Session {
     /// Makes `entry` the current one without counting it for Repeat all.
     fn play_entry(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
         let id = entry.id;
-        if matches!(entry.track.identity, TrackIdentity::SoundCloud(_)) {
-            // Its own player finds out whether it plays, so a song that failed before gets a new try.
-            self.unavailable.remove(&entry.track.identity);
-        }
+        // Its player finds out whether it plays, so a song that failed before, or that the catalog warned about, gets a try.
+        let warned = self.unavailable.remove(&entry.track.identity);
+        self.foretold_missing = warned == Some(UnavailableReason::NotInStorefront);
+        self.queue.passed.remove(&id);
+        self.by_hand = None;
         if let Some(old) = self.queue.current.replace(entry) {
             self.history
                 .push(old, self.config.history_cap.min(HISTORY_CAP));
         }
         self.history.remove(id);
         self.queue.played.insert(id);
+        // It plays again, so an earlier step must not put it back.
+        for step in &mut self.undo {
+            step.action.played_now(id);
+        }
         self.position_ms = 0;
         self.seek_preview = None;
         self.ended = false;
@@ -1927,9 +1982,10 @@ impl Session {
 
     fn refill(&mut self) {
         // The Add to queue tail plays before a repeated collection restarts: never refill while it still holds songs.
+        let passed = |entry: &Entry| self.queue.passed.contains(&entry.id);
         if self.repeat != RepeatMode::All
-            || !self.queue.lane.is_empty()
-            || !self.queue.tail.is_empty()
+            || !self.queue.lane.iter().all(passed)
+            || !self.queue.tail.iter().all(passed)
         {
             return;
         }
@@ -1954,12 +2010,13 @@ impl Session {
                 self.config.shuffle_seed ^ self.shuffle_generation,
             );
         }
-        self.queue.lane = lane;
+        // Songs that could not play keep their row in front of the new round.
+        self.queue.lane.append(&mut lane);
     }
 
     fn advance(&mut self, changes: &mut Changes) {
         self.refill();
-        let id = self.queue.upcoming().next().map(|entry| entry.id);
+        let id = self.queue.waiting().next().map(|entry| entry.id);
         if let Some(entry) = id.and_then(|id| self.queue.remove(id)) {
             self.start(entry, true, changes);
         } else {
@@ -1984,7 +2041,9 @@ impl Session {
                 self.queue.group_mut(displaced.group()).insert(0, displaced);
             }
             // Its round has it already, and a song of an earlier round or another collection must not join this one.
+            let id = previous.id;
             self.play_entry(previous, self.playing, changes);
+            self.by_hand = Some(id);
         }
     }
 
@@ -2012,7 +2071,7 @@ impl Session {
 
     fn toggle_play(&mut self, changes: &mut Changes) {
         if self.queue.current.is_none() {
-            if self.queue.upcoming().next().is_some() {
+            if self.queue.waiting().next().is_some() {
                 self.advance(changes);
             }
             return;
@@ -2024,11 +2083,30 @@ impl Session {
         self.external_started = false;
         self.apple_started = false;
         changes.state = true;
+        if self.playing
+            && let Some(current) = &self.queue.current
+        {
+            self.by_hand = Some(current.id);
+            // Play on a song that failed tries it again, also from a media key. The window carries the play.
+            if self.unavailable.remove(&current.track.identity).is_some() {
+                self.slot_status.remove(&current.id);
+                changes.load();
+                return;
+            }
+        }
         changes.players.push(if self.playing {
             PlayerCommand::Play
         } else {
             PlayerCommand::Pause
         });
+    }
+
+    /// The songs in `groups` that have played and are upcoming again, for an Undo step to put back.
+    fn played_among(&self, groups: &[&[Entry]]) -> BTreeSet<EntryId> {
+        (groups.iter().copied().flatten())
+            .map(|entry| entry.id)
+            .filter(|id| self.queue.played.contains(id))
+            .collect()
     }
 
     fn record(&mut self, label: UndoLabel, action: UndoAction) -> Option<UndoToken> {
@@ -2191,7 +2269,7 @@ impl Session {
         self.window_rev += 1;
         let rev = WindowRev(self.window_rev);
         let current = self.queue.current.as_ref();
-        let mut upcoming = self.queue.upcoming();
+        let mut upcoming = self.queue.waiting();
         let next = [upcoming.next(), upcoming.next()];
         let entries: Vec<_> = current
             .into_iter()
@@ -2225,10 +2303,27 @@ impl Session {
 
     fn retry(&mut self, id: EntryId, changes: &mut Changes) {
         if let Some(identity) = self.entry(id).map(|entry| entry.track.identity.clone()) {
-            self.unavailable.remove(&identity);
-            for entry in self.queue.current.iter().chain(self.queue.upcoming()) {
-                if entry.track.identity == identity {
-                    self.slot_status.remove(&entry.id);
+            let failed = self.unavailable.remove(&identity).is_some();
+            let rows: Vec<EntryId> = self
+                .queue
+                .current
+                .iter()
+                .chain(self.queue.upcoming())
+                .filter(|entry| entry.track.identity == identity)
+                .map(|entry| entry.id)
+                .collect();
+            for row in rows {
+                self.slot_status.remove(&row);
+                self.queue.passed.remove(&row);
+            }
+            if self.current_is(id) {
+                self.by_hand = Some(id);
+                // The failure stopped the music, so another try starts it. The window carries the play.
+                if failed && !self.playing {
+                    self.playing = true;
+                    self.external_started = false;
+                    self.apple_started = false;
+                    changes.state = true;
                 }
             }
             changes.load();
@@ -2243,6 +2338,12 @@ impl Session {
     }
 
     fn player(&mut self, report: PlayerReport, changes: &mut Changes) {
+        if let PlayerReport::Started { entry } | PlayerReport::Ended { entry } = &report
+            && self.current_is(*entry)
+        {
+            self.fails_in_a_row = 0;
+            self.by_hand = None;
+        }
         match report {
             PlayerReport::Ready => changes.load(),
             PlayerReport::Accepted { rev, entry } => {
@@ -2259,41 +2360,23 @@ impl Session {
                     .get(&entry)
                     .is_some_and(|status| rev >= status.entered_at && rev.0 <= self.window_rev)
                 {
-                    self.reject(entry, reason, changes);
+                    // Banana's own player refuses the song whose turn it is in the same way as the ones after it.
+                    if self.current_is(entry) && !self.current_is_apple() {
+                        self.failed_at_turn(entry, reason, changes);
+                    } else {
+                        self.reject(entry, reason, changes);
+                    }
                 }
             }
             PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
                 // The catalog said before its turn that the storefront does not have the song. A failure without a reason
                 // of its own does not take that away.
-                let reason = match self.known_reason(entry) {
-                    Some(known @ UnavailableReason::NotInStorefront)
-                        if reason == UnavailableReason::Unknown =>
-                    {
-                        known
-                    }
-                    _ => reason,
+                let reason = if self.foretold_missing && reason == UnavailableReason::Unknown {
+                    UnavailableReason::NotInStorefront
+                } else {
+                    reason
                 };
-                let of_list = self.playing
-                    && self.queue.current.as_ref().is_some_and(|entry| {
-                        entry.group() == Group::Lane
-                            && matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
-                    });
-                self.reject(entry, reason, changes);
-                if !of_list {
-                    return;
-                }
-                self.list_fails += 1;
-                if self.list_fails >= MAX_LIST_FAILS {
-                    self.list_fails = 0;
-                } else if self.queue.upcoming().next().is_some() {
-                    self.advance(changes);
-                    if !self.queue.current.as_ref().is_some_and(|entry| {
-                        matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
-                    }) {
-                        // A song from somewhere else plays in between, so the failures are not in a row.
-                        self.list_fails = 0;
-                    }
-                }
+                self.failed_at_turn(entry, reason, changes);
             }
             PlayerReport::Crossfade { entry, duration_ms } => {
                 if duration_ms > 0 {
@@ -2309,13 +2392,12 @@ impl Session {
                 if self.current_is(entry) && self.current_is_external() =>
             {
                 self.external_started = self.playing;
-                self.list_fails = 0;
                 changes.state = true;
             }
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_apple() =>
             {
-                // It plays, so what the catalog said about it before its turn was wrong.
+                // It plays, so a late word of the catalog that it can't was wrong.
                 if let Some(current) = &self.queue.current
                     && self.unavailable.remove(&current.track.identity).is_some()
                 {
@@ -2402,10 +2484,47 @@ impl Session {
         }
     }
 
-    fn known_reason(&self, id: EntryId) -> Option<UnavailableReason> {
-        self.unavailable
-            .get(&self.entry(id)?.track.identity)
-            .copied()
+    /// The current song can't play. When that is about this song alone and its turn came by itself, the next one starts and
+    /// this one keeps its marked row in Up next. A song the listener started, Repeat one and the last song stay where they are.
+    fn failed_at_turn(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {
+        let goes_on = self.playing
+            && self.by_hand != Some(id)
+            && self.repeat != RepeatMode::One
+            && reason.is_of_the_song()
+            && self.queue.waiting().next().is_some();
+        self.reject(id, reason, changes);
+        if !goes_on {
+            return;
+        }
+        self.fails_in_a_row += 1;
+        if self.fails_in_a_row >= MAX_FAILS_IN_A_ROW {
+            self.fails_in_a_row = 0;
+            return;
+        }
+        let Some(entry) = self.queue.current.take() else {
+            return;
+        };
+        let title = entry.track.title.clone();
+        self.pass_over(entry);
+        self.advance(changes);
+        changes.say(NoticeKind::PassedOver { title, reason }, None);
+    }
+
+    /// Keeps the song in Up next without another turn. One row for each song is enough, however often it comes round.
+    fn pass_over(&mut self, entry: Entry) {
+        let older: Vec<EntryId> = self
+            .queue
+            .upcoming()
+            .filter(|item| {
+                self.queue.passed.contains(&item.id) && item.track.identity == entry.track.identity
+            })
+            .map(|item| item.id)
+            .collect();
+        for id in older {
+            self.queue.remove(id);
+            self.queue.passed.remove(&id);
+        }
+        self.queue.pass_over(entry);
     }
 
     fn reject(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {
@@ -2420,6 +2539,14 @@ impl Session {
         }
     }
 
+    /// The song whose turn comes before the upcoming song `id`, when the player has refused it for a reason of its own.
+    fn refused_before(&self, id: EntryId) -> Option<(EntryId, UnavailableReason)> {
+        self.queue.find(id)?;
+        let next = self.queue.waiting().next().filter(|next| next.id != id)?;
+        let reason = *self.unavailable.get(&next.track.identity)?;
+        reason.is_of_the_song().then_some((next.id, reason))
+    }
+
     fn started(&mut self, id: EntryId, changes: &mut Changes) {
         if self.current_is(id) {
             return;
@@ -2431,17 +2558,31 @@ impl Session {
         if self.queue.played.contains(&id) && self.queue.find(id).is_none() {
             return;
         }
-        let planned = self.queue.upcoming().next().map(|entry| entry.id);
+        let planned = self.queue.waiting().next().map(|entry| entry.id);
         // The engine may have buffered an earlier order. Hand control back
         // to the queue if it would skip over the widget handoff.
         if planned != Some(id)
             && self
                 .queue
-                .upcoming()
+                .waiting()
                 .take(2)
                 .any(|entry| plays_externally(&entry.track.identity))
         {
             return;
+        }
+        // Banana's own player goes past a file it could not open, so that song's turn is over without a report.
+        let mut passed = None;
+        while let Some((next, reason)) = self.refused_before(id) {
+            let Some(entry) = self.queue.remove(next) else {
+                break;
+            };
+            if self.next_round.contains_key(&next) {
+                self.begin_round();
+                self.next_round.clear();
+            }
+            self.round.log(&entry);
+            passed = Some((entry.track.title.clone(), reason));
+            self.pass_over(entry);
         }
         let title = if let Some(entry) = self.queue.remove(id) {
             let title = entry.track.title.clone();
@@ -2458,7 +2599,9 @@ impl Session {
             self.play_entry(entry, true, changes);
             title
         };
-        if planned != Some(id) {
+        if let Some((title, reason)) = passed {
+            changes.say(NoticeKind::PassedOver { title, reason }, None);
+        } else if planned != Some(id) {
             changes.say(NoticeKind::PlaybackCorrected { now_title: title }, None);
         }
     }
@@ -2483,7 +2626,7 @@ impl Session {
             self.seek(0, changes);
             self.replaying_current = true;
             changes.players.push(PlayerCommand::Play);
-        } else if self.queue.upcoming().next().is_some()
+        } else if self.queue.waiting().next().is_some()
             || self
                 .windows
                 .iter()

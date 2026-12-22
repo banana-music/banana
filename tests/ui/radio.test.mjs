@@ -23,6 +23,7 @@ const { localMix, LOCAL_MIX_LIMIT, LOCAL_MIX_PER_ARTIST } = await import('../../
 const { WIRE, cleanMix, cleanMixFailed, MIX_FAILURES } = await import('../../ui/js/logic/appleWire.js');
 const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, pickKind, SC_NEEDS, SC_NONE } = await import('../../ui/js/radio.js');
 const settings = await import('../../ui/js/views/settings.js');
+const { playLink, SC } = await import('../../ui/js/soundcloud.js');
 
 const toastEl = env.el('#toast'), npEl = env.el('#np');
 const reset = () => {
@@ -274,6 +275,27 @@ test('autoplay stays off with Repeat on, and manual Clear or a new MIDI-style pa
  assert.deepEqual(env.take(), [], 'Clear does not trigger autoplay for the same entry');
 });
 
+test('autoplay goes on when only songs that could not play are left in Up next', () => {
+ for (const [can_next, batch] of [[false, 2], [true, 0]]) {
+  reset(); onBridge({ op: 'library', payload: localLibrary([{ id: 'al.a', size: 3, title: 'Album A' }]) });
+  store.settings.autoplay = true; env.take();
+  const failed = { ...localEntry(722, 2), availability: { state: 'unavailable', reason: 'fileMissing' } };
+  snapshot({ current: localEntry(721, 1), picks: [failed], can_next });
+  assert.equal(env.take().filter(([op]) => op === 'appendAutoplay').length, batch, 'a marked song that still waits for its turn holds autoplay back');
+  renderNP();
+  assert.match(npEl.innerHTML, /File not found/);
+  assert.match(npEl.innerHTML, /data-act="skipU"[^>]*>Skip<\/button><button class="mini" data-act="retryU"/);
+ }
+});
+
+test('the message for a song that was passed over names it and the short reason', () => {
+ reset();
+ for (const [reason, words] of [['notInStorefront', 'Wrong region'], ['fileMissing', 'File not found'], ['unknown', 'Unavailable'], ['restricted', 'Blocked by Apple']]) {
+  onBridge({ op: 'notice', payload: { kind: { kind: 'passedOver', title: 'Low Tide', reason }, undo: null } });
+  assert.match(toastEl.innerHTML, new RegExp('Skipped Low Tide: ' + words));
+ }
+});
+
 test('a batch still on its way for the old song is dropped when the listener plays another, and the marks follow the host', () => {
   reset(); connected(); loadLibrary({ ...DEMO, local: true });
   appleSong('9520', 'Old Apple'); const next = appleSong('9521', 'New Apple'); store.settings.autoplay = true; setAppleMix(() => 93); env.take();
@@ -328,6 +350,18 @@ test('the batch after a new start leaves out the picks that start removed, unles
  env.take();
  mix(['9803', '9801', '9802']);
  assert.deepEqual(appended(), ['9801', '9802']);
+});
+
+test('Play on a SoundCloud link drops a mix answer still on its way for the song before it', () => {
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ appleSong('9900', 'Playing'); store.settings.autoplay = true; setAppleMix(() => 150); env.take();
+ snapshot({ current: appleEntry(1301, '9900') });
+ assert.equal(RADIO.pending.mode, 'autoplay');
+ env.take();
+ playLink('https://soundcloud.com/forss/flickermood');
+ onBridge({ op: 'appleMix', payload: { request: 150, tracks: [{ identity: { catalog: '9901' }, title: 'Old pick', artist: 'The Band', album: null, durationMs: 1000 }] } });
+ assert.deepEqual(env.take().filter(([op]) => op === 'appendAutoplay'), []);
+ clearTimeout(SC.timer); SC.state = 'idle';
 });
 
 test('Apple autoplay appends after its mix answer only when the queue is still empty, drops the seed, and Clean reset does not leak', () => {

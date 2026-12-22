@@ -84,9 +84,12 @@ export function wantRelated(songId) {
 /* An add-on came, went or changed: the Up next line may say something else now. */
 export function radioAddonsChanged() { repaint(); }
 
+/* Nothing is left to play after this song. Rows that could not play stay in Up next without another turn. */
+const nothingNext = () => !S.up.length || (!S.canNext && S.up.every(e => e.unavailable));
+
 /* Up next says why autoplay cannot continue for a last SoundCloud item. */
 export function autoplayNotice() {
- if (!store.settings.autoplay || PLAY.bounded || S.repeat !== 'off' || S.up.length || !S.cur) return '';
+ if (!store.settings.autoplay || PLAY.bounded || S.repeat !== 'off' || !nothingNext() || !S.cur) return '';
  const s = curSong();
  if (!s || !s.sc) return '';
  return SC_NEEDS[relatedStatus('soundcloud')] || (RADIO.note && RADIO.note.key === S.cur.key ? RADIO.note.text : '');
@@ -317,7 +320,7 @@ function mayAdd(related) {
  return related || (store.settings.autoplay === true && !PLAY.bounded);
 }
 function canAutoplayNow(entryKey, related = false) {
- return mayAdd(related) && S.repeat === 'off' && S.up.length === 0 &&
+ return mayAdd(related) && S.repeat === 'off' && nothingNext() &&
   !!S.cur && S.cur.key === entryKey && !!(S.playing || S.playPending);
 }
 
@@ -325,7 +328,7 @@ function canAutoplayNow(entryKey, related = false) {
    snapshot label exactly the new Up next rows, including rows a live host answers one command at a time. */
 function appendAutoplay(ids, related = false) {
  const list = (Array.isArray(ids) ? ids : []).filter(id => id && song(id)).slice(0, 25);
- if (!list.length || !mayAdd(related) || S.repeat !== 'off' || S.up.length || !S.cur) return 0;
+ if (!list.length || !mayAdd(related) || S.repeat !== 'off' || !nothingNext() || !S.cur) return 0;
  const before = new Set(S.up.map(e => e.key));
  for (const id of list) expectPick(id, related);
  A.appendAutoplay(list);
@@ -421,7 +424,7 @@ export function onQueueSnapshot(prev = {}) {
  if (newEntry) RADIO.held = cur && cur.sc && !playing ? {key: nowKey, related} : null;
  const held = !newEntry && playing && RADIO.held && RADIO.held.key === nowKey ? RADIO.held : null;
  if (held) { related = held.related; RADIO.held = null; }
- if ((newEntry || held) && nowKey && playing && !S.up.length && S.repeat === 'off' && (autoplay || related)) {
+ if ((newEntry || held) && nowKey && playing && nothingNext() && S.repeat === 'off' && (autoplay || related)) {
   if (cur && cur.sc) {
    const status = relatedStatus('soundcloud');
    if (status === 'ready') startRelatedRequest(S.cur.song, related ? 'related' : 'autoplay');

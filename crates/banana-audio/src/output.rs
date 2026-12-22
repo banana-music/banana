@@ -886,6 +886,12 @@ fn open_shared(
     open_stream(&device, default, controls).ok()
 }
 
+/// Whether another app can play on the device `id` now. A device that another program holds for itself refuses the
+/// stream. The stream opened here is dropped at once and carries only silence.
+pub(crate) fn takes_shared_stream(id: &str) -> bool {
+    open_shared(Some(id), 0, &Arc::new(Controls::default())).is_some()
+}
+
 /// Fills an exclusive-mode buffer from `render`, in the device's sample format.
 pub(crate) struct ExclusiveRender {
     render: Render,
