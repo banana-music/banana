@@ -29,7 +29,7 @@ const entry = (id, link, extra = {}) => ({
 });
 const snapshot = (current, picks = [], tail = []) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, current, picks, lane: [], tail, playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: picks.length + tail.length > 0, hasHistory: false } });
 const sent = () => env.take();
-const reset = () => { sc.resetLink(); SC.state = 'idle'; SC.later = null; snapshot(null); S.up = []; S.cur = null; sent(); };
+const reset = () => { sc.resetLink(); SC.state = 'idle'; SC.later.length = 0; snapshot(null); S.up = []; S.cur = null; sent(); };
 const labelsOf = items => items.filter(x => x !== '-' && !x.heading).map(x => x.label);
 const scSong = (id = 'sc.search.' + TRACK, link = TRACK) => {
   const s = { id, transient: true, providerSearch: true, providerSource: 'soundcloud', title: 'Night Drive', artistName: 'Uploader', albumName: '', durationMs: 0, identity: { soundCloud: link }, sc: { link, sound: null } };
@@ -118,6 +118,55 @@ test('a different request that arrives while one resolves waits its turn; the sa
   assert.deepEqual(sent(), [], 'text that is no track link never waits');
   snapshot(entry(50, OTHER));
   assert.equal(SC.state, 'playing');
+  reset();
+});
+
+test('Play next and Add to queue on several songs in a row keep every one, each with its own message and Undo', () => {
+  reset();
+  const link = n => 'https://soundcloud.com/artist/song-' + n;
+  const playing = entry(80, 'https://soundcloud.com/a/b');
+  snapshot(playing); sent();
+  for (const n of [1, 2, 3, 4]) playNextLink(link(n));
+  queueLink(link(5));
+  playNextLink(link(3));
+  const picks = [], tail = [], asked = [], said = [];
+  for (let i = 0; i < 10; i++) {
+    const calls = sent();
+    if (!calls.length) break;
+    assert.equal(calls.length, 1, 'the host reads one link at a time');
+    const { permalink, placement } = calls[0][1];
+    asked.push(permalink);
+    // The host puts Play next at the front and answers with its own message.
+    (placement === 'end' ? tail : picks)[placement === 'end' ? 'push' : 'unshift'](entry(81 + i, permalink));
+    onBridge({ op: 'notice', payload: { kind: placement === 'end' ? { kind: 'addedAtEnd', title: permalink } : { kind: 'added', title: permalink, then: null }, undo: 81 + i } });
+    said.push(document.querySelector('#toast').innerHTML.includes('Undo'));
+    snapshot(playing, picks, tail);
+  }
+  assert.deepEqual(asked, [1, 2, 3, 4, 5].map(link), 'every song once, the repeated press is not a second copy');
+  assert.deepEqual(picks.map(e => e.entry.track.identity.soundCloud), [4, 3, 2, 1].map(link), 'the last one pressed plays first');
+  assert.deepEqual(said, [true, true, true, true, true]);
+  reset();
+});
+
+test('a song that fails among several says so and the others still go in; a newer Play now goes first', () => {
+  env.el('#q').value = '';
+  document.getElementById = id => env.el('#' + id);
+  reset();
+  playNextLink(TRACK); sent();
+  playNextLink(OTHER);
+  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+  assert.match(document.querySelector('#toast').innerHTML, /private or removed/);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: OTHER }]]);
+  playNextLink(TRACK);
+  playLink('https://soundcloud.com/a/one');
+  playLink('https://soundcloud.com/a/two');
+  snapshot(entry(90, 'https://soundcloud.com/a/b'), [entry(91, OTHER)]);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: 'https://soundcloud.com/a/two', placement: 'now' }]]);
+  snapshot(entry(92, 'https://soundcloud.com/a/two'), [entry(91, OTHER)]);
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK }]]);
+  snapshot(entry(92, 'https://soundcloud.com/a/two'), [entry(93, TRACK), entry(91, OTHER)]);
+  assert.deepEqual(sent(), []);
+  delete document.getElementById;
   reset();
 });
 

@@ -101,10 +101,11 @@ export const LOOKUP_TIMEOUT_MS = 15000;
 export const PLACEMENTS = {next: 'added', end: 'queued', now: 'playing'};
 const DONE = new Set(Object.values(PLACEMENTS));
 
-/* One link at a time: the host also refuses a second while one resolves. A request that arrives while one resolves waits
-   its turn (the newest one wins), so a second click on a song is not lost. `state` is idle, adding, failed, or what
+/* One link at a time: the host also refuses a second while one resolves. Requests that arrive while one resolves wait their
+   turn in `later`, in the order they were made, so Play next on several songs ends as it does for any other songs: the last
+   one pressed plays first. Of several Play now only the newest is kept, and it goes first. `state` is idle, adding, failed, or what
    the finished request did: added (next), queued (end) or playing (now), and MESSAGES has a line for each. */
-export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null, batch: [], run: null, random: Math.random};
+export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: [], batch: [], run: null, random: Math.random};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
 /* What a song row says when its song could not be had. The other words fit a row as they are. */
 const ROW_MESSAGES = {...MESSAGES, lookup: 'Couldn\'t get that song from SoundCloud. It may be private or removed.'};
@@ -115,14 +116,15 @@ const panelShows = link => {
 };
 function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
- const later = SC.later; SC.later = null;
- if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) SC.batch.length = 0;
+ if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) { SC.later.length = 0; SC.batch.length = 0; }
+ const later = SC.later.shift();
  const nextBatch = !later && SC.batch.length ? SC.batch.shift() : null;
- // A song row or menu asked: no panel shows the failure, so it is said once in a toast.
- if (state === 'failed' && error && !later && !nextBatch && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
+ // A song row or menu asked: no panel shows the failure, so it is said once in a toast. A song given up for a newer Play now
+ // needs no word.
+ if (state === 'failed' && error && !nextBatch && later?.placement !== 'now' && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
  rerender();
  // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
- if (later) addLink(later.text, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
+ if (later) addLink(later.link, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
  else if (nextBatch) addLink(nextBatch, 'end');
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
@@ -135,7 +137,11 @@ export function addLink(text, placement = 'next') {
  const parsed = parseLink(text);
  if (SC.state === 'adding') {
   // The same request again changes nothing; a different one waits for the answer to the first.
-  if (parsed.link && !(parsed.link === SC.link && placement === SC.placement)) SC.later = {text, placement, starts: songStarts.n};
+  const same = r => r.link === parsed.link && r.placement === placement;
+  if (!parsed.link || same(SC) && !SC.later.length || SC.later.some(same)) return;
+  const request = {link: parsed.link, placement, starts: songStarts.n};
+  if (placement === 'now') SC.later = [request, ...SC.later.filter(r => r.placement !== 'now')];
+  else SC.later.push(request);
   return;
  }
  SC.link = parsed.link || null;
@@ -169,7 +175,7 @@ export function queueLinks(links) {
  return SC.state !== 'failed';
 }
 /* A new query starts over. */
-export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later = null; SC.batch.length = 0; } }
+export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later.length = 0; SC.batch.length = 0; } }
 
 /* The host's answer to a pending link. True when the error was ours, so no generic toast shows. */
 export function onLinkError(code) {
