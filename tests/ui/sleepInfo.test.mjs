@@ -142,7 +142,7 @@ test('SoundCloud items expose their real canonical link in menus, the dialog and
  Lib.songs.delete(item.id);
 });
 
-test('Copy actions report success and failure through the clipboard, and Share prefers system share then copies', async () => {
+test('Copy actions report success and failure through the clipboard, and Share copies a link or says there is none', async () => {
  reset();
  const id = localSong();
  Object.assign(song(id), { format: 'FLAC', filePath: 'C:\\Music\\Song 1.flac' });
@@ -179,21 +179,12 @@ test('Copy actions report success and failure through the clipboard, and Share p
   assert.equal(copied, 'Artist One - Song 1');
   assert.match(toastEl.innerHTML, /Copied artist and title/);
  });
- // System share is used when available and receives the same copy text, also without the local file path.
- let shared = null;
- await withNavigator({ share: async payload => { shared = payload; }, clipboard: { writeText: async () => { throw new Error('must not copy'); } } }, async () => {
-  assert.equal(await info.shareSong(id), true);
-  assert.equal(shared.title, 'Song 1');
-  assert.equal(shared.text, info.songInfo(id).copy.info);
-  assert.doesNotMatch(shared.text, /File:|C:\\Music\\Song 1\.flac/, 'Share never reveals the local file path');
-  assert.match(toastEl.innerHTML, /Shared/);
- });
- // Without system share, Share falls back to copying song info.
+ // A song on this PC has no link: Share copies title and artist and says so. The system share sheet is never opened.
  copied = null;
- await withNavigator({ clipboard: { writeText: async text => { copied = text; } } }, async () => {
+ await withNavigator({ share: async () => { throw new Error('must not share'); }, clipboard: { writeText: async text => { copied = text; } } }, async () => {
   assert.equal(await info.shareSong(id), true);
-  assert.equal(copied, info.songInfo(id).copy.info);
-  assert.match(toastEl.innerHTML, /Copied song info for sharing\./);
+  assert.equal(copied, 'Song 1 by Artist One');
+  assert.match(toastEl.innerHTML, /No link for this song\. Copied title and artist\./);
  });
  await withNavigator({}, async () => {
   assert.equal(await info.copySongField(id, 'copyTitle'), false, 'no clipboard and no execCommand fails calmly');
@@ -504,4 +495,12 @@ test('sleep timer persistence restores only a valid active timer and clears expi
   assert.deepEqual(env.take(), [['togglePlay', undefined]]);
   assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
  } finally { Date.now = realNow; }
+});
+
+test('an Apple song takes the account\'s store country for its link', () => {
+ const s = { id: 'a1', apple: true, identity: { catalog: '7011' } };
+ info.setAppleStorefront('br');
+ assert.deepEqual(info.providerLink(s), { service: 'Apple Music', url: 'https://music.apple.com/br/song/7011' });
+ info.setAppleStorefront(undefined);
+ assert.equal(info.providerLink(s), null);
 });

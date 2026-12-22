@@ -53,6 +53,7 @@ mod desktop {
         spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
+        themes::{self, InstalledThemes},
         tray::Tray,
         window_mode::WindowModes,
     };
@@ -286,6 +287,8 @@ mod desktop {
         art: Arc<ArtReader>,
         /// The listener's saved document, as every page load reads it.
         saved: SavedPage,
+        /// The color themes found at this start.
+        themes: InstalledThemes,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
         /// Owns the separate mini window and remembers its position and size.
@@ -333,6 +336,7 @@ mod desktop {
             let local_proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
             let saved = self.saved.clone();
+            let themes = self.themes.clone();
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.light).background;
             let window = self.modes.active_window(&self.window);
@@ -350,7 +354,10 @@ mod desktop {
                     move |_, request, responder| {
                         let uri = request.uri().to_string();
                         let method = request.method().as_str().to_owned();
-                        if let Some(module) = saved.serve(&method, &uri) {
+                        if let Some(module) = saved
+                            .serve(&method, &uri)
+                            .or_else(|| themes.serve(&method, &uri))
+                        {
                             responder.respond(ui_response(module));
                             return;
                         }
@@ -735,6 +742,9 @@ mod desktop {
             Err(_) => return Err(StartupError::Setup("single instance check")),
         }
 
+        // The Volume mixer would list these two by the names in their files. Without it Banana works the same.
+        let _ = banana_win32::audio_sessions::name_helper_sessions(&config::MIXER_NAMES);
+
         let local_app_data = std::env::var_os("LOCALAPPDATA")
             .filter(|path| Path::new(path).is_absolute())
             .ok_or(StartupError::Setup("local app data folder"))?;
@@ -754,6 +764,30 @@ mod desktop {
         );
         let diag = DiagLog::new(&app_dir);
         diag.write(SystemTime::now(), "banana started");
+        // A crash or a cleanup that failed can leave the SoundCloud sign-in profile behind, still signed in. It goes
+        // before any window opens. One a web view is using, in another Windows session, stays.
+        if let Err(error) = soundcloud_signin::clear_leftover_at_start(&app_dir) {
+            log(&format!(
+                "soundcloud sign-in leftover cleanup failed kind={:?}",
+                error.kind()
+            ));
+        }
+        // The Spotify one goes too, on a thread so the start does not wait. Opening a Spotify sign-in window waits for
+        // this thread, so it can never delete the profile that window makes.
+        let mut spotify_cleanup = {
+            let app_dir = app_dir.clone();
+            std::thread::Builder::new()
+                .name("spotify-signin-cleanup".into())
+                .spawn(move || {
+                    if let Err(error) = spotify_signin::clear_leftover_at_start(&app_dir) {
+                        log(&format!(
+                            "spotify sign-in leftover cleanup failed kind={:?}",
+                            error.kind()
+                        ));
+                    }
+                })
+                .ok()
+        };
         let prefs_store = FileBackend::new(app_dir.join(config::PREFS_FILE));
         let (prefs, prefs_warning) = load_prefs(&prefs_store);
         if prefs_warning.is_some() {
@@ -935,6 +969,7 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             saved,
+            themes: InstalledThemes::new(&themes::read(&app_dir)),
             light: false,
             modes: WindowModes::new(&app_dir),
         };
@@ -1218,7 +1253,8 @@ mod desktop {
                     open_sign_in(&link, &mut last_link);
                 }
                 Event::UserEvent(UserEvent::SoundCloudSignIn(command)) => match command {
-                    SignInWindowCommand::Open(_) if sc_sign_in.is_some() => {
+                    // The window may have closed while this was on its way: then there is nothing to raise.
+                    SignInWindowCommand::Raise => {
                         if let Some(open) = &sc_sign_in {
                             open.window.focus();
                         }
@@ -1270,6 +1306,9 @@ mod desktop {
                 Event::UserEvent(UserEvent::SignInWindow(window)) => {
                     match window {
                         Some(info) if sign_in_window.is_none() => {
+                            if let Some(cleanup) = spotify_cleanup.take() {
+                                let _ = cleanup.join();
+                            }
                             match spotify_signin::SignInWindow::open(
                                 target,
                                 &app_dir,

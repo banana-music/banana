@@ -40,7 +40,7 @@ mod pages;
 use self::pages::*;
 
 /// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
-pub const APPLE_ALLOWLIST_CAP: usize = 2_048;
+pub const APPLE_ALLOWLIST_CAP: usize = 4_096;
 
 /// How many of the latest searches may still receive covers. The page keeps the same number of searches.
 pub const SEARCH_ART_QUERIES: usize = 8;
@@ -167,6 +167,9 @@ pub enum AppleEvent {
         state: AppleState,
         reason: Option<AppleReason>,
     },
+    /// A Sign in that had to wait for the player to start is under way: nobody is signed in, and the card offers no second one.
+    /// A `Status` ends it.
+    SigningIn,
     /// Results of an `appleSearch`. They also fill the allowlist.
     SearchResults {
         query_id: u32,
@@ -190,6 +193,8 @@ pub enum AppleEvent {
         play_excluded: Vec<CatalogId>,
         motion: bool,
         banner: bool,
+        /// Reads the artist's singles and EPs; `None` when browse reads are not ready.
+        singles: Option<ResourceRef>,
     },
     /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
     ArtistMotion {
@@ -522,7 +527,26 @@ impl Router {
             state,
             reason,
             click: self.apple.click.filter(|_| self.apple.enabled),
+            storefront: self
+                .apple
+                .evidence
+                .as_ref()
+                .filter(|_| self.apple.enabled && state == AppleState::Connected)
+                .map(|e| e.storefront.as_str().to_owned()),
         })
+    }
+
+    /// What the page may read from the connected account, for a page that missed the message: the desktop drops what it
+    /// sends while a page loads, and a rebuilt page never had it. None when nothing can be read.
+    pub(super) fn apple_browse_state(&self) -> Option<Outbound> {
+        let enabled = self.apple.browse_enabled;
+        (self.apple.enabled && enabled != AppleBrowseEnabled::NONE).then_some(
+            Outbound::AppleBrowseState {
+                provider: ResourceProvider::AppleMusic,
+                generation: self.apple.browse_generation,
+                enabled,
+            },
+        )
     }
 
     fn report_apple(&mut self, report: PlayerReport) -> Vec<Outbound> {

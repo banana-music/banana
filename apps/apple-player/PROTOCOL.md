@@ -56,6 +56,7 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `libraryArtistAlbums` | `id` | `/v1/me/library/artists/<id>/albums` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogAlbumTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogArtistAlbums` | `storefront`, `id` | `/v1/catalog/<storefront>/artists/<id>/albums` | `limit`, `offset`, `l?` | 25 / 100 |
+| `favoriteTracks` | none | see Favorites below | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogPlaylistTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/playlists/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
@@ -71,8 +72,19 @@ existing storefront, search, lookup and artist paths.
 A catalog `apiRequest` whose `extend` names an `editorial` extension (artist logos, banners, motion videos) is read from
 `amp-api.music.apple.com`, because `api.music.apple.com` answers it with HTTP 400. The command and its answer look the same.
 
-Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship and no
-locale-independent Favorites enumeration route are documented, so neither has a shape here.
+Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship is
+documented, so it has no shape here.
+
+### Favorites
+
+Apple documents no favorites list, and the Favorite Songs playlist has a different name in every language. Apple's web player
+tells it apart by the `favorited` tag, so the helper does the same. It reads `/v1/me/library/playlists` with
+`extend[library-playlists]=tags`, 100 at a time and at most 1,000 playlists, from `amp-api.music.apple.com` and then from
+`api.music.apple.com` if that fails. It then reads `/v1/me/library/playlists/<id>/tracks`. A later page reuses the id, a first
+page looks again, and signing out forgets it. With no tagged playlist the answer is `api-failed` with status 404. A tagged
+playlist with no songs, and a page behind the last song, which Apple answers with 404, is an empty page. The host reads the
+whole list, 100 songs at a time and up to 2,000. When a page has no usable `next` link, it goes on behind the last entry until
+Apple's total or an empty page. This is undocumented and can stop working.
 
 ### Writes
 
@@ -118,7 +130,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | op | payload |
 |---|---|
 | `ready` | `{cdm:"ready"\|"unavailable", reason?, cdmVersion?, helperVersion, electron, musickit:"loading"\|"loaded"\|"unavailable", musickitVersion?}`. Sent again whenever it changes. `reason` is `no-components-api`, `timeout` or `rejected`. The CDM wait has a 30 s limit, so the helper never hangs. |
-| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. So does the answer to a `getState`, which is no news about the account. |
+| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` or a `signOut` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. So does the answer to a `getState`, which is no news about the account. `signedIn` in answer to a `signOut` means Apple's script refused it. |
 | `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
 | `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |

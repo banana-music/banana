@@ -380,3 +380,54 @@ fn nested_recommendation_shelves_with_quote_heavy_text_stay_inside_one_encoded_f
         }
     }
 }
+
+#[test]
+fn an_album_card_keeps_its_catalog_id_and_year_among_an_artists_singles_only() {
+    for (view, kept) in [
+        (AppleBrowseView::ArtistSingles, true),
+        (AppleBrowseView::Recent, false),
+    ] {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let mut request = browse_request(view);
+        if kept {
+            request.detail = Some(apple_ref(
+                ResourceNamespace::Catalog,
+                ResourceKind::Artist,
+                "d1",
+            ));
+        }
+        router.relay_with_id(70, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            playlist_genre_key: None,
+            id: 70,
+            generation: 1,
+            scope: 20,
+            collection: browse_collection(1),
+            request,
+            items: vec![AppleBrowseItem::Card(AppleBrowseCard {
+                reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Album, "d2"),
+                title: "Single".into(),
+                subtitle: None,
+                track_count: Some(1),
+                catalog_id: Some("7001".into()),
+                art_key: None,
+                year: Some(2023),
+                can_add: false,
+                can_delete: false,
+                mix_line: None,
+            })],
+            next_cursor: None,
+            total: None,
+        });
+        let [Outbound::AppleBrowsePage { items, .. }] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        let AppleBrowseItem::Card(card) = &items[0] else {
+            panic!("{items:?}");
+        };
+        assert_eq!(card.catalog_id.is_some(), kept, "{view:?}");
+        assert_eq!(card.year.is_some(), kept, "{view:?}");
+    }
+}

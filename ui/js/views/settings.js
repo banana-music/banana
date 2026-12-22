@@ -11,6 +11,7 @@ import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
+import {activeTheme, themeNote, themeOptions} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
@@ -75,6 +76,7 @@ function qualityLock(k, q) {
    off they show the saved choices and cannot be changed. */
 const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
+ if (k === 'theme') { const t = activeTheme(); return t && {value: t.light ? 'light' : 'dark', note: 'The color theme decides this.'}; }
  if (own(DISCORD_CHOICES, k)) return discordLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
  if (QUALITY_KEYS.includes(k) && qualityOf()) return qualityLock(k, qualityOf());
@@ -247,7 +249,8 @@ export function sectionHtml(id) {
    const zoom = row('zoom', 'Zoom', 'Scales the app while this panel stays put.', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
    return group('Look', [
     seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
-    seg('accent', 'Accent color', 'Uses colors from the current cover.', [['banana', 'Banana yellow'], ['art', 'From album art']]),
+    pick('themePack', 'Color theme', themeNote(), themeOptions()),
+    seg('accent', 'Accent color', 'Uses colors from the current cover.', [['banana', activeTheme() ? 'From the theme' : 'Banana yellow'], ['art', 'From album art']]),
     zoom
    ]) + group('Layout and motion', [
    sw('showNowPlaying', 'Show Now playing panel', 'Cover and Up next sidebar.'),
@@ -404,6 +407,8 @@ export function setSetting(k, v) {
  save(); flushSave();
  const st = store.settings;
  applySettings();
+ // The Theme row is locked while a color theme is on.
+ if (k === 'themePack' && $('#settings').open) refreshSettings();
  return st;
 }
 /* The sound controls send a message and wait for the host's answer, which redraws the window. Nothing is sent while the

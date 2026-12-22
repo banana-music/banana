@@ -2,6 +2,7 @@ import {motionReduced, whenMotionReduced} from '../motion.js';
 import {wordClock, wordFrames, wordProgress} from '../logic/lyricWords.js';
 import {bezier} from '../shellResize.js';
 import {S, curSong, position} from '../state.js';
+import {themeKey} from '../themes.js';
 import {createLetters} from './lyricsLetters.js';
 import {LYRICS_MOTION as M, dotFrames, lineStyle} from './lyricsMotion.js';
 
@@ -176,7 +177,7 @@ export function createPanelMotion({element, visible}) {
   }
   // The letters are drawn again for another theme, screen or wrapping. The glow is cream light on a dark panel; on the light
   // theme it would only smudge.
-  const flat = light(), look = flat + ' ' + globalThis.devicePixelRatio;
+  const flat = light(), look = flat + ' ' + globalThis.devicePixelRatio + themeKey();
   if (row.look !== look) {
    if (row.art) row.art.remove();
    row.look = look;

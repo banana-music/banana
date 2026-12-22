@@ -34,7 +34,8 @@ export const REASON_LINES = {
  signInCancelled: 'Sign in was cancelled',
  signInDenied: 'Apple didn\'t allow that sign in',
  signInUnsupported: 'This Apple Music player can\'t sign in',
- signInFailed: 'Sign in didn\'t work. Try again'
+ signInFailed: 'Sign in didn\'t work. Try again',
+ signOutFailed: 'Sign out didn\'t work. Try again'
 };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 export const reasonLine = r => own(REASON_LINES, r) ? REASON_LINES[r] : '';
@@ -64,6 +65,7 @@ export const ARTIST_LINES = {
  empty: 'Apple Music has no songs or albums for this artist.',
  songs: 'Top songs',
  albums: 'Albums',
+ singles: 'Singles and EPs',
  noSongs: 'No top songs.',
  latest: 'Latest release',
  fans: 'Fans also like',
@@ -124,6 +126,7 @@ export const LIBRARY_LINES = {
  favoritesNote: 'Favorites',
  favoritesUnavailable: 'Apple Music favorites are unavailable in Banana.',
  favoritesEmpty: 'No Apple Music favorites yet.',
+ favoritesAllAbove: 'These favorites are already listed above.',
  favoritesFailed: 'Couldn\'t load Apple Music favorites.',
  emptySongs: 'No songs in your Apple Music library yet.',
  emptyAlbums: 'No albums in your Apple Music library yet.',

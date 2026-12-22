@@ -103,6 +103,16 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 - **Damage.** A damaged or oversized file is renamed to `listener.json.damaged` and the backup takes its place. A file from a newer version, or one Windows will not open, is left alone and nothing is saved in that run. The page tells the listener in each case.
 - **What may go in.** `LISTENER_KEYS` in the same file lists the allowed top-level names, and the host drops every other name. Account names, tokens and rows that a provider account returned do not belong here. To save something new, add its name to `LISTENER_KEYS` and to `listenerDocument` in `state.js`; a test compares the two. Ids made up for one run (`x1`) are left out, because they name another song after a restart.
 
+## Color themes
+
+`requestThemes` asks for the color themes in the `themes` folder of the data folder. The answer is `themes {themes, refused, more}`:
+
+- `themes` holds the usable ones: `{id, name, author, version, base, colors}`. `base` is `dark` or `light`, and `colors` maps a CSS variable to `#rrggbb` or `#rrggbbaa`.
+- `refused` holds the folders Banana can't use: `{folder, problem, detail?}`. `problem` is `badId`, `noFile`, `tooLarge`, `badFile`, `wrongId`, `badText`, `unknownVariable`, `badColor` or `lowContrast`, and `detail` names the variable or field.
+- `more` is true when the folder holds more than the 24 that are read.
+
+The page asks when its window gets the focus, at most once a second. For the first frame it imports `js/installedThemes.js`: in the repository that file is empty, and the desktop answers its address with what the folder held at the start. The chosen theme's `id` is saved with the page settings as `themePack`. The limits and the list of variables are in `crates/banana-desktop/src/themes.rs`.
+
 ## Adding a command
 
 A command from the page touches these places, in this order:

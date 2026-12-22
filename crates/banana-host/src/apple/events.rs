@@ -48,6 +48,12 @@ impl Router {
                     }))
                     .collect()
             }
+            AppleEvent::SigningIn => {
+                self.apple.state = Some((AppleState::SignedOut, None));
+                self.apple.signing_in = true;
+                self.apple.click = None;
+                self.apple_status().into_iter().collect()
+            }
             AppleEvent::SearchResults { query_id, tracks } => {
                 // Only the answer to a live search: a late one (after a sign out or an account change) changes nothing.
                 if !self.take_search_request(query_id) {
@@ -88,6 +94,7 @@ impl Router {
                 play_excluded,
                 motion,
                 banner,
+                singles,
             } => {
                 // Only the answer to a live request: a late one (after a sign out) or one nobody asked for changes nothing.
                 let Some(asked) = self.take_artist_request(request) else {
@@ -138,6 +145,7 @@ impl Router {
                     similar,
                     years,
                     play_excluded,
+                    singles,
                     ..
                 }) = fit_artist_page(
                     Outbound::AppleArtistPage {
@@ -152,6 +160,7 @@ impl Router {
                         play_excluded,
                         motion,
                         banner,
+                        singles,
                     },
                     cap,
                 )
@@ -205,6 +214,7 @@ impl Router {
                     play_excluded,
                     motion,
                     banner,
+                    singles,
                 }]
             }
             AppleEvent::ArtistMotion {

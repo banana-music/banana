@@ -163,8 +163,8 @@ test('Up next rows place the grip before the cover and share one slot for durati
  const rows = np.split('class="uprow').slice(1);
  assert.equal(rows.length, 5);
  for (const r of rows) {
-   assert.match(r, /<button class="upbtn"[^>]*><span class="upgrip" aria-hidden="true"><\/span><span class="art/);
-   assert.match(r, /<\/button><span class="upend"><span class="upside"><span class="tm">[^<]*<\/span><button class="upact" data-act="removeQ"[^>]*>[^]*?<\/button><\/span><\/span><\/div>/);
+   assert.match(r, /<button class="upbtn(?: uphit)?"[^>]*>(?:<\/button><span class="upface">)?<span class="upgrip" aria-hidden="true"><\/span><span class="art/);
+   assert.match(r, /(?:<\/button>|<\/span><\/span>)<span class="upend"><span class="upside"><span class="tm">[^<]*<\/span><button class="upact" data-act="removeQ"[^>]*>[^]*?<\/button><\/span><\/span><\/div>/);
   assert.equal((r.match(/class="upgrip"/g) || []).length, 1, 'one grip a row');
  }
  assert.match(np, /<button class="linkbtn" data-act="clearQ">Clear<\/button>/);
@@ -413,4 +413,31 @@ test('batch playback ignores unavailable entries and keeps queue-only ids out of
   batch.queueSelected();
   assert.deepEqual(env.take(), [a, b, a].map(id => ['addToEnd', {track: metaOf(id)}]));
  } finally { selection.clearSel(); Lib.songs.delete('temp'); reset(); }
+});
+
+test('an Apple Music sign out or an expired sign-in says what happens to the Apple songs', () => {
+ reset();
+ const toastEl = env.el('#toast');
+ for (const [kind, says] of [
+  [{ kind: 'appleCleared', reason: 'signOut', removed: 3 }, /Signed out of Apple Music\. Its songs were removed from your queue\./],
+  [{ kind: 'appleCleared', reason: 'signOut', removed: 0 }, /Signed out of Apple Music\.<\/span>/],
+  [{ kind: 'appleCleared', reason: 'accountChanged', removed: 1 }, /signed in\. The earlier account(?:'|&#39;)s songs were removed from your queue\./],
+  [{ kind: 'appleCleared', reason: 'accountChanged', removed: 0 }, /A different Apple Music account signed in\.<\/span>/],
+  [{ kind: 'appleCleared', reason: 'accountUnmatched', removed: 2 }, /could not confirm this is the same Apple Music account, so the earlier Apple songs were removed/],
+  [{ kind: 'appleCleared', reason: 'accountUnmatched', removed: 0 }, /could not confirm this is the same Apple Music account\.<\/span>/],
+  [{ kind: 'appleSetAside' }, /Your other songs stay\./]
+ ]) {
+  onNotice({ kind, undo: null });
+  assert.match(toastEl.innerHTML, says);
+ }
+ reset();
+});
+
+test('an Up next artist name is its own link beside the jump button, never inside it', () => {
+ const np = liveQueue();
+ const rows = np.split('class="uprow').slice(1);
+ for (const r of rows) {
+  assert.match(r, /<button class="upbtn uphit" data-act="jump"[^>]*><\/button><span class="upface">/);
+  assert.match(r, /<button class="textlink" data-act="go" data-route="artist" data-id="[^"]+">/);
+ }
 });

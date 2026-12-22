@@ -85,6 +85,8 @@ pub enum BrowseRequest {
     LibraryAlbums(PageRequest),
     LibraryArtists(PageRequest),
     LibraryPlaylists(PageRequest),
+    /// The songs of the account's Favorite Songs playlist. The helper finds the playlist.
+    FavoriteTracks(PageRequest),
     LibraryPlaylistTracks {
         id: String,
         page: PageRequest,
@@ -155,6 +157,7 @@ impl BrowseRequest {
             Self::LibraryAlbums(page) => ("libraryAlbums", None, None, None, page),
             Self::LibraryArtists(page) => ("libraryArtists", None, None, None, page),
             Self::LibraryPlaylists(page) => ("libraryPlaylists", None, None, None, page),
+            Self::FavoriteTracks(page) => ("favoriteTracks", None, None, None, page),
             Self::LibraryPlaylistTracks { id, page } => {
                 ("libraryPlaylistTracks", Some(id), None, None, page)
             }
@@ -212,7 +215,8 @@ impl BrowseRequest {
             "libraryAlbums" => LIBRARY_ALBUMS_LIMIT,
             "libraryArtists" => LIBRARY_ARTISTS_LIMIT,
             "libraryPlaylists" => LIBRARY_PLAYLISTS_LIMIT,
-            "libraryPlaylistTracks"
+            "favoriteTracks"
+            | "libraryPlaylistTracks"
             | "libraryAlbumTracks"
             | "libraryArtistAlbums"
             | "catalogArtistAlbums"
@@ -1397,6 +1401,10 @@ mod browse_protocol_tests {
             (
                 BrowseRequest::LibraryPlaylists(page(25, 0, None)),
                 r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryPlaylists","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::FavoriteTracks(page(100, 25, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"favoriteTracks","limit":100,"offset":25}}"#,
             ),
             (
                 BrowseRequest::LibraryPlaylistTracks {

@@ -55,6 +55,9 @@ pub(crate) const LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
 /// A sign-in that MusicKit has not settled by now ends with a fresh card status, so the button never waits for ever. Long
 /// enough for an Apple ID sign-in with a second factor.
 pub(crate) const AUTHORIZE_DEADLINE: Duration = Duration::from_secs(5 * 60);
+/// How long a Sign in waits for the helper it started. Long enough for one slow start (45 s until it is ready, 20 s to
+/// configure), short enough that Apple's window never opens long after the click.
+pub(crate) const START_SIGN_IN_DEADLINE: Duration = Duration::from_secs(90);
 
 /// Where the catalog check of an upcoming item stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -178,6 +181,11 @@ pub(crate) struct AppleEngine {
     token_expiring: bool,
     /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
     signing_in: Option<(u32, Duration)>,
+    /// A sign out the helper has not answered yet.
+    signing_out: sign_out::SignOut,
+    /// The helper was started for a Sign in, which goes out once the helper says that nobody is signed in, but not after
+    /// this deadline.
+    sign_in_waits: Option<Duration>,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -344,6 +352,7 @@ impl AppleEngine {
             self.send_seek(now, position_ms, helper, &mut out);
         }
         self.send_lookups(now, &mut out);
+        self.retry_sign_out(now, helper, &mut out);
         if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
             self.send_load(now, helper, &mut out);
         }
@@ -386,8 +395,10 @@ impl AppleEngine {
             })));
         }
         self.check_token(now, &mut out);
+        self.end_late_sign_in(now, &mut out);
         // A sign-in that MusicKit never settled ends here; a late answer to it is only a state report.
-        if self.signing_in.is_some_and(|(_, deadline)| now >= deadline) {
+        let held_expired = self.held_sign_in_expired(now);
+        if held_expired || self.signing_in.is_some_and(|(_, deadline)| now >= deadline) {
             self.signing_in = None;
             out.push(EngineOut::Log("apple sign in timed out"));
             out.push(self.sign_in_ended(Some(AppleReason::SignInFailed)));
@@ -405,11 +416,69 @@ impl AppleEngine {
         let mut out = Vec::new();
         // One attempt at a time: a second Sign in while one is under way opens no second sign-in window, and still gets a
         // fresh status. One past its deadline is over, even before the tick has ended it.
-        if self.signing_in.is_some_and(|(_, deadline)| now < deadline) {
+        if self.signing_in.is_some_and(|(_, deadline)| now < deadline) || self.holds_sign_in(now) {
             out.push(EngineOut::Log("apple sign in already under way"));
             out.push(EngineOut::Event(self.status_event()));
             return out;
         }
+        if !self.hold_sign_in(now, helper, &mut out) {
+            self.send_authorize(now, helper, &mut out);
+        }
+        out
+    }
+
+    /// The helper starts because the listener pressed Sign in.
+    pub(crate) fn sign_in_when_ready(&mut self, now: Duration) {
+        self.sign_in_waits = Some(now + START_SIGN_IN_DEADLINE);
+    }
+
+    /// Drops a Sign in that waited too long for the helper. The card then offers Sign in again once the helper is ready.
+    fn end_late_sign_in(&mut self, now: Duration, out: &mut Vec<EngineOut>) {
+        if self.sign_in_waits.is_some_and(|deadline| now >= deadline) {
+            self.sign_in_waits = None;
+            out.push(EngineOut::Log(
+                "apple sign in waited too long for the player",
+            ));
+            out.push(EngineOut::Event(self.status_event()));
+        }
+    }
+
+    /// The helper's word on the account, once it gave one.
+    pub(crate) fn signed_in(&self) -> Option<bool> {
+        self.signed_in
+    }
+
+    fn send_waiting_sign_in(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        if self.sign_in_waits.is_none()
+            || self.owes_sign_out()
+            || self.status != Some(Status::Ready)
+        {
+            return;
+        }
+        let Some(signed_in) = self.signed_in else {
+            return;
+        };
+        self.sign_in_waits = None;
+        // A sign-in kept from an earlier run needs no window.
+        if !signed_in {
+            self.send_authorize(now, helper, out);
+            if self.signing_in.is_some() {
+                out.push(EngineOut::Event(AppleEvent::SigningIn));
+            }
+        }
+    }
+
+    fn send_authorize(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
         match helper.send(&HelperCommand::Authorize) {
             Ok(id) => self.signing_in = Some((id, now + AUTHORIZE_DEADLINE)),
             Err(_) => {
@@ -418,7 +487,6 @@ impl AppleEngine {
                 out.push(EngineOut::Event(self.status_event()));
             }
         }
-        out
     }
 
     fn signing_in_id(&self) -> Option<u32> {
@@ -575,14 +643,25 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
     ) -> Vec<EngineOut> {
         let mut out = Vec::new();
+        // Before the notice: the one that makes the helper ready may arrive ahead of the next tick.
+        self.end_late_sign_in(now, &mut out);
         match notice {
-            Notice::Status(status) => self.on_status(now, status, helper, &mut out),
+            Notice::Status(status) => {
+                if status == Status::Ready && self.owes_sign_out() {
+                    // The card must not offer the account that is about to be signed out, and nothing is loaded for it first.
+                    self.signed_in = Some(false);
+                    self.send_sign_out(helper, &mut out);
+                }
+                self.on_status(now, status, helper, &mut out);
+                self.send_waiting_sign_in(now, helper, &mut out);
+            }
             // The authorize never reached the helper: the attempt ends here.
             Notice::Dropped { id, .. } if self.signing_in_id() == Some(id) => {
                 self.signing_in = None;
                 out.push(EngineOut::Log("apple sign in dropped"));
                 out.push(self.sign_in_ended(None));
             }
+            Notice::Dropped { id, reason } if self.sign_out_dropped(now, id, reason) => {}
             Notice::Dropped { id, reason } => self.on_dropped(now, id, reason, helper, &mut out),
             // The helper answered the authorize with an error.
             Notice::Event(Received {
@@ -595,7 +674,11 @@ impl AppleEngine {
             Notice::Event(Received {
                 event: Event::AuthStatus(auth),
                 reply_to,
-            }) => self.on_auth(&auth, reply_to, &mut out),
+            }) => {
+                self.on_auth(&auth, reply_to, &mut out);
+                self.send_held_sign_in(now, helper, &mut out);
+                self.send_waiting_sign_in(now, helper, &mut out);
+            }
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
             Notice::RestartSoon => {}
         }
@@ -865,6 +948,7 @@ impl AppleEngine {
         // A sign-in attempt does not outlive the helper; the status below is its fresh end.
         if status != Status::Ready {
             self.signing_in = None;
+            self.end_held_sign_in();
         }
         match status {
             Status::Recovering => {
@@ -901,7 +985,12 @@ impl AppleEngine {
                     self.send_load(now, helper, out);
                 }
             }
-            Status::Unavailable(_) => self.report_restarted(out),
+            Status::Unavailable(_) => {
+                self.sign_in_waits = None;
+                self.report_restarted(out);
+            }
+            // The card offers Retry. A sign-in window must not open by itself long after the click.
+            Status::CdmUnavailable(_) => self.sign_in_waits = None,
             _ => {}
         }
         out.push(EngineOut::Event(self.status_event()));
@@ -942,7 +1031,7 @@ impl AppleEngine {
                 Some(match why {
                     Why::BadDataDir => AppleReason::DataDirUnusable,
                     Why::AnotherInstance => AppleReason::AnotherInstance,
-                    Why::ConfigureFailed => AppleReason::ConfigureFailed,
+                    Why::ConfigureFailed | Why::HelperAltered => AppleReason::ConfigureFailed,
                     Why::TokenFailed => AppleReason::TokenInvalid,
                     Why::HelperFailing => AppleReason::HelperFailing,
                 }),
@@ -962,6 +1051,9 @@ impl AppleEngine {
 
     /// The helper's sign-in state. `reply_to` names the authorize a final state answers, when it answers one.
     fn on_auth(&mut self, auth: &AuthStatus, reply_to: Option<u32>, out: &mut Vec<EngineOut>) {
+        if self.auth_during_sign_out(auth, reply_to, out) {
+            return;
+        }
         // MusicKit's authorization state. `Failed` is the outcome of one authorize, not a state: a late one, after a newer
         // sign-in worked, must never sign the account out and wipe the queue (Sol 55a294c).
         let signed_in = match auth.state {
@@ -1000,7 +1092,8 @@ impl AppleEngine {
                 (_, None) => None,
             };
             out.push(self.sign_in_ended(failure));
-        } else if changed {
+        } else if changed && !(self.sign_in_waits.is_some() && signed_in == Some(false)) {
+            // A Sign in that waited for this answer goes out now, so the card does not offer another.
             out.push(EngineOut::Event(self.status_event()));
         }
     }
@@ -1272,5 +1365,6 @@ impl AppleEngine {
     }
 }
 
+mod sign_out;
 #[cfg(test)]
 mod tests;

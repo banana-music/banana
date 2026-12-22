@@ -14,6 +14,7 @@
 
 ## Playing music
 - Adjust the volume or press M to mute and unmute.
+- Click an artist's name in the player bar, Now playing or Up next to open their page, when Banana has one.
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
@@ -21,11 +22,13 @@
 - Follow each word as it's sung when LRCLIB has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
+- Open a song's link on the original service when available.
 - Open Song info from a song's menu to see its source, duration and available file details.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
+- Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
 - Set the sleep timer to stop after a delay or at the end of the current track.
-- Share a song or open its link on the original service when available.
+- Share copies a song's Apple Music, SoundCloud or Spotify link. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
@@ -52,6 +55,7 @@
 - Play FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis files.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
+- See an artist's singles and EPs apart from their albums when the files carry a release type tag.
 - See Opus files greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
@@ -89,7 +93,7 @@
 - Change the order of songs in your Apple Music playlists.
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
-- Explore an artist's top songs, latest release, albums and similar artists.
+- Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Read Apple's own description under each of your personal mixes on Home.
@@ -106,7 +110,7 @@
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
 
 ### Unofficial SoundCloud add-on
-- Browse an artist's top tracks, albums, EPs and playlists without signing in.
+- Browse an artist's top tracks, albums, singles, EPs and playlists without signing in.
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
 - Play or shuffle tracks from an artist page, album or playlist.
@@ -132,6 +136,7 @@ Banana can't install this add-on because it has no published release. If you alr
 - Update installed add-ons when Banana offers a new release.
 
 ## Appearance and player windows
+- Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
