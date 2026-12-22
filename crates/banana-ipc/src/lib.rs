@@ -1,5 +1,6 @@
 //! Bounded v1 messages from the desktop relay.
 
+pub use banana_addon::LibraryList;
 use banana_core::{secret::Secret, session::Command};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -18,6 +19,8 @@ pub use local::LocalLibrary;
 
 pub mod settings;
 pub use settings::*;
+pub mod themes;
+pub use themes::*;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
@@ -90,6 +93,7 @@ pub enum OpName {
     RemoveFolder,
     Rescan,
     ClearArtCache,
+    RequestThemes,
     AppleSignIn,
     AppleSignOut,
     AppleRetry,
@@ -98,6 +102,8 @@ pub enum OpName {
     AppleArtistPlay,
     AppleArtistMotion,
     AppleMix,
+    AppleFavorite,
+    AppleLibraryWrite,
     AppleBrowse,
     AppleHiResArt,
     AppleArtDemand,
@@ -107,6 +113,7 @@ pub enum OpName {
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
+    ProviderLibrary,
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
@@ -241,6 +248,8 @@ pub enum Inbound {
     },
     Rescan,
     ClearArtCache,
+    /// Read the themes folder and list what is in it.
+    RequestThemes,
     Activate,
     WindowClosed,
     Quit,
@@ -277,6 +286,13 @@ pub enum Inbound {
         seed: banana_core::ids::CatalogId,
         artist: banana_core::ids::CatalogId,
     },
+    /// The listener clicked the heart of an Apple song: add it to their Apple Music favorites. The host takes only a song it
+    /// gave the page, and only while Apple Music is connected.
+    AppleFavorite {
+        song: banana_core::ids::CatalogId,
+    },
+    /// The listener asked for a change in their Apple Music library: songs into a playlist, a new playlist, or something saved.
+    AppleLibraryWrite(AppleLibraryWrite),
     /// A read-only Home or Library browse request. `detail` and `cursor` are opaque host-issued handles; no upstream
     /// path, URL, ID or account credential crosses this boundary.
     AppleBrowse(AppleBrowseRequest),
@@ -315,6 +331,13 @@ pub enum Inbound {
     ProviderArtistTracks {
         source: String,
         target: String,
+        cursor: Option<String>,
+    },
+    /// One page of a list of the account signed in to the add-on of `source`, for one whose hello listed `library`. `cursor` is
+    /// as in `ProviderArtistTracks`. Answered by `providerLibrary`.
+    ProviderLibrary {
+        source: String,
+        list: LibraryList,
         cursor: Option<String>,
     },
     /// The user turned an add-on on or off in Settings.
@@ -399,6 +422,7 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::Rescan => f.write_str("Rescan"),
             Self::ClearArtCache => f.write_str("ClearArtCache"),
+            Self::RequestThemes => f.write_str("RequestThemes"),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -422,6 +446,10 @@ impl fmt::Debug for Inbound {
                 .field("seed", seed)
                 .field("artist", artist)
                 .finish(),
+            Self::AppleFavorite { song } => {
+                f.debug_struct("AppleFavorite").field("song", song).finish()
+            }
+            Self::AppleLibraryWrite(write) => write.fmt(f),
             Self::AppleBrowse(request) => f
                 .debug_struct("AppleBrowse")
                 .field("view", &request.view)
@@ -467,6 +495,16 @@ impl fmt::Debug for Inbound {
                 .debug_struct("ProviderArtistTracks")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("has_cursor", &cursor.is_some())
+                .finish(),
+            Self::ProviderLibrary {
+                source,
+                list,
+                cursor,
+            } => f
+                .debug_struct("ProviderLibrary")
+                .field("source", source)
+                .field("list", list)
                 .field("has_cursor", &cursor.is_some())
                 .finish(),
             Self::SetAddonEnabled { id, enabled } => f
@@ -550,6 +588,8 @@ pub enum AppleReason {
     SignInDenied,
     SignInUnsupported,
     SignInFailed,
+    /// With `connected`: Apple did not sign the account out.
+    SignOutFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,6 +675,8 @@ pub enum Outbound {
         key: String,
         genre: Option<String>,
     },
+    /// The color themes in the themes folder, and the folders Banana could not use.
+    Themes(ThemeList),
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
@@ -681,12 +723,15 @@ pub enum Outbound {
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
     /// `credits` holds the credited artists of each track, in the order of `tracks`, and is left out when no track has any.
+    /// `dates` holds the day of each track, or null, the same way.
     ProviderSearchResults {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         failed: bool,
     },
     /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
@@ -714,7 +759,7 @@ pub enum Outbound {
         covers: Vec<ProviderCover>,
     },
     /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded, and `problem` then says why
-    /// when that is known. `credits` is as in `providerSearchResults`.
+    /// when that is known. `credits` and `dates` are as in `providerSearchResults`.
     ProviderArtist {
         source: String,
         query_id: u32,
@@ -723,12 +768,14 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
     },
-    /// The answer to `providerCollection`. `failed`, `problem` and `credits` are as in `providerArtist`.
+    /// The answer to `providerCollection`. `failed`, `problem`, `credits` and `dates` are as in `providerArtist`.
     ProviderCollection {
         source: String,
         query_id: u32,
@@ -737,6 +784,8 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
@@ -745,21 +794,55 @@ pub enum Outbound {
     /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
     /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
     /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
-    /// fill: such a page has no `next`. It is left out when false.
+    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`.
     ProviderArtistTracks {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<String>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
         failed: bool,
     },
+    /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
+    /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
+    /// `problem` as in `providerArtist`. The pictures follow in a `providerBrowseArt`, where `index` 1 is the first entry.
+    ProviderLibrary {
+        source: String,
+        query_id: u32,
+        list: LibraryList,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        artists: Vec<banana_addon::ProviderArtistView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
+        failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
+    },
     Player(banana_core::player::PlayerCommand),
     Error {
         code: IpcError,
     }, // serialize the variant name only
+    /// How a SoundCloud playlist link ended: `queued` songs joined Up next, in playlist order, each credited to its own
+    /// uploader. `total` is the playlist's song count as SoundCloud gave it. `skipped` names at most
+    /// [`MAX_SOUNDCLOUD_SKIPPED`] songs that were left out, with the reason; `omitted` counts the others left out.
+    /// `capped` is true when the playlist had more songs than the host takes from one link.
+    SoundCloudPlaylist {
+        queued: u32,
+        total: u32,
+        skipped: Vec<SoundCloudSkipped>,
+        omitted: u32,
+        capped: bool,
+    },
     /// Apple Music's state for the Settings card. `click` is present only while a Sign in button may render: the page sends
     /// it back with `appleSignIn`, once, as a render proof.
     AppleStatus {
@@ -768,6 +851,9 @@ pub enum Outbound {
         reason: Option<AppleReason>,
         #[serde(skip_serializing_if = "Option::is_none")]
         click: Option<u32>,
+        /// The account's store country, for a song's public link. Only while connected and once Apple has answered it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        storefront: Option<String>,
     },
     /// Apple Music search results, at most [`MAX_APPLE_RESULTS`] tracks. `query_id` is the id of the `appleSearch` message.
     AppleSearchResults {
@@ -799,6 +885,10 @@ pub enum Outbound {
         /// A banner picture follows for this artist, so the page draws its wide header at once.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         banner: bool,
+        /// A reference the page reads the artist's singles and EPs with (an `artistSingles` read), issued by the worker for
+        /// this page.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        singles: Option<ResourceRef>,
     },
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
@@ -825,6 +915,16 @@ pub enum Outbound {
     AppleMixFailed {
         request: u32,
         code: AppleMixFailure,
+    },
+    /// What became of an `appleFavorite`: `request` is always the id of that message, and it is told once.
+    AppleFavorite {
+        request: u32,
+        result: AppleFavoriteResult,
+    },
+    /// What became of an `appleLibraryWrite`: `request` is always the id of that message, and it is told once.
+    AppleLibraryWrite {
+        request: u32,
+        result: AppleFavoriteResult,
     },
     /// An `appleArtist` that gave no page: `request` is always the id of that message.
     AppleArtistFailed {
@@ -994,6 +1094,8 @@ pub enum AppleBrowseView {
     PlaylistTracks,
     AlbumTracks,
     ArtistAlbums,
+    /// The singles and EPs of the catalog artist an `appleArtistPage` named in `singles`. Can be paged.
+    ArtistSingles,
     /// One Apple Music catalog search across songs, artists, albums and playlists. Needs `query`; one page, no cursor.
     Search,
     /// The storefront's Apple Music catalog genres, one page of genre cards.
@@ -1003,8 +1105,8 @@ pub enum AppleBrowseView {
 }
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
-/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks` and
-/// `artistAlbums`, optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
+/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks`,
+/// `artistAlbums` and `artistSingles` (a catalog artist reference), optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
 /// elsewhere. `query` is required for `search` and refused elsewhere. `refresh` is explicit and always present; it cannot
 /// be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1061,6 +1163,10 @@ pub struct AppleBrowseArtKeyError;
 
 fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
     credits.iter().all(Vec::is_empty)
+}
+
+fn no_dates(dates: &[Option<banana_addon::ProviderDate>]) -> bool {
+    dates.iter().all(Option::is_none)
 }
 
 /// Why an artist or album page of an add-on could not be loaded.
@@ -1134,6 +1240,202 @@ impl From<AppleBrowseArtKey> for String {
     }
 }
 
+/// The most songs one [`AppleLibraryWrite`] names. The helper takes no more in one command.
+pub const MAX_APPLE_WRITE_SONGS: usize = 100;
+/// The longest name of a new Apple Music playlist, in characters.
+pub const MAX_APPLE_PLAYLIST_NAME_CHARS: usize = 100;
+
+/// The changes the page may ask for in the listener's Apple Music library. A closed list: songs go by their catalog id,
+/// and a playlist or an album by the reference of its card, never by an Apple path.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AppleLibraryWrite {
+    /// Songs go to the end of the playlist, in this order.
+    AddToPlaylist {
+        playlist: ResourceRef,
+        songs: Vec<String>,
+    },
+    NewPlaylist {
+        name: String,
+        songs: Vec<String>,
+    },
+    SaveSongs {
+        songs: Vec<String>,
+    },
+    SaveAlbum {
+        album: ResourceRef,
+    },
+    /// A catalog album or playlist becomes one of the listener's Apple Music favorites.
+    Favorite {
+        item: ResourceRef,
+    },
+    /// The same for an artist the host gave the page, by its catalog id.
+    FavoriteArtist {
+        artist: String,
+    },
+    /// The listener clicked Unlike on a song: it leaves their Apple Music favorites too. A like is `appleFavorite`.
+    UnfavoriteSong {
+        song: String,
+    },
+    /// The way back from `Favorite`.
+    Unfavorite {
+        item: ResourceRef,
+    },
+    /// The way back from `FavoriteArtist`.
+    UnfavoriteArtist {
+        artist: String,
+    },
+    /// Every copy of one song leaves the playlist. `row` is the occurrence key of its row in that playlist's own page.
+    RemoveFromPlaylist {
+        playlist: ResourceRef,
+        row: String,
+    },
+    RenamePlaylist {
+        playlist: ResourceRef,
+        name: String,
+    },
+    /// The playlist is gone for good. The page asks first and names it.
+    DeletePlaylist {
+        playlist: ResourceRef,
+    },
+    /// One row of the playlist's own page goes right behind another one, or to the start of the playlist without `after`. Both are
+    /// occurrence keys, as in `RemoveFromPlaylist`.
+    ReorderPlaylist {
+        playlist: ResourceRef,
+        row: String,
+        after: Option<String>,
+    },
+}
+
+/// The name of a playlist is the listener's own text, so it is left out.
+impl fmt::Debug for AppleLibraryWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (action, songs) = match self {
+            Self::AddToPlaylist { songs, .. } => ("AddToPlaylist", songs.len()),
+            Self::NewPlaylist { songs, .. } => ("NewPlaylist", songs.len()),
+            Self::SaveSongs { songs } => ("SaveSongs", songs.len()),
+            Self::SaveAlbum { .. } => ("SaveAlbum", 0),
+            Self::Favorite { .. } => ("Favorite", 0),
+            Self::FavoriteArtist { .. } => ("FavoriteArtist", 0),
+            Self::UnfavoriteSong { .. } => ("UnfavoriteSong", 1),
+            Self::Unfavorite { .. } => ("Unfavorite", 0),
+            Self::UnfavoriteArtist { .. } => ("UnfavoriteArtist", 0),
+            Self::RemoveFromPlaylist { .. } => ("RemoveFromPlaylist", 1),
+            Self::RenamePlaylist { .. } => ("RenamePlaylist", 0),
+            Self::DeletePlaylist { .. } => ("DeletePlaylist", 0),
+            Self::ReorderPlaylist { .. } => ("ReorderPlaylist", 1),
+        };
+        f.debug_struct("AppleLibraryWrite")
+            .field("action", &action)
+            .field("songs", &songs)
+            .finish()
+    }
+}
+
+impl AppleLibraryWrite {
+    pub fn songs(&self) -> &[String] {
+        match self {
+            Self::AddToPlaylist { songs, .. }
+            | Self::NewPlaylist { songs, .. }
+            | Self::SaveSongs { songs } => songs,
+            Self::UnfavoriteSong { song } => std::slice::from_ref(song),
+            Self::SaveAlbum { .. }
+            | Self::Favorite { .. }
+            | Self::FavoriteArtist { .. }
+            | Self::Unfavorite { .. }
+            | Self::UnfavoriteArtist { .. }
+            | Self::RemoveFromPlaylist { .. }
+            | Self::RenamePlaylist { .. }
+            | Self::DeletePlaylist { .. }
+            | Self::ReorderPlaylist { .. } => &[],
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if let Self::NewPlaylist { name, .. } | Self::RenamePlaylist { name, .. } = self {
+            if name.trim() != name || name.is_empty() || name.chars().any(char::is_control) {
+                return Err(IpcError::Schema);
+            }
+            if name.chars().count() > MAX_APPLE_PLAYLIST_NAME_CHARS {
+                return Err(IpcError::Bounds);
+            }
+        }
+        if let Self::RemoveFromPlaylist { row, .. } = self
+            && !is_handle_text(row)
+        {
+            return Err(IpcError::Schema);
+        }
+        if let Self::ReorderPlaylist { row, after, .. } = self
+            && (!is_handle_text(row)
+                || after
+                    .as_ref()
+                    .is_some_and(|after| after == row || !is_handle_text(after)))
+        {
+            return Err(IpcError::Schema);
+        }
+        let (reference, fewest) = match self {
+            Self::RemoveFromPlaylist { playlist, .. }
+            | Self::ReorderPlaylist { playlist, .. }
+            | Self::RenamePlaylist { playlist, .. }
+            | Self::DeletePlaylist { playlist } => (
+                Some((
+                    playlist,
+                    ResourceNamespace::Library,
+                    &[ResourceKind::Playlist][..],
+                )),
+                0,
+            ),
+            Self::AddToPlaylist { playlist, .. } => (
+                Some((
+                    playlist,
+                    ResourceNamespace::Library,
+                    &[ResourceKind::Playlist][..],
+                )),
+                1,
+            ),
+            Self::NewPlaylist { .. } => (None, 0),
+            Self::SaveSongs { .. } | Self::UnfavoriteSong { .. } => (None, 1),
+            Self::SaveAlbum { album } => (
+                Some((
+                    album,
+                    ResourceNamespace::Catalog,
+                    &[ResourceKind::Album][..],
+                )),
+                0,
+            ),
+            Self::Favorite { item } | Self::Unfavorite { item } => (
+                Some((
+                    item,
+                    ResourceNamespace::Catalog,
+                    &[ResourceKind::Album, ResourceKind::Playlist][..],
+                )),
+                0,
+            ),
+            Self::FavoriteArtist { artist } | Self::UnfavoriteArtist { artist } => {
+                if !is_apple_path_id(artist) {
+                    return Err(IpcError::Bounds);
+                }
+                (None, 0)
+            }
+        };
+        if let Some((reference, namespace, kinds)) = reference
+            && (reference.provider != ResourceProvider::AppleMusic
+                || reference.namespace != namespace
+                || !kinds.contains(&reference.kind)
+                || !is_handle_text(&reference.id))
+        {
+            return Err(IpcError::Schema);
+        }
+        let songs = self.songs();
+        if !(fewest..=MAX_APPLE_WRITE_SONGS).contains(&songs.len())
+            || !songs.iter().all(|song| is_apple_path_id(song))
+        {
+            return Err(IpcError::Bounds);
+        }
+        Ok(())
+    }
+}
+
 impl AppleBrowseRequest {
     /// Checks view/detail rules and handle bounds. Shape mistakes are `Schema`; an over-long handle is `Bounds`.
     /// Provider support is checked by the adapter that owns the view (the Apple route accepts `AppleMusic` only).
@@ -1175,6 +1477,14 @@ impl AppleBrowseRequest {
             | AppleBrowseView::AlbumTracks
             | AppleBrowseView::ArtistAlbums => {
                 if self.detail.is_none() {
+                    return Err(IpcError::Schema);
+                }
+            }
+            AppleBrowseView::ArtistSingles => {
+                if !self.detail.as_ref().is_some_and(|detail| {
+                    detail.kind == ResourceKind::Artist
+                        && detail.namespace == ResourceNamespace::Catalog
+                }) {
                     return Err(IpcError::Schema);
                 }
             }
@@ -1235,6 +1545,9 @@ pub struct AppleBrowseEnabled {
     pub playlist_tracks: bool,
     pub album_tracks: bool,
     pub artist_albums: bool,
+    /// The singles and EPs of a catalog artist.
+    #[serde(default)]
+    pub artist_singles: bool,
     /// Catalog search across songs, artists, albums and playlists.
     #[serde(default)]
     pub search: bool,
@@ -1265,24 +1578,26 @@ impl AppleBrowseEnabled {
         playlist_tracks: false,
         album_tracks: false,
         artist_albums: false,
+        artist_singles: false,
         search: false,
         genres: false,
         charts: false,
     };
 
-    /// Connected reads. Apple Favorites stays off because Apple documents no locale-independent enumeration route or
-    /// stable playlist identifier for it; the per-song and per-artist `inFavorites` flags cannot prove a full list.
+    /// Connected reads. Apple documents no favorites list; the helper reads the playlist that Apple's web player marks
+    /// with the "favorited" tag, and says it is unavailable when no playlist has it.
     pub const CONNECTED: Self = Self {
         recommendations: true,
         recent: true,
         library_songs: true,
         library_albums: true,
         library_artists: true,
-        favorites: false,
+        favorites: true,
         library_playlists: true,
         playlist_tracks: true,
         album_tracks: true,
         artist_albums: true,
+        artist_singles: true,
         search: true,
         genres: true,
         charts: true,
@@ -1300,6 +1615,7 @@ impl AppleBrowseEnabled {
             AppleBrowseView::PlaylistTracks => self.playlist_tracks,
             AppleBrowseView::AlbumTracks => self.album_tracks,
             AppleBrowseView::ArtistAlbums => self.artist_albums,
+            AppleBrowseView::ArtistSingles => self.artist_singles,
             AppleBrowseView::Search => self.search,
             AppleBrowseView::Genres => self.genres,
             AppleBrowseView::Charts => self.charts,
@@ -1359,9 +1675,17 @@ pub struct AppleBrowseCard {
     pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
-    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
+    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Only on the album cards of `search` and
+    /// `artistSingles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple says that the listener may add songs to this library playlist. Left out for everything else, and for a playlist
+    /// Apple does not say it about.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_add: bool,
+    /// The same for deleting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
     /// Apple's description of a personal mix, at most [`MAX_APPLE_CARD_TEXT_BYTES`]. Catalog playlist cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mix_line: Option<String>,
@@ -1413,7 +1737,7 @@ pub enum AppleBrowseFailure {
     Stale,
     /// The collection cannot be read in this build.
     Unavailable,
-    /// Apple Favorites has no documented locale-independent enumeration route or stable playlist identifier, so it is
+    /// No playlist of the account is marked as its Favorite Songs, so it is
     /// withheld rather than inferred from names or per-song flags.
     FavoritesUnavailable,
 }
@@ -1457,6 +1781,30 @@ pub enum AppleArtistFailure {
     NotListed,
 }
 
+/// The most skipped playlist songs one `soundCloudPlaylist` message names. The rest are only counted.
+pub const MAX_SOUNDCLOUD_SKIPPED: usize = 8;
+
+/// A playlist song that was left out: its place in the playlist (from 1), its title when SoundCloud gave one, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SoundCloudSkipped {
+    pub position: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<banana_core::track::PlainText>,
+    pub reason: SoundCloudSkipReason,
+}
+
+/// Why a playlist song was left out. A song is never queued with a missing or borrowed uploader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudSkipReason {
+    /// Private, removed, blocked in this region or otherwise not public.
+    Unavailable,
+    /// SoundCloud offers only a preview of it.
+    Preview,
+    /// Its uploader could not be confirmed.
+    Credit,
+}
+
 /// Why a Banana-built Similar artists mix could not be given. Wire names as in [`IpcError`], plus `empty`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1471,6 +1819,34 @@ pub enum AppleMixFailure {
     NotListed,
     /// Apple returned no playable tracks for the mix.
     Empty,
+}
+
+/// What became of a like, or of another change the page asked Apple Music to make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleFavoriteResult {
+    /// Apple took it, or a later look showed that Apple has the like.
+    Added,
+    /// The same for a favorite the listener took back, a song that left a playlist and a deleted playlist.
+    Removed,
+    /// A playlist has its new name.
+    Renamed,
+    /// A playlist has its new order.
+    Moved,
+    /// Not sent: the playlist is too long to send back whole, or Apple's list of it could not be read whole.
+    CannotReorder,
+    /// Apple answered that it did not do it.
+    Refused,
+    /// Not done: Apple is limiting requests, or too many changes are waiting. The listener may try again.
+    AppleBusy,
+    /// Not sent: Apple Music is not connected, or its account changed.
+    AppleUnavailable,
+    /// Not sent: the host does not hold this song, album or playlist any more. Finding it again names it.
+    NotListed,
+    /// It was sent and nobody knows whether Apple kept it. Banana does not send it again by itself.
+    Unconfirmed,
+    /// As `Unconfirmed`, but the songs stand at the end of the playlist now. They may have stood there before.
+    AtEnd,
 }
 
 /// What a picture on an artist page is for.
@@ -1612,6 +1988,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RemoveFolder
                 | Rescan
                 | ClearArtCache
+                | RequestThemes
                 | AppleSignIn
                 | AppleSignOut
                 | AppleRetry
@@ -1620,6 +1997,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtistPlay
                 | AppleArtistMotion
                 | AppleMix
+                | AppleFavorite
+                | AppleLibraryWrite
                 | AppleBrowse
                 | AppleHiResArt
                 | AppleArtDemand
@@ -1629,6 +2008,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
+                | ProviderLibrary
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
@@ -1806,6 +2186,12 @@ struct AppleArtistMotionPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AppleFavoritePayload {
+    song: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleMixPayload {
     seed: String,
     artist: String,
@@ -1824,6 +2210,15 @@ struct ProviderBrowsePayload {
     source: String,
     #[serde(rename = "ref")]
     target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderLibraryPayload {
+    source: String,
+    list: LibraryList,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1945,6 +2340,19 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let artist = banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)?;
             Inbound::AppleMix { seed, artist }
         }
+        AppleFavorite => {
+            let AppleFavoritePayload { song } = parse(payload)?;
+            if !is_apple_path_id(&song) {
+                return Err(IpcError::Bounds);
+            }
+            let song = banana_core::ids::CatalogId::new(song).map_err(|_| IpcError::Bounds)?;
+            Inbound::AppleFavorite { song }
+        }
+        AppleLibraryWrite => {
+            let write: self::AppleLibraryWrite = parse(payload)?;
+            write.validate()?;
+            Inbound::AppleLibraryWrite(write)
+        }
         AppleBrowse => {
             let request: AppleBrowseRequest = parse(payload)?;
             request.validate()?;
@@ -2010,6 +2418,23 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             Inbound::ProviderArtistTracks {
                 source,
                 target: target.trim().to_owned(),
+                cursor,
+            }
+        }
+        ProviderLibrary => {
+            let ProviderLibraryPayload {
+                source,
+                list,
+                cursor,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source)
+                || !cursor.as_deref().is_none_or(banana_addon::is_cursor)
+            {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderLibrary {
+                source,
+                list,
                 cursor,
             }
         }
@@ -2243,7 +2668,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let SleepAtPayload { at } = parse(payload)?;
             Inbound::SleepAt { at }
         }
-        AddFolder | Rescan | ClearArtCache => {
+        AddFolder | Rescan | ClearArtCache | RequestThemes => {
             match payload {
                 Value::Object(fields) if fields.is_empty() => {}
                 _ => return Err(IpcError::Schema),
@@ -2252,6 +2677,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 AddFolder => Inbound::AddFolder,
                 Rescan => Inbound::Rescan,
                 ClearArtCache => Inbound::ClearArtCache,
+                RequestThemes => Inbound::RequestThemes,
                 _ => unreachable!(),
             }
         }

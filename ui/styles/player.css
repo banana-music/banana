@@ -33,6 +33,18 @@
 .uprow{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:10px;row-gap:2px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
 .upbtn{position:relative;display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;border-radius:8px;padding:2px 0;transition:padding-left 130ms var(--ease)}
 .upbtn:hover .tl{text-decoration:underline}
+/* A row whose artist is a link: the jump button covers the song's side of the row and the text lies over it, letting clicks
+   through everywhere but the names. */
+.upmain{position:relative;display:flex;flex:1;min-width:0}
+.upbtn.uphit{position:absolute;inset:0}
+.upface{position:relative;display:flex;align-items:center;gap:12px;flex:1;min-width:0;padding:2px 0;pointer-events:none;transition:padding-left 130ms var(--ease)}
+.upface .textlink{pointer-events:auto}
+.uphit:hover+.upface .tl,.uphit.hv+.upface .tl{text-decoration:underline}
+.uprow:hover .upbtn[data-key]+.upface,.uprow.hv .upbtn[data-key]+.upface,.uprow:focus-within .upbtn[data-key]+.upface,.uprow.lifted .upbtn[data-key]+.upface{padding-left:18px}
+.uprow:hover .upbtn[data-key]+.upface .upgrip,.uprow.hv .upbtn[data-key]+.upface .upgrip,.uprow:focus-within .upbtn[data-key]+.upface .upgrip,.uprow.lifted .upbtn[data-key]+.upface .upgrip{opacity:1}
+.uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key]+.upface{padding-left:0}
+.uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key]+.upface .upgrip{opacity:0}
+.uprow:has(>.mini) .upmain{flex:1 1 calc(100% - 90px)}
 .uprow .art{width:40px;height:40px;border-radius:5px}
 .uprow .tx{flex:1;min-width:0}
 .uprow .tl{font-size:14px;font-weight:500;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -172,6 +184,8 @@
 .app.cover-right #barNow>.ellipsis,.app.cover-right #barNow .nowin>.ellipsis{animation:barTextRight .25s var(--ease)}
 @keyframes barTextLeft{from{transform:translateX(70px)}to{transform:none}}
 @keyframes barTextRight{from{transform:translateX(-70px)}to{transform:none}}
+/* A long credit line is cut with dots, which can hide its links. It opens up while the pointer or the keyboard is on it. */
+.nptitle .sub:hover,.nptitle .sub.hv,.nptitle .sub:focus-within,.fs-by:hover,.fs-by.hv,.fs-by:focus-within{white-space:normal}
 /* With the big cover in the sidebar the Now playing view drops its own cover and moves its text to the top */
 .np.cover-side .nptitle{margin-top:0}
 .center{display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:2px}

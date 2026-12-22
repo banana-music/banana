@@ -1,3 +1,10 @@
+mod playlist;
+
+pub use playlist::{
+    Access, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS, Member,
+    PlaylistRequest, ResolvedPlaylist, resolve_playlist,
+};
+
 use super::Router;
 use banana_api::{
     ApiError,
@@ -84,6 +91,17 @@ impl LinkRequest {
     }
 }
 
+/// Another song was started after this link was asked for: the link is still added, behind it, and does not take
+/// over a choice the listener made later.
+fn keep_the_later_choice(command: &mut Command) {
+    if let Command::QueueSoundCloud { placement, .. }
+    | Command::QueueSoundCloudPlaylist { placement, .. } = command
+        && *placement == SoundCloudPlacement::Now
+    {
+        *placement = SoundCloudPlacement::Next;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SoundCloud {
     pub(super) enabled: bool,
@@ -91,6 +109,11 @@ pub(super) struct SoundCloud {
     commands: Vec<PlayerCommand>,
     /// The link waiting for the shell's lookup, where it goes, and the play count when it was asked for.
     request: Option<(Permalink, SoundCloudPlacement, u64)>,
+    /// A playlist link waiting for the shell to list it (see [`playlist`]), with the same two.
+    list_request: Option<(Permalink, SoundCloudPlacement, u64)>,
+    /// The playlist the shell is listing.
+    listing: Option<playlist::Waiting>,
+    last_list: u32,
     in_flight: bool,
     epoch: u64,
     /// Counts the commands that start a song: a link asked for before one of them cannot start its own song after it.
@@ -121,13 +144,8 @@ impl Router {
         let overruled = result.plays != self.soundcloud.plays;
         match result.result {
             Ok(mut command) => {
-                // Another song was started after this link was asked for: the link is still added, behind it, and
-                // does not take over a choice the listener made later.
-                if overruled
-                    && let Command::QueueSoundCloud { placement, .. } = &mut command
-                    && *placement == SoundCloudPlacement::Now
-                {
-                    *placement = SoundCloudPlacement::Next;
+                if overruled {
+                    keep_the_later_choice(&mut command);
                 }
                 self.queue_resolved_link(command)
             }
@@ -149,6 +167,9 @@ impl Router {
                 if matches!(
                     command,
                     Command::QueueSoundCloud {
+                        placement: SoundCloudPlacement::Now,
+                        ..
+                    } | Command::QueueSoundCloudPlaylist {
                         placement: SoundCloudPlacement::Now,
                         ..
                     }
@@ -197,6 +218,7 @@ impl SoundCloud {
     pub(super) fn invalidate_links(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.request = None;
+        self.list_request = None;
     }
 
     pub(super) fn request_link(
@@ -204,22 +226,19 @@ impl SoundCloud {
         permalink: Permalink,
         placement: SoundCloudPlacement,
     ) -> Vec<Outbound> {
-        // A playlist's member credit only arrives from the widget after that
-        // member has started playing, so a playlist could play with the
-        // playlist's or the previous member's credit. Until a member's credit
-        // can be resolved before its audio starts, only single tracks are
-        // accepted: their credit comes from oEmbed before they are queued.
-        if permalink.is_playlist() {
-            return vec![Outbound::Error {
-                code: IpcError::NotAllowed,
-            }];
-        }
-        if self.in_flight || self.request.is_some() {
+        if self.in_flight || self.request.is_some() || self.list_request.is_some() {
             return vec![Outbound::Error {
                 code: IpcError::SoundCloudLookupBusy,
             }];
         }
-        self.request = Some((permalink, placement, self.plays));
+        // A track is looked up as it is. A playlist is listed by the shell and settled song by song, so each song is
+        // credited to its own uploader before it is queued (see [`playlist`]).
+        let pending = if permalink.is_playlist() {
+            &mut self.list_request
+        } else {
+            &mut self.request
+        };
+        *pending = Some((permalink, placement, self.plays));
         Vec::new()
     }
 
@@ -341,41 +360,6 @@ mod tests {
                 current, playing, ..
             } => current.map(|view| (view, playing)),
             QueueSnapshot::Locked { .. } => None,
-        }
-    }
-
-    #[test]
-    fn playlist_links_are_refused_until_member_credit_can_precede_playback() {
-        for mode in [HostMode::Demo, HostMode::Local] {
-            let mut router = Router::new(mode);
-            router.enable_soundcloud();
-            let playlist = Permalink::parse("https://soundcloud.com/curator/sets/mix").unwrap();
-            assert!(matches!(
-                router
-                    .relay(Inbound::AddSoundCloudLink(playlist, Default::default()))
-                    .as_slice(),
-                [Outbound::Error {
-                    code: IpcError::NotAllowed
-                }]
-            ));
-            assert!(router.take_soundcloud_link().is_none(), "no lookup starts");
-            assert!(
-                matches!(router.snapshot(), QueueSnapshot::Open { current: None, ref picks, .. } if picks.is_empty())
-            );
-            router.relay(Inbound::Command(Command::TogglePlay));
-            assert!(
-                router.take_soundcloud_commands().is_empty(),
-                "nothing loads"
-            );
-            // A refused playlist does not hold the one-at-a-time slot.
-            assert!(
-                router
-                    .relay(Inbound::AddSoundCloudLink(
-                        Permalink::parse("https://soundcloud.com/artist/song").unwrap(),
-                        Default::default()
-                    ))
-                    .is_empty()
-            );
         }
     }
 
@@ -570,6 +554,7 @@ mod tests {
             source: "soundcloud".into(),
             query_id,
             tracks,
+            dates: Vec::new(),
             next: None,
             partial: false,
             failed: false,
@@ -650,6 +635,35 @@ mod tests {
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].current.as_ref().unwrap().track, songs[0]);
         assert_eq!(windows[0].next, [None, None]);
+    }
+
+    #[test]
+    fn the_accounts_liked_songs_are_queued_with_their_covers() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        router.enable_addons();
+        let songs = vec![song("one"), song("two")];
+        router.allow_addon_tracks(&[
+            Outbound::ProviderLibrary {
+                source: "soundcloud".into(),
+                query_id: 7,
+                list: banana_ipc::LibraryList::Likes,
+                tracks: songs.clone(),
+                collections: Vec::new(),
+                artists: Vec::new(),
+                next: None,
+                partial: false,
+                failed: false,
+                problem: None,
+            },
+            cover(7, 2, LOCAL_ART),
+        ]);
+        router.relay(start_list(songs.clone()));
+        assert_eq!(current(&router).unwrap().0.entry.track, songs[0]);
+        let waiting = lane(&router);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].entry.track, songs[1]);
+        assert_eq!(waiting[0].art_url.as_deref(), Some(LOCAL_ART));
     }
 
     #[test]

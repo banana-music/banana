@@ -12,7 +12,7 @@ document.addEventListener = (type, fn) => { if (!handlers.has(type)) handlers.se
 document.querySelector = selector => selector === '.side' ? null : realQuery(selector);
 const savedGlobals = { ResizeObserver: globalThis.ResizeObserver, addEventListener: globalThis.addEventListener,
   setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
-Object.assign(globalThis, { ResizeObserver: class { observe() {} }, addEventListener() {}, setInterval() {}, setTimeout() {} });
+Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, addEventListener() {}, setInterval() {}, setTimeout() {} });
 try { await import('../../ui/js/main.js'); }
 finally { document.addEventListener = realAdd; document.querySelector = realQuery; Object.assign(globalThis, savedGlobals); }
 
@@ -86,6 +86,16 @@ test('plain lyrics have no buttons', () => {
   assert.doesNotMatch(html, /<button/);
   assert.match(html, /lyr-blank/);
   assert.match(lyrics.lyricsHtml('idle', null), /Nothing playing\./);
+});
+
+test('the panel counts as off screen behind the full screen view', () => {
+  toggleNPLyrics(true);
+  const element = lyrics.panelLyrics.element;
+  assert.ok(lyrics.panelLyrics.visible());
+  element.closest = selector => selector === '[inert]' ? np : null;
+  assert.equal(lyrics.panelLyrics.visible(), false);
+  delete element.closest;
+  toggleNPLyrics(false);
 });
 
 test('the full screen column fills the grid, which centres its other items', async () => {

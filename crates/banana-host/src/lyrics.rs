@@ -1,10 +1,13 @@
-//! Lyrics for the song playing. The router does no I/O: it queues a local song for the shell to read, and, when online
-//! lyrics are on and a song has none of its own, asks the shell to look it up. An answer reaches the page only while
-//! that queue entry is still the current one.
+//! Lyrics for the song playing and, when online lyrics are on, the one after it. The router does no I/O: it queues a
+//! local song for the shell to read, and a song with no lyrics of its own for the shell to look up. The song that starts
+//! is looked up at once, with lyrics open or closed, and the next one as soon as that has its answer. The page gets an
+//! answer only for the current entry, and only once it has asked. The Discord card with live lyrics on reads the same
+//! answers, and has the song's own lyrics read while online lyrics are off.
 
 use super::{HostMode, Router};
 use banana_core::ids::{EntryId, LocalId, TrackIdentity};
-use banana_core::lyrics::{Lyrics, LyricsText, SongNames};
+use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText, SongNames};
+use banana_core::queue::RepeatMode;
 use banana_core::session::QueueSnapshot;
 use banana_core::track::TrackMeta;
 use banana_ipc::{LyricsOnline, MAX_FRAME_BYTES, Outbound};
@@ -12,8 +15,6 @@ use serde::Serialize;
 
 /// Room the message around the lines takes, generously.
 const ENVELOPE_BYTES: usize = 256;
-/// How long a song has to have played before it is looked up, so skipping through songs sends nothing.
-pub const STARTED_MS: u64 = 2_000;
 /// The longest song LRCLIB accepts.
 const MAX_LOOKUP_SECS: u32 = 3_600;
 
@@ -32,78 +33,88 @@ pub struct OnlineRequest {
     pub duration_secs: u32,
 }
 
-/// The lookup the page is waiting for.
-#[derive(Debug, Default)]
-pub(super) enum Online {
-    #[default]
-    Idle,
-    /// Waiting for the song to have really started, and then for the page to ask again: it does so only while lyrics
-    /// are on screen, so nothing is sent once they are closed.
-    Waiting {
-        request: OnlineRequest,
-        since: Option<u64>,
-        started: bool,
-    },
-    /// Due, and not yet taken by the shell.
+/// Where the lyrics of one entry stand.
+#[derive(Debug)]
+enum Stage {
+    /// The shell is reading the song's own lyrics and names.
+    Reading,
+    /// A lookup not yet taken by the shell.
     Due(OnlineRequest),
     /// With the shell.
-    Asked(EntryId),
+    Asked,
+    Ready(Option<Lyrics>),
+    /// LRCLIB could not be asked. Tried again when the page asks, or when the next song becomes the current one.
+    Failed,
 }
 
-impl Online {
-    fn entry(&self) -> Option<EntryId> {
-        match self {
-            Self::Idle => None,
-            Self::Waiting { request, .. } | Self::Due(request) => Some(request.entry),
-            Self::Asked(entry) => Some(*entry),
-        }
+/// The lyrics of the current entry and the next one, never more.
+#[derive(Debug, Default)]
+pub(super) struct Lookups {
+    songs: Vec<(EntryId, Stage)>,
+    current: Option<EntryId>,
+    /// The entry whose answer the page is waiting for.
+    asked: Option<EntryId>,
+}
+
+impl Lookups {
+    fn stage(&self, entry: EntryId) -> Option<&Stage> {
+        self.songs
+            .iter()
+            .find(|(id, _)| *id == entry)
+            .map(|(_, stage)| stage)
     }
+
+    fn set(&mut self, entry: EntryId, stage: Stage) {
+        self.songs.retain(|(id, _)| *id != entry);
+        self.songs.push((entry, stage));
+    }
+}
+
+/// The current entry, whether it is playing or about to, and the entry that follows it.
+struct Around {
+    current: (EntryId, TrackMeta),
+    playing: bool,
+    next: Option<(EntryId, TrackMeta)>,
 }
 
 impl Router {
     /// The page asked for the lyrics of `entry`. A request for an entry that is no longer current is dropped: the page
     /// asks again for the new one.
     pub(super) fn request_lyrics(&mut self, entry: EntryId) -> Vec<Outbound> {
-        let Some((current, track)) = self.current_song() else {
+        let Some(around) = self.around() else {
             return Vec::new();
         };
-        if current != entry {
+        if around.current.0 != entry {
             return Vec::new();
         }
-        if self.online.entry() == Some(entry) {
-            if let Online::Waiting {
-                request,
-                started: true,
-                ..
-            } = &self.online
-            {
-                self.online = Online::Due(request.clone());
-            }
-            return vec![searching(entry)];
+        self.keep_around(&around);
+        self.lookups.asked = Some(entry);
+        if matches!(self.lookups.stage(entry), None | Some(Stage::Failed)) {
+            self.start(entry, &around.current.1);
         }
-        match track.identity {
-            TrackIdentity::Local(song) if self.mode == HostMode::Local => {
-                self.lyrics_request = Some(LyricsRequest { entry, song });
-                Vec::new()
-            }
-            // A local song outside the library has nothing to read and no tags to name it.
-            TrackIdentity::Local(_) => vec![answer(entry, None, None)],
-            // A SoundCloud set is one entry that moves between songs, and its name is the set's.
-            TrackIdentity::SoundCloud(link) if link.is_playlist() => {
-                vec![answer(entry, None, None)]
-            }
-            _ => {
-                let names = SongNames {
-                    title: track.title.as_str().to_owned(),
-                    artist: track.artist.as_str().to_owned(),
-                    album: track.album.as_ref().map(|album| album.as_str().to_owned()),
-                };
-                vec![self.look_up(entry, names, track.duration_ms)]
-            }
+        self.reply(entry)
+    }
+
+    /// True while the Discord card shows lyrics: Discord status, Live lyrics and a build that can reach Discord.
+    pub fn card_wants_lyrics(&self) -> bool {
+        self.discord_available
+            && self.prefs.discord
+            && self.prefs.discord_card.live_lyrics
+            && self.mode != HostMode::Demo
+    }
+
+    /// The lyrics the Discord card may show for the current song.
+    pub fn card_lyrics(&self) -> Option<&Lyrics> {
+        if !self.card_wants_lyrics() {
+            return None;
+        }
+        match self.lookups.stage(self.around()?.current.0) {
+            Some(Stage::Ready(lyrics)) => lyrics.as_ref(),
+            _ => None,
         }
     }
 
-    /// The newest local song whose lyrics the page asked for, once.
+    /// The newest local song whose lyrics are to be read, once.
     pub fn take_lyrics_request(&mut self) -> Option<LyricsRequest> {
         self.lyrics_request.take()
     }
@@ -116,87 +127,192 @@ impl Router {
         lyrics: Option<Lyrics>,
         names: Option<SongNames>,
     ) -> Vec<Outbound> {
-        let Some((_, track)) = self.current_song().filter(|(current, _)| *current == entry) else {
+        let Some(around) = self.around() else {
             return Vec::new();
         };
-        match (lyrics, names) {
-            (None, Some(names)) => vec![self.look_up(entry, names, track.duration_ms)],
-            (lyrics, _) => vec![answer(entry, lyrics, None)],
+        self.keep_around(&around);
+        if !matches!(self.lookups.stage(entry), Some(Stage::Reading)) {
+            return Vec::new();
         }
+        let track = if around.current.0 == entry {
+            Some(&around.current.1)
+        } else {
+            around.next.as_ref().map(|(_, track)| track)
+        };
+        match (lyrics, names, track) {
+            (None, Some(names), Some(track)) => self.look_up(entry, names, track.duration_ms),
+            (lyrics, _, _) => self.lookups.set(entry, Stage::Ready(lyrics)),
+        }
+        self.answer_and_go_on(entry)
     }
 
     /// The song to look up now, once.
     pub fn take_online_lyrics_request(&mut self) -> Option<OnlineRequest> {
-        match std::mem::take(&mut self.online) {
-            Online::Due(request) => {
-                self.online = Online::Asked(request.entry);
-                Some(request)
-            }
-            other => {
-                self.online = other;
-                None
-            }
+        let stage = self
+            .lookups
+            .songs
+            .iter_mut()
+            .map(|(_, stage)| stage)
+            .find(|stage| matches!(stage, Stage::Due(_)))?;
+        match std::mem::replace(stage, Stage::Asked) {
+            Stage::Due(request) => Some(request),
+            _ => None,
         }
     }
 
-    /// The shell's lookup of `entry` ended: lyrics, none, or (`Err`) LRCLIB could not be asked. It reaches the page only
-    /// while that entry still waits for it.
+    /// The entries a lookup may still be sent for. The shell drops any other one that is still waiting to go.
+    pub fn online_lyrics_wanted(&mut self) -> Vec<EntryId> {
+        // The queue may have moved since the last tick.
+        if let Some(around) = self.around() {
+            self.keep_around(&around);
+        }
+        self.lookups
+            .songs
+            .iter()
+            .filter(|(_, stage)| matches!(stage, Stage::Due(_) | Stage::Asked))
+            .map(|(entry, _)| *entry)
+            .collect()
+    }
+
+    /// The shell's lookup of `entry` ended: lyrics, none, or (`Err`) LRCLIB could not be asked.
     pub fn finish_online_lyrics(
         &mut self,
         entry: EntryId,
         found: Result<Option<Lyrics>, ()>,
     ) -> Vec<Outbound> {
-        if !matches!(self.online, Online::Asked(asked) if asked == entry) {
+        let Some(around) = self.around() else {
+            return Vec::new();
+        };
+        self.keep_around(&around);
+        if !matches!(self.lookups.stage(entry), Some(Stage::Asked)) {
             return Vec::new();
         }
-        self.online = Online::Idle;
-        if self
-            .current_song()
-            .is_none_or(|(current, _)| current != entry)
-        {
-            return Vec::new();
-        }
-        vec![match found {
-            Ok(lyrics) => answer(entry, lyrics, None),
-            Err(()) => answer(entry, None, Some(LyricsOnline::Unreachable)),
-        }]
+        let stage = match found {
+            Ok(lyrics) => Stage::Ready(lyrics),
+            Err(()) => Stage::Failed,
+        };
+        self.lookups.set(entry, stage);
+        self.answer_and_go_on(entry)
     }
 
-    /// Called on every tick: marks a waiting lookup once its song has played long enough.
-    pub(super) fn tick_online_lyrics(&mut self, now_ms: u64) {
-        let Some(entry) = self.online.entry() else {
+    /// Looks up the current song, and after it the next one. Called on every tick and after every answer.
+    pub(super) fn tick_online_lyrics(&mut self) {
+        let card = self.card_wants_lyrics();
+        if !self.prefs.online_lyrics && !card && self.lookups.songs.is_empty() {
+            return;
+        }
+        let Some(around) = self.around() else {
+            self.lookups = Lookups::default();
+            self.lyrics_request = None;
             return;
         };
-        let playing = match self.session.snapshot() {
-            QueueSnapshot::Open {
-                current: Some(view),
-                playing,
-                ..
-            } if view.entry.id == entry => playing,
-            // The song changed: nothing is sent for the one that was skipped.
-            _ => {
-                self.online = Online::Idle;
-                return;
+        self.keep_around(&around);
+        // A paused queue, such as one restored at start, sends nothing until it plays or the page asks.
+        let current = around.current.0;
+        if !self.prefs.online_lyrics || self.mode == HostMode::Demo || !around.playing {
+            // With online lyrics off nothing can be sent, so the card's song has its own lyrics read all the same.
+            if card && !self.prefs.online_lyrics && self.lookups.stage(current).is_none() {
+                self.start(current, &around.current.1);
             }
-        };
-        if let Online::Waiting { since, started, .. } = &mut self.online {
-            *since = playing.then(|| since.unwrap_or(now_ms));
-            *started = since.is_some_and(|since| now_ms.saturating_sub(since) >= STARTED_MS);
+            return;
+        }
+        match self.lookups.stage(current) {
+            None => self.start(current, &around.current.1),
+            Some(Stage::Ready(_) | Stage::Failed) => {
+                if let Some((next, track)) = &around.next
+                    && self.lookups.stage(*next).is_none()
+                {
+                    self.start(*next, track);
+                }
+            }
+            Some(_) => {}
         }
     }
 
-    /// Online lyrics were turned off: a lookup not yet sent is forgotten.
-    pub(super) fn drop_online_lyrics(&mut self) -> Vec<Outbound> {
-        let entry = self.online.entry();
-        self.online = Online::Idle;
-        entry
+    /// The online switch changed: everything learned or waiting online is forgotten, the songs' own lyrics stay.
+    pub(super) fn online_lyrics_switched(&mut self) -> Vec<Outbound> {
+        let waiting = self.lookups.asked.filter(|entry| {
+            !self.prefs.online_lyrics
+                && matches!(
+                    self.lookups.stage(*entry),
+                    Some(Stage::Due(_) | Stage::Asked)
+                )
+        });
+        self.lookups.songs.retain(|(_, stage)| match stage {
+            Stage::Reading => true,
+            Stage::Ready(Some(lyrics)) => lyrics.source != LyricsSource::Lrclib,
+            _ => false,
+        });
+        if waiting.is_some() {
+            self.lookups.asked = None;
+        }
+        waiting
             .map(|entry| answer(entry, None, None))
             .into_iter()
             .collect()
     }
 
-    /// Queues a lookup when the listener asked for online lyrics and the song is named well enough, and says so.
-    fn look_up(&mut self, entry: EntryId, names: SongNames, duration_ms: Option<u32>) -> Outbound {
+    /// Forgets the entries that are neither current nor next.
+    fn keep_around(&mut self, around: &Around) {
+        let current = around.current.0;
+        let next = around.next.as_ref().map(|(entry, _)| *entry);
+        if self.lookups.current != Some(current) {
+            self.lookups.current = Some(current);
+            self.lookups
+                .songs
+                .retain(|(id, stage)| *id != current || !matches!(stage, Stage::Failed));
+            if self.lookups.asked != Some(current) {
+                self.lookups.asked = None;
+            }
+        }
+        self.lookups
+            .songs
+            .retain(|(id, _)| *id == current || Some(*id) == next);
+        if self
+            .lyrics_request
+            .as_ref()
+            .is_some_and(|request| self.lookups.stage(request.entry).is_none())
+        {
+            self.lyrics_request = None;
+        }
+    }
+
+    /// Finds where the lyrics of `entry` come from and queues that work.
+    fn start(&mut self, entry: EntryId, track: &TrackMeta) {
+        // The shell works on one song at a time and the current one goes first, so a next song still on its way is
+        // forgotten and asked for again after it.
+        if self.lookups.current == Some(entry) {
+            self.lookups
+                .songs
+                .retain(|(_, stage)| matches!(stage, Stage::Ready(_) | Stage::Failed));
+        }
+        match &track.identity {
+            TrackIdentity::Local(song) if self.mode == HostMode::Local => {
+                self.lyrics_request = Some(LyricsRequest {
+                    entry,
+                    song: song.clone(),
+                });
+                self.lookups.set(entry, Stage::Reading);
+            }
+            // A local song outside the library has nothing to read and no tags to name it.
+            TrackIdentity::Local(_) => self.lookups.set(entry, Stage::Ready(None)),
+            // A SoundCloud set is one entry that moves between songs, and its name is the set's.
+            TrackIdentity::SoundCloud(link) if link.is_playlist() => {
+                self.lookups.set(entry, Stage::Ready(None));
+            }
+            _ => {
+                let names = SongNames {
+                    title: track.title.as_str().to_owned(),
+                    artist: track.artist.as_str().to_owned(),
+                    album: track.album.as_ref().map(|album| album.as_str().to_owned()),
+                };
+                self.look_up(entry, names, track.duration_ms);
+            }
+        }
+    }
+
+    /// Queues a lookup when the listener asked for online lyrics and the song is named well enough.
+    fn look_up(&mut self, entry: EntryId, names: SongNames, duration_ms: Option<u32>) {
         let duration_secs = duration_ms.map_or(0, |ms| ms.saturating_add(500) / 1_000);
         let known = |text: &str, stand_in: &str| !text.trim().is_empty() && text != stand_in;
         if !self.prefs.online_lyrics
@@ -205,34 +321,72 @@ impl Router {
             || !known(&names.title, "Unknown Title")
             || !known(&names.artist, "Unknown Artist")
         {
-            return answer(entry, None, None);
+            self.lookups.set(entry, Stage::Ready(None));
+            return;
         }
         let album = names.album.filter(|album| known(album, "Unknown Album"));
-        self.online = Online::Waiting {
-            request: OnlineRequest {
+        self.lookups.set(
+            entry,
+            Stage::Due(OnlineRequest {
                 entry,
                 names: SongNames { album, ..names },
                 duration_secs,
-            },
-            since: None,
-            started: false,
+            }),
+        );
+    }
+
+    /// What the page is told about `entry` right now.
+    fn reply(&mut self, entry: EntryId) -> Vec<Outbound> {
+        let message = match self.lookups.stage(entry) {
+            None | Some(Stage::Reading) => return Vec::new(),
+            Some(Stage::Due(_) | Stage::Asked) => {
+                return vec![answer(entry, None, Some(LyricsOnline::Searching))];
+            }
+            Some(Stage::Ready(lyrics)) => answer(entry, lyrics.clone(), None),
+            Some(Stage::Failed) => answer(entry, None, Some(LyricsOnline::Unreachable)),
         };
-        searching(entry)
+        self.lookups.asked = None;
+        vec![message]
     }
 
-    fn current_song(&self) -> Option<(EntryId, TrackMeta)> {
-        match self.session.snapshot() {
-            QueueSnapshot::Open {
-                current: Some(view),
-                ..
-            } => Some((view.entry.id, view.entry.track)),
-            _ => None,
-        }
+    fn answer_and_go_on(&mut self, entry: EntryId) -> Vec<Outbound> {
+        let waited = self.lookups.asked == Some(entry) && self.lookups.current == Some(entry);
+        let outbound = if waited {
+            self.reply(entry)
+        } else {
+            Vec::new()
+        };
+        self.tick_online_lyrics();
+        outbound
     }
-}
 
-fn searching(entry: EntryId) -> Outbound {
-    answer(entry, None, Some(LyricsOnline::Searching))
+    fn around(&self) -> Option<Around> {
+        let QueueSnapshot::Open {
+            current: Some(view),
+            playing,
+            play_pending,
+            picks,
+            lane,
+            tail,
+            repeat,
+            ..
+        } = self.session.snapshot()
+        else {
+            return None;
+        };
+        let next = picks
+            .into_iter()
+            .chain(lane)
+            .chain(tail)
+            .next()
+            .filter(|_| repeat != RepeatMode::One)
+            .map(|view| (view.entry.id, view.entry.track));
+        Some(Around {
+            current: (view.entry.id, view.entry.track),
+            playing: playing || play_pending,
+            next,
+        })
+    }
 }
 
 fn answer(entry: EntryId, lyrics: Option<Lyrics>, online: Option<LyricsOnline>) -> Outbound {

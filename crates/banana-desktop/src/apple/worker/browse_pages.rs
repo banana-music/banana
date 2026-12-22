@@ -2,7 +2,90 @@
 
 use super::*;
 
+/// How many page records one collection keeps.
+fn page_limit(key: &BrowseCollectionKey) -> usize {
+    match key {
+        BrowseCollectionKey::Favorites => MAX_FAVORITES_PAGES,
+        _ => MAX_BROWSE_PAGES_PER_COLLECTION,
+    }
+}
+
 impl<P: HelperPort> Worker<P> {
+    /// Stores one answer of the Favorite Songs playlist as pages of [`BROWSE_PAGE_ROWS`] rows. The first one answers the
+    /// request; the others wait in the cache, where the cursor of the page before finds them without another read.
+    pub(super) fn commit_favorites(
+        &mut self,
+        job: BrowseJob,
+        page: TrackPage,
+        out: &mut Vec<WorkerOut>,
+        now: Duration,
+    ) {
+        // Numbers only: enough to tell a list that ended from one that was cut off.
+        out.push(WorkerOut::Log(format!(
+            "apple browse favorites: from {}, {} songs, {} not shown, total {}, next {}",
+            job.offset,
+            page.tracks.len(),
+            page.unplayable + page.unsupported + page.malformed,
+            page.total.map_or("unknown".to_owned(), |n| n.to_string()),
+            page.next_offset
+                .map_or("none".to_owned(), |n| n.to_string()),
+        )));
+        let (first, view, generation, revision, active_id) = (
+            job.offset,
+            job.template.view,
+            job.generation,
+            job.revision,
+            job.active_id,
+        );
+        let (total, next_offset) = (page.total, page.next_offset);
+        let mut hidden = (page.unplayable, page.unsupported, page.malformed);
+        let mut tracks = page.tracks.into_iter().peekable();
+        let (mut job, mut offset) = (Some(job), first);
+        loop {
+            let rows: Vec<_> = tracks.by_ref().take(BROWSE_PAGE_ROWS).collect();
+            let last = tracks.peek().is_none();
+            let following = offset.saturating_add(BROWSE_PAGE_ROWS as u32);
+            // What is not shown counts for the first page, the one whose size says whether the list ended.
+            let (unplayable, unsupported, malformed) = std::mem::take(&mut hidden);
+            let part = TrackPage {
+                tracks: rows,
+                unplayable,
+                unsupported,
+                malformed,
+                next_offset: if last { next_offset } else { Some(following) },
+                total,
+            };
+            let job = job.take().unwrap_or_else(|| BrowseJob {
+                active_id,
+                waiters: Vec::new(),
+                template: AppleBrowseRequest {
+                    view,
+                    detail: None,
+                    cursor: None,
+                    refresh: false,
+                    query: None,
+                },
+                refresh: false,
+                generation,
+                key: BrowseCollectionKey::Favorites,
+                revision,
+                scope: self.browse.scope(),
+                offset,
+                limit: BROWSE_PAGE_ROWS as u8,
+                attempt: 1,
+                search_fallback: None,
+                pending: None,
+                in_flight: false,
+                not_before: now,
+            });
+            self.browse_commit(job, BrowseOutcome::Tracks(part), out, now);
+            if last {
+                return;
+            }
+            offset = following;
+        }
+    }
+
     /// Stores one successful page, issues its opaque next cursor, enforces the bounded cache and answers waiters.
     pub(super) fn browse_commit(
         &mut self,
@@ -28,9 +111,13 @@ impl<P: HelperPort> Worker<P> {
             .unwrap_or(1);
         let next_offset = outcome_next_offset(&outcome);
         let total = outcome_total(&outcome);
+        let hidden = outcome_hidden(&outcome);
         let mut art = BrowseArtCollector::new(job.scope);
         let items = self.browse_items(&job, outcome, &mut art);
         let art_refs = art.refs;
+        // After a full page the next link may only be one that could not be read.
+        let surely_last =
+            items.len() + hidden < usize::from(job.limit) && self.additions_settled(&job.key);
         let mut items = items;
         items.truncate(MAX_APPLE_BROWSE_ROWS);
         // A refreshed library playlist card gets the real count already learned for that stable library id; its
@@ -102,17 +189,30 @@ impl<P: HelperPort> Worker<P> {
             });
             collection.bytes += bytes;
             collection.last_loaded_at = Some(now);
+            if matches!(
+                job.key,
+                BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(_))
+            ) {
+                collection.order = ListOrder::with_page(
+                    collection.order.take(),
+                    job.offset,
+                    &items,
+                    hidden,
+                    next_offset,
+                    surely_last,
+                );
+            }
         }
         self.browse.total_bytes += bytes;
         self.browse.touch(&job.key);
 
-        // At most eight page records per collection: the oldest page and its cursor and bindings go first.
+        // A bounded number of page records per collection: the oldest page and its cursor and bindings go first.
         loop {
             let overflow = self
                 .browse
                 .collections
                 .get(&job.key)
-                .is_some_and(|collection| collection.pages.len() > MAX_BROWSE_PAGES_PER_COLLECTION);
+                .is_some_and(|collection| collection.pages.len() > page_limit(&job.key));
             if !overflow {
                 break;
             }
@@ -192,8 +292,8 @@ impl<P: HelperPort> Worker<P> {
             self.browse_artist_links(&items, out);
         }
         // Emit the page first, then name its covers. A page that was not kept in the cache has no live scope to bind its
-        // art to, so it gets placeholder covers.
-        if still_cached {
+        // art to, so it gets placeholder covers. The covers of a page nobody has seen yet are named when it is served.
+        if still_cached && delivered {
             self.tell_browse_art(
                 job.generation,
                 collection_scope.clone(),
@@ -259,12 +359,22 @@ impl<P: HelperPort> Worker<P> {
         keep: &BrowseCollectionKey,
         out: &mut Vec<WorkerOut>,
     ) {
-        while self.browse.total_bytes > BROWSE_CACHE_BYTES {
+        loop {
+            let favorites = self
+                .browse
+                .collections
+                .get(&BrowseCollectionKey::Favorites)
+                .map_or(0, |collection| collection.bytes);
+            if self.browse.total_bytes.saturating_sub(favorites) <= BROWSE_CACHE_BYTES {
+                break;
+            }
             let Some(victim) = self
                 .browse
                 .collections
                 .iter()
-                .filter(|(_, collection)| !collection.pages.is_empty())
+                .filter(|(key, collection)| {
+                    **key != BrowseCollectionKey::Favorites && !collection.pages.is_empty()
+                })
                 .min_by_key(|(_, collection)| collection.last_used)
                 .map(|(key, _)| key.clone())
             else {
@@ -384,8 +494,47 @@ impl<P: HelperPort> Worker<P> {
                 .map(str::to_owned),
             art_key,
             year: None,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         })
+    }
+
+    /// The card of a library playlist. A missing `canEdit` or `canDelete` counts as no.
+    fn library_playlist_card(
+        &mut self,
+        job: &BrowseJob,
+        art: &mut BrowseArtCollector,
+        playlist: &LibraryPlaylist,
+    ) -> AppleBrowseItem {
+        let id = playlist.library_id.as_str();
+        let editable = playlist.can_edit == Some(true);
+        if editable {
+            self.browse.editable.insert(id.to_owned());
+        } else {
+            self.browse.editable.remove(id);
+        }
+        let deletable = playlist.can_delete == Some(true);
+        if deletable {
+            self.browse.deletable.insert(id.to_owned());
+        } else {
+            self.browse.deletable.remove(id);
+        }
+        let mut item = self.browse_card(
+            job,
+            art,
+            DetailTarget::LibraryPlaylist(id.to_owned()),
+            playlist.title.as_str(),
+            playlist.curator.as_ref().map(|curator| curator.as_str()),
+            playlist.track_count,
+            None,
+            playlist.artwork.as_ref(),
+        );
+        if let AppleBrowseItem::Card(card) = &mut item {
+            card.can_add = editable;
+            card.can_delete = deletable;
+        }
+        item
     }
 
     pub(super) fn library_song_availability(song: &LibrarySong) -> AppleRowAvailability {
@@ -420,16 +569,27 @@ impl<P: HelperPort> Worker<P> {
                 let LibrarySong { track, artwork, .. } = song;
                 self.browse_song_row(job, art, row_index, track, availability, artwork.as_ref())
             }
-            BrowseItem::Album(album) => self.browse_card(
-                job,
-                art,
-                DetailTarget::CatalogAlbum(album.id.as_str().to_owned()),
-                album.title.as_str(),
-                album.artist.as_ref().map(|artist| artist.as_str()),
-                album.track_count,
-                None,
-                album.artwork.as_ref(),
-            ),
+            BrowseItem::Album(album) => {
+                // The page leaves out a single it already shows as an album, by its catalog id.
+                let single = matches!(
+                    job.key,
+                    BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_))
+                );
+                let mut card = self.browse_card(
+                    job,
+                    art,
+                    DetailTarget::CatalogAlbum(album.id.as_str().to_owned()),
+                    album.title.as_str(),
+                    album.artist.as_ref().map(|artist| artist.as_str()),
+                    album.track_count,
+                    single.then_some(album.id.as_str()),
+                    album.artwork.as_ref(),
+                );
+                if single && let AppleBrowseItem::Card(card) = &mut card {
+                    card.year = album.year;
+                }
+                card
+            }
             BrowseItem::LibraryAlbum(album) => self.browse_card(
                 job,
                 art,
@@ -458,16 +618,9 @@ impl<P: HelperPort> Worker<P> {
                 }
                 card
             }
-            BrowseItem::LibraryPlaylist(playlist) => self.browse_card(
-                job,
-                art,
-                DetailTarget::LibraryPlaylist(playlist.library_id.as_str().to_owned()),
-                playlist.title.as_str(),
-                playlist.curator.as_ref().map(|curator| curator.as_str()),
-                playlist.track_count,
-                None,
-                playlist.artwork.as_ref(),
-            ),
+            BrowseItem::LibraryPlaylist(playlist) => {
+                self.library_playlist_card(job, art, &playlist)
+            }
         })
     }
 
@@ -558,16 +711,7 @@ impl<P: HelperPort> Worker<P> {
             }
             BrowseOutcome::LibraryPlaylists(page) => {
                 for playlist in page.playlists.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
-                    items.push(self.browse_card(
-                        job,
-                        art,
-                        DetailTarget::LibraryPlaylist(playlist.library_id.as_str().to_owned()),
-                        playlist.title.as_str(),
-                        playlist.curator.as_ref().map(|curator| curator.as_str()),
-                        playlist.track_count,
-                        None,
-                        playlist.artwork.as_ref(),
-                    ));
+                    items.push(self.library_playlist_card(job, art, &playlist));
                 }
             }
             BrowseOutcome::Genres(page) => {
@@ -744,12 +888,26 @@ pub(super) fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
     }
 }
 
+/// The entries of a track page that the page does not show.
+fn outcome_hidden(outcome: &BrowseOutcome) -> usize {
+    match outcome {
+        BrowseOutcome::Tracks(page) => {
+            page.unplayable
+                + page.unsupported
+                + page.malformed
+                + page.tracks.len().saturating_sub(MAX_APPLE_BROWSE_ROWS)
+        }
+        _ => 0,
+    }
+}
+
 pub(super) fn outcome_total(outcome: &BrowseOutcome) -> Option<u32> {
     match outcome {
         BrowseOutcome::LibrarySongs(page) => page.total,
         BrowseOutcome::LibraryAlbums(page) => page.total,
         BrowseOutcome::LibraryArtists(page) => page.total,
         BrowseOutcome::LibraryPlaylists(page) => page.total,
+        BrowseOutcome::Tracks(page) => page.total,
         _ => None,
     }
 }

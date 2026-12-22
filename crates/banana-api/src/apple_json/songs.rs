@@ -43,6 +43,8 @@ pub struct SongList {
     pub songs: Vec<AppleSong>,
     /// Items without `playParams`: Apple lists them but cannot play them. They are never turned into tracks.
     pub unplayable: usize,
+    /// The catalog ids of those items, so a lookup can tell a song Apple lists from one it does not have.
+    pub unplayable_ids: Vec<String>,
     /// Items that were not usable songs (wrong type, missing or oversized fields). Kept out of `songs`.
     pub malformed: usize,
     /// The offset of the next page, when Apple sent a `next` link that is a read path the helper accepts (plain segments, no
@@ -50,6 +52,20 @@ pub struct SongList {
     /// other link is dropped, not an error. The link itself is not kept: it could name a path the helper must never be asked
     /// for, and the helper takes no query string. The next request is the caller's own (same endpoint, same term, this offset).
     pub next_offset: Option<u32>,
+}
+
+/// Whether the song with this id is one of the listener's favorites, from a songs lookup that asked for `inFavorites`.
+/// `None` when the answer does not hold the song or does not say.
+pub fn in_favorites(value: &Value, id: &str) -> Option<bool> {
+    value
+        .get("data")?
+        .as_array()?
+        .iter()
+        .take(MAX_ITEMS)
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))?
+        .get("attributes")?
+        .get("inFavorites")?
+        .as_bool()
 }
 
 /// `GET /v1/catalog/{storefront}/search?types=songs`.
@@ -64,6 +80,7 @@ pub fn parse_search_songs(value: &Value) -> Result<SongList, AppleJsonError> {
         None => Ok(SongList {
             songs: Vec::new(),
             unplayable: 0,
+            unplayable_ids: Vec::new(),
             malformed: 0,
             next_offset: None,
         }),
@@ -99,13 +116,19 @@ pub(super) fn song_list(container: &Map<String, Value>) -> Result<SongList, Appl
     let mut list = SongList {
         songs: Vec::new(),
         unplayable: 0,
+        unplayable_ids: Vec::new(),
         malformed: 0,
         next_offset: None,
     };
     for item in data {
         match song(item) {
             Item::Playable(song) => list.songs.push(song),
-            Item::Unplayable => list.unplayable += 1,
+            Item::Unplayable => {
+                list.unplayable += 1;
+                // `song` has checked the id of an item it calls unplayable.
+                list.unplayable_ids
+                    .extend(item.get("id").and_then(Value::as_str).map(str::to_owned));
+            }
             Item::Malformed => list.malformed += 1,
         }
     }

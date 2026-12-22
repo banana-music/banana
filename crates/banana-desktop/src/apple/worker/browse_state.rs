@@ -14,6 +14,8 @@ pub(super) enum DetailTarget {
     /// A catalog artist of a search page. An identity handle only: the page opens the artist with `appleArtist` and
     /// its catalog id, so no browse view reads it.
     CatalogArtist(String),
+    /// The singles and EPs of a catalog artist whose page is open.
+    ArtistSingles(String),
     /// One kind's shelf of a search page (`songs`, `artists`, `albums`, `playlists`). Never read on its own.
     SearchShelf(&'static str),
     /// One catalog genre of the genres page. Opening it reads its most-played songs chart.
@@ -27,6 +29,7 @@ impl DetailTarget {
             Self::LibraryPlaylist(_) | Self::CatalogPlaylist(_) => AppleBrowseView::PlaylistTracks,
             Self::LibraryAlbum(_) | Self::CatalogAlbum(_) => AppleBrowseView::AlbumTracks,
             Self::LibraryArtist(_) | Self::CatalogArtist(_) => AppleBrowseView::ArtistAlbums,
+            Self::ArtistSingles(_) => AppleBrowseView::ArtistSingles,
             Self::RecommendationGroup(_) => AppleBrowseView::Recommendations,
             Self::SearchShelf(_) => AppleBrowseView::Search,
             Self::Genre(_) => AppleBrowseView::Charts,
@@ -48,7 +51,9 @@ impl DetailTarget {
             Self::CatalogAlbum(_) => (ResourceNamespace::Catalog, ResourceKind::Album),
             Self::LibraryArtist(_) => (ResourceNamespace::Library, ResourceKind::Artist),
             Self::RecommendationGroup(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
-            Self::CatalogArtist(_) => (ResourceNamespace::Catalog, ResourceKind::Artist),
+            Self::CatalogArtist(_) | Self::ArtistSingles(_) => {
+                (ResourceNamespace::Catalog, ResourceKind::Artist)
+            }
             Self::SearchShelf(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
             Self::Genre(_) => (ResourceNamespace::Catalog, ResourceKind::Genre),
         }
@@ -75,6 +80,7 @@ pub(super) enum BrowseCollectionKey {
     LibraryAlbums,
     LibraryArtists,
     LibraryPlaylists,
+    Favorites,
     Tracks(DetailTarget),
     /// One catalog search, by its normalized term (trimmed, inner whitespace collapsed, lowercased).
     Search(String),
@@ -221,6 +227,10 @@ pub(super) struct CollectionRecord {
     pub(super) last_loaded_at: Option<Duration>,
     pub(super) last_refresh_at: Option<Duration>,
     pub(super) last_used: u64,
+    /// The listener changed it on Apple Music since it was read: the next first page is read again.
+    pub(super) stale: bool,
+    /// The rows of a library playlist as the page shows them, for changing its order.
+    pub(super) order: Option<ListOrder>,
 }
 
 impl CollectionRecord {
@@ -234,6 +244,8 @@ impl CollectionRecord {
             last_loaded_at: None,
             last_refresh_at: None,
             last_used: 0,
+            stale: false,
+            order: None,
         }
     }
 
@@ -331,6 +343,14 @@ pub(super) struct Browse {
     pub(super) cursors: HashMap<String, CursorRecord>,
     pub(super) detail_refs: HashMap<String, DetailRefRecord>,
     pub(super) targets: HashMap<DetailTarget, String>,
+    /// The library playlists Apple says the listener may edit, by library id.
+    pub(super) editable: HashSet<String>,
+    /// The ones Apple says the listener may delete.
+    pub(super) deletable: HashSet<String>,
+    /// What Banana changed in a library playlist a moment ago, by library id.
+    pub(super) edits: HashMap<String, RecentEdit>,
+    /// The last playlist made here with songs in it.
+    pub(super) made: Option<RecentPlaylist>,
     pub(super) jobs: Vec<BrowseJob>,
     /// Bounded background playlist count reads for cards without Apple's count.
     pub(super) counts: Vec<PlaylistCountJob>,
@@ -372,6 +392,10 @@ impl Default for Browse {
             cursors: HashMap::new(),
             detail_refs: HashMap::new(),
             targets: HashMap::new(),
+            editable: HashSet::new(),
+            deletable: HashSet::new(),
+            edits: HashMap::new(),
+            made: None,
             jobs: Vec::new(),
             counts: Vec::new(),
             count_seen: HashSet::new(),
@@ -419,17 +443,16 @@ impl Browse {
         (owner, scope)
     }
 
-    /// A reference that opens the catalog album's page, owned by one artist page. None while browse is not connected.
-    pub(super) fn artist_album_ref(
+    /// A reference to an album or the singles of one artist page, owned by it. None while browse is not connected.
+    pub(super) fn artist_page_ref(
         &mut self,
         owner: &BrowseCollectionKey,
         scope: u64,
-        album: &str,
+        target: DetailTarget,
     ) -> Option<ResourceRef> {
         if !self.connected {
             return None;
         }
-        let target = DetailTarget::CatalogAlbum(album.to_owned());
         let handle = self.handle("d");
         let reference = target.reference(&handle);
         self.detail_refs.insert(

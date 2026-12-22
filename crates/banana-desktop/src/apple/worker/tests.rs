@@ -42,6 +42,7 @@ mod catalog_search;
 mod diagnostics;
 mod evidence_refresh;
 mod fake_catalog;
+mod favorites;
 mod hires;
 mod mix;
 mod page_art;
@@ -53,6 +54,7 @@ mod refresh;
 mod scheduling;
 mod shared_art;
 mod thumbnails;
+mod writes;
 
 #[derive(Clone, Default)]
 struct Port(Arc<Mutex<Vec<String>>>);
@@ -97,6 +99,8 @@ struct Answers {
     search_status: Option<u16>,
     /// Catalog ids the storefront has.
     playable: Vec<&'static str>,
+    /// Items a songs lookup answers with besides those.
+    lookup_extra: Vec<Value>,
     /// Library song ids, in API order, and the status of a library read when it fails.
     library: Vec<&'static str>,
     library_status: Option<u16>,
@@ -114,6 +118,9 @@ struct Answers {
     artist_status: Option<u16>,
     artist_songs: Vec<String>,
     artist_albums: Vec<String>,
+    /// The artist's singles, in Apple's order (none: Apple answers 404), and the offset of every read of them.
+    artist_singles: Vec<String>,
+    artist_singles_sent: Vec<usize>,
     artist_art: Art,
     /// The album the `latest-release` view lists, and the artists of the `similar-artists` view.
     artist_latest: Option<String>,
@@ -172,6 +179,27 @@ struct Answers {
     search_all_replies: VecDeque<BrowseReply>,
     /// A catalog search across all four kinds finds nothing.
     search_all_empty: bool,
+    /// The songs of the likes sent, in order, and the scripted answer for each: a status, or nothing for success.
+    favorites_sent: Vec<String>,
+    favorite_replies: VecDeque<Option<u16>>,
+    /// No like is answered.
+    favorite_silent: bool,
+    /// What a read says about `inFavorites`; nothing leaves the attribute out. Counts those reads.
+    in_favorites: Option<bool>,
+    favorite_checks: usize,
+    /// The library changes sent, as (command, playlist id or name or kind, ids), and the scripted answer for each.
+    writes_sent: Vec<(&'static str, String, Vec<String>)>,
+    write_replies: VecDeque<Option<u16>>,
+    /// No library change is answered.
+    write_silent: bool,
+    /// What a read of one library playlist answers: a status (1 stands for no answer) and its attributes.
+    details: (Option<u16>, Value),
+    /// The catalog ids a read of the `p.mine` playlist returns, in order.
+    mine: Vec<String>,
+    /// The library ids of its entries, in order. Empty: `i.m0`, `i.m1` and so on. An id that starts with `i.v` is a video.
+    mine_ids: Vec<String>,
+    /// How many further reads of `p.mine` still answer with the list it had before the last change.
+    mine_lag: Option<(u32, Vec<String>)>,
 }
 
 /// Artwork of the songs a search returns.
@@ -580,7 +608,7 @@ fn events(out: &[WorkerOut]) -> Vec<&AppleEvent> {
     out.iter()
         .filter_map(|o| match o {
             WorkerOut::Event(e) => Some(e),
-            WorkerOut::Log(_) => None,
+            WorkerOut::Log(_) | WorkerOut::SignOutOwed(_) | WorkerOut::SignedIn(_) => None,
         })
         .collect()
 }
@@ -589,7 +617,7 @@ fn logs(out: &[WorkerOut]) -> Vec<&str> {
     out.iter()
         .filter_map(|o| match o {
             WorkerOut::Log(line) => Some(line.as_str()),
-            WorkerOut::Event(_) => None,
+            WorkerOut::Event(_) | WorkerOut::SignOutOwed(_) | WorkerOut::SignedIn(_) => None,
         })
         .collect()
 }

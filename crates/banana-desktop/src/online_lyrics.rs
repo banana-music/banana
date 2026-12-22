@@ -1,5 +1,6 @@
-//! Asks LRCLIB for lyrics on a thread of its own. One request at a time, only the newest song, answers kept in memory
-//! until Banana closes (nothing on disk, nothing in the log), and nothing sent while the server asked for a pause.
+//! Asks LRCLIB for lyrics on a thread of its own. One request at a time, only the newest job, and only while its song is
+//! still wanted. Answers are kept in memory until Banana closes (nothing on disk, nothing in the log), and nothing is sent
+//! while the server asked for a pause.
 
 use banana_api::lrclib::{Answer, Lrclib, Song};
 use banana_core::{ids::EntryId, lyrics::Lyrics};
@@ -9,7 +10,7 @@ use std::{
     io,
     panic::{self, AssertUnwindSafe},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -33,6 +34,8 @@ pub type Outcome = Result<Option<Lyrics>, ()>;
 pub struct OnlineLyrics {
     jobs: mpsc::Sender<(EntryId, Song)>,
     allowed: Arc<AtomicBool>,
+    /// The songs still current or next. `None` until the first call, when every job is wanted.
+    wanted: Arc<Mutex<Option<Vec<EntryId>>>>,
 }
 
 impl OnlineLyrics {
@@ -49,17 +52,34 @@ impl OnlineLyrics {
         let (jobs, queue) = mpsc::channel::<(EntryId, Song)>();
         let allowed = Arc::new(AtomicBool::new(true));
         let switch = Arc::clone(&allowed);
+        let wanted: Arc<Mutex<Option<Vec<EntryId>>>> = Arc::default();
+        let still = Arc::clone(&wanted);
         thread::Builder::new()
             .name("banana-lrclib".into())
             .spawn(move || {
                 let mut cache = Cache::default();
                 let mut blocked_until = Instant::now();
+                let mut next_send = Instant::now();
                 while let Ok(mut job) = queue.recv() {
-                    while let Ok(newer) = queue.try_recv() {
-                        job = newer;
+                    // Waits out the space between requests before choosing, so a newer song takes the place of this one.
+                    // A kept answer sends nothing and waits for nothing.
+                    loop {
+                        while let Ok(newer) = queue.try_recv() {
+                            job = newer;
+                        }
+                        let wait = next_send.saturating_duration_since(Instant::now());
+                        if wait.is_zero() || cache.answers.contains_key(&job.1) {
+                            break;
+                        }
+                        thread::sleep(wait);
                     }
-                    // A job queued before the switch was turned off is not sent.
-                    if !switch.load(Ordering::SeqCst) {
+                    // A job queued before the switch was turned off, or for a song since skipped, is not sent.
+                    let skipped = still
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                        .is_some_and(|wanted| !wanted.contains(&job.0));
+                    if !switch.load(Ordering::SeqCst) || skipped {
                         continue;
                     }
                     let (entry, song) = job;
@@ -79,7 +99,7 @@ impl OnlineLyrics {
                             }
                             Answer::Failed => Err(()),
                         };
-                        thread::sleep(SPACING);
+                        next_send = Instant::now() + SPACING;
                         outcome
                     };
                     if !report(entry, outcome) {
@@ -87,12 +107,21 @@ impl OnlineLyrics {
                     }
                 }
             })?;
-        Ok(Self { jobs, allowed })
+        Ok(Self {
+            jobs,
+            allowed,
+            wanted,
+        })
     }
 
     /// Follows the listener's switch.
     pub fn allow(&self, on: bool) {
         self.allowed.store(on, Ordering::SeqCst);
+    }
+
+    /// Names the entries a waiting lookup may still be sent for.
+    pub fn want(&self, entries: Vec<EntryId>) {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some(entries);
     }
 
     pub fn find(&self, entry: EntryId, song: Song) {
@@ -189,6 +218,19 @@ mod tests {
         assert_eq!(next(&answers), Err(()));
         lyrics.find(entry(), song("two"));
         assert_eq!(next(&answers), Err(()));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_job_for_a_song_no_longer_wanted_is_not_sent() {
+        let (lyrics, answers, asked) = worker(Answer::Missing);
+        lyrics.want(vec![EntryId::from_raw(2)]);
+        lyrics.find(entry(), song("skipped"));
+        lyrics.find(EntryId::from_raw(2), song("playing"));
+        assert_eq!(next(&answers), Ok(None));
+        lyrics.want(Vec::new());
+        lyrics.find(entry(), song("skipped too"));
+        assert!(answers.recv_timeout(Duration::from_millis(700)).is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 

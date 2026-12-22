@@ -18,6 +18,8 @@ use crate::undo::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod apple;
+
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     pub undo_depth: usize,         // UNDO_DEPTH (5)
@@ -29,6 +31,14 @@ pub struct SessionConfig {
 /// Songs of a SoundCloud list that may fail in a row before playback stops at one. A removed song is passed over, but when
 /// SoundCloud itself is out of reach the whole list must not run through.
 const MAX_LIST_FAILS: u8 = 3;
+
+/// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SoundCloudSong {
+    pub track: TrackMeta,
+    pub thumbnail_url: Option<String>,
+}
 
 /// Where a resolved SoundCloud link goes: the same three places a local song can be sent to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +85,15 @@ pub enum Command {
     QueueSoundCloud {
         track: TrackMeta,
         thumbnail_url: Option<String>,
+        #[serde(default)]
+        placement: SoundCloudPlacement,
+    },
+    /// The songs of a SoundCloud playlist link, each already credited to its own uploader by the native host. They go
+    /// where `placement` says as one run, in playlist order. No UI payload can construct this command.
+    QueueSoundCloudPlaylist {
+        /// The playlist's own title, for the notice. `None` when SoundCloud gave none.
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
         #[serde(default)]
         placement: SoundCloudPlacement,
     },
@@ -169,6 +188,14 @@ pub enum AccountEvent {
         result: AccountMatch,
     },
     SignedOut,
+    /// The Apple Music sign-in expired. Its songs are set aside; the rest of the queue goes on.
+    AppleExpired,
+    /// The account of the expired sign-in is confirmed: its songs come back, paused.
+    AppleConfirmed,
+    /// Every Apple Music song leaves the session for good. The rest of the queue goes on.
+    AppleRemoved {
+        reason: WipeReason,
+    },
 }
 
 /// Local queue and committed position, independent of the engine and UI.
@@ -378,12 +405,14 @@ struct OpenList {
 /// The songs of the collection that Repeat all plays in its next round, in order: the ones that were played, or jumped over,
 /// since this round began. In front of them stand the `ahead` songs from before the one the collection started on, which this
 /// round leaves out.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Round {
     songs: Vec<Entry>,
     ahead: usize,
     /// Shuffle was on in this round, so the order the songs were played in is not the order of the list.
     shuffled: bool,
+    /// The Apple songs of this very round are set aside. A round that begins later never has it.
+    apple_aside: bool,
 }
 
 impl Round {
@@ -490,6 +519,8 @@ pub struct Session {
     windows: VecDeque<Vec<Entry>>,
     /// The last song of the Play next run in progress (see [`Command::PlayNextRun`]). Only trusted while it is still among the picks.
     run_tail: Option<EntryId>,
+    /// The Apple songs of an expired sign-in. While this is set no Apple song can be added.
+    apple_aside: Option<apple::AppleSongs>,
 }
 
 impl Session {
@@ -654,6 +685,9 @@ impl Session {
     /// The caller can report the redacted error for a rejected command.
     pub fn validate(&self, command: &Command) -> Result<(), CoreError> {
         if self.account != AccountState::Active {
+            return Err(CoreError::AccountLocked);
+        }
+        if self.is_apple_locked(command) {
             return Err(CoreError::AccountLocked);
         }
         use Command::*;
@@ -907,6 +941,13 @@ impl Session {
                     }
                     SoundCloudPlacement::Now => self.play_now(track, origin(false), changes),
                 }
+            }
+            Command::QueueSoundCloudPlaylist {
+                title,
+                songs,
+                placement,
+            } => {
+                self.queue_soundcloud_playlist(title, songs, placement, changes);
             }
             Command::PlayNow { track, origin } => self.play_now(track, origin, changes),
             Command::StartCollection {
@@ -1166,7 +1207,8 @@ impl Session {
                     new_source_title: pending.source.title.clone(),
                     previous_source_title: previous_source
                         .as_ref()
-                        .map(|source| source.title.clone()),
+                        .map(|source| source.title.clone())
+                        .filter(|title| !title.as_str().is_empty()),
                 },
                 UndoAction::RestoreSource {
                     added,
@@ -1531,6 +1573,9 @@ impl Session {
 
     fn clear_queue(&mut self, changes: &mut Changes) {
         self.open_list = None;
+        if let Some(songs) = &mut self.apple_aside {
+            songs.clear_upcoming();
+        }
         let picks = std::mem::take(&mut self.queue.picks);
         let lane = std::mem::take(&mut self.queue.lane);
         let tail = std::mem::take(&mut self.queue.tail);
@@ -1575,6 +1620,68 @@ impl Session {
         self.run_tail = Some(id);
         changes.load();
         changes.say(NoticeKind::Added { title, then }, undo);
+    }
+
+    /// A playlist's songs go in together, in playlist order, with one notice and one Undo step. Each is an ordinary
+    /// SoundCloud entry of its own link, so it plays, ends and hands over to the next like any other. Next puts them
+    /// ahead of the older picks, End at the end of the queue, and Now starts the first and puts the rest up next.
+    fn queue_soundcloud_playlist(
+        &mut self,
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
+        placement: SoundCloudPlacement,
+        changes: &mut Changes,
+    ) {
+        let Some(first) = songs.first().map(|song| song.track.title.clone()) else {
+            return;
+        };
+        let then = self
+            .queue
+            .upcoming()
+            .next()
+            .map(|entry| entry.track.title.clone());
+        let mut entries: Vec<Entry> = songs
+            .into_iter()
+            .map(|song| {
+                self.new_entry(
+                    song.track,
+                    Origin::SoundCloud {
+                        thumbnail_url: song.thumbnail_url,
+                        sound_url: None,
+                        queued: placement == SoundCloudPlacement::End,
+                    },
+                )
+            })
+            .collect();
+        let title = title.unwrap_or(first);
+        if placement == SoundCloudPlacement::Now {
+            let current = entries.remove(0);
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            self.start(current, true, changes);
+            return;
+        }
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted {
+                entries: entries.iter().map(|entry| entry.id).collect(),
+            },
+        );
+        if placement == SoundCloudPlacement::End {
+            // The absolute end: a round of Repeat all that waits already comes after these songs.
+            self.take_back_next_round();
+            self.queue.tail.append(&mut entries);
+            changes.say(NoticeKind::AddedAtEnd { title }, undo);
+        } else {
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            changes.say(NoticeKind::Added { title, then }, undo);
+        }
+        changes.load();
     }
 
     fn queue_pick(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
@@ -1994,6 +2101,16 @@ impl Session {
                 }
             }
             PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
+                // The catalog said before its turn that the storefront does not have the song. A failure without a reason
+                // of its own does not take that away.
+                let reason = match self.known_reason(entry) {
+                    Some(known @ UnavailableReason::NotInStorefront)
+                        if reason == UnavailableReason::Unknown =>
+                    {
+                        known
+                    }
+                    _ => reason,
+                };
                 let of_list = self.playing
                     && self.queue.current.as_ref().is_some_and(|entry| {
                         entry.group() == Group::Lane
@@ -2036,6 +2153,12 @@ impl Session {
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_apple() =>
             {
+                // It plays, so what the catalog said about it before its turn was wrong.
+                if let Some(current) = &self.queue.current
+                    && self.unavailable.remove(&current.track.identity).is_some()
+                {
+                    changes.state = true;
+                }
                 let confirmed = self.playing && !self.apple_started;
                 self.apple_started = self.playing;
                 if confirmed {
@@ -2110,6 +2233,12 @@ impl Session {
             AccountState::Suspended => self.pending_restart_notice = true,
             AccountState::SignedOut => {}
         }
+    }
+
+    fn known_reason(&self, id: EntryId) -> Option<UnavailableReason> {
+        self.unavailable
+            .get(&self.entry(id)?.track.identity)
+            .copied()
     }
 
     fn reject(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {
@@ -2241,6 +2370,10 @@ impl Session {
                 }
             }
             AccountEvent::SignedOut => self.wipe(WipeReason::SignOut, changes),
+            _ if self.account != AccountState::Active => {}
+            AccountEvent::AppleExpired => self.set_apple_aside(changes),
+            AccountEvent::AppleConfirmed => self.restore_apple(changes),
+            AccountEvent::AppleRemoved { reason } => self.remove_apple(reason, changes),
         }
     }
 

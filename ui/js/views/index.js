@@ -6,7 +6,7 @@ import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {paleCovers, sampleImage} from '../ui/art.js';
-import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
+import {onArtError, scheduleDemand, syncDemand} from '../ui/artRegistry.js';
 import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
@@ -22,7 +22,8 @@ import {viewPlaylist} from './playlist.js';
 import {tintScArtist, viewScArtist} from './scArtist.js';
 import {tintScCollection, viewScCollection} from './scCollection.js';
 import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist} from './spotify.js';
-import {allowsApple, applySearchTopGlow, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
+import {dropHold, holdResults, holding, pageRefs} from './resultHold.js';
+import {allowsApple, applySearchTopGlow, evictLeftSongs, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
@@ -78,12 +79,10 @@ export function renderView(opts = {}) {
  }
  if (composing !== active || !opts.keepFocus) composing = null;
  deferredView = null;
+ const before = route.name === 'search' && !opts.now ? pageRefs() : null;
+ if (!before) dropHold();
  ctxs.clear(); clearReg(); measureCols();
  beginPlaylistGenreRender();
- // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
- cancelWithin(v);
- const fk = fkOf(v);
- const text = opts.keepFocus && !opts.resetText && v.contains?.(active) ? textSelection(active) : null;
  let html;
  // Until the host's library is here, the pages made from it say so instead of looking empty.
  const loading = Lib.data?.loading && ['home', 'library', 'liked'].includes(route.name);
@@ -110,14 +109,27 @@ export function renderView(opts = {}) {
    html = viewSearch(route.q || ''); break;
   default: ensureHome(); html = viewHome();
  }
+ // New search results wait for their covers out of sight (resultHold.js). `now` is for what the listener picks in the results.
+ const ready = before ? holdResults(html, before, nodes => paint(v, {keepFocus: true}, nodes), quiet => paint(v, opts, quiet)) : null;
+ if (ready !== true) paint(v, opts, ready || html);
+}
+
+/* Puts the page, as HTML or as nodes laid out before, on screen. */
+function paint(v, opts, page) {
+ const active = document.activeElement;
+ // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
+ cancelWithin(v);
+ const fk = fkOf(v);
+ const text = opts.keepFocus && !opts.resetText && v.contains?.(active) ? textSelection(active) : null;
  // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  saveShelves(v);
  const name = opts.keepFocus ? typedName(v) : null;
  keepingName = !!name;
- v.innerHTML = html;
+ if (typeof page === 'string') v.innerHTML = page; else v.replaceChildren(...page);
  keepingName = false;
  if (name) restoreName(name);
+ evictLeftSongs();
  if (route.name === 'search') { applySearchTopGlow(v); syncPillRow(); }
  syncSuggest();
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
@@ -155,11 +167,22 @@ export function watchCover(img) {
  img.addEventListener('load', () => { sampled(img); }, {once: true});
 }
 
-/* Pictures that fail together are redrawn once. */
+/* Pictures that fail together are redrawn once. Results nobody sees yet are drawn again without that pause. */
 let artFailTimer = 0;
 export function artFailed() {
- if (artFailTimer) return;
- artFailTimer = setTimeout(() => { artFailTimer = 0; renderView({keepFocus: true}); }, 150);
+ if (artFailTimer || namedTimer) return;
+ artFailTimer = setTimeout(() => { artFailTimer = 0; renderView({keepFocus: true}); }, holding() ? 0 : 150);
+}
+
+/* The host names the covers of a page right after the page itself. The page is drawn again with their names within about a
+   frame, so the names that come in several messages share one drawing, and the covers in view are asked for at once: until
+   then none of them downloads. */
+export const NAMED_MS = 16;
+let namedTimer = 0;
+export function artNamed() {
+ if (namedTimer) return;
+ clearTimeout(artFailTimer); artFailTimer = 0;
+ namedTimer = setTimeout(() => { namedTimer = 0; renderView({keepFocus: true}); syncDemand(); }, holding() ? 0 : NAMED_MS);
 }
 
 export let resizeRaf = 0, lastCols = '';

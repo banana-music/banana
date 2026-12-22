@@ -16,10 +16,10 @@ use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
     AddonCollection, AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG,
     Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FrameReader, HostMessage,
-    MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView, ProviderCollectionSummaryView,
-    ProviderCollectionView, browse_ref, catalog_view, discover, executable_path, hash_file,
-    is_account_token, official, to_artist_view, to_collection_summary_view, to_collection_view,
-    version_at_least, view, write_message,
+    LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView,
+    ProviderCollectionSummaryView, ProviderCollectionView, browse_ref, catalog_view, discover,
+    executable_path, hash_file, is_account_token, official, to_artist_view,
+    to_collection_summary_view, to_collection_view, version_at_least, view, write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -31,7 +31,8 @@ use banana_ipc::{BrowseProblem, CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
 use covers::{Covers, Wanted};
 use install::{Failure, Installer, Prepared};
-use listed::Listed;
+use library::library_page;
+use listed::{ForPage, Listed};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
@@ -46,6 +47,7 @@ pub mod covers;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
+mod library;
 mod listed;
 mod playback;
 
@@ -114,8 +116,10 @@ pub trait SessionStore: Send {
 /// What the shell should do with the sign-in window, taken with [`Addons::take_sign_in_window`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInWindowCommand {
-    /// Open the window for add-on `id`, or bring it to the front when it is open.
+    /// Open the window for add-on `id`.
     Open(String),
+    /// Bring the open window to the front. Nothing happens when it has closed in the meantime.
+    Raise,
     /// Close the window and clear its browsing data: the sign-in was cancelled, timed out or its add-on stopped.
     Close,
 }
@@ -332,6 +336,8 @@ struct Running {
 struct Pending {
     request: Request,
     until: Instant,
+    /// The epoch of the account whose private playlists the add-on may open, when one was signed in at the time.
+    account: Option<u32>,
 }
 
 /// What a request that is out asked for.
@@ -347,6 +353,13 @@ enum Request {
     Collection(u32),
     /// A page of an artist's tracks, with the page's query id.
     ArtistTracks(u32),
+    /// A page of the signed-in account's library, with the page's query id. The answer counts only while `epoch` is still the
+    /// account's, so nothing of an account that was signed out reaches the page.
+    Library {
+        query_id: u32,
+        list: LibraryList,
+        epoch: u32,
+    },
     /// An account request. Its answer counts only while `epoch` is still the account's.
     Account { action: AccountAction, epoch: u32 },
     /// An `accountToken`: the session from the sign-in window (`restore` false) or the one kept from an earlier run
@@ -545,11 +558,17 @@ impl Running {
         if self.writer.send(message(id)).is_err() {
             return false;
         }
+        let account = self
+            .capabilities
+            .contains(&Capability::Library)
+            .then(|| self.library_epoch())
+            .flatten();
         self.pending.insert(
             id,
             Pending {
                 request,
                 until: now + REQUEST_TIMEOUT,
+                account,
             },
         );
         true
@@ -582,6 +601,7 @@ impl Running {
             ErrorCode::Offline => Some(BrowseProblem::Offline),
             ErrorCode::RateLimited => Some(BrowseProblem::RateLimited),
             ErrorCode::NotFound => Some(BrowseProblem::NotFound),
+            ErrorCode::SignedOut => Some(BrowseProblem::SignedOut),
             ErrorCode::Unsupported | ErrorCode::Failed => self
                 .account
                 .as_ref()
@@ -606,8 +626,26 @@ impl Running {
             | Request::Catalog(_)
             | Request::Artist(_)
             | Request::Collection(_)
-            | Request::ArtistTracks(_) => false,
+            | Request::ArtistTracks(_)
+            | Request::Library { .. } => false,
         })
+    }
+
+    /// The account's epoch while it is signed in and no sign-out is on its way: only then may its library be read or shown.
+    fn library_epoch(&self) -> Option<u32> {
+        let account = self.account.as_ref()?;
+        let leaving = self.pending.values().any(|pending| {
+            matches!(pending.request, Request::Account { action: AccountAction::SignOut, epoch }
+                if epoch == account.epoch)
+        });
+        (account.view.state == AccountState::SignedIn && !leaving).then_some(account.epoch)
+    }
+
+    fn library_out(&self) -> usize {
+        self.pending
+            .values()
+            .filter(|pending| matches!(pending.request, Request::Library { .. }))
+            .count()
     }
 
     /// Hands a web session to the add-on in an `accountToken`, answered with an `account` message. A frame that
@@ -634,6 +672,7 @@ fn failed_search(source: &str, query_id: u32) -> Outbound {
         query_id,
         tracks: Vec::new(),
         credits: Vec::new(),
+        dates: Vec::new(),
         failed: true,
     }
 }
@@ -655,6 +694,7 @@ fn failed_artist(source: &str, query_id: u32, problem: Option<BrowseProblem>) ->
         artist: None,
         tracks: Vec::new(),
         credits: Vec::new(),
+        dates: Vec::new(),
         collections: Vec::new(),
         failed: true,
         problem,
@@ -666,9 +706,30 @@ fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
         source: source.to_owned(),
         query_id,
         tracks: Vec::new(),
+        dates: Vec::new(),
         next: None,
         partial: false,
         failed: true,
+    }
+}
+
+fn failed_library(
+    source: &str,
+    query_id: u32,
+    list: LibraryList,
+    problem: Option<BrowseProblem>,
+) -> Outbound {
+    Outbound::ProviderLibrary {
+        source: source.to_owned(),
+        query_id,
+        list,
+        tracks: Vec::new(),
+        collections: Vec::new(),
+        artists: Vec::new(),
+        next: None,
+        partial: false,
+        failed: true,
+        problem,
     }
 }
 
@@ -679,6 +740,7 @@ fn failed_collection(source: &str, query_id: u32, problem: Option<BrowseProblem>
         collection: None,
         tracks: Vec::new(),
         credits: Vec::new(),
+        dates: Vec::new(),
         failed: true,
         problem,
     }
@@ -867,6 +929,7 @@ impl Addons {
                 | AddonRequest::Artist { .. }
                 | AddonRequest::Collection { .. }
                 | AddonRequest::ArtistTracks { .. }
+                | AddonRequest::Library { .. }
         ) {
             self.up_to_date.clear();
         }
@@ -897,6 +960,12 @@ impl Addons {
                 target,
                 cursor,
             } => self.artist_tracks(query_id, &source, target, cursor, now),
+            AddonRequest::Library {
+                query_id,
+                source,
+                list,
+                cursor,
+            } => self.library(query_id, &source, list, cursor, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
@@ -968,7 +1037,7 @@ impl Addons {
                 self.window_shown = Some(id.clone());
                 Some(SignInWindowCommand::Open(id))
             }
-            (Some(id), Some(_)) if raise => Some(SignInWindowCommand::Open(id)),
+            (Some(_), Some(_)) if raise => Some(SignInWindowCommand::Raise),
             (None, Some(_)) => {
                 self.window_shown = None;
                 self.window_closing = true;
@@ -1302,6 +1371,25 @@ impl Addons {
                 },
                 now,
             ),
+            AddonMessage::Library {
+                id: request,
+                tracks,
+                collections,
+                artists,
+                next,
+                incomplete,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Library {
+                    tracks: &tracks,
+                    collections: &collections,
+                    artists: &artists,
+                    next,
+                    incomplete,
+                },
+                now,
+            ),
             AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
             AddonMessage::Error {
                 id: request, code, ..
@@ -1385,6 +1473,10 @@ impl Addons {
                     Request::ArtistTracks(query_id) => {
                         out.push(failed_artist_tracks(&running.source, query_id));
                     }
+                    Request::Library { query_id, list, .. } => {
+                        let why = Some(BrowseProblem::TimedOut);
+                        out.push(failed_library(&running.source, query_id, list, why));
+                    }
                     Request::Account { action, epoch } => {
                         if let Some(account) = &mut running.account
                             && account.epoch == epoch
@@ -1398,6 +1490,13 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.token_failed(restore);
+                            let problem = account.view.problem;
+                            // The add-on may still finish the check and keep the session. Settings says signed out, so
+                            // the add-on is told to drop it.
+                            running.ask_account(AccountAction::SignOut, now);
+                            if let Some(account) = &mut running.account {
+                                account.view.problem = problem;
+                            }
                         }
                     }
                 }
@@ -2347,6 +2446,43 @@ impl Addons {
         }
     }
 
+    /// One page of a list of the account signed in to an add-on that listed `library` in its hello. These requests have places of
+    /// their own, so reading a long library never holds up a search or a page.
+    fn library(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        list: LibraryList,
+        cursor: Option<String>,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Library)
+            })
+        }) else {
+            let why = Some(BrowseProblem::Off);
+            return vec![failed_library(source, query_id, list, why)];
+        };
+        let Some(epoch) = running.library_epoch() else {
+            let why = Some(BrowseProblem::SignedOut);
+            return vec![failed_library(source, query_id, list, why)];
+        };
+        let message = |id| HostMessage::Library { id, list, cursor };
+        let request = Request::Library {
+            query_id,
+            list,
+            epoch,
+        };
+        if running.library_out() < MAX_IN_FLIGHT && running.send(request, message, now) {
+            Vec::new()
+        } else {
+            vec![failed_library(source, query_id, list, None)]
+        }
+    }
+
     fn send_search(
         running: &mut Running,
         query_id: u32,
@@ -2386,13 +2522,28 @@ impl Addons {
         let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
             return Vec::new();
         };
-        let Some(asked) = running.pending.get(&request).map(|pending| pending.request) else {
+        let Some((asked, account)) = running
+            .pending
+            .get(&request)
+            .map(|pending| (pending.request, pending.account))
+        else {
             // The first answer to a request that timed out is just late. Anything else (a second answer, or an id Banana
             // never sent) breaks the protocol.
             if running.late.remove(&request) {
                 return Vec::new();
             }
             return self.stop_failed(id, STOPPED, now);
+        };
+        // The page may be a private playlist of an account that has signed out since.
+        let stale = account.is_some() && running.library_epoch() != account;
+        let reply = match (asked, reply) {
+            (Request::Collection(_), Reply::Collection { .. })
+            | (Request::ArtistTracks(_), Reply::ArtistTracks { .. })
+                if stale =>
+            {
+                Reply::Error(ErrorCode::SignedOut)
+            }
+            (_, reply) => reply,
         };
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
@@ -2516,8 +2667,8 @@ impl Addons {
                 },
             ) => {
                 let tracks = listed::from_addon(&source, tracks, plays);
-                let (songs, _) = listed::for_page(&tracks);
-                let message = fit_artist_tracks(source.clone(), query_id, songs, next, incomplete);
+                let message =
+                    fit_artist_tracks(source.clone(), query_id, &tracks, next, incomplete);
                 // The same numbering as an artist page without its own picture: index 0 is left unused, the tracks follow.
                 let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
                 out.push(message);
@@ -2531,6 +2682,41 @@ impl Addons {
             }
             (Request::ArtistTracks(query_id), Reply::Error(_)) => {
                 out.push(failed_artist_tracks(&source, query_id));
+            }
+            (
+                Request::Library {
+                    query_id,
+                    list,
+                    epoch,
+                },
+                Reply::Library {
+                    tracks,
+                    collections,
+                    artists,
+                    next,
+                    incomplete,
+                },
+            ) => {
+                // The user signed out, or someone else signed in, while this page was on its way.
+                if running.library_epoch() == Some(epoch) {
+                    let page = library_page(&source, list, tracks, collections, artists, plays);
+                    let (message, wanted) = page.fit(&source, query_id, next, incomplete);
+                    out.push(message);
+                    out.extend(browse_covers(
+                        self.covers.as_ref(),
+                        &source,
+                        query_id,
+                        &wanted,
+                        &self.sink,
+                    ));
+                } else {
+                    let why = Some(BrowseProblem::SignedOut);
+                    out.push(failed_library(&source, query_id, list, why));
+                }
+            }
+            (Request::Library { query_id, list, .. }, Reply::Error(code)) => {
+                let problem = running.browse_problem(code);
+                out.push(failed_library(&source, query_id, list, problem));
             }
             (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
                 if let Some(view) = to_collection_view(&source, collection) {
@@ -2731,6 +2917,13 @@ enum Reply<'a> {
         next: Option<String>,
         incomplete: bool,
     },
+    Library {
+        tracks: &'a [banana_addon::AddonTrack],
+        collections: &'a [AddonCollectionSummary],
+        artists: &'a [AddonArtist],
+        next: Option<String>,
+        incomplete: bool,
+    },
     Account {
         signed_in: bool,
         display: Option<&'a str>,
@@ -2757,12 +2950,17 @@ enum Session {
 /// message that does not fit would never reach the page.
 fn fit_results(source: String, query_id: u32, tracks: &[Listed]) -> Outbound {
     let message = |tracks: &[Listed]| {
-        let (tracks, credits) = listed::for_page(tracks);
+        let ForPage {
+            tracks,
+            credits,
+            dates,
+        } = listed::for_page(tracks);
         Outbound::ProviderSearchResults {
             source: source.clone(),
             query_id,
             tracks,
             credits,
+            dates,
             failed: false,
         }
     };
@@ -2828,13 +3026,18 @@ fn fit_artist(
     mut collections: Vec<ProviderCollectionSummaryView>,
 ) -> Outbound {
     let make = |tracks: &[Listed], collections: Vec<ProviderCollectionSummaryView>| {
-        let (tracks, credits) = listed::for_page(tracks);
+        let ForPage {
+            tracks,
+            credits,
+            dates,
+        } = listed::for_page(tracks);
         Outbound::ProviderArtist {
             source: source.clone(),
             query_id,
             artist: Some(artist.clone()),
             tracks,
             credits,
+            dates,
             collections,
             failed: false,
             problem: None,
@@ -2865,22 +3068,24 @@ fn fit_artist(
 fn fit_artist_tracks(
     source: String,
     query_id: u32,
-    mut tracks: Vec<banana_core::track::TrackMeta>,
+    tracks: &[Listed],
     next: Option<String>,
     incomplete: bool,
 ) -> Outbound {
-    let make = |tracks: Vec<banana_core::track::TrackMeta>, next: Option<String>, partial: bool| {
+    let make = |tracks: &[Listed], next: Option<String>, partial: bool| {
+        let ForPage { tracks, dates, .. } = listed::for_page(tracks);
         Outbound::ProviderArtistTracks {
             source: source.clone(),
             query_id,
             tracks,
+            dates,
             next,
             partial,
             failed: false,
         }
     };
     let fits = |count: usize, next: Option<String>| {
-        banana_ipc::encode(&make(tracks[..count].to_vec(), next, true)).is_ok()
+        banana_ipc::encode(&make(&tracks[..count], next, true)).is_ok()
     };
     if fits(tracks.len(), next.clone()) {
         return make(tracks, next, incomplete);
@@ -2894,8 +3099,7 @@ fn fit_artist_tracks(
             high = middle;
         }
     }
-    tracks.truncate(low);
-    let out = make(tracks, None, true);
+    let out = make(&tracks[..low], None, true);
     if banana_ipc::encode(&out).is_ok() {
         out
     } else {
@@ -2910,13 +3114,18 @@ fn fit_collection(
     tracks: &[Listed],
 ) -> Outbound {
     let make = |tracks: &[Listed]| {
-        let (tracks, credits) = listed::for_page(tracks);
+        let ForPage {
+            tracks,
+            credits,
+            dates,
+        } = listed::for_page(tracks);
         Outbound::ProviderCollection {
             source: source.clone(),
             query_id,
             collection: Some(collection.clone()),
             tracks,
             credits,
+            dates,
             failed: false,
             problem: None,
         }
@@ -2963,6 +3172,10 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
                 Some(failed_collection(&source, query_id, why))
             }
             Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
+            Request::Library { query_id, list, .. } => {
+                let why = Some(BrowseProblem::Off);
+                Some(failed_library(&source, query_id, list, why))
+            }
             Request::Account { .. } | Request::Token { .. } => None,
         })
         .collect();

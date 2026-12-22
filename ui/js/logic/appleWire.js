@@ -15,8 +15,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -41,7 +41,7 @@ export const MAX_ARTIST_SONGS = 20;
 export const MAX_ARTIST_ALBUMS = 24;
 export const MAX_ARTIST_SIMILAR = 10;
 export const STATES = ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected'];
-export const REASONS = ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed'];
+export const REASONS = ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed', 'signOutFailed'];
 export const ERRORS = ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed'];
 /* The search query limit is the one the plain search uses. */
 export const MAX_QUERY_BYTES = 256;
@@ -63,6 +63,7 @@ export function cleanStatus(p) {
  const out = {state};
  if (typeof p.reason === 'string' && REASONS.includes(p.reason)) out.reason = p.reason;
  if (state === 'signedOut' && u32(p.click)) out.click = p.click;
+ if (state === 'connected' && typeof p.storefront === 'string' && /^[a-z]{2}$/.test(p.storefront)) out.storefront = p.storefront;
  return out;
 }
 
@@ -169,6 +170,8 @@ export function cleanArtistPage(p) {
  const result = {request: p.request, artist: p.artist, name, songs, albums, latest, similar, years};
  if (p.motion === true) result.motion = true;
  if (p.banner === true) result.banner = true;
+ const singles = cleanRef(p.singles);
+ if (singles && singles.kind === 'artist' && singles.namespace === 'catalog') result.singles = singles;
  if (Array.isArray(p.play_excluded)) result.playExcluded = new Set(p.play_excluded.slice(0, MAX_ARTIST_SONGS).filter(id => have.has(id)));
  return result;
 }
@@ -202,6 +205,34 @@ export function cleanMixFailed(p) {
  return {request: p.request, code: MIX_FAILURES.includes(p.code) ? p.code : 'appleUnavailable'};
 }
 
+/* Likes sent to Apple Music (added to the contract):
+     appleFavorite {song}                        the catalog id of the Apple song whose heart the listener clicked; the host takes
+                                                 only a song it gave the page
+     appleFavorite {request, result}             the answer: request is the id of that message, result one of FAVORITE_RESULTS;
+                                                 an unknown result counts as unconfirmed, since the like may have been sent
+   Changes in the Apple Music library, answered in the same way with appleLibraryWrite {request, result}:
+     appleLibraryWrite {action: 'addToPlaylist', playlist, songs}   playlist is the reference of a card with canAdd, songs are
+                                                                    1 to 100 catalog ids the host gave the page
+     appleLibraryWrite {action: 'newPlaylist', name, songs}         songs may be empty
+     appleLibraryWrite {action: 'saveSongs', songs}
+     appleLibraryWrite {action: 'saveAlbum', album}                 album is the reference of a catalog album card
+     appleLibraryWrite {action: 'favorite', item}                   item is the reference of a catalog album or playlist card
+     appleLibraryWrite {action: 'favoriteArtist', artist}           the catalog id of an artist the host gave the page
+     appleLibraryWrite {action: 'unfavoriteSong', song}             these three take a favorite back, only for a click
+     appleLibraryWrite {action: 'unfavorite', item}
+     appleLibraryWrite {action: 'unfavoriteArtist', artist}
+     appleLibraryWrite {action: 'removeFromPlaylist', playlist, row}  row is the occurrence key of a row in that playlist's page;
+                                                                    every copy of its song goes
+     appleLibraryWrite {action: 'renamePlaylist', playlist, name}
+     appleLibraryWrite {action: 'deletePlaylist', playlist}         a card with canDelete, after a question that names it
+     appleLibraryWrite {action: 'reorderPlaylist', playlist, row, after}   row goes right behind the row after, or first when after is
+                                                                    null; both are occurrence keys of that playlist's page */
+export const FAVORITE_RESULTS = ['added', 'removed', 'renamed', 'moved', 'cannotReorder', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
+export function cleanFavorite(p) {
+ if (!record(p) || !u32(p.request)) return null;
+ return {request: p.request, result: FAVORITE_RESULTS.includes(p.result) ? p.result : 'unconfirmed'};
+}
+
 /* ---------- Home and Library browse (PR #68 contract) ----------
    Page to host:
      appleBrowse {view, detail?, cursor?, refresh}   view is one of BROWSE_VIEWS; detail is a typed reference the host issued
@@ -217,11 +248,17 @@ export function cleanMixFailed(p) {
                                                                 A catalog playlist card may carry catalogId, Apple's stable
                                                                 catalog playlist id as non-reference metadata (safe id text,
                                                                 never a host handle or address).
+                                                                A library playlist card has canAdd: true when Apple says the
+                                                                listener may add songs to it, and canDelete: true when they may
+                                                                delete it.
+                                                                artistSingles reads the singles and EPs of an artist with the
+                                                                reference its appleArtistPage named in singles: catalog album
+                                                                cards, each with catalogId and, when known, year.
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
    Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names the item in appleArtPage,
    which tells its cover; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
    echoes back. */
-export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'search', 'genres', 'charts'];
+export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'artistSingles', 'search', 'genres', 'charts'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
 export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
 export const REF_NAMESPACES = ['catalog', 'library'];
@@ -276,9 +313,10 @@ export function browsePayload(view, detail = null, cursor = null, refresh = fals
  const ref = detail ? cleanRef(detail) : null;
  if (detail && !ref) return null;
  if ((view === 'playlistTracks' || view === 'albumTracks' || view === 'artistAlbums') && !ref) return null;
+ if (view === 'artistSingles' && (!ref || ref.kind !== 'artist' || ref.namespace !== 'catalog')) return null;
  if (view === 'genres' && ref) return null;
  if (view === 'charts' && ref && (ref.kind !== 'genre' || ref.namespace !== 'catalog')) return null;
- if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks' && view !== 'artistAlbums' && !(view === 'charts' && ref.kind === 'genre' && ref.namespace === 'catalog')) return null;
+ if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks' && view !== 'artistAlbums' && view !== 'artistSingles' && !(view === 'charts' && ref.kind === 'genre' && ref.namespace === 'catalog')) return null;
  if (cursor !== null && (!handle(cursor) || refresh)) return null;
  const p = {view};
  if (ref) p.detail = ref;
@@ -324,6 +362,9 @@ function cleanCard(c) {
  const genre = genreFromSubtitle(sub);
  if (genre) card.genre = genre;
  if (ref.namespace === 'catalog' && ref.kind === 'playlist' && isCatalogId(c.catalogId)) card.catalogId = c.catalogId;
+ // Apple says the listener may add songs to this library playlist.
+ if (ref.namespace === 'library' && ref.kind === 'playlist' && c.canAdd === true) card.canAdd = true;
+ if (ref.namespace === 'library' && ref.kind === 'playlist' && c.canDelete === true) card.canDelete = true;
  const mixLine = ref.namespace === 'catalog' && ref.kind === 'playlist' ? clip(c.mixLine, MAX_CARD_TEXT).trim() : '';
  if (mixLine) card.mixLine = mixLine;
  if (handle(c.artKey)) card.artKey = c.artKey;
@@ -356,6 +397,19 @@ export function cleanBrowseItems(list) {
  }
  return out;
 }
+/* The singles and EPs of an artist: catalog album cards, each with Apple's own id (so a release the page already lists as an
+   album is not shown twice) and its year. */
+function cleanSingles(list) {
+ const out = [];
+ for (const it of (Array.isArray(list) ? list : []).slice(0, MAX_BROWSE_ROWS)) {
+  const x = record(it) && it.kind === 'card' ? cleanCard(it) : null;
+  if (!x || x.ref.kind !== 'album' || x.ref.namespace !== 'catalog' || !isAppleId(it.catalogId)) continue;
+  x.catalogId = it.catalogId;
+  if (Number.isInteger(it.year) && it.year >= 1000 && it.year < 3000) x.year = it.year;
+  out.push(x);
+ }
+ return out;
+}
 const scopeOf = p => {
  if (!u32(p.id) || p.provider !== 'appleMusic' || !gen(p.generation) || !BROWSE_VIEWS.includes(p.view)) return null;
  let detail = null;
@@ -374,7 +428,7 @@ export function cleanBrowsePage(p) {
   const items = p.items.slice(0,4).filter(it => it?.kind === 'shelf').map(it => cleanShelf(it,true)).filter(Boolean);
   return {...s, collection:{key:c.key,revision:c.revision},items,cursor:null};
  }
- const out = {...s, collection: {key: c.key, revision: c.revision}, items: cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
+ const out = {...s, collection: {key: c.key, revision: c.revision}, items: s.view === 'artistSingles' ? cleanSingles(p.items) : cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
  if (u32(p.total) && p.total <= 1000000) out.total = p.total;
  return out;
 }

@@ -1,3 +1,4 @@
+import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
@@ -11,10 +12,11 @@ import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
+import {lookForThemes} from './themes.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
-import {likedRoute, libRoute} from './logic/appleLibrary.js';
+import {cleanLibSource, likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
@@ -37,6 +39,7 @@ import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openSc
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
+import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
@@ -89,7 +92,7 @@ document.addEventListener('focusin', e => {
 document.addEventListener('click', e => {
  searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -104,8 +107,8 @@ document.addEventListener('click', e => {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
   // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
-  case 'libSource': go(libRoute(b.dataset.source === 'apple' ? 'apple' : 'pc', 'songs')); break;
-  case 'libSection': if (route.name === 'library' && route.source === 'apple') go(libRoute('apple', b.dataset.section)); break;
+  case 'libSource': go(libRoute(cleanLibSource(b.dataset.source))); break;
+  case 'libSection': if (route.name === 'library' && ['apple', 'soundcloud'].includes(route.source)) go(libRoute(route.source, b.dataset.section)); break;
   case 'likedFilter': go(likedRoute(b.dataset.filter)); break;
   case 'back': back(); break;
   case 'fwd': fwd(); break;
@@ -129,7 +132,7 @@ document.addEventListener('click', e => {
   case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(act === 'playCtx' ? (c.playIds || c.ids) : c.ids, 0, c.src, act === 'shuffleCtx'); break; }
   case 'playAlbum': { const a = album(id); if (a) A.playList(a.songIds, 0, {kind: 'album', id, title: a.title}); break; }
   case 'playPlaylist': { const p = Lib.playlists.get(id); if (p) A.playList(p.songIds, 0, {kind: 'playlist', id, title: p.title}); break; }
-  case 'follow': { if (store.follows.has(id)) store.follows.delete(id); else store.follows.add(id); save(); b.setAttribute('aria-pressed', store.follows.has(id)); b.textContent = store.follows.has(id) ? 'Following' : 'Follow'; break; }
+  case 'follow': { const on = !store.follows.has(id); setFollow(id, on); followOnApple(id, b.dataset.name, on); break; }
   case 'libToggle': {
    if (isLocal()) break;
    const ids = route.name === 'album' ? album(route.id).songIds : Lib.playlists.get(route.id).songIds;
@@ -172,6 +175,9 @@ document.addEventListener('click', e => {
   case 'plEditOpen': if (id) openPlaylistEditor(id); break;
   case 'plEditSave': savePlaylistEditor(); break;
   case 'plEditCancel': cancelPlaylistEditor(); break;
+  case 'applePlCreate': createApplePlaylist(); break;
+  case 'applePlOk': confirmApplePrompt(); break;
+  case 'applePlCancel': closeNewApplePlaylist(); break;
   case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
   case 'plCoverAuto': autoPlaylistCoverInEditor(); break;
   case 'plToggleFolder': togglePlaylistFolder(b.dataset.folderId); break;
@@ -238,6 +244,8 @@ document.addEventListener('click', e => {
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'scArtistRetry': if (id) { requestProviderArtist('soundcloud', id, true); if (route.name === 'scArtist') renderView({keepFocus: true}); } break;
   case 'scArtistSongs': if (id && requestProviderArtistTracks('soundcloud', id)) renderView({keepFocus: true}); break;
+  case 'scLibMore': if (moreOf(b.dataset.list)) renderView({keepFocus: true}); break;
+  case 'scSidebarRetry': retryScPlaylists(); break;
   case 'scCollectionRetry': if (id) { requestProviderCollection('soundcloud', id, true); if (route.name === 'scCollection') renderView({keepFocus: true}); } break;
   case 'scArtistMore': {
    const ref = scUserLink(id);
@@ -410,7 +418,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open) return;
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.
@@ -529,6 +537,8 @@ if (live) {
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();
  [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
+ // The first list is from Banana's own start. A page that is built again later may have missed a change.
+ setTimeout(lookForThemes, 1500);
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
 setInterval(() => tickSleep(), 250);

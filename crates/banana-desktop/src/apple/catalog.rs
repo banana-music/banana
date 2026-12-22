@@ -1,4 +1,4 @@
-//! Apple Music catalog reads through the helper: storefront, song search, song lookup and the typed Home/Library browse
+//! Apple Music requests through the helper: storefront, song search, song lookup and the typed Home/Library browse
 //! reads (recommendations, history, library songs, albums, artists, playlists, tracks, genres and charts).
 //!
 //! A request is an `apiRequest` command on the helper link. The helper answers with an `apiResult` (or an `error`) event whose
@@ -17,18 +17,25 @@
 //! * **Only approved reads exist.** The legacy builders make `/v1/me/storefront`, the library fingerprint and
 //!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
+//! * **The writes are [`Catalog::favorite`], [`Catalog::unfavorite`], [`Catalog::add_to_playlist`],
+//!   [`Catalog::remove_from_playlist`], [`Catalog::rename_playlist`], [`Catalog::delete_playlist`],
+//!   [`Catalog::reorder_playlist`], [`Catalog::new_playlist`]
+//!   and [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second
+//!   time.
 //!
 //! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
 //! [`CatalogError::Stopped`] and drops the link.
 
 use banana_api::apple_json::{
     self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryAlbumsPage,
-    LibraryArtistsPage, LibraryPlaylistsPage, LibrarySongsPage, RecommendationsPage, SearchPage,
-    SongList, TrackPage, is_catalog_song_id, is_storefront_code,
+    LibraryArtistsPage, LibraryPlaylistDetails, LibraryPlaylistsPage, LibrarySongsPage,
+    PlaylistEntry, PlaylistOrderPage, RecommendationsPage, SearchPage, SongList, TrackPage,
+    is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::machine::Status;
 use banana_apple::protocol::{
-    ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
+    ApiResult, BrowseRequest, Command, ErrorCode, Event, FavoriteKind, LibraryKind, PageRequest,
+    ParamValue,
 };
 use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
 use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId};
@@ -114,7 +121,7 @@ pub enum CatalogError {
     NotFound,
     /// An HTTP 5xx answer.
     Server,
-    /// Any other HTTP error answer, with its status.
+    /// Any other HTTP 4xx answer, with its status.
     Status(u16),
     /// The request failed without a more specific reason.
     Failed,
@@ -412,6 +419,211 @@ impl Catalog {
         ids: &[CatalogId],
     ) -> Result<Pending<SongList>, CatalogError> {
         self.songs_by_id(storefront, ids, true)
+    }
+
+    /// Adds one song to the listener's Apple Music favorites (`POST /v1/me/favorites`). Only ever for a click on a heart.
+    /// Success means that Apple took the request; it leaves out a song it cannot add without saying so. A
+    /// [`CatalogError::Timeout`] does not mean that Apple did not do it: see [`Catalog::song_in_favorites`].
+    pub fn favorite_song(&self, song: &CatalogId) -> Result<Pending<()>, CatalogError> {
+        self.favorite(FavoriteKind::Song, song)
+    }
+
+    /// Adds one catalog item to the listener's Apple Music favorites. Adding one that is there already changes nothing.
+    pub fn favorite(
+        &self,
+        kind: FavoriteKind,
+        id: &CatalogId,
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::FavoriteAdd {
+                kind,
+                id: id.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Takes one catalog item out of the listener's Apple Music favorites (`DELETE /v1/me/favorites`). Only ever for a click
+    /// on Unlike, Unfollow or the like. Apple does not document this request.
+    pub fn unfavorite(
+        &self,
+        kind: FavoriteKind,
+        id: &CatalogId,
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::FavoriteRemove {
+                kind,
+                id: id.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Adds songs to the end of a library playlist. After a [`CatalogError::Timeout`] the playlist's own songs tell whether
+    /// Apple did it.
+    pub fn add_to_playlist(
+        &self,
+        playlist: &LibraryId,
+        songs: &[CatalogId],
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistAdd {
+                id: playlist.as_str().to_owned(),
+                songs: ids_text(songs),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Makes a library playlist with these songs, or an empty one.
+    pub fn new_playlist(
+        &self,
+        name: &str,
+        songs: &[CatalogId],
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistCreate {
+                name: name.to_owned(),
+                songs: ids_text(songs),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// What a library playlist holds beside its name (`GET /v1/me/library/playlists/<id>`).
+    pub fn library_playlist_details(
+        &self,
+        playlist: &LibraryId,
+    ) -> Result<Pending<LibraryPlaylistDetails>, CatalogError> {
+        let id = playlist.as_str().to_owned();
+        if !apple_json::is_apple_resource_id(&id) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = format!("/v1/me/library/playlists/{id}");
+        self.submit(path, BTreeMap::new(), move |value| {
+            apple_json::parse_library_playlist_details(value, &id)
+        })
+    }
+
+    /// Takes every copy of one song out of a library playlist. Apple does not document this request or the next two.
+    pub fn remove_from_playlist(
+        &self,
+        playlist: &LibraryId,
+        song: &LibraryId,
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistRemoveSong {
+                id: playlist.as_str().to_owned(),
+                song: song.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Renames a library playlist. `details` were just read from Apple and go back unchanged.
+    pub fn rename_playlist(
+        &self,
+        playlist: &LibraryId,
+        name: &str,
+        details: LibraryPlaylistDetails,
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistRename {
+                id: playlist.as_str().to_owned(),
+                name: name.to_owned(),
+                description: details.description,
+                is_public: details.is_public,
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Deletes a library playlist for good.
+    pub fn delete_playlist(&self, playlist: &LibraryId) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistDelete {
+                id: playlist.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// One page of everything a library playlist holds, for sending it back in another order.
+    pub fn library_playlist_order(
+        &self,
+        playlist: &LibraryId,
+        offset: u32,
+    ) -> Result<Pending<PlaylistOrderPage>, CatalogError> {
+        let limit = apple_json::TRACKS_MAX_LIMIT;
+        let page = page_request(limit, limit, offset, None)?;
+        resource_id(playlist.as_str())?;
+        let id = playlist.as_str().to_owned();
+        let request = BrowseRequest::LibraryPlaylistTracks {
+            id: id.clone(),
+            page,
+        };
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_playlist_order(value, &id, limit, offset)
+        })
+    }
+
+    /// Gives a library playlist a new order. Apple does not document this request either. It replaces the whole list, so
+    /// `entries` must be everything the playlist holds, as just read.
+    pub fn reorder_playlist(
+        &self,
+        playlist: &LibraryId,
+        entries: &[PlaylistEntry],
+    ) -> Result<Pending<()>, CatalogError> {
+        let videos = entries.iter().enumerate().filter(|(_, entry)| entry.video);
+        self.submit_command(
+            Command::PlaylistReorder {
+                id: playlist.as_str().to_owned(),
+                videos: videos.map(|(at, _)| at).collect(),
+                entries: entries
+                    .iter()
+                    .map(|entry| entry.library_id.as_str().to_owned())
+                    .collect(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Saves catalog songs or albums to the listener's library. Apple keeps one that is there already as it is.
+    pub fn save_to_library(
+        &self,
+        kind: LibraryKind,
+        ids: &[CatalogId],
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::LibraryAdd {
+                kind,
+                ids: ids_text(ids),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Whether the song is in the listener's Apple Music favorites. `None` when Apple's answer does not say.
+    pub fn song_in_favorites(
+        &self,
+        storefront: &StorefrontId,
+        song: &CatalogId,
+    ) -> Result<Pending<Option<bool>>, CatalogError> {
+        if !is_catalog_song_id(song.as_str()) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, "songs")?;
+        let id = song.as_str().to_owned();
+        let params = BTreeMap::from([
+            ("ids".to_owned(), ParamValue::Text(id.clone())),
+            (
+                "extend".to_owned(),
+                ParamValue::Text("inFavorites".to_owned()),
+            ),
+        ]);
+        self.submit(path, params, move |value| {
+            Ok(apple_json::in_favorites(value, &id))
+        })
     }
 
     fn songs_by_id(
@@ -771,6 +983,26 @@ impl Catalog {
         })
     }
 
+    /// One page of the songs in the account's Favorite Songs playlist.
+    pub fn favorite_tracks(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
+        let request = BrowseRequest::FavoriteTracks(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_favorite_tracks(value, limit, offset, language.as_deref())
+        })
+    }
+
     /// One page of a library album's tracks (`GET /v1/me/library/albums/<id>/tracks`).
     pub fn library_album_tracks(
         &self,
@@ -843,6 +1075,28 @@ impl Catalog {
         };
         self.submit_command(Command::BrowseRequest { request }, move |value| {
             apple_json::parse_artist_albums(value, &storefront, &id, limit, offset, None)
+        })
+    }
+
+    /// One page of the catalog artist's singles and EPs.
+    pub fn catalog_artist_singles(
+        &self,
+        storefront: &StorefrontId,
+        artist: &CatalogId,
+        limit: u8,
+        offset: u32,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, None)?;
+        resource_id(artist.as_str())?;
+        let (code, id) = (storefront.as_str().to_owned(), artist.as_str().to_owned());
+        let path = catalog_path(storefront, &format!("artists/{id}/view/singles"))?;
+        let mut params =
+            BTreeMap::from([("limit".to_owned(), ParamValue::Number(f64::from(limit)))]);
+        if offset > 0 {
+            params.insert("offset".to_owned(), ParamValue::Number(f64::from(offset)));
+        }
+        self.submit(path, params, move |value| {
+            apple_json::parse_artist_singles(value, &code, &id, limit, offset)
         })
     }
 
@@ -1206,6 +1460,10 @@ fn drop_error(reason: DropReason) -> CatalogError {
         DropReason::Unwritable => CatalogError::Unwritable,
         DropReason::Busy => CatalogError::Busy,
     }
+}
+
+fn ids_text(ids: &[CatalogId]) -> Vec<String> {
+    ids.iter().map(|id| id.as_str().to_owned()).collect()
 }
 
 /// The data of a successful answer, or why there is none.

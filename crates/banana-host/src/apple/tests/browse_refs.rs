@@ -67,9 +67,10 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
             "generation": 2,
             "enabled": {
                 "recommendations": true, "recent": true, "librarySongs": true,
-                "libraryAlbums": true, "libraryArtists": true, "favorites": false,
+                "libraryAlbums": true, "libraryArtists": true, "favorites": true,
                 "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                "artistAlbums": true, "search": true, "genres": true, "charts": true
+                "artistAlbums": true, "artistSingles": true, "search": true, "genres": true,
+                "charts": true
             }
         })
     );
@@ -140,19 +141,13 @@ fn browse_refusals_are_closed_and_gated_off_and_existing_flows_are_unchanged() {
     );
     browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
     router.take_apple_requests();
-    // Favorites has no verified read route: closed refusal, nothing queued.
+    // Favorites is read like any other list.
     let out = router.relay_with_id(
         62,
         Inbound::AppleBrowse(browse_request(AppleBrowseView::Favorites)),
     );
-    assert_eq!(
-        json_out(&out),
-        serde_json::json!([{
-            "op": "appleBrowseFailed",
-            "payload": {"id": 62, "provider": "appleMusic", "generation": 1, "view": "favorites", "code": "favoritesUnavailable"}
-        }])
-    );
-    assert!(router.take_apple_requests().is_empty());
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(router.take_apple_requests().len(), 1);
     // A detail view without a detail reference is a shape error even when relayed directly.
     let out = router.relay_with_id(
         63,
@@ -270,6 +265,8 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         catalog_id: None,
         art_key: None,
         year: None,
+        can_add: false,
+        can_delete: false,
         mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
@@ -309,6 +306,8 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         catalog_id: None,
         art_key: None,
         year: None,
+        can_add: false,
+        can_delete: false,
         mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
@@ -335,6 +334,8 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         catalog_id: None,
         art_key: None,
         year: None,
+        can_add: false,
+        can_delete: false,
         mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
@@ -386,19 +387,11 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         );
     }
     assert!(router.take_apple_requests().is_empty());
-    // Missing detail for artist albums is a shape refusal, and Favorites stays honestly unavailable.
+    // Missing detail for artist albums is a shape refusal.
     let out = router.relay_with_id(
         116,
         Inbound::AppleBrowse(browse_request(AppleBrowseView::ArtistAlbums)),
     );
     assert!(refused(&out, IpcError::Schema));
-    let out = router.relay_with_id(
-        117,
-        Inbound::AppleBrowse(browse_request(AppleBrowseView::Favorites)),
-    );
-    assert_eq!(
-        json_out(&out)[0]["payload"]["code"],
-        serde_json::json!("favoritesUnavailable")
-    );
     assert!(router.take_apple_requests().is_empty());
 }

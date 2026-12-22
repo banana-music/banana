@@ -35,9 +35,12 @@ pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
-pub use lyrics::{LyricsRequest, OnlineRequest, STARTED_MS};
+pub use lyrics::{LyricsRequest, OnlineRequest};
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
-pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
+pub use soundcloud::{
+    Access, LinkRequest, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS,
+    Member, PlaylistRequest, ResolvedLink, ResolvedPlaylist, resolve_link, resolve_playlist,
+};
 pub use startup::StartupRegistration;
 
 /// Maximum number of results for a Demo search.
@@ -103,6 +106,8 @@ pub struct Router {
     watching_levels: bool,
     /// When the sleep timer pauses, in milliseconds since 1970.
     sleep_at: Option<u64>,
+    /// The page asked for the color themes; the shell reads the folder.
+    themes_asked: bool,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -112,7 +117,7 @@ pub struct Router {
     discord_available: bool,
     addons: addons::Addons,
     lyrics_request: Option<LyricsRequest>,
-    online: lyrics::Online,
+    lookups: lyrics::Lookups,
 }
 
 impl std::fmt::Debug for Router {
@@ -215,6 +220,7 @@ impl Router {
             levels_seen: None,
             watching_levels: false,
             sleep_at: None,
+            themes_asked: false,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -222,7 +228,7 @@ impl Router {
             discord_available: false,
             addons: addons::Addons::default(),
             lyrics_request: None,
-            online: lyrics::Online::default(),
+            lookups: lyrics::Lookups::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -483,6 +489,29 @@ impl Router {
         &self.prefs
     }
 
+    /// Marks or clears the Apple sign out the next start still has to do.
+    pub fn set_apple_sign_out_owed(&mut self, owed: bool) {
+        if owed && self.prefs.apple_signed_in.take().is_some() {
+            // Not known again until the player answers: Apple can refuse the sign out.
+            self.prefs_dirty = true;
+        }
+        if self.prefs.apple_sign_out_owed != owed {
+            self.prefs.apple_sign_out_owed = owed;
+            self.prefs_dirty = true;
+        }
+    }
+
+    /// The Apple player said whether somebody is signed in. A signed out report only counts when nothing was known, as after a
+    /// sign out: the player also gives one when it could not read a sign-in that is still there.
+    pub fn set_apple_signed_in(&mut self, signed_in: bool) {
+        if self.prefs.apple_signed_in != Some(signed_in)
+            && (signed_in || self.prefs.apple_signed_in.is_none())
+        {
+            self.prefs.apple_signed_in = Some(signed_in);
+            self.prefs_dirty = true;
+        }
+    }
+
     /// The preferences to write to disk, once per change. `None` when nothing
     /// changed since the last call.
     pub fn take_prefs_to_save(&mut self) -> Option<Preferences> {
@@ -492,6 +521,11 @@ impl Router {
     /// The newest whole document the page sent with `saveListenerData`, once. The shell keeps it and answers.
     pub fn take_listener_text(&mut self) -> Option<ListenerText> {
         self.listener.take()
+    }
+
+    /// Whether the page asked for the color themes since the last call. The shell answers with `Outbound::Themes`.
+    pub fn take_themes_request(&mut self) -> bool {
+        std::mem::take(&mut self.themes_asked)
     }
 
     /// The authoritative settings the page renders. Both modes persist the two
@@ -736,8 +770,8 @@ impl Router {
             }
         }
         let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
-        if key == SettingKey::OnlineLyrics && !value {
-            outbound.extend(self.drop_online_lyrics());
+        if key == SettingKey::OnlineLyrics {
+            outbound.extend(self.online_lyrics_switched());
         }
         outbound
     }
@@ -837,6 +871,8 @@ impl Router {
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
+                // A page that has just loaded missed every status sent before, and a refused helper sends no second one.
+                outbound.extend(self.apple_status());
                 outbound.extend(self.queue_art_messages());
                 return outbound;
             }
@@ -881,6 +917,7 @@ impl Router {
                 }
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
+                outbound.extend(self.apple_browse_state());
                 outbound.extend(self.queue_art_messages());
                 if self.addons.enabled {
                     self.addons.requests.push(AddonRequest::Refresh);
@@ -932,6 +969,19 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderLibrary {
+                source,
+                list,
+                cursor,
+            } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Library {
+                    query_id: id,
+                    source,
+                    list,
+                    cursor,
+                });
+                return Vec::new();
+            }
             Inbound::SetAddonEnabled { id, enabled } if self.addons.enabled => {
                 self.addons
                     .requests
@@ -970,6 +1020,10 @@ impl Router {
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
             Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
+            Inbound::RequestThemes => {
+                self.themes_asked = true;
+                return Vec::new();
+            }
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
@@ -1037,6 +1091,8 @@ impl Router {
             | Inbound::AppleArtistPlay { .. }
             | Inbound::AppleArtistMotion { .. }
             | Inbound::AppleMix { .. }
+            | Inbound::AppleFavorite { .. }
+            | Inbound::AppleLibraryWrite(_)
             | Inbound::AppleBrowse(_)
             | Inbound::AppleHiResArt { .. }
             | Inbound::AppleArtDemand(_)
@@ -1046,6 +1102,7 @@ impl Router {
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }
+            | Inbound::ProviderLibrary { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }
@@ -1092,7 +1149,7 @@ impl Router {
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
         outbound.extend(self.soundcloud_covers());
-        self.tick_online_lyrics(now_ms);
+        self.tick_online_lyrics();
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;
@@ -1154,7 +1211,9 @@ impl Router {
     /// collections from its library or catalog because the decoder leaves them empty.
     fn prepare(&mut self, command: Command) -> Result<Command, IpcError> {
         Ok(match command {
-            Command::QueueSoundCloud { .. } => return Err(IpcError::NotAllowed),
+            Command::QueueSoundCloud { .. } | Command::QueueSoundCloudPlaylist { .. } => {
+                return Err(IpcError::NotAllowed);
+            }
             Command::PlayNow { track, .. } => Command::PlayNow {
                 track: self.prepare_track(track)?,
                 origin: Origin::Pick,
@@ -1281,6 +1340,7 @@ impl Router {
             // Never the page's metadata: only what Apple search or lookup results gave the router.
             return self
                 .allowed_apple_track(&track.identity)
+                .filter(|_| !self.session.apple_set_aside())
                 .cloned()
                 .ok_or(IpcError::NotAllowed);
         }

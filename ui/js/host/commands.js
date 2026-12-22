@@ -67,7 +67,7 @@ export function onArtistPlay(payload) {
 const LIST_PART_SONGS = 200;
 // Leaves room for the envelope, the source and the number in a 64 KiB frame.
 const LIST_PART_BYTES = 60000;
-const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist'};
+const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist', scLiked: 'liked'};
 let listNumber = 0;
 function listParts(tracks) {
  const parts = [], encoder = new TextEncoder();
@@ -158,7 +158,7 @@ const CANCELLED_QUIET_MS = 1500;
    song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
    page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
 export const PLAY = {bounded: false};
-const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'scArtist', 'scAlbum', 'scPlaylist', 'playlist', 'album']);
+const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'scArtist', 'scAlbum', 'scPlaylist', 'scLiked', 'playlist', 'album']);
 export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
 
 /* Actions: one surface for the UI, two engines behind it */
@@ -416,7 +416,11 @@ export const NOTICE = {
  endOfQueue: () => 'End of queue', playbackCorrected: k => 'Now playing ' + field(k, 'nowTitle', 'now_title') + '. The queue was updated to match.',
  playerRestarted: () => 'The player restarted. Your queue is intact. Press play to continue.',
  accountSuspended: () => 'Sign in again to keep listening. Your queue is paused.',
- accountCleared: () => 'Signed out. This session was cleared.'
+ accountCleared: () => 'Signed out. This session was cleared.',
+ appleSetAside: () => 'Sign in to Apple Music again to get its songs back. Your other songs stay.',
+ appleCleared: k => k.reason === 'accountChanged' ? 'A different Apple Music account signed in.' + (k.removed ? ' The earlier account\'s songs were removed from your queue.' : '')
+  : k.reason === 'accountUnmatched' ? 'Banana could not confirm this is the same Apple Music account' + (k.removed ? ', so the earlier Apple songs were removed from your queue.' : '.')
+  : k.removed ? 'Signed out of Apple Music. Its songs were removed from your queue.' : 'Signed out of Apple Music.'
 };
 export function onNotice(p) {
  const k = p && p.kind; if (!k || !NOTICE[k.kind]) return;

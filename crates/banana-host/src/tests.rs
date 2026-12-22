@@ -64,6 +64,7 @@ mod wave5_local {
                     .map(|song| song.id.clone())
                     .collect(),
                 collection: true,
+                single: false,
                 art: Some(format!("/art/{}.png", "ab".repeat(16))),
             })
             .collect();
@@ -221,83 +222,268 @@ mod wave5_local {
         }
     }
 
+    fn current_entry(router: &Router) -> banana_core::ids::EntryId {
+        match router.snapshot() {
+            QueueSnapshot::Open {
+                current: Some(view),
+                ..
+            } => view.entry.id,
+            other => panic!("nothing current: {other:?}"),
+        }
+    }
+
+    /// Reads the file the router asks for, finds no lyrics in it, and hands back the lookup that follows.
+    fn read_and_take(router: &mut Router, song: usize) -> banana_host::OnlineRequest {
+        let read = router.take_lyrics_request().expect("a read");
+        assert_eq!(read.song, song_id(song));
+        router.finish_lyrics(read.entry, None, names());
+        router.take_online_lyrics_request().expect("a lookup")
+    }
+
+    /// Three songs are queued, the first one playing, with online lyrics on.
+    fn playing_a_collection() -> Router {
+        let mut router = Router::with_local(fake(), catalog(3, "Tide"));
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "onlineLyrics", "value": true}),
+        );
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(0), "origin": "pick"}),
+        );
+        ui(&mut router, "addToEnd", json!({"track": play(1)}));
+        ui(&mut router, "addToEnd", json!({"track": play(2)}));
+        router.tick(0);
+        router
+    }
+
     #[test]
-    fn a_song_is_looked_up_once_it_has_played_for_two_seconds() {
-        use banana_ipc::LyricsOnline;
-        let (mut router, entry) = playing_without_lyrics(true);
-        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
-        router.take_lyrics_request().expect("its own file first");
-        let waiting = router.finish_lyrics(entry, None, names());
-        assert_eq!(said(&waiting), Some(Some(LyricsOnline::Searching)));
-        router.tick(10_000);
-        router.tick(11_999);
-        assert!(router.take_online_lyrics_request().is_none());
-        // Asking again meanwhile starts nothing new.
-        let again = ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
-        assert_eq!(said(&again), Some(Some(LyricsOnline::Searching)));
-        assert!(router.take_lyrics_request().is_none());
-        router.tick(12_000);
-        // Nothing goes until the page asks again, which it does only while lyrics are on screen.
-        router.tick(60_000);
-        assert!(router.take_online_lyrics_request().is_none());
-        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
-        let request = router.take_online_lyrics_request().expect("due");
+    fn the_song_that_starts_is_looked_up_at_once_and_then_the_next_one() {
+        let mut router = playing_a_collection();
+        let first = current_entry(&router);
+        // Lyrics are closed: nothing was asked for, and the lookup goes all the same.
+        let request = read_and_take(&mut router, 0);
         assert_eq!(
             (request.entry, request.duration_secs, request.names.album),
-            (entry, 120, None)
+            (first, 120, None)
         );
+        assert!(router.take_lyrics_request().is_none(), "one song at a time");
+        assert!(router.finish_online_lyrics(first, Ok(None)).is_empty());
+        let ahead = read_and_take(&mut router, 1);
+        assert_ne!(ahead.entry, first);
+        assert!(
+            router
+                .finish_online_lyrics(ahead.entry, Ok(None))
+                .is_empty()
+        );
+        router.tick(1_000);
+        assert!(router.take_lyrics_request().is_none(), "one song ahead");
+
+        // Opening lyrics answers from memory, and so does the next song when it starts.
+        let now = ui(&mut router, "requestLyrics", json!({"entry": first.get()}));
+        assert_eq!(said(&now), Some(None));
+        ui(&mut router, "next", json!({}));
+        assert_eq!(current_entry(&router), ahead.entry);
+        let at_once = ui(
+            &mut router,
+            "requestLyrics",
+            json!({"entry": ahead.entry.get()}),
+        );
+        assert_eq!(said(&at_once), Some(None), "no searching first");
         assert!(router.take_online_lyrics_request().is_none());
-        let failed = router.finish_online_lyrics(entry, Err(()));
-        assert_eq!(said(&failed), Some(Some(LyricsOnline::Unreachable)));
-        assert!(router.finish_online_lyrics(entry, Ok(None)).is_empty());
     }
 
     #[test]
-    fn a_skipped_song_and_a_late_answer_go_nowhere() {
+    fn skipping_quickly_looks_up_only_the_song_playing_now() {
+        let mut router = playing_a_collection();
+        let skipped = current_entry(&router);
+        let read = router.take_lyrics_request().expect("a read");
+        ui(&mut router, "next", json!({}));
+        ui(&mut router, "next", json!({}));
+        router.tick(100);
+        let now = current_entry(&router);
+        // The answer for a skipped song goes nowhere, and nothing is wanted for it.
+        assert!(router.finish_lyrics(read.entry, None, names()).is_empty());
+        assert!(!router.online_lyrics_wanted().contains(&skipped));
+        let request = read_and_take(&mut router, 2);
+        assert_eq!(request.entry, now);
+        assert_eq!(router.online_lyrics_wanted(), [now]);
+        assert!(router.take_online_lyrics_request().is_none());
+    }
+
+    /// A playing local song with no lyrics of its own, and the three switches of the card's lyrics on.
+    fn card_with_lyrics() -> (Router, banana_core::ids::EntryId) {
         let (mut router, entry) = playing_without_lyrics(true);
-        router.finish_lyrics(entry, None, names());
-        router.tick(0);
+        router.enable_discord();
         ui(
             &mut router,
-            "playNow",
-            json!({"track": play(1), "origin": "pick"}),
+            "setSetting",
+            json!({"key": "discord", "value": true}),
         );
-        router.tick(5_000);
-        assert!(router.take_online_lyrics_request().is_none());
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "discordCard", "value": {"liveLyrics": true}}),
+        );
+        (router, entry)
+    }
 
-        let (mut router, entry) = playing_without_lyrics(true);
-        router.finish_lyrics(entry, None, names());
+    #[test]
+    fn the_card_gets_lyrics_with_no_view_open_and_tells_the_page_nothing() {
+        let (mut router, entry) = card_with_lyrics();
         router.tick(0);
-        router.tick(2_000);
-        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        router.take_lyrics_request().expect("its own file first");
+        assert!(router.finish_lyrics(entry, None, names()).is_empty());
+        router.take_online_lyrics_request().expect("due at once");
+        let found = banana_core::lyrics::Lyrics {
+            source: banana_core::lyrics::LyricsSource::Lrclib,
+            text: banana_core::lyrics::LyricsText::Plain(vec!["A made up line".into()]),
+        };
+        assert!(
+            router
+                .finish_online_lyrics(entry, Ok(Some(found)))
+                .is_empty()
+        );
+        assert!(router.card_lyrics().is_some());
+        // Opening lyrics then shows them without a second lookup.
+        let shown = ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        assert_eq!(said(&shown), Some(None));
+        assert!(router.take_lyrics_request().is_none());
+    }
+
+    #[test]
+    fn with_online_lyrics_off_the_card_keeps_only_the_songs_own_lines() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText};
+        let made_up = |source| Lyrics {
+            source,
+            text: LyricsText::Plain(vec!["A made up line".into()]),
+        };
+        let off = |router: &mut Router| {
+            ui(
+                router,
+                "setSetting",
+                json!({"key": "onlineLyrics", "value": false}),
+            );
+        };
+
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        router.finish_lyrics(entry, None, names());
         router.take_online_lyrics_request().expect("due");
-        ui(
-            &mut router,
-            "playNow",
-            json!({"track": play(1), "origin": "pick"}),
-        );
-        assert!(router.finish_online_lyrics(entry, Ok(None)).is_empty());
+        router.finish_online_lyrics(entry, Ok(Some(made_up(LyricsSource::Lrclib))));
+        assert!(router.card_lyrics().is_some());
+        off(&mut router);
+        assert!(router.card_lyrics().is_none());
+
+        // With the switch off from the start, the card still has the song's own file read.
+        let (mut router, entry) = card_with_lyrics();
+        off(&mut router);
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file");
+        router.finish_lyrics(entry, Some(made_up(LyricsSource::Tags)), names());
+        assert!(router.card_lyrics().is_some());
+        assert!(router.take_online_lyrics_request().is_none());
     }
 
     #[test]
-    fn nothing_is_looked_up_with_the_switch_off_or_without_names() {
+    fn the_card_shows_nothing_once_discord_or_live_lyrics_is_off() {
+        for (key, value) in [
+            ("discord", json!(false)),
+            ("discordCard", json!({"liveLyrics": false})),
+        ] {
+            let (mut router, entry) = card_with_lyrics();
+            router.tick(0);
+            router.take_lyrics_request().expect("its own file first");
+            router.finish_lyrics(
+                entry,
+                Some(banana_core::lyrics::Lyrics {
+                    source: banana_core::lyrics::LyricsSource::Tags,
+                    text: banana_core::lyrics::LyricsText::Plain(vec!["A made up line".into()]),
+                }),
+                names(),
+            );
+            assert!(router.card_lyrics().is_some(), "{key}");
+            ui(
+                &mut router,
+                "setSetting",
+                json!({"key": key, "value": value}),
+            );
+            assert!(router.card_lyrics().is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_changed_up_next_looks_up_the_new_next_song_and_drops_the_old_one() {
+        let mut router = playing_a_collection();
+        let first = current_entry(&router);
+        read_and_take(&mut router, 0);
+        router.finish_online_lyrics(first, Ok(None));
+        let old = read_and_take(&mut router, 1).entry;
+        ui(&mut router, "playNext", json!({"track": play(2)}));
+        // No tick yet: a lookup still waiting in the worker must not be sent for the old next song.
+        assert!(!router.online_lyrics_wanted().contains(&old));
+        router.tick(250);
+        let new = read_and_take(&mut router, 2).entry;
+        assert_eq!(router.online_lyrics_wanted(), [new]);
+    }
+
+    #[test]
+    fn nothing_is_looked_up_paused_with_the_switch_off_or_without_names() {
         let (mut router, entry) = playing_without_lyrics(false);
+        router.tick(0);
+        assert!(router.take_lyrics_request().is_none());
+        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        router.take_lyrics_request().expect("its own file");
         assert_eq!(
             said(&router.finish_lyrics(entry, None, names())),
             Some(None)
         );
-        let (mut router, entry) = playing_without_lyrics(true);
-        assert_eq!(said(&router.finish_lyrics(entry, None, None)), Some(None));
-        // Turning the switch off forgets a lookup that has not been sent.
-        router.finish_lyrics(entry, None, names());
-        ui(
+        assert!(router.take_online_lyrics_request().is_none());
+
+        let mut router = playing_a_collection();
+        let entry = current_entry(&router);
+        router.take_lyrics_request().expect("a read");
+        assert!(router.finish_lyrics(entry, None, None).is_empty());
+        assert!(router.take_online_lyrics_request().is_none());
+
+        // Turning the switch off forgets a lookup that has not been sent, and ends the page's wait.
+        let mut router = playing_a_collection();
+        let entry = current_entry(&router);
+        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        let read = router.take_lyrics_request().expect("a read");
+        router.finish_lyrics(read.entry, None, names());
+        let off = ui(
             &mut router,
             "setSetting",
             json!({"key": "onlineLyrics", "value": false}),
         );
-        router.tick(0);
-        router.tick(5_000);
+        assert!(off.iter().any(|message| matches!(
+            message,
+            Outbound::Lyrics { entry: told, online: None, .. } if *told == entry
+        )));
+        router.tick(1_000);
         assert!(router.take_online_lyrics_request().is_none());
+        assert!(router.online_lyrics_wanted().is_empty());
+    }
+
+    #[test]
+    fn a_lookup_that_failed_is_tried_again_only_when_the_page_asks() {
+        use banana_ipc::LyricsOnline;
+        let mut router = playing_a_collection();
+        let entry = current_entry(&router);
+        read_and_take(&mut router, 0);
+        router.finish_online_lyrics(entry, Err(()));
+        router.tick(1_000);
+        let again = ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        // The next song was being read: the current one comes first.
+        assert!(again.is_empty());
+        let request = read_and_take(&mut router, 0);
+        assert_eq!(request.entry, entry);
+        let answer = router.finish_online_lyrics(entry, Err(()));
+        assert_eq!(said(&answer), Some(Some(LyricsOnline::Unreachable)));
     }
 
     #[test]
@@ -320,6 +506,11 @@ mod wave5_local {
             source: LyricsSource::File,
             text: LyricsText::Plain(vec!["\"made up\" ".repeat(40); 2_000]),
         };
+        ui(
+            &mut router,
+            "requestLyrics",
+            json!({"entry": view.entry.id.get()}),
+        );
         let reply = router.finish_lyrics(view.entry.id, Some(long), None);
         let [
             message @ Outbound::Lyrics {
@@ -2473,7 +2664,8 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "discord": false,
                 "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
                                 "memberName": "song", "whenPaused": "show", "cover": true,
-                                "bananaButton": true, "songButton": true, "openSongIn": "match"},
+                                "bananaButton": true, "songButton": true, "openSongIn": "match",
+                                "liveLyrics": false},
                 "onlineLyrics": false,
                 "volume": 70,
                 "muted": false,
@@ -3153,6 +3345,7 @@ fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
         query_id: 1,
         tracks: vec![found.clone()],
         credits: Vec::new(),
+        dates: Vec::new(),
         failed: false,
     }]);
     router.relay(play(&claimed));

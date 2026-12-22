@@ -153,7 +153,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
 });
 
 test('Integrations holds Discord and its choices, which the host owns, and a Last.fm row that does nothing', () => {
- const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
  const controls = key => [...page().matchAll(new RegExp('<(?:button|select)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
@@ -230,7 +230,7 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
 });
 
 test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {
- const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
  settings();
@@ -285,7 +285,7 @@ test('Line order opens Banana\'s own menu from its button, checks the current ch
 });
 
 test('the Discord preview draws what the desktop would send, playing or paused, and only switches the preview', () => {
- const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'] } });
  const NOW = 1_800_000_000_000, LOGO = 'https://x.test/logo.png', SMALL = 'https://x.test/small.png', COVER = 'https://is1-ssl.mzstatic.com/x/cover.jpg/300x300bb.jpg';
  const art = '/art/' + 'ab'.repeat(16) + '.png';
@@ -567,7 +567,7 @@ test('Now playing shows the song, its heart and the real queue', () => {
   renderNP();
   const np = env.el('#np').innerHTML;
   assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns"><button class="iconbtn" data-act="openMini"[^>]*>.*?<\/button><button class="iconbtn" data-act="openFS"[^>]*>.*?<\/button><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
-  assert.match(np, /<h3 class="ellipsis">Song 1<\/h3>/);
+  assert.match(np, /<h3 class="ellipsis" tabindex="0">Song 1<\/h3>/);
   assert.doesNotMatch(np, /class="heart|data-act="like"/, 'the panel has no heart');
   assert.match(nowHtml(Lib.songs.get(S.cur.song)), /<button class="heart " data-act="like" data-id="l\.0{31}1" aria-pressed="false" aria-label="Like Song 1">/, 'the play bar heart is the one like button for the current song');
   assert.match(np, /<h2 id="uph">Up next<\/h2><button class="linkbtn" data-act="clearQ">Clear<\/button>/);
@@ -1004,4 +1004,15 @@ test('album cards without a year end at the artist name, with no loose dot', () 
   Lib.albums.get('al.undated').released = null;
   Lib.albums.get('al.dated').released = '2021-05-02';
   assert.ok(viewHome().includes('<span class="s">Artist One · 2021</span>'));
+});
+
+test('an artist on this PC shows Albums, then Singles and EPs, and only the files\' own tag makes a single', () => {
+ const id = n => 'loc.' + String(n).repeat(32);
+ const release = (n, title, released, extra = {}) => ({ id: 'al.r' + n, title, artistId: 'ar.r', genre: '', released, added: '', cover: ['orb', '#111111', '#222222', '#333333'], songIds: [id(n)], ...extra });
+ const load = albums => onBridge({ op: 'library', payload: { artists: [{ id: 'ar.r', name: 'Releases', avatar: ['#111111', '#222222', '#333333'] }], albums, songs: albums.map((al, i) => ({ id: al.songIds[0], title: 'Song ' + i, artistId: 'ar.r', albumId: al.id, durationMs: 1000, identity: { local: al.songIds[0] } })), playlists: [] } });
+ const shelves = () => [...viewArtist('ar.r').matchAll(/<section class="sec"><div class="sechead"><h2>([^<]+)<\/h2><\/div>([^]*?)<\/section>/g)].map(m => [m[1], [...m[2].matchAll(/aria-label="Open ([^"]+)"/g)].map(x => x[1])]);
+ load([release(1, 'Old single', '2001', { single: true }), release(2, 'One song, no tag', '2003'), release(3, 'New EP', '2010', { single: true }), release(4, 'Album', '2005', { single: 'yes' })]);
+ assert.deepEqual(shelves(), [['Albums', ['Album', 'One song, no tag']], ['Singles and EPs', ['New EP', 'Old single']]]);
+ load([release(1, 'Album', '2001')]);
+ assert.deepEqual(shelves(), [['Albums', ['Album']]], 'no empty shelf');
 });

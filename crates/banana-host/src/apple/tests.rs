@@ -27,7 +27,9 @@ mod browse_bounds;
 mod browse_meta;
 mod browse_queue;
 mod browse_refs;
+mod favorites;
 mod hires;
+mod library_writes;
 mod mix;
 mod mixed_queue;
 mod playback;
@@ -123,6 +125,7 @@ fn library() -> LocalLibrary {
             cover: vec!["orb".into(), "#123abc".into()],
             song_ids: ids.clone(),
             collection: true,
+            single: false,
             art: None,
         }],
         songs,

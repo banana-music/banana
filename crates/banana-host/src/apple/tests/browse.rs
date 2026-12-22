@@ -63,9 +63,10 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
                 "generation": 1,
                 "enabled": {
                     "recommendations": true, "recent": true, "librarySongs": true,
-                    "libraryAlbums": true, "libraryArtists": true, "favorites": false,
+                    "libraryAlbums": true, "libraryArtists": true, "favorites": true,
                     "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                    "artistAlbums": true, "search": true, "genres": true, "charts": true
+                    "artistAlbums": true, "artistSingles": true, "search": true, "genres": true,
+                    "charts": true
                 }
             }
         }])
@@ -146,6 +147,8 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
@@ -156,6 +159,8 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
             catalog_id: Some("pl.5".into()),
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         }),
     ];
@@ -202,6 +207,8 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
             catalog_id: Some(catalog.into()),
             art_key: None,
             year,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         })
     };

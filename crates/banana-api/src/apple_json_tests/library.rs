@@ -167,6 +167,90 @@ fn library_songs_preserve_catalog_mappings_and_upload_only_rows() {
 }
 
 #[test]
+fn playlist_details_keep_the_text_as_it_is_and_refuse_what_they_cannot_read() {
+    let of = |attributes: Value| json!({"data": [{"id": "p.1", "type": "library-playlists", "attributes": attributes}]});
+    let read = |attributes: Value| parse_library_playlist_details(&of(attributes), "p.1");
+    let full = read(json!({
+        "name": "Mine", "canEdit": true, "isPublic": true,
+        "description": {"standard": " Two\nlines <b> "}
+    }))
+    .expect("parses");
+    assert!(!format!("{full:?}").contains("Two"));
+    assert_eq!((full.can_edit, full.is_public), (Some(true), Some(true)));
+    assert_eq!(full.description.as_deref(), Some(" Two\nlines <b> "));
+    let bare = read(json!({"name": "Mine"})).expect("parses");
+    assert!(bare.can_edit.is_none() && bare.is_public.is_none() && bare.description.is_none());
+    for bad in [
+        json!({"description": "text"}),
+        json!({"description": {"short": "text"}}),
+        json!({"description": {"standard": 5}}),
+        json!({"isPublic": "yes"}),
+        json!({"canEdit": 1}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
+    assert!(parse_library_playlist_details(&of(json!({})), "p.2").is_err());
+    assert!(parse_library_playlist_details(&json!({"data": []}), "p.1").is_err());
+}
+
+/// What is read here goes back to Apple as the whole playlist, so nothing may be missing without an error.
+#[test]
+fn a_playlist_order_is_whole_or_an_error() {
+    let song = |id: &str| json!({"id": id, "type": "library-songs", "attributes": {"playParams": {"catalogId": "9001"}}});
+    let video = json!({"id": "i.v", "type": "library-music-videos"});
+    let read = |value: Value| parse_library_playlist_order(&value, "p.1", 2, 0);
+    let next = |offset: u32| format!("/v1/me/library/playlists/p.1/tracks?offset={offset}&limit=2");
+    let page = read(json!({"data": [song("i.1"), video]  , "next": next(2), "meta": {"total": 5}}))
+        .expect("parses");
+    assert!(page.more);
+    assert_eq!(page.total, Some(5));
+    let kept: Vec<_> = page
+        .entries
+        .iter()
+        .map(|e| (e.library_id.as_str(), e.video, e.catalog.is_some()))
+        .collect();
+    assert_eq!(kept, [("i.1", false, true), ("i.v", true, false)]);
+    assert!(!read(json!({"data": [song("i.1")]})).expect("the end").more);
+    let two = [song("i.1"), song("i.2")];
+    assert!(
+        !read(json!({"data": two, "meta": {"total": 2}}))
+            .expect("the end")
+            .more
+    );
+    assert!(read(json!({"data": []})).expect("empty").entries.is_empty());
+    for bad in [
+        json!({"data": two}),
+        json!({"data": [song("i.1")], "meta": {"total": 2}}),
+        json!({"data": two, "next": next(3)}),
+        json!({"data": two, "next": next(1)}),
+        json!({"data": two, "next": "/v1/me/library/playlists/p.2/tracks?offset=2&limit=2"}),
+        json!({"data": two, "next": 7}),
+        json!({"data": [], "next": next(0)}),
+        json!({"data": [song("i.1"), {"id": "i.2", "type": "library-episodes"}]}),
+        json!({"data": [song("i.1"), {"type": "library-songs"}]}),
+        json!({"data": [song("i/1")]}),
+        json!({"data": [5]}),
+        json!({}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn can_delete_is_known_only_from_a_boolean() {
+    let of = |flag: Value| {
+        let mut item = library_playlist_item("p.1", "Mine", true);
+        item["attributes"]["canDelete"] = flag;
+        let page = parse_library_playlists(&browse_page(vec![item], None), 25, 0, None);
+        page.expect("parses").playlists[0].can_delete
+    };
+    assert_eq!(of(json!(true)), Some(true));
+    assert_eq!(of(json!(false)), Some(false));
+    assert_eq!(of(json!("true")), None);
+    assert_eq!(of(Value::Null), None);
+}
+
+#[test]
 fn library_playlists_parse_optional_flags_and_missing_fields() {
     let full = library_playlist_item("p.full", "Full Playlist", true);
     let minimal = library_playlist_item("p.min", "Minimal", false);
@@ -605,6 +689,48 @@ fn an_apple_wordmark_template_that_ends_in_jpg_resolves_to_the_transparent_png()
         banner.resolve_editorial(1200, 420, false).as_deref(),
         Some("https://is1-ssl.mzstatic.com/image/thumb/aBannerId/1200x420bb.jpg")
     );
+}
+
+#[test]
+fn favorite_tracks_follow_the_next_route_of_whichever_playlist_the_helper_found() {
+    let song = |next: &str| json!({"data": [], "next": next});
+    let next = |next: &str| {
+        parse_favorite_tracks(&song(next), 25, 0, None)
+            .expect("parses")
+            .next_offset
+    };
+    assert_eq!(
+        next("/v1/me/library/playlists/p.fav/tracks?offset=25"),
+        Some(25)
+    );
+    // Without entries nothing says that the list goes on, whatever the link looks like.
+    for bad in [
+        "/v1/me/library/playlists/../tracks?offset=25",
+        "/v1/me/library/songs?offset=25",
+        "https://example.com/v1/me/library/playlists/p.fav/tracks?offset=25",
+    ] {
+        assert_eq!(next(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn favorite_tracks_go_on_behind_the_last_entry_until_apples_total_or_an_empty_page() {
+    let page = |entries: usize, offset: u32, next: Value, total: Value| {
+        let mut data = vec![lib_song_item("i.one", "Loved", None); entries];
+        // An entry that is not shown still takes up a place in Apple's list.
+        if let Some(last) = data.last_mut() {
+            last["type"] = json!("library-music-videos");
+        }
+        let body = json!({"data": data, "next": next, "meta": {"total": total}});
+        let page = parse_favorite_tracks(&body, 25, offset, None).expect("parses");
+        (page.next_offset, page.total)
+    };
+    let odd = json!("/v1/me/library/playlists/p.fav/tracks?offset=50&unknown=1");
+    assert_eq!(page(25, 25, Value::Null, json!(812)), (Some(50), Some(812)));
+    assert_eq!(page(25, 25, odd, json!(812)), (Some(50), Some(812)));
+    assert_eq!(page(24, 25, Value::Null, Value::Null), (Some(49), None));
+    assert_eq!(page(12, 800, Value::Null, json!(812)), (None, Some(812)));
+    assert_eq!(page(0, 812, Value::Null, Value::Null), (None, None));
 }
 
 #[test]

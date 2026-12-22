@@ -43,7 +43,8 @@
     if (/authoriz|unauthenticated|not signed in/i.test(m)) return 'authorization';
     if (/restrict|explicit|parental/i.test(m)) return 'restricted';
     if (/network|connection|offline|timed out|timeout/i.test(m)) return 'network';
-    if (/not available in|storefront|region/i.test(m)) return 'storefront';
+    // Only a sentence about the listener's country: other errors speak of regions and storefronts too.
+    if (/not available in (?:your|this|the) (?:country|region|storefront|territory)/i.test(m)) return 'storefront';
     var names = ['AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError'];
     var name = e && e.name;
     return names.includes(name) ? name : 'unknown';
@@ -108,6 +109,7 @@
     catalogAlbumTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogArtistAlbums: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogPlaylistTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
+    favoriteTracks: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 100, defaultLimit: 25 },
     genres: { keys: ['shape', 'storefront', 'limit', 'offset', 'language'], storefront: true, maxLimit: 20, defaultLimit: 20 },
     charts: { keys: ['shape', 'storefront', 'genre', 'limit', 'offset', 'language'], storefront: true, maxLimit: 200, defaultLimit: 10 },
   };
@@ -178,6 +180,10 @@
       case 'libraryPlaylists':
         path = '/v1/me/library/playlists';
         break;
+      case 'favoriteTracks':
+        // The path holds an id the helper has to look up first (see favoritesPlaylist).
+        path = null;
+        break;
       case 'libraryPlaylistTracks':
         path = '/v1/me/library/playlists/' + p.id + '/tracks';
         break;
@@ -223,6 +229,121 @@
       return /^editorial[A-Za-z]+$/.test(name);
     });
     return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
+  }
+
+  // Apple's Favorite Songs playlist has a different name in every language. The web player tells it apart by the
+  // "favorited" tag, which it only gets when it asks for tags, so the helper does the same.
+  var FAVORITES_PAGE = 100;
+  var FAVORITES_MAX_PAGES = 10;
+
+  // The writes. Each one is a command of its own, and the method, path and query are made here from checked fields. This
+  // mirrors lib/protocol.js, like the reads above.
+  var FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
+  function favoriteCall(method, p) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    var keys = Object.keys(p);
+    if (keys.length !== 2 || keys.indexOf('type') === -1 || keys.indexOf('id') === -1) return null;
+    if (FAVORITE_TYPES.indexOf(p.type) === -1 || !browseIdValid(p.id) || p.id.length > 64) return null;
+    var params = {};
+    params['ids[' + p.type + ']'] = p.id;
+    return { method: method, path: '/v1/me/favorites', params: params };
+  }
+
+  var LIBRARY_TYPES = ['songs', 'albums'];
+  var MAX_WRITE_ITEMS = 100;
+  var MAX_PLAYLIST_NAME = 100;
+  function writeIdsValid(list, min) {
+    return Array.isArray(list) && list.length >= min && list.length <= MAX_WRITE_ITEMS && list.every(function (id) {
+      return browseIdValid(id) && id.length <= 64;
+    });
+  }
+  function onlyKeys(p, names) {
+    return !!p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).length === names.length &&
+      names.every(function (name) { return Object.prototype.hasOwnProperty.call(p, name); });
+  }
+  function trackData(songs) {
+    return songs.map(function (id) { return { id: id, type: 'songs' }; });
+  }
+  // Apple puts the songs at the end of the playlist, in this order.
+  function playlistAddCall(p) {
+    if (!onlyKeys(p, ['id', 'songs']) || !browseIdValid(p.id) || !writeIdsValid(p.songs, 1)) return null;
+    return { method: 'POST', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: {}, body: { data: trackData(p.songs) } };
+  }
+  function playlistCreateCall(p) {
+    if (!onlyKeys(p, ['name', 'songs']) || !writeIdsValid(p.songs, 0)) return null;
+    if (typeof p.name !== 'string' || p.name === '' || p.name.trim() !== p.name || Array.from(p.name).length > MAX_PLAYLIST_NAME) return null;
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(p.name)) return null;
+    var body = { attributes: { name: p.name } };
+    if (p.songs.length) body.relationships = { tracks: { data: trackData(p.songs) } };
+    return { method: 'POST', path: '/v1/me/library/playlists', params: {}, body: body };
+  }
+  // Apple documents none of these three; its own web player sends the same requests. `mode=all` takes out every copy.
+  function playlistRemoveSongCall(p) {
+    if (!onlyKeys(p, ['id', 'song']) || !browseIdValid(p.id) || !browseIdValid(p.song)) return null;
+    return { method: 'DELETE', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: { 'ids[library-songs]': p.song, mode: 'all' } };
+  }
+  function playlistNameValid(name) {
+    return typeof name === 'string' && name !== '' && name.trim() === name && Array.from(name).length <= MAX_PLAYLIST_NAME && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+  }
+  // The description and visibility go along unchanged. One the host does not know is left out, never made up.
+  function playlistRenameCall(p) {
+    var names = ['id', 'name'];
+    if (p && p.description !== undefined) names.push('description');
+    if (p && p.isPublic !== undefined) names.push('isPublic');
+    if (!onlyKeys(p, names) || !browseIdValid(p.id) || !playlistNameValid(p.name)) return null;
+    var attributes = { name: p.name };
+    if (p.description !== undefined) {
+      if (typeof p.description !== 'string' || Array.from(p.description).length > 4000) return null;
+      attributes.description = p.description;
+    }
+    if (p.isPublic !== undefined) {
+      if (typeof p.isPublic !== 'boolean') return null;
+      attributes.isPublic = p.isPublic;
+    }
+    return { method: 'PATCH', path: '/v1/me/library/playlists/' + p.id, params: p.isPublic === true ? { with: 'shared' } : {}, body: { attributes: attributes } };
+  }
+  function playlistDeleteCall(p) {
+    if (!onlyKeys(p, ['id']) || !browseIdValid(p.id)) return null;
+    return { method: 'DELETE', path: '/v1/me/library/playlists/' + p.id, params: {} };
+  }
+  // Apple replaces what the playlist holds with this list. The host has just read all of it and only moved an entry.
+  function playlistReorderCall(p) {
+    if (!onlyKeys(p, ['id', 'entries', 'videos']) || !browseIdValid(p.id)) return null;
+    if (!Array.isArray(p.entries) || p.entries.length < 2 || p.entries.length > 500 || !p.entries.every(browseIdValid)) return null;
+    var inOrder = Array.isArray(p.videos) && p.videos.every(function (at, i) {
+      return Number.isInteger(at) && at >= 0 && at < p.entries.length && (i === 0 || at > p.videos[i - 1]);
+    });
+    if (!inOrder) return null;
+    var data = p.entries.map(function (id, at) {
+      return { id: id, type: p.videos.indexOf(at) === -1 ? 'library-songs' : 'library-music-videos' };
+    });
+    return { method: 'PUT', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: {}, body: { data: data } };
+  }
+  function libraryAddCall(p) {
+    if (!onlyKeys(p, ['type', 'ids']) || LIBRARY_TYPES.indexOf(p.type) === -1 || !writeIdsValid(p.ids, 1)) return null;
+    var params = {};
+    params['ids[' + p.type + ']'] = p.ids.join(',');
+    return { method: 'POST', path: '/v1/me/library', params: params };
+  }
+  var WRITES = {
+    favoriteAdd: function (p) { return favoriteCall('POST', p); },
+    // Apple does not document this DELETE; its own web player sends the same request.
+    favoriteRemove: function (p) { return favoriteCall('DELETE', p); },
+    playlistAdd: playlistAddCall,
+    playlistCreate: playlistCreateCall,
+    playlistRemoveSong: playlistRemoveSongCall,
+    playlistRename: playlistRenameCall,
+    playlistDelete: playlistDeleteCall,
+    playlistReorder: playlistReorderCall,
+    libraryAdd: libraryAddCall,
+  };
+
+  // The HTTP status of a failed call. MusicKit keeps the response in the `data` of its error, not in a `status` of its own.
+  function failedStatus(e) {
+    var found = [e && e.status, e && e.data && e.data.status].filter(function (v) {
+      return Number.isInteger(v) && v >= 100 && v <= 599;
+    });
+    return found.length ? found[0] : undefined;
   }
 
   function createController(deps) {
@@ -331,6 +452,7 @@
         sendTime(false);
       });
       on('authorizationStatusDidChange', function () {
+        favoritesId = null;
         sendAuth();
       });
       on('mediaPlaybackError', function (e) {
@@ -371,10 +493,58 @@
 
     // One MusicKit API read, shared by the legacy typed-limit apiRequest and the closed browseRequest list. Only the body
     // comes back; the request path, query and credentials never appear in an event.
+    var favoritesId = null;
+
+    async function playlistsWithTags(offset) {
+      var path = '/v1/me/library/playlists';
+      var params = { limit: FAVORITES_PAGE, offset: offset, 'extend[library-playlists]': 'tags' };
+      try {
+        return await music.api.music(path, params, { url: EDITORIAL_HOST + path });
+      } catch (e) {
+        return music.api.music(path, params);
+      }
+    }
+
+    // The id of the account's Favorite Songs playlist, or null when no playlist carries the tag.
+    async function favoritesPlaylist() {
+      for (var page = 0; page < FAVORITES_MAX_PAGES; page += 1) {
+        var res = await playlistsWithTags(page * FAVORITES_PAGE);
+        var body = res && res.data;
+        var list = body && Array.isArray(body.data) ? body.data : [];
+        for (var i = 0; i < list.length; i += 1) {
+          var tags = list[i] && list[i].attributes && list[i].attributes.tags;
+          if (Array.isArray(tags) && tags.indexOf('favorited') !== -1 && browseIdValid(list[i].id)) return list[i].id;
+        }
+        if (!body || !body.next) break;
+      }
+      return null;
+    }
+
+    // A page of the favorite songs, in the order Apple keeps the playlist. The first page looks the playlist up again.
+    async function sendFavoriteTracks(id, params) {
+      try {
+        var playlist = params.offset > 0 ? favoritesId : null;
+        if (!playlist) playlist = await favoritesPlaylist();
+        favoritesId = playlist;
+        if (!playlist) {
+          send('apiResult', { ok: false, code: 'api-failed', status: 404 }, id);
+          return;
+        }
+      } catch (e) {
+        var out = { ok: false, code: 'api-failed' };
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
+        send('apiResult', out, id);
+        return;
+      }
+      // Apple answers 404 for the songs of a playlist that has none, and for a page behind its last song.
+      await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, undefined, true);
+    }
+
     // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
     // and they are not asked for again in this run.
     var optionalRefused = false;
-    async function sendApiRead(id, path, params, optional) {
+    async function sendApiRead(id, path, params, optional, emptyOn404) {
       try {
         var options = readOptions(path, params);
         var read = function (query) {
@@ -401,9 +571,30 @@
           send('apiResult', okResult, id);
         }
       } catch (e) {
+        if (emptyOn404 && failedStatus(e) === 404) {
+          send('apiResult', { ok: true, data: { data: [] } }, id);
+          return;
+        }
         var status = e && typeof e.status === 'number' ? e.status : undefined;
         var out = { ok: false, code: 'api-failed' };
         if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
+        send('apiResult', out, id);
+      }
+    }
+
+    // One write. It is sent once and never again from here. Apple's answer body stays in the helper: the host learns only
+    // that Apple took the write (an empty `data`), or the status it refused it with. A failure without a status means nobody
+    // knows whether Apple took it.
+    async function sendApiWrite(id, call) {
+      try {
+        var fetchOptions = { method: call.method };
+        if (call.body) fetchOptions.body = JSON.stringify(call.body);
+        await music.api.music(call.path, call.params, { fetchOptions: fetchOptions });
+        send('apiResult', { ok: true, data: {} }, id);
+      } catch (e) {
+        var out = { ok: false, code: 'api-failed' };
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
         send('apiResult', out, id);
       }
     }
@@ -490,8 +681,14 @@
             return;
           case 'signOut':
             if (!needMusic(id)) return;
-            await music.unauthorize();
-            sendAuth();
+            // The answer names the command either way: still signed in means Apple's script refused.
+            try {
+              await music.unauthorize();
+            } catch (e) {
+              send('error', { code: 'auth-failed', message: safeMessage(e) }, id);
+            }
+            favoritesId = null;
+            sendAuth(undefined, undefined, id);
             return;
           case 'setQueue': {
             if (!needMusic(id)) return;
@@ -565,9 +762,35 @@
               send('error', { code: 'bad-payload', message: 'unsupported browse request' }, id);
               return;
             }
+            if (browse.path === null) {
+              await sendFavoriteTracks(id, browse.params);
+              return;
+            }
             // Apple's popular-song value (meta.popularity on each track), which its web player asks for on album pages.
             var extra = p.shape === 'catalogAlbumTracks' ? { 'meta[albums:tracks]': 'popularity' } : undefined;
             await sendApiRead(id, browse.path, browse.params, extra);
+            return;
+          }
+          case 'favoriteAdd':
+          case 'favoriteRemove':
+          case 'playlistAdd':
+          case 'playlistCreate':
+          case 'playlistRemoveSong':
+          case 'playlistRename':
+          case 'playlistDelete':
+          case 'playlistReorder':
+          case 'libraryAdd': {
+            if (!needMusic(id)) return;
+            var write = WRITES[cmd.op](p);
+            if (!write) {
+              send('error', { code: 'bad-payload', message: 'unsupported write' }, id);
+              return;
+            }
+            if (!music.isAuthorized) {
+              send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
+              return;
+            }
+            await sendApiWrite(id, write);
             return;
           }
           default:
