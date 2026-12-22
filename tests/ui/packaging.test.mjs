@@ -45,6 +45,13 @@ test('a crate whose licence needs its text, and has none, stops the build', (t) 
   }
 });
 
+test('an EVS signature goes in before the hash list, and never next to a code signature', () => {
+  const script = read('tools/windows/package.ps1');
+  const order = ["{ Set-Signature $_.FullName }", 'sign-pkg $helper', "'electron.exe.sig'", 'stage.mjs list', 'cargo build --release'].map((step) => script.indexOf(step));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), order.join(' '));
+  assert.match(script, /if \(\$VmpSignature\) \{[^}]*if \(\$SignCommand -or \$EvsSign\) \{ throw/);
+});
+
 test('the installer stays out of the data folder and knows the names Banana uses', () => {
   const script = read('tools/windows/banana.iss');
   assert.match(script, /^DefaultDirName=\{localappdata\}\\Programs\\\{#AppName\}$/m);

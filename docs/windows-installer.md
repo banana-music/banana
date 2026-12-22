@@ -36,6 +36,8 @@ An unsigned build works for testing. The script has a hook for each of the two s
 | Code signature on `banana.exe`, the helper, setup and the uninstaller | `-SignCommand 'signtool sign /fd sha256 /tr <timestamp address> /td sha256 $f'` | Windows SmartScreen warns about an unknown publisher |
 | castLabs EVS signature on the helper | `-EvsSign`, with `castlabs-evs` installed and an EVS account signed in | Apple refuses the licence for full songs. Search, library and sign-in don't need it |
 
+An EVS signature is a small file, `electron.exe.sig`, that fits one exact `electron.exe`. If you already have one for the pinned build, pass it with `-VmpSignature <path>`. That only works without `-SignCommand`, because a code signature changes `electron.exe`, and so would a new icon or name. The script can't tell whether the signature is valid; play a full Apple song to find out. Keep the file out of Git and out of `node_modules`, where `verify-dist` reports it as an extra file.
+
 The order matters and the script keeps it: code signature on the helper, EVS signature, hash list, build, code signature on Banana, setup.
 
 ## Testing an installer

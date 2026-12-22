@@ -6,6 +6,8 @@ param(
     [string]$SignCommand = '',
     # Signs the Apple helper with castLabs EVS. Needs `pip install castlabs-evs` and a signed-in EVS account.
     [switch]$EvsSign,
+    # An existing EVS signature (electron.exe.sig) made for exactly the pinned electron.exe. For a build without -SignCommand.
+    [string]$VmpSignature = '',
     # Another name gives a test build its own folder, shortcuts and uninstall entry.
     [string]$AppName = 'Banana',
     [string]$Output = (Join-Path $PSScriptRoot '..\..\target\installer'),
@@ -32,6 +34,11 @@ $ownCargoHome = !$PSBoundParameters.ContainsKey('CargoHome')
 $savedEnvironment = @{}
 foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES') {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+if ($VmpSignature) {
+    # A code signature changes electron.exe, and then an older EVS signature no longer fits it.
+    if ($SignCommand -or $EvsSign) { throw '-VmpSignature is for a build without code signing. Use -EvsSign with -SignCommand.' }
+    $VmpSignature = (Resolve-Path -LiteralPath $VmpSignature).Path
 }
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
@@ -78,6 +85,7 @@ try {
         Invoke-Checked 'EVS signing' { python -m castlabs_evs.vmp --no-ask sign-pkg $helper }
         Invoke-Checked 'EVS check' { python -m castlabs_evs.vmp --no-ask verify-pkg $helper }
     }
+    if ($VmpSignature) { Copy-Item -LiteralPath $VmpSignature (Join-Path $helper 'electron.exe.sig') }
     # From here on the helper must not change: Banana is built with the hash of each of its files.
     $list = Join-Path $work 'helper-files.txt'
     Invoke-Checked 'Listing the helper files' { node apps/apple-player/scripts/stage.mjs list $helper $list }
@@ -123,7 +131,7 @@ try {
     Write-Host "SHA-256:   $((Get-FileHash $installer).Hash)"
     Write-Host "Commit:    $commit"
     if (!$SignCommand) { Write-Warning 'Not code signed: Windows SmartScreen will warn about an unknown publisher.' }
-    if (!$EvsSign) { Write-Warning 'The Apple helper is not EVS signed: Apple Music opens but Apple refuses to play full songs.' }
+    if (!$EvsSign -and !$VmpSignature) { Write-Warning 'The Apple helper is not EVS signed: Apple Music opens but Apple refuses to play full songs.' }
 } finally {
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
     if ($ownCargoHome -and (Test-Path $CargoHome)) { Remove-Item $CargoHome -Recurse -Force -ErrorAction Continue }

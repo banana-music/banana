@@ -30,7 +30,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Environment variables the helper may inherit. Matching ignores case, as Windows does.
-pub const ENV_ALLOWLIST: [&str; 5] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP", "PATH"];
+/// Without the drive and `ProgramData`, Windows and graphics driver code in the helper makes its cache folders under
+/// Banana's own folder, one of them literally named `%SystemDrive%`, and an uninstall would leave them there.
+pub const ENV_ALLOWLIST: [&str; 7] = [
+    "SystemRoot",
+    "SystemDrive",
+    "ProgramData",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "PATH",
+];
 
 const STDERR_TAIL_BYTES: usize = 2048;
 /// Prefix of every diagnostic line, so a line from the helper cannot pass as a line of Banana's own log.
@@ -624,6 +634,9 @@ mod tests {
             pair("APPDATA", "C:\\Users\\a\\AppData\\Roaming"),
             pair("USERPROFILE", "C:\\Users\\a"),
             pair("SYSTEMROOT", "C:\\Windows"),
+            pair("SystemDrive", "C:"),
+            pair("ALLUSERSPROFILE", "C:\\ProgramData"),
+            pair("ProgramData", "C:\\ProgramData"),
             pair("localappdata", "C:\\Users\\a\\AppData\\Local"),
             pair("Path", "C:\\Windows\\System32"),
             pair("TEMP", "C:\\t"),
@@ -632,7 +645,18 @@ mod tests {
         ];
         let env = helper_env(parent);
         let names: Vec<&str> = env.iter().map(|(n, _)| n.to_str().expect("utf8")).collect();
-        assert_eq!(names, ["SystemRoot", "LOCALAPPDATA", "PATH", "TEMP", "TMP"]);
+        assert_eq!(
+            names,
+            [
+                "SystemRoot",
+                "SystemDrive",
+                "ProgramData",
+                "LOCALAPPDATA",
+                "PATH",
+                "TEMP",
+                "TMP"
+            ]
+        );
     }
 
     #[test]
