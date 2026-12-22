@@ -362,11 +362,19 @@ fn a_song_that_was_passed_over_does_not_stop_the_next_blend() {
     t.wait(8_000);
     let shown = t.blend();
     assert_eq!(t.current().1, "am4", "{shown:?}");
-    // Only the row of the song that failed is left: nothing follows, so the last song plays to its end at full volume.
     t.wait(8_000);
-    t.plays_at(LENGTH - 6_400);
+    // The last song fades in from its first sound.
+    t.plays_at(1_000);
+    t.plays_at(10_000);
+    t.step();
+    assert_eq!(
+        t.router.take_apple_requests().last(),
+        Some(&AppleRequest::Gain(FULL_GAIN))
+    );
+    // Only the row of the song that failed is left: nothing follows, so this one plays to its end at full volume.
+    t.plays_at(LENGTH - 2_000);
     t.clear();
-    t.wait(5_000);
+    t.wait(1_000);
     assert_eq!(t.current().1, "am4");
     let requests = t.router.take_apple_requests();
     let quieter = |request: &AppleRequest| matches!(request, AppleRequest::Gain(0..FULL_GAIN));
