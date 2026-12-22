@@ -869,13 +869,13 @@ fn backoff_doubles_and_gives_up_after_the_restart_limit() {
         x,
         Action::Status(Status::Unavailable(UnavailableReason::HelperFailing))
     )));
-    assert_eq!(m.next_deadline(now), None);
+    assert_eq!(m.next_deadline(now), Some(now + secs(30)));
     assert!(
-        !spawns(&m.step(now + secs(100), Input::Tick)),
-        "no respawn without a retry"
+        !spawns(&m.step(now + secs(29), Input::Tick)),
+        "no quick respawn without a retry"
     );
     // The user retries: counters reset.
-    assert!(spawns(&m.step(now + secs(101), Input::Retry)));
+    assert!(spawns(&m.step(now + secs(29), Input::Retry)));
     assert_eq!(m.restarts(), 0);
 }
 
@@ -1065,7 +1065,7 @@ fn after_three_page_recreations_the_process_is_restarted() {
 }
 
 #[test]
-fn token_and_configure_failures_are_final_until_retry() {
+fn a_token_failure_is_tried_again_and_a_configure_failure_is_final_until_retry() {
     let mut m = Machine::new(Policy::default());
     m.step(T0, Input::Start);
     m.step(T0, Input::Spawned);
@@ -1078,7 +1078,8 @@ fn token_and_configure_failures_are_final_until_retry() {
                 Action::Status(Status::Unavailable(UnavailableReason::TokenFailed))
             ))
     );
-    assert!(!spawns(&m.step(secs(100), Input::Tick)));
+    assert!(!spawns(&m.step(secs(30), Input::Tick)));
+    assert!(spawns(&m.step(secs(31), Input::Tick)));
 
     let mut m = Machine::new(Policy::default());
     m.step(T0, Input::Start);
@@ -1104,7 +1105,9 @@ fn token_and_configure_failures_are_final_until_retry() {
                 Action::Status(Status::Unavailable(UnavailableReason::ConfigureFailed))
             ))
     );
-    assert!(spawns(&m.step(secs(3), Input::Retry)));
+    assert_eq!(m.next_deadline(secs(2)), None);
+    assert!(!spawns(&m.step(secs(10_000), Input::Tick)));
+    assert!(spawns(&m.step(secs(10_001), Input::Retry)));
 }
 
 #[test]
@@ -3940,6 +3943,10 @@ fn renewal(m: &mut Machine, from: Duration, to: Duration) -> (Vec<Duration>, Opt
         if closes(&a) {
             return (said, Some(now));
         }
+        // The page answers the question a quiet player gets.
+        if has(&a, |x| matches!(x, Action::Send(Command::GetState))) {
+            m.step(now, Input::Event(time_at(1.0)));
+        }
     }
     (said, None)
 }
@@ -4041,4 +4048,224 @@ fn a_restart_at_a_track_boundary_or_at_the_hard_margin_does_not_wait() {
             assert_eq!(renewal(&mut m, soft, hard + secs(9)), (vec![], Some(hard)));
         }
     }
+}
+
+/// Fails every start of the helper from `now` until the machine gives up. Returns when that was.
+fn fail_until_unavailable(m: &mut Machine, mut now: Duration) -> Duration {
+    loop {
+        m.step(now, Input::Spawned);
+        let a = m.step(now, Input::Exited(Some(1)));
+        if has(&a, |x| matches!(x, Action::Status(Status::Unavailable(_)))) {
+            return now;
+        }
+        now = m.next_deadline(now).expect("backoff");
+        assert!(spawns(&m.step(now, Input::Tick)));
+    }
+}
+
+/// No network when Banana starts: MusicKit's script does not load and the helper fails every time. Apple Music comes back
+/// without the user once the network does, with one try at a time and longer waits between them.
+#[test]
+fn a_helper_that_kept_failing_is_tried_again_by_itself() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    let mut now = fail_until_unavailable(&mut m, T0);
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        let at = m.next_deadline(now).expect("a next try");
+        assert!(!spawns(&m.step(at - secs(1), Input::Tick)));
+        waits.push((at - now).as_secs());
+        now = at;
+        assert!(spawns(&m.step(now, Input::Tick)));
+        assert_eq!(fail_until_unavailable(&mut m, now), now, "one try only");
+    }
+    assert_eq!(waits, [30, 60, 120, 300, 600, 1800, 1800]);
+    now = m.next_deadline(now).expect("a next try");
+    m.step(now, Input::Tick);
+    m.step(now, Input::Spawned);
+    reconfigure(&mut m, now + secs(5));
+    assert_eq!(m.status(), Status::Ready);
+}
+
+/// The song from before the failure is back in the player, but silent: the user has long moved on.
+#[test]
+fn a_try_by_itself_never_starts_music() {
+    let mut m = ready_machine(secs(864_000));
+    set_target(&mut m, secs(9), Some(target("b", 30.5, true)));
+    m.step(secs(10), Input::Event(track("b")));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    let mut now = fail_until_unavailable(&mut m, secs(12));
+    // The first try fails as well, the second works.
+    for works in [false, true] {
+        now = m.next_deadline(now).expect("a next try");
+        m.step(now, Input::Tick);
+        m.step(now, Input::Spawned);
+        if !works {
+            m.step(now, Input::Exited(Some(1)));
+        }
+    }
+    let a = reconfigure(&mut m, now + secs(5));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(now + secs(6), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5"]);
+}
+
+/// Crashes days apart are not a helper that keeps failing: after a while of running well all restarts are there again.
+#[test]
+fn a_helper_that_ran_well_gets_its_restarts_back() {
+    let mut m = ready_machine(secs(864_000));
+    let mut now = secs(10);
+    for _ in 0..6 {
+        now += secs(3_600);
+        m.step(now, Input::Exited(Some(1)));
+        assert_eq!(m.restarts(), 1);
+        now = m.next_deadline(now).expect("backoff");
+        assert!(spawns(&m.step(now, Input::Tick)));
+        m.step(now, Input::Spawned);
+        reconfigure(&mut m, now + secs(5));
+        assert_eq!(m.status(), Status::Ready);
+    }
+}
+
+/// One crash after a try that worked is an ordinary crash. A helper that keeps crashing after it is ready still ends up
+/// waiting, and longer each time.
+#[test]
+fn a_try_that_works_gives_the_restarts_back_once() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    let mut now = fail_until_unavailable(&mut m, T0);
+    for wait in [30, 60, 120] {
+        let at = m.next_deadline(now).expect("a next try");
+        assert_eq!(at - now, secs(wait));
+        now = at;
+        // The try and three quick restarts all become ready and crash a moment later.
+        for quick in [1, 2, 4, 0] {
+            assert!(spawns(&m.step(now, Input::Tick)));
+            m.step(now, Input::Spawned);
+            reconfigure(&mut m, now + secs(1));
+            now += secs(5);
+            m.step(now, Input::Exited(Some(1)));
+            if quick == 0 {
+                assert_eq!(
+                    m.status(),
+                    Status::Unavailable(UnavailableReason::HelperFailing)
+                );
+            } else {
+                assert_eq!(m.next_deadline(now), Some(now + secs(quick)));
+                now += secs(quick);
+            }
+        }
+    }
+}
+
+/// Ticks every half second from `from` to `to`, as the supervisor does or more often. Says when it asked and when it gave up.
+fn watch(m: &mut Machine, from: u64, to: u64) -> (Vec<u64>, Option<u64>) {
+    let mut asked = Vec::new();
+    for half in from * 2 + 1..=to * 2 {
+        let now = Duration::from_millis(half * 500);
+        let a = m.step(now, Input::Tick);
+        if has(&a, |x| matches!(x, Action::Send(Command::GetState))) {
+            asked.push(now.as_secs());
+        }
+        if kills(&a) {
+            return (asked, Some(now.as_secs()));
+        }
+    }
+    (asked, None)
+}
+
+#[test]
+fn a_player_that_stops_answering_while_music_plays_is_replaced() {
+    let mut m = machine_with_target(true);
+    // The last word of the helper came at 12 s.
+    assert_eq!(watch(&mut m, 12, 200), (vec![32, 42, 52], Some(62)));
+    assert_eq!(m.status(), Status::Recovering);
+    assert_eq!(m.restarts(), 1);
+    let at = m.next_deadline(secs(62)).expect("backoff");
+    assert!(spawns(&m.step(at, Input::Tick)));
+    m.step(at, Input::Spawned);
+    let a = reconfigure(&mut m, at + secs(3));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(at + secs(5), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"], "the music goes on");
+}
+
+/// Without a network the song stands still and nothing arrives by itself, but the page still answers.
+#[test]
+fn a_player_that_answers_is_kept_however_long_the_network_is_away() {
+    let mut m = machine_with_target(true);
+    let mut from = 12;
+    for _ in 0..100 {
+        let (asked, lost) = watch(&mut m, from, from + 25);
+        assert_eq!((asked, lost), (vec![from + 20], None));
+        from += 25;
+        m.step(secs(from), Input::Event(playback(Playback::Stalled)));
+    }
+    // An answer to the last question is early enough.
+    assert_eq!(watch(&mut m, from, from + 49).1, None);
+    m.step(secs(from + 49), Input::Event(playback(Playback::Stalled)));
+    assert_eq!(watch(&mut m, from + 49, from + 60), (vec![], None));
+}
+
+#[test]
+fn a_player_that_should_not_play_is_never_asked() {
+    let mut m = machine_with_target(false);
+    assert_eq!(watch(&mut m, 12, 5_000), (vec![], None));
+    // The next play starts the silence over, it does not count the quiet time before.
+    set_target(&mut m, secs(5_000), Some(target("b", 30.5, true)));
+    assert_eq!(watch(&mut m, 5_000, 5_019), (vec![], None));
+}
+
+/// The clock runs on while the computer sleeps. The helper slept as well, so it gets its full time again.
+#[test]
+fn sleep_is_not_silence() {
+    let mut m = machine_with_target(true);
+    assert_eq!(watch(&mut m, 12, 53), (vec![32, 42, 52], None));
+    assert!(!kills(&m.step(secs(4_000), Input::Tick)));
+    assert_eq!(
+        watch(&mut m, 4_000, 4_049),
+        (vec![4_020, 4_030, 4_040], None)
+    );
+    m.step(secs(4_049), Input::Event(time_at(31.0)));
+    assert_eq!(watch(&mut m, 4_049, 4_068), (vec![], None));
+}
+
+fn quick_to_ask() -> Policy {
+    Policy {
+        silence: Duration::from_millis(600),
+        answer_within: Duration::from_millis(500),
+        ..quick()
+    }
+}
+
+#[test]
+fn a_hung_helper_process_is_replaced_and_plays_on() {
+    let sb = Sandbox::new("hang-once");
+    let handle = start_unchecked(sb.config(quick_to_ask()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .set_restore_target(Some(target("b", 30.5, true)))
+        .expect("target");
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("play"));
+    assert_eq!(sb.runs(), 2);
+    assert_eq!(
+        handle.diagnostics(),
+        ["helper: no answer while music should play, replaced"]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_helper_process_that_answers_is_kept() {
+    let sb = Sandbox::new("answers-state");
+    let handle = start_unchecked(sb.config(quick_to_ask()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .set_restore_target(Some(target("b", 30.5, true)))
+        .expect("target");
+    eventually(|| sb.read("received.log").matches("getState").count() >= 4);
+    assert_eq!(handle.processes_started(), 1);
+    handle.shutdown();
 }
