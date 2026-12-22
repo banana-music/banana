@@ -175,6 +175,7 @@ These links open the privacy policies of the services named in this policy. They
 - [Spotify Privacy Policy](https://www.spotify.com/legal/privacy-policy/)
 - [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 - [Discord Privacy Policy](https://discord.com/privacy)
+- [LRCLIB](https://lrclib.net), the lyrics service's own website
 - [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)
 
 ## Changes to this policy

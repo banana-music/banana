@@ -68,6 +68,12 @@ function ask() {
  if (song.timer && typeof song.timer.unref === 'function') song.timer.unref();
 }
 
+/* A window hidden in the tray still counts as visible to the page, so the desktop says when it goes there and comes back. */
+let inTray = false;
+export const setInTray = value => { inTray = !!value; };
+document.addEventListener('banana:tray-hidden', () => setInTray(true));
+document.addEventListener('banana:tray-shown', () => setInTray(false));
+
 /* The app sends a lookup only when asked again after the song has started, so ask while lyrics are on screen and not
    otherwise: closed or hidden lyrics send nothing. */
 function ping() {
@@ -92,11 +98,14 @@ function want() {
 export function onLyrics(p) {
  if (!p || song.status === 'idle' || p.entry !== song.entry) return;
  clearTimeout(song.timer);
+ const before = song.status + song.online, had = !!song.data;
  song.data = cleanLyrics(p.lyrics);
  // While the app looks online a second answer follows, so nothing is asked again meanwhile.
  song.online = p.online === 'searching' || p.online === 'unreachable' ? p.online : '';
  song.status = song.online === 'searching' && !song.data ? 'loading' : 'ready';
  if (song.status === 'loading') ping();
+ // The same "still looking" again changes nothing on screen, and a redraw would have a screen reader repeat it.
+ if (!had && !song.data && before === song.status + song.online) return;
  song.version++;
  redraw();
 }
@@ -194,7 +203,7 @@ function createView(variant) {
   get following() { return following; },
   /* On screen: open, and not in a hidden panel or window. */
   visible() {
-   if (!on || !el || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return false;
+   if (inTray || !on || !el || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return false;
    return typeof el.getClientRects !== 'function' || el.getClientRects().length > 0;
   },
   /* Before the host's markup is replaced: remember the scroll and focus the move would lose. */

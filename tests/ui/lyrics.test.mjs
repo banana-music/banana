@@ -125,6 +125,26 @@ test('a file’s own lyrics carry no credit', () => {
   assert.equal(lyrics.cleanLyrics({ source: 'file', plain: ['mine'] }).source, undefined);
 });
 
+test('lyrics left open in the tray ask nothing, and a repeated answer is not redrawn', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  toggleNPLyrics(false);
+  play(7);
+  env.take();
+  toggleNPLyrics(true);
+  env.take();
+  onBridge({ op: 'lyrics', payload: { entry: 7, lyrics: null, online: 'searching' } });
+  lyrics.panelLyrics.element.innerHTML = 'untouched';
+  onBridge({ op: 'lyrics', payload: { entry: 7, lyrics: null, online: 'searching' } });
+  assert.equal(drawn(), 'untouched');
+  lyrics.setInTray(true);
+  t.mock.timers.tick(lyrics.PING_MS * 5);
+  assert.deepEqual(asked(), []);
+  lyrics.setInTray(false);
+  t.mock.timers.tick(lyrics.PING_MS);
+  assert.deepEqual(asked(), [7]);
+  toggleNPLyrics(false);
+});
+
 test('while looking, the page asks again only as long as lyrics are on screen', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   toggleNPLyrics(false);
