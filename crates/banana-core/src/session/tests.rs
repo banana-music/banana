@@ -2,7 +2,7 @@ use super::*;
 
 mod apple;
 
-use crate::ids::{CatalogId, LibraryId, SourceId};
+use crate::ids::{CatalogId, LibraryId, LocalId, SourceId};
 use crate::track::{PlainText, SourceKind};
 
 fn session() -> Session {
@@ -50,6 +50,7 @@ fn start(session: &mut Session, name: &str, titles: &[&str], start_at: u32) -> V
             source: source(name),
             tracks: titles.iter().map(|title| track(title)).collect(),
             start_at,
+            picked: false,
         },
     )
 }
@@ -212,6 +213,7 @@ fn uploads_dedup_by_library_identity_and_add_all_keeps_deliberate_repeats() {
         source: source("upload"),
         tracks: vec![track("A"), upload.clone(), upload.clone()],
         start_at: 0,
+        picked: false,
     };
     let offer = command(&mut s, request.clone());
     assert_eq!(prompt(&offer).already_queued, 1);
@@ -775,7 +777,7 @@ fn a_song_the_catalog_missed_loses_its_warning_when_it_plays_and_keeps_it_when_i
         ),
     ] {
         let mut s = session();
-        let rev = window(&start(&mut s, "list", &["A", "B", "C"], 0)).rev;
+        let rev = window(&start(&mut s, "list", &["A", "B"], 0)).rev;
         let b = s.queue.lane[0].id;
         s.handle(Input::Player(PlayerReport::Rejected {
             rev,
@@ -790,7 +792,7 @@ fn a_song_the_catalog_missed_loses_its_warning_when_it_plays_and_keeps_it_when_i
         }));
         let current = s.queue.current.as_ref().unwrap();
         assert_eq!(current.id, b);
-        assert_eq!(s.known_reason(b), shown, "{failure:?}");
+        assert_eq!(s.unavailable.get(&current.track.identity).copied(), shown);
         assert_eq!(s.playing, failure.is_none());
     }
 }
@@ -2423,6 +2425,7 @@ fn start_list(s: &mut Session, list: u32, name: &str, names: &[&str]) -> Vec<Eff
             list,
             source: source(name),
             tracks: metas(names),
+            picked: false,
         },
     )
 }
@@ -2566,6 +2569,7 @@ fn songs_for_a_page_list_that_is_gone_are_ignored() {
         list: 3,
         source: source("mine"),
         tracks: Vec::new(),
+        picked: false,
     };
     assert_eq!(s.validate(&empty), Err(CoreError::EmptyCollection));
 }
@@ -2914,6 +2918,7 @@ fn soundcloud_list(s: &mut Session, names: &[&str]) {
             list: 1,
             source: source("artist"),
             tracks,
+            picked: false,
         },
     );
 }
@@ -2940,7 +2945,11 @@ fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
     assert_eq!((playing(&s), s.playing), ("four", true));
     fail(&mut s);
     assert_eq!((playing(&s), s.playing), ("four", false));
-    assert_eq!(titles(&s.queue.lane), ["five", "six"]);
+    // The ones it went past keep their row, in the order they failed.
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["one", "two", "three", "five", "six"]
+    );
 }
 
 #[test]
@@ -3104,4 +3113,293 @@ fn a_soundcloud_playlist_added_at_the_end_plays_before_the_list_starts_again() {
         },
     );
     assert_eq!(played(&mut s, 4), ["Song 1", "Song 2", "A", "B"]);
+}
+
+fn now(s: &Session) -> EntryId {
+    s.queue.current.as_ref().unwrap().id
+}
+
+fn fails(s: &mut Session, reason: UnavailableReason) -> Vec<Effect> {
+    let entry = now(s);
+    s.handle(Input::Player(PlayerReport::Failed { entry, reason }))
+}
+
+fn plays(s: &mut Session) {
+    let entry = now(s);
+    s.handle(Input::Player(PlayerReport::Started { entry }));
+}
+
+fn repeat(s: &mut Session, mode: RepeatMode) {
+    command(s, Command::SetRepeat { mode });
+}
+
+fn upcoming(s: &Session) -> Vec<&str> {
+    s.queue
+        .upcoming()
+        .map(|entry| entry.track.title.as_str())
+        .collect()
+}
+
+#[test]
+fn a_song_that_cannot_play_is_passed_over_only_for_a_reason_of_its_own() {
+    use UnavailableReason::*;
+    for (reason, goes_on) in [
+        (NotInStorefront, true),
+        (UploadUnavailable, true),
+        (Restricted, true),
+        (Unknown, true),
+        (FileMissing, true),
+        (UnsupportedFormat, true),
+        (DecodeFailed, true),
+        (SoundCloudUnavailable, true),
+        (SubscriptionInactive, false),
+        (AuthorizationExpired, false),
+        (Connection, false),
+        (OutputUnavailable, false),
+        (AddonUnavailable, false),
+    ] {
+        let mut s = session();
+        start(&mut s, "list", &["A", "B", "C", "D"], 0);
+        plays(&mut s);
+        command(&mut s, Command::Next);
+        let b = now(&s);
+        let effects = fails(&mut s, reason);
+        if goes_on {
+            assert_eq!((playing(&s), s.playing), ("C", true), "{reason:?}");
+            assert_eq!(upcoming(&s), ["B", "D"], "the row stays");
+            assert_eq!(
+                notice(&effects).kind,
+                NoticeKind::PassedOver {
+                    title: PlainText::sanitize("B"),
+                    reason
+                }
+            );
+            let next = window(&effects).next.each_ref();
+            let next = next.map(|slot| slot.as_ref().map(|slot| slot.track.title.as_str()));
+            assert_eq!(next, [Some("D"), None], "it gets no second turn by itself");
+        } else {
+            assert_eq!((now(&s), s.playing), (b, false), "{reason:?}");
+            assert_eq!(upcoming(&s), ["C", "D"]);
+        }
+        let entry = s.entry(b).unwrap();
+        assert_eq!(s.availability(entry), Availability::Unavailable { reason });
+    }
+}
+
+#[test]
+fn a_song_started_by_hand_stays_with_its_error_until_it_has_played() {
+    let missing = UnavailableReason::FileMissing;
+    let picked = |s: &mut Session| {
+        command(
+            s,
+            Command::StartList {
+                list: 1,
+                source: source("list"),
+                tracks: metas(&["A", "B", "C"]),
+                picked: true,
+            },
+        )
+    };
+    let mut s = session();
+    picked(&mut s);
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("A", false), "a clicked row");
+    // Play tries it again, and it is still the listener's choice.
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(window(&effects).playing && !s.current_unavailable());
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("A", false), "Play");
+    command(&mut s, Command::Next);
+    fails(&mut s, missing);
+    assert_eq!(
+        (playing(&s), s.playing),
+        ("C", true),
+        "Next is no choice of a song"
+    );
+    let b = s.queue.lane[0].id;
+    command(&mut s, Command::Jump { entry: b });
+    assert!(!s.current_unavailable(), "it gets a new try");
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("B", false), "Jump");
+    // Once it has played, a damaged end does not stop the music.
+    let mut s = session();
+    picked(&mut s);
+    plays(&mut s);
+    fails(&mut s, UnavailableReason::DecodeFailed);
+    assert_eq!((playing(&s), s.playing), ("B", true));
+}
+
+#[test]
+fn three_failures_in_a_row_stop_and_nothing_is_lost() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D", "E"], 0);
+    plays(&mut s);
+    command(&mut s, Command::Next);
+    for _ in 0..3 {
+        fails(&mut s, UnavailableReason::FileMissing);
+    }
+    assert_eq!((playing(&s), s.playing), ("D", false));
+    assert_eq!(upcoming(&s), ["B", "C", "E"]);
+    // The next one is E, not a song that failed.
+    command(&mut s, Command::Next);
+    assert_eq!(playing(&s), "E");
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            can_next: false,
+            can_edit: true,
+            upcoming_count: 2,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn retry_skip_previous_and_undo_reach_a_song_that_was_passed_over() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D"], 0);
+    plays(&mut s);
+    command(&mut s, Command::Next);
+    let b = now(&s);
+    fails(&mut s, UnavailableReason::Restricted);
+    plays(&mut s);
+    // Previous goes to the song that played before, not to the one that did not.
+    command(&mut s, Command::Previous);
+    assert_eq!(playing(&s), "A");
+    plays(&mut s);
+    command(&mut s, Command::SkipUnavailable { entry: b });
+    assert_eq!(upcoming(&s), ["C", "D"]);
+    undo(&mut s, UndoScope::Global);
+    assert!(upcoming(&s).contains(&"B"));
+    // Retry gives it its turn back.
+    let effects = command(&mut s, Command::RetryEntry { entry: b });
+    let next = window(&effects).next.each_ref();
+    assert!(
+        next.iter()
+            .any(|slot| slot.as_ref().is_some_and(|slot| slot.entry == b))
+    );
+    command(&mut s, Command::Jump { entry: b });
+    plays(&mut s);
+    assert!(!s.current_unavailable());
+}
+
+#[test]
+fn a_song_that_fails_as_the_last_or_with_repeat_one_stays() {
+    let missing = UnavailableReason::FileMissing;
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    plays(&mut s);
+    command(&mut s, Command::Next);
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("B", false));
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    repeat(&mut s, RepeatMode::One);
+    fails(&mut s, missing);
+    assert_eq!((playing(&s), s.playing), ("A", false));
+}
+
+/// Only songs that failed are left behind the last one: the queue ends there.
+#[test]
+fn the_queue_ends_when_only_failed_songs_are_left() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    fails(&mut s, UnavailableReason::FileMissing);
+    plays(&mut s);
+    let entry = now(&s);
+    s.handle(Input::Player(PlayerReport::Ended { entry }));
+    let effects = s.handle(Input::Tick { now_ms: 0 });
+    assert_eq!(notice(&effects).kind, NoticeKind::EndOfQueue);
+    assert_eq!((playing(&s), s.playing), ("B", false));
+    assert_eq!(upcoming(&s), ["A"]);
+}
+
+#[test]
+fn repeat_all_goes_round_past_a_song_that_fails_and_keeps_one_row_for_it() {
+    for shuffled in [false, true] {
+        let mut s = session();
+        command(&mut s, Command::SetShuffle { on: shuffled });
+        start(&mut s, "list", &["A", "bad", "C"], 0);
+        repeat(&mut s, RepeatMode::All);
+        let mut heard = Vec::new();
+        for _ in 0..12 {
+            if playing(&s) == "bad" {
+                fails(&mut s, UnavailableReason::FileMissing);
+                continue;
+            }
+            plays(&mut s);
+            heard.push(playing(&s).to_owned());
+            let entry = now(&s);
+            s.handle(Input::Player(PlayerReport::Ended { entry }));
+            s.handle(Input::Tick { now_ms: 0 });
+            assert!(s.playing, "{heard:?}");
+            let failed = s
+                .queue
+                .upcoming()
+                .filter(|entry| s.queue.passed.contains(&entry.id));
+            assert!(failed.count() <= 1);
+        }
+        for pair in heard.chunks_exact(2) {
+            assert!(
+                pair.contains(&"A".into()) && pair.contains(&"C".into()),
+                "{heard:?}"
+            );
+        }
+        if !shuffled {
+            assert_eq!(heard[..4], ["A", "C", "A", "C"]);
+        }
+    }
+}
+
+/// Banana's own player opens the next file ahead of time. One it can't open has no turn: the one after it starts.
+#[test]
+fn a_file_the_player_went_past_keeps_its_row_and_is_named() {
+    let mut s = session();
+    let rev = window(&start(&mut s, "list", &["A", "B", "C", "D"], 0)).rev;
+    plays(&mut s);
+    let (b, c) = (s.queue.lane[0].id, s.queue.lane[1].id);
+    let reason = UnavailableReason::FileMissing;
+    s.handle(Input::Player(PlayerReport::Rejected {
+        rev,
+        entry: b,
+        reason,
+    }));
+    let effects = s.handle(Input::Player(PlayerReport::Started { entry: c }));
+    assert_eq!(playing(&s), "C");
+    assert_eq!(upcoming(&s), ["B", "D"]);
+    assert_eq!(
+        notice(&effects).kind,
+        NoticeKind::PassedOver {
+            title: PlainText::sanitize("B"),
+            reason
+        }
+    );
+}
+
+/// The player refuses a file whose turn it is with `Rejected`, not `Failed`.
+#[test]
+fn a_file_refused_at_its_turn_is_passed_over() {
+    let local = |n: u8| TrackMeta {
+        identity: TrackIdentity::Local(LocalId::new(format!("l.{n:032}")).unwrap()),
+        ..track("file")
+    };
+    let mut s = session();
+    command(
+        &mut s,
+        Command::StartList {
+            list: 1,
+            source: source("list"),
+            tracks: vec![local(1), local(2)],
+            picked: false,
+        },
+    );
+    let first = now(&s);
+    let rev = WindowRev(s.window_rev);
+    s.handle(Input::Player(PlayerReport::Rejected {
+        rev,
+        entry: first,
+        reason: UnavailableReason::FileMissing,
+    }));
+    assert_ne!(now(&s), first);
+    assert!(s.playing);
 }

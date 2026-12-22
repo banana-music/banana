@@ -2037,6 +2037,8 @@ struct TrayPayload {
 struct CollectionPayload {
     source: StrictSource,
     start_at: u32,
+    #[serde(default)]
+    picked: bool,
 }
 
 #[derive(Deserialize)]
@@ -2430,12 +2432,17 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         }
         PlayerReport => Inbound::PlayerReport(parse_report(payload)?),
         StartCollection => {
-            let CollectionPayload { source, start_at } = parse(payload)?;
+            let CollectionPayload {
+                source,
+                start_at,
+                picked,
+            } = parse(payload)?;
             // The relay hands this request to the catalog client to populate tracks.
             Inbound::Command(Command::StartCollection {
                 source: source.into(),
                 tracks: Vec::new(),
                 start_at,
+                picked,
             })
         }
         TrayAction => {

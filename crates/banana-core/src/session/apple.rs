@@ -173,7 +173,7 @@ impl Session {
         if songs.current.is_some() {
             self.playing = false;
             self.refill();
-            let next = self.queue.upcoming().next().map(|entry| entry.id);
+            let next = self.queue.waiting().next().map(|entry| entry.id);
             if let Some(id) = next
                 && let Some((group, _)) = self.queue.find(id)
                 && let Some(entry) = self.queue.remove(id)

@@ -273,6 +273,27 @@ test('autoplay stays off with Repeat on, and manual Clear or a new MIDI-style pa
  assert.deepEqual(env.take(), [], 'Clear does not trigger autoplay for the same entry');
 });
 
+test('autoplay goes on when only songs that could not play are left in Up next', () => {
+ for (const [can_next, batch] of [[false, 2], [true, 0]]) {
+  reset(); onBridge({ op: 'library', payload: localLibrary([{ id: 'al.a', size: 3, title: 'Album A' }]) });
+  store.settings.autoplay = true; env.take();
+  const failed = { ...localEntry(722, 2), availability: { state: 'unavailable', reason: 'fileMissing' } };
+  snapshot({ current: localEntry(721, 1), picks: [failed], can_next });
+  assert.equal(env.take().filter(([op]) => op === 'addToEnd').length, batch, 'a marked song that still waits for its turn holds autoplay back');
+  renderNP();
+  assert.match(npEl.innerHTML, /File not found/);
+  assert.match(npEl.innerHTML, /data-act="skipU"[^>]*>Skip<\/button><button class="mini" data-act="retryU"/);
+ }
+});
+
+test('the message for a song that was passed over names it and the short reason', () => {
+ reset();
+ for (const [reason, words] of [['notInStorefront', 'Wrong region'], ['fileMissing', 'File not found'], ['unknown', 'Unavailable'], ['restricted', 'Blocked by Apple']]) {
+  onBridge({ op: 'notice', payload: { kind: { kind: 'passedOver', title: 'Low Tide', reason }, undo: null } });
+  assert.match(toastEl.innerHTML, new RegExp('Skipped Low Tide: ' + words));
+ }
+});
+
 test('Apple autoplay appends after its mix answer only when the queue is still empty, drops the seed, and Clean reset does not leak', () => {
  reset(); connected(); loadLibrary({ ...DEMO, local: true });
  appleSong('9600', 'Seed'); store.settings.autoplay = true; setAppleMix(() => 120); env.take();

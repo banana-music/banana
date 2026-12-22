@@ -108,6 +108,8 @@ pub struct QueueState {
     pub(crate) tail: Vec<Entry>,
     pub(crate) lane_source: Option<SourceRef>,
     pub(crate) played: std::collections::BTreeSet<EntryId>,
+    /// Entries that could not play at their turn. They keep their row and their mark in Up next, and the music goes past them.
+    pub(crate) passed: std::collections::BTreeSet<EntryId>,
 }
 
 impl Entry {
@@ -138,6 +140,25 @@ impl Entry {
 impl QueueState {
     pub(crate) fn upcoming(&self) -> impl Iterator<Item = &Entry> {
         self.picks.iter().chain(&self.lane).chain(&self.tail)
+    }
+
+    /// The upcoming entries that get a turn.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &Entry> {
+        self.upcoming()
+            .filter(|entry| !self.passed.contains(&entry.id))
+    }
+
+    /// Puts an entry that could not play back at the front of its group, behind the ones that failed before it.
+    pub(crate) fn pass_over(&mut self, entry: Entry) {
+        self.played.remove(&entry.id);
+        self.passed.insert(entry.id);
+        let group = entry.group();
+        let at = self
+            .group(group)
+            .iter()
+            .take_while(|item| self.passed.contains(&item.id))
+            .count();
+        self.group_mut(group).insert(at, entry);
     }
 
     pub(crate) fn find(&self, id: EntryId) -> Option<(Group, usize)> {
