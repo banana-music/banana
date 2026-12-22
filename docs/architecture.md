@@ -100,7 +100,7 @@ Optional providers that Banana does not ship, such as an unofficial SoundCloud s
 
 `apps/apple-player/` is a hidden castLabs Electron app that runs Apple's MusicKit JS, because Apple Music playback needs Widevine in a browser engine. Banana would start it as a child process and talk to it in newline-delimited JSON over stdin and stdout. `banana-apple` supervises the process, and `crates/banana-desktop/src/apple/` holds the worker that turns router requests into helper commands.
 
-The helper starts at startup when both gates are on and it is found next to `banana.exe`. See [apple-music.md](apple-music.md).
+When both gates are on and the helper is found next to `banana.exe`, it starts at startup if somebody may be signed in to Apple Music, and otherwise at the first Sign in. See [apple-music.md](apple-music.md).
 
 ## How a command flows
 

@@ -6,7 +6,7 @@ import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {paleCovers, sampleImage} from '../ui/art.js';
-import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
+import {onArtError, scheduleDemand, syncDemand} from '../ui/artRegistry.js';
 import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
@@ -170,8 +170,19 @@ export function watchCover(img) {
 /* Pictures that fail together are redrawn once. Results nobody sees yet are drawn again without that pause. */
 let artFailTimer = 0;
 export function artFailed() {
- if (artFailTimer) return;
+ if (artFailTimer || namedTimer) return;
  artFailTimer = setTimeout(() => { artFailTimer = 0; renderView({keepFocus: true}); }, holding() ? 0 : 150);
+}
+
+/* The host names the covers of a page right after the page itself. The page is drawn again with their names within about a
+   frame, so the names that come in several messages share one drawing, and the covers in view are asked for at once: until
+   then none of them downloads. */
+export const NAMED_MS = 16;
+let namedTimer = 0;
+export function artNamed() {
+ if (namedTimer) return;
+ clearTimeout(artFailTimer); artFailTimer = 0;
+ namedTimer = setTimeout(() => { namedTimer = 0; renderView({keepFocus: true}); syncDemand(); }, holding() ? 0 : NAMED_MS);
 }
 
 export let resizeRaf = 0, lastCols = '';

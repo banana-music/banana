@@ -15,6 +15,7 @@ use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::common::Limit;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::FORMAT_ID_OGG;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
@@ -94,7 +95,10 @@ impl Decoder {
                 }
             }
         }
-        let tracks = reader.tracks().len();
+        // A seek in the Ogg reader never ends once it meets a packet of another stream.
+        if reader.format_info().format == FORMAT_ID_OGG && reader.tracks().len() != 1 {
+            return Err(UnsupportedFormat);
+        }
         let track = reader
             .default_track(TrackType::Audio)
             .ok_or(UnsupportedFormat)?;
@@ -108,10 +112,6 @@ impl Decoder {
             return Err(UnsupportedFormat);
         }
         let opus = if params.codec == CODEC_ID_OPUS {
-            // A seek in the Ogg reader never ends once it meets a page of another stream.
-            if tracks != 1 {
-                return Err(UnsupportedFormat);
-            }
             let header = params.extra_data.as_deref().unwrap_or_default();
             tags = tags.for_opus();
             Some(opus::Song::read(header, track.start_ts)?)
