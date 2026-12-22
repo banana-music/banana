@@ -61,7 +61,7 @@ pub enum UndoLabel {
 
 /// Each removed row follows the closest surviving entry in its original group.
 /// Adjacent rows share an anchor and keep their order, including repeated songs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct RemovedRows(Vec<RemovedRow>);
 
 #[derive(Clone, Debug)]
@@ -95,7 +95,28 @@ impl RemovedRows {
         Self(removed)
     }
 
-    fn restore(self, items: &mut Vec<Entry>) {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.0.iter().map(|row| &row.entry)
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl Fn(EntryId) -> bool) {
+        self.0.retain(|row| keep(row.entry.id));
+    }
+
+    /// Adds a row that stood behind all the others and behind every entry that stayed.
+    pub(crate) fn push_last(&mut self, entry: Entry, after: Option<EntryId>) {
+        self.0.push(RemovedRow {
+            entry,
+            after,
+            was_played: true,
+        });
+    }
+
+    pub(crate) fn restore(self, items: &mut Vec<Entry>) {
         if self.0.is_empty() {
             return;
         }
@@ -315,6 +336,21 @@ impl UndoAction {
                     Some(NoEffect)
                 }
             }
+        }
+    }
+
+    /// The songs this step puts back behind the picks: they play before a next round of Repeat all that waits there.
+    pub(crate) fn puts_back(&self) -> Vec<EntryId> {
+        match self {
+            Self::Reinsert { entry, group, .. } if *group != Group::Picks => vec![entry.id],
+            Self::RestoreSelection { lane, tail, .. } => {
+                let rows = lane.0.iter().chain(&tail.0);
+                rows.map(|row| row.entry.id).collect()
+            }
+            Self::RestoreSkipped { lane, tail, .. } => {
+                lane.iter().chain(tail).map(|entry| entry.id).collect()
+            }
+            _ => Vec::new(),
         }
     }
 

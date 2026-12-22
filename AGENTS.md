@@ -39,7 +39,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 
 | Crate | What lives there |
 |---|---|
-| `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `addons.rs` + `addons/` the add-on supervisor, its sandboxed launcher and the official add-on installer, `apple/` the Apple side |
+| `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `themes.rs` reads the listener's color themes, `addons.rs` + `addons/` the add-on supervisor, its sandboxed launcher and the official add-on installer, `apple/` the Apple side |
 | `banana-addon` | Optional add-ons (docs/addons.md): `manifest.rs` checks, `discover.rs` finding them, `store.rs` which are on and their pinned hashes, `protocol.rs` the stdio frames, `track.rs` checking their tracks, `catalog.rs` the official add-ons and their signed release lists. No I/O beyond reading add-on folders |
 | `banana-host` | `Router`: decodes page messages, owns the session, returns outbound messages. No I/O. `local.rs` library queries, `apple.rs` + `apple/` the Apple route, `queue_art.rs` queue covers |
 | `banana-ipc` | The message format with the page. `bridge.js` is the script injected into the page, `lib.rs` inbound and outbound types and size limits |
@@ -64,7 +64,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `views/` | One file per screen: home, library, album, artist, playlist, search, settings, sidebar, Apple pages |
 | `player/` | Player bar, Now playing, mini and fullscreen players, sliders |
 | `logic/` | Pure functions with no DOM: cleaning host data, search ranking, playlists, colors. Easiest place to test |
-| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers |
+| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers, `titleAlign.js` lines big titles up with the text around them |
 | `browse/` | Apple browse requests, responses and page updates |
 
 Styles live in `ui/styles/`: `tokens.css` holds the design tokens, then one stylesheet per area. `ui/index.html` links each one and preloads every module.
@@ -83,6 +83,7 @@ Rust tests sit next to the code: `#[cfg(test)] mod tests` in the file, a `<name>
 ## Rules
 
 Always:
+- If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. When an add-on release changes what listeners can do, update that add-on's subsection too. Skip this for fixes, refactors and tests that leave features unchanged.
 - Keep moves and splits in commits of their own, apart from logic changes.
 - Keep test counts from falling. A removed test needs a reason in the PR, such as its code being deleted.
 - Before removing anything, show that nothing uses it: by name, through `UI_ASSETS`, behind a feature flag or in tests.

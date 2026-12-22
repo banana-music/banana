@@ -1,13 +1,11 @@
-//! Pieces shared by Banana's service sign-in windows: the app icon, a size that fits the monitor, and whether a left
+//! Pieces shared by Banana's service sign-in windows: a size that fits the monitor, and whether a left
 //! behind profile is free to delete.
 
-use crate::shell::APP_ICON_ORDINAL;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 use tao::dpi::PhysicalSize;
-use tao::platform::windows::IconExtWindows;
-use tao::window::{Icon, Window};
+use tao::window::Window;
 
 /// Deletes at start-up a sign-in profile left behind, trying for about a second. The lock file goes first before every
 /// try, so a profile a web view takes up meanwhile is left alone. A missing folder is already clean.
@@ -43,12 +41,6 @@ fn remove_leftover_lock(profile: &Path) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
-}
-
-/// Banana's app icon, the same one as the main window. A build without the embedded icon gets `None` and keeps the
-/// default.
-pub fn app_icon() -> Option<Icon> {
-    Icon::from_resource(APP_ICON_ORDINAL, None).ok()
 }
 
 /// The physical inner size for `logical` at `scale`, shrunk so the outer window (inner plus `chrome`) stays inside a

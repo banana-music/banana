@@ -1,6 +1,8 @@
+import {appleOrderHint, appleReorderable} from '../appleReorder.js';
 import {AP} from '../apple.js';
 import {bigArtHtml} from '../appleHiRes.js';
 import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
+import {playlistGenreChip} from '../ui/playlistGenre.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError, browseWhy} from '../logic/appleText.js';
 import {genreFromSubtitle, refKey} from '../logic/appleWire.js';
@@ -39,27 +41,54 @@ const subOf = it => {
 };
 let noteN = 0;
 
+/* A personal mix shows where Apple's text first makes sense: its first sentence, on up to three lines (home.css). A very
+   short start is an abbreviation as often as a sentence, so the next one joins it. The rest is read out and shown on hover. */
+const SENTENCES = new Intl.Segmenter(undefined, {granularity: 'sentence'});
+const MIN_SENTENCE = 15;
+function mixLineHtml(text) {
+ let shown = '';
+ for (const part of SENTENCES.segment(text)) { shown += part.segment; if (shown.trim().length >= MIN_SENTENCE) break; }
+ const rest = text.slice(shown.length);
+ return '<span class="s mixline" title="' + esc(text) + '">' + esc(shown.trimEnd()) + (rest ? '<span class="sr"> ' + esc(rest) + '</span>' : '') + '</span>';
+}
+
 /* One card. A song has one main action, Play (there is no verified album link for it); an album or playlist opens its page from
    the cover and has a separate Play button; both have a More menu with Add to queue. An upload or unavailable song keeps its
    card, with Play turned off and the reason next to it. */
 const artOf = it => artHtml(coverOf(it));
 /* An Apple browse song gets the shared heart when it can be liked in Banana: Apple catalog songs, never uploads. */
 const songHeart = (it, extra = '') => it && it.kind === 'song' && it.sid && likeableSong(song(it.sid)) ? heartBtn(it.sid, extra) : '';
-export function appleCard(it, entry, fk) {
+/* A Top picks card is one tall picture with the words on it: the square cover at the top, and under it the same cover
+   mirrored and blurred. The two copies name their cover as `data-art-copy`: a picture that arrives later is laid on them
+   too, and only the cover itself counts as something on screen. */
+const pickArt = it => {
+ const c = coverOf(it), copy = artHtml(c, '', {tint: false}).replace(' data-art="', ' data-art-copy="');
+ return '<span class="pickart">' + artHtml(c) + '<span class="pickfoot" aria-hidden="true"><span class="picksoft">' + copy + copy + '</span></span></span>';
+};
+/* `pick` is set for a Top picks card: {line} is Apple's group title, or empty. */
+export function appleCard(it, entry, fk, pick = null) {
  if (it.kind === 'card' && (it.ref.kind === 'artist' || it.ref.kind === 'genre')) return '';
  const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
  const x = reg({item: it, entry});
  const more = '<button class="cardmore" data-act="appleMore" data-ai="' + x + '" data-fk="' + fk + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>';
  const heart = it.kind === 'song' ? songHeart(it, 'cardheart') : '';
+ const cls = pick ? ' pick' : '';
+ const art = () => pick ? pickArt(it) : artOf(it);
+ const words = (extra = '', under = '<span class="s">' + sub + '</span>') => {
+  const lines = '<span class="t' + (pick && it.mixLine ? ' mixname' : '') + '">' + t + '</span>' + under + extra;
+  return pick ? '<span class="pickinfo">' + (pick.line && !extra ? '<span class="r">' + esc(pick.line) + '</span>' : '') + lines + '</span>' : lines;
+ };
  if (it.kind === 'song' && it.availability !== 'playable') {
   const id = 'acn' + (++noteN);
   // Play stays off and the card itself keeps the focus key (out of the tab order): Load more can still land here.
-  return '<div class="card acard off" tabindex="-1" role="group" aria-label="' + t + '" data-fk="' + fk + '"><span class="open">' + artHtml(coverOf(it)) + '</span><button class="hoverplay" disabled aria-label="Play ' + t + '" aria-describedby="' + id + '">' + icon('play') + '</button>' + heart + '<span class="t">' + t + '</span><span class="s">' + sub + '</span><span class="s note" id="' + id + '">' + esc(W.cantPlayShort) + '</span></div>';
+  return '<div class="card acard off' + cls + '" tabindex="-1" role="group" aria-label="' + t + '" data-fk="' + fk + '"><span class="open">' + art() + '</span><button class="hoverplay" disabled aria-label="Play ' + t + '" aria-describedby="' + id + '">' + icon('play') + '</button>' + heart + words('<span class="s note" id="' + id + '">' + esc(W.cantPlayShort) + '</span>') + '</div>';
  }
  if (it.kind === 'song') {
-  return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+  return '<div class="card acard' + cls + '"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + art() + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + words() + '</div>';
  }
- return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artOf(it) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+ // A tall card's words let the pointer through to the card, so a mix's full text is the card's own hover text there.
+ const tip = pick && it.mixLine ? ' title="' + esc(it.mixLine) + '"' : '';
+ return '<div class="card acard' + cls + '"><button class="open"' + tip + ' data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + art() + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + words('', it.mixLine ? mixLineHtml(it.mixLine) : undefined) + '</div>';
 }
 
 /* A library playlist as a row tile in the .plcards grid: the row opens its page; Play and More sit over it, shown on hover,
@@ -90,7 +119,13 @@ export function appleMoreHtml(entry, title) {
 /* Static placeholders that hold a shelf's footprint while it loads; hidden from assistive tech (the region says it is loading). */
 export const skeletonCards = n => Array.from({length: n}, () => '<div class="card skel"><span class="art"></span><span class="t"></span><span class="s"></span></div>').join('');
 export const skeletonRows = (n = 8) => '<div class="askrows" aria-hidden="true">' + Array.from({length: n}, () => '<div class="askrow"><span class="art"></span><span class="t"></span></div>').join('') + '</div>';
-const skeletonShelf = (id, title) => '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + esc(title) + '</h3></div><div class="shelf" data-cols="' + shelfCols + '" aria-hidden="true">' + skeletonCards(shelfCols) + '</div></section>';
+/* Top picks cards are larger, so a wide window shows one fewer of them than of the square cards. */
+const pickCols = () => shelfCols >= 5 ? shelfCols - 1 : shelfCols;
+const pickSkeletons = n => Array.from({length: n}, () => '<div class="card pick skel"><span class="art"></span></div>').join('');
+const skeletonShelf = (id, title, pick) => {
+ const cols = pick ? pickCols() : shelfCols;
+ return '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + esc(title) + '</h3></div><div class="shelf" data-cols="' + cols + '" aria-hidden="true">' + (pick ? pickSkeletons(cols) : skeletonCards(cols)) + '</div></section>';
+};
 
 /* A failure line with the action that fits it: Retry scoped to the failed feeds, or Settings for an expired sign in. */
 export function failureHtml(entries, line) {
@@ -112,7 +147,8 @@ const shelfId = n => 'ash' + n;
 export const HOME_SHELF_ITEMS = 20;
 /* Recommendation groups shown below Top picks, Recently played, Most played and Heavy rotation. */
 export const HOME_MORE_SHELVES = 8;
-function shelfHtml(n, key, title, items, entry, see) {
+function shelfHtml(n, key, title, items, entry, see, line) {
+ const pick = key === 'tp' ? {line} : null, cols = pick ? pickCols() : shelfCols;
  const id = shelfId(n), preview = items.slice(0, HOME_SHELF_ITEMS);
  let head = '<h3 id="' + id + '">' + esc(title) + '</h3>';
  let end = '';
@@ -123,11 +159,11 @@ function shelfHtml(n, key, title, items, entry, see) {
  // The arrows only exist when there is more than one row of cards to scroll to. They stay focusable at an end and say so.
  // The arrows' focus keys and the row's scroll key use the shelf's own key, not its place on the page, so a shelf that arrives
  // late above this one moves neither the focus nor the scroll position.
- if (preview.length > shelfCols) {
+ if (preview.length > cols) {
   end += '<span class="shelfnav" role="group" aria-label="Scroll ' + esc(title) + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh:' + esc(key) + ':p" aria-disabled="true" aria-label="Scroll ' + esc(title) + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh:' + esc(key) + ':n" aria-label="Scroll ' + esc(title) + ' forward">' + icon('right', 2) + '</button></span>';
  }
  if (end) head += '<span class="shelfend">' + end + '</span>';
- return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs" data-cols="' + shelfCols + '" data-sk="' + esc(key) + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)))).join('') + '</div></section>';
+ return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs" data-cols="' + cols + '" data-sk="' + esc(key) + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)), pick)).join('') + '</div></section>';
 }
 
 /* Artist circles are circles, not album cards, so an artist card never becomes a square Home card. */
@@ -140,6 +176,8 @@ export const isHeavyRotation = g => /^heavy rotation$/i.test(g.title.trim());
 const fold = s => s.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 const recentLabels = new Set([fold(W.recent), 'reproduções recentes', 'reproduzidas recentemente', 'reproduzidos recentemente']);
 const isHistory = group => recentLabels.has(fold(group.title));
+/* The group's own title goes on each Top picks card, unless it only says what the heading above already does. */
+const pickLine = title => /^top picks\b/.test(fold(title)) ? '' : title.trim();
 
 // Handles belong to a feed. A second feed can issue another handle for the same record,
 // and two editions can have identical labels. Collapse those only in Home previews.
@@ -175,10 +213,10 @@ export function homeShelves() {
  };
  function addGroup(g, key, title, items = previewItems(g.items)) {
   if (!items.length) return false;
-  const more = g.items.filter(supported).length > Math.min(items.length, shelfCols);
+  const more = g.items.filter(supported).length > Math.min(items.length, key === 'tp' ? pickCols() : shelfCols);
   const owner = {key: rec.key, view: rec.view, detail: null, kind: 'shelf', shelfTitle: g.title, ref: g.ref};
   const see = more && viewOn('recommendations') ? {view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref), owner} : null;
-  out.push({key, title, items, entry: rec, see});
+  out.push({key, title, items, entry: rec, see, ...(key === 'tp' ? {line: pickLine(g.title)} : {})});
   mark(items);
   return true;
  }
@@ -258,10 +296,10 @@ export function appleHomeHtml() {
  let n = 0;
  const slot = (view, key, title) => {
   const e = feeds.find(x => x.view === view);
-  if (e && (e.state === 'loading' || e.state === 'idle')) { body += skeletonShelf('ashk' + view, title); return; }
+  if (e && (e.state === 'loading' || e.state === 'idle')) { body += skeletonShelf('ashk' + view, title, key === 'tp'); return; }
   if (e?.state === 'failed') { if (!same) body += '<section class="sec" aria-labelledby="ashf' + view + '"><div class="sechead"><h3 id="ashf' + view + '">' + esc(title) + '</h3></div>' + failureHtml([e], W.shelfFailed) + '</section>'; return; }
   const s = shelves.find(x => x.key === key);
-  if (s) body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see);
+  if (s) body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see, s.line);
  };
  slot('recommendations', 'tp', W.topPicks);
  slot('recent', 'rp', W.recent);
@@ -293,7 +331,7 @@ function rowArtist(it, playable) {
  const s = playable && it.sid ? song(it.sid) : null;
  return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
 }
-export function appleRowHtml(it, i, entry, title, hearts = true) {
+export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) {
  const t = esc(it.track.title), playable = it.availability === 'playable';
  const playing = playable && S.cur && S.cur.song === it.sid;
  const x = reg({item: it, entry, title});
@@ -301,8 +339,8 @@ export function appleRowHtml(it, i, entry, title, hearts = true) {
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
  const heart = hearts ? songHeart(it) : '';
  const more = playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '';
- return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
-  '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button></td>' +
+ return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (moves ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
+  '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
   '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
@@ -317,9 +355,9 @@ export function appleTableHtml(entry, title, label, opts = {}) {
  const key = entry.key;
  const songs = entry.items.filter(it => it.kind === 'song');
  const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
- const toolbar = listToolbarHtml(key, label || title, info);
+ const toolbar = listToolbarHtml(key, label || title, info), moves = appleReorderable(entry);
  const body = info.items.length
-  ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts)).join('') + '</tbody></table>'
+  ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts, moves)).join('') + '</tbody></table>'
   : listEmptyHtml(key, info.query, label || title);
  return toolbar + body;
 }
@@ -340,10 +378,13 @@ function detailHead(r, entry, tracks) {
   acts = '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>' +
    '<span class="spacer"></span><button class="roundbtn" data-act="appleMore" data-ai="' + reg({collection: r.ref, title: meta.title, sub: r.sub, genre: r.genre, trackCount: null}) + '" data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(L.moreOptions(meta.title)) + '">' + icon('more') + '</button>';
  }
- const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('');
+ const hint = loaded && tracks ? appleOrderHint(entry) : '';
+ const genreChip = !meta.genre && loaded && entry.genreKey
+  ? playlistGenreChip('apple:' + entry.genreKey, () => entry.items.filter(it => it.kind === 'song').map(it => it.genreNames)) : '';
+ const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('') + genreChip;
  return '<div class="colhead">' + bigArtHtml(cover, 'cover') + '<div class="info"><div class="kind">' + esc(meta.kind) + '</div><h1>' + esc(meta.title) + '</h1>' +
   (meta.byline ? '<div class="madeby">' + esc(meta.byline) + '</div>' : '') +
-  '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + '</div></div>';
+  '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + (hint ? '<p class="plnote plhint">' + esc(hint) + '</p>' : '') + '</div></div>';
 }
 
 const isCollectionRoute = r => !!(r && r.ref && ((r.ref.kind === 'album' && r.view === 'albumTracks') || (r.ref.kind === 'playlist' && r.view === 'playlistTracks')));

@@ -12,11 +12,13 @@
 use banana_core::{
     discord::{CardLine, CardTime, DiscordCard, MemberName, OpenSongIn, SmallImage, WhenPaused},
     ids::{EntryId, TrackIdentity},
+    lyrics::{LyricLine, Lyrics, LyricsText},
     queue::Origin,
     session::{EntryView, QueueSnapshot},
 };
 use serde_json::{Map, Value, json};
 use std::{
+    collections::VecDeque,
     io::{self, Read, Write},
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
@@ -34,6 +36,13 @@ const OP_PONG: u32 = 4;
 const MAX_REPLY_FRAMES: usize = 16;
 /// Maximum time `Drop` waits for the RPC worker thread before detaching so quit cannot hang on a frozen pipe.
 const STOP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
+/// A line stays up this long at most when the next one is further off: a longer stretch is shown as the normal card.
+const LINE_HOLD_MS: u32 = 8_000;
+/// Updates of a window that a new lyric line may not use, kept free for a pause, a seek or a new song.
+const KEPT_FOR_CHANGES: usize = 1;
+/// Discord's Game SDK documentation allows 5 activity updates in 20 seconds; the RPC documentation names no number.
+const UPDATE_LIMIT: usize = 5;
+const UPDATE_WINDOW: Duration = Duration::from_secs(20);
 /// Drift threshold above which a playing position update counts as a seek or Repeat One restart.
 const SEEK_DRIFT_MS: u64 = 2000;
 
@@ -91,6 +100,39 @@ pub(crate) struct PresenceTrack {
     pub(crate) link: Option<String>,
     /// The user's choices, which are part of what is shown: a change is sent at once.
     pub(crate) card: DiscordCard,
+    /// The song's timed lyrics, only while the card shows lyrics.
+    pub(crate) lyrics: Option<Arc<Vec<LyricLine>>>,
+}
+
+/// The lines of timed lyrics, for the card. Plain lyrics have no line being sung.
+pub(crate) fn timed_lines(lyrics: &Lyrics) -> Option<Arc<Vec<LyricLine>>> {
+    match &lyrics.text {
+        LyricsText::Synced(lines) => Some(Arc::new(lines.clone())),
+        LyricsText::Plain(_) => None,
+    }
+}
+
+/// The line being sung at the song's position and the one after it, or `None` for the normal card: before the first
+/// line, in a long stretch without words, after the last line, and whenever the song does not play.
+fn sung(track: &PresenceTrack) -> Option<(&str, Option<&str>)> {
+    let lines = track.lyrics.as_deref().filter(|_| track.card.live_lyrics)?;
+    let now = track.elapsed_ms.filter(|_| track.playing)?;
+    let next = lines.partition_point(|line| line.at_ms <= now);
+    let at = next.checked_sub(1)?;
+    let started = lines[at].at_ms;
+    let until = lines.get(next).map(|line| line.at_ms);
+    let long = until.is_none_or(|until| until - started > LINE_HOLD_MS);
+    if long && now - started >= LINE_HOLD_MS {
+        return None;
+    }
+    let words = |line: &&LyricLine| !line.text.trim().is_empty();
+    // A short empty line keeps the words just sung; a long one is a break.
+    let current = match lines[..=at].iter().rev().find(words) {
+        Some(line) if words(&&lines[at]) || !long => line,
+        _ => return None,
+    };
+    let following = lines[next..].iter().find(words);
+    Some((current.text.trim(), following.map(|line| line.text.trim())))
 }
 
 /// The form of a cover's address that may go to Discord, or `None`. Only a plain `https` address on the public picture
@@ -247,6 +289,7 @@ pub(crate) fn presence_from_snapshot(
             .as_deref()
             .and_then(public_cover),
         link,
+        lyrics: None,
         title,
         artist,
         album,
@@ -279,6 +322,8 @@ pub(crate) struct Preview {
     artist_art: Option<String>,
     /// A sample song, shown before anything has been played.
     sample: bool,
+    /// A song of the Apple Music account, which must not stay here after that account is gone.
+    apple: bool,
 }
 
 /// The artist's picture for the preview. The page may draw only Banana's own art, so the desktop downloads the picture
@@ -352,10 +397,26 @@ pub(crate) fn preview_from_snapshot(
         art: art_path_of(entry).map(str::to_owned),
         artist_art: None,
         sample: false,
+        apple: is_apple(entry),
     })
 }
 
+fn is_apple(view: &EntryView) -> bool {
+    matches!(
+        view.entry.track.identity,
+        TrackIdentity::Catalog(_) | TrackIdentity::LibraryUpload(_)
+    )
+}
+
 impl Preview {
+    /// What stays in the preview when `snapshot` has no song to show: the last one, stopped. An Apple song stays only while one
+    /// is current, since it leaves the queue when its account does.
+    pub(crate) fn kept_after(self, snapshot: &QueueSnapshot, card: DiscordCard) -> Option<Self> {
+        let current =
+            matches!(snapshot, QueueSnapshot::Open { current: Some(view), .. } if is_apple(view));
+        (!self.apple || current).then(|| self.stopped(card))
+    }
+
     /// The address of the artist picture the card shows in its corner, when it shows one.
     pub(crate) fn artist_address(&self) -> Option<&str> {
         match self.track.card.small_image {
@@ -380,11 +441,20 @@ impl Preview {
                 artist_picture: None,
                 link: Some(BANANA_PAGE.into()),
                 card,
+                lyrics: None,
             },
             position_ms: 84_000,
             art: None,
             artist_art: None,
             sample: true,
+            apple: false,
+        }
+    }
+
+    /// The timed lyrics of the previewed song, so the preview shows what the card shows. The sample song keeps none.
+    pub(crate) fn set_lyrics(&mut self, lyrics: Option<Arc<Vec<LyricLine>>>) {
+        if !self.sample {
+            self.track.lyrics = lyrics;
         }
     }
 
@@ -404,6 +474,7 @@ impl Preview {
             ..p.track.clone()
         };
         if still(self) != still(shown)
+            || sung(&self.track) != sung(&shown.track)
             || self.art != shown.art
             || self.artist_art != shown.artist_art
             || self.sample != shown.sample
@@ -510,12 +581,28 @@ pub(crate) fn activity_payload(
             })
             .filter(|(_, text)| !text.is_empty())
             .collect();
-        let line = |at: usize| lines.get(at).map_or("", |(_, text)| text);
+        // With lyrics: the line being sung, the next one, then song and artist. The member list then says "Banana", so
+        // it never shows a lyric line.
+        let lyric = sung(t);
+        let names = [t.title.as_str(), t.artist.as_str()]
+            .into_iter()
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{00b7} ");
+        let line = |at: usize| match lyric {
+            Some((current, next)) => [current, next.unwrap_or_default(), names.as_str()][at],
+            None => lines.get(at).map_or("", |(_, text)| text),
+        };
+        let member = if lyric.is_some() {
+            MemberName::Banana
+        } else {
+            card.member_name
+        };
         let mut obj = Map::new();
         obj.insert("type".into(), json!(LISTENING));
         obj.insert(
             "status_display_type".into(),
-            json!(member_name(card.member_name, &lines)),
+            json!(member_name(member, &lines)),
         );
         obj.insert("details".into(), field(line(0))?);
         let state = match (line(1), t.playing) {
@@ -712,31 +799,112 @@ fn send_payload(pipe: &mut (impl Read + Write), payload: &Value) -> io::Result<b
     Ok(reply.get("evt").and_then(Value::as_str) != Some("ERROR"))
 }
 
+/// The activity updates of the last window, so there are never more than Discord takes.
+struct Pace {
+    window: Duration,
+    sent: VecDeque<Instant>,
+}
+
+impl Pace {
+    fn new(window: Duration) -> Self {
+        Self {
+            window,
+            sent: VecDeque::new(),
+        }
+    }
+
+    /// How long until the next update may go, or `None` when it may go now. `keep` slots stay free for later.
+    fn wait_keeping(&mut self, now: Instant, keep: usize) -> Option<Duration> {
+        while self
+            .sent
+            .front()
+            .is_some_and(|&at| now.saturating_duration_since(at) >= self.window)
+        {
+            self.sent.pop_front();
+        }
+        let full = self.sent.len().checked_sub(UPDATE_LIMIT - keep)?;
+        let oldest_in_the_way = self.sent.get(full)?;
+        Some((*oldest_in_the_way + self.window).saturating_duration_since(now))
+    }
+
+    fn wait(&mut self, now: Instant) -> Option<Duration> {
+        self.wait_keeping(now, 0)
+    }
+
+    fn note(&mut self, now: Instant) {
+        self.sent.push_back(now);
+    }
+}
+
+/// Waits for a free slot unless the frame is not wanted any more: false when Banana is quitting, Discord was turned off,
+/// or the wait outlived the card. A position that only moved on with the song is the same card.
+fn wait_for_slot(
+    shared: &(Mutex<SharedState>, Condvar),
+    pace: &mut Pace,
+    card: &Option<PresenceTrack>,
+) -> bool {
+    let (lock, cv) = shared;
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut waited = false;
+    loop {
+        if state.stop
+            || !state.enabled
+            || (waited && comparable_track(&state.track) != comparable_track(card))
+        {
+            return false;
+        }
+        let Some(wait) = pace.wait(Instant::now()) else {
+            return true;
+        };
+        waited = true;
+        state = cv
+            .wait_timeout_while(state, wait, |s| !s.stop && s.enabled)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
 /// Shows `track`, or nothing. Discord refuses a whole card for one picture or button it does not accept, so the song and
 /// the artist alone are tried next. When it refuses those too, the card is cleared, so an earlier song never stays up, and
-/// the error makes the worker connect and try again after the usual wait.
+/// the error makes the worker connect and try again after the usual wait. `false` when `slot` stopped it before Discord
+/// took any form, so what was asked for is not on the card.
 fn send_activity(
     pipe: &mut (impl Read + Write),
     track: Option<&PresenceTrack>,
     request: &mut u64,
     now_unix: u64,
-) -> io::Result<()> {
-    let mut payload = |track| {
+    // Asked before every frame; false stops without sending it.
+    slot: &mut dyn FnMut() -> bool,
+) -> io::Result<bool> {
+    let mut payload = |track: Option<&PresenceTrack>| {
         let payload = activity_payload(track, std::process::id(), *request, now_unix);
         *request = request.wrapping_add(1);
         payload
     };
-    if send_payload(pipe, &payload(track))? {
-        return Ok(());
+    if !slot() {
+        return Ok(false);
     }
-    if track.is_some() {
-        let mut plain = payload(track);
+    if send_payload(pipe, &payload(track))? {
+        return Ok(true);
+    }
+    if let Some(shown) = track {
+        // Without its pictures the lyric card would not name the song, so the second try is the normal card.
+        let mut plain = payload(Some(&PresenceTrack {
+            lyrics: None,
+            ..shown.clone()
+        }));
         if let Some(card) = plain["args"]["activity"].as_object_mut() {
             card.remove("assets");
             card.remove("buttons");
         }
+        if !slot() {
+            return Ok(false);
+        }
         if send_payload(pipe, &plain)? {
-            return Ok(());
+            return Ok(true);
+        }
+        if !slot() {
+            return Ok(false);
         }
         send_payload(pipe, &payload(None))?;
     }
@@ -751,8 +919,25 @@ fn send_activity(
 struct SharedState {
     enabled: bool,
     track: Option<PresenceTrack>,
+    /// When `track` was handed in: its elapsed time was true then.
+    taken: Option<Instant>,
     stop: bool,
     version: u64,
+}
+
+impl SharedState {
+    /// The wanted card with a playing song's elapsed time brought up to now, so an update held back for a slot still
+    /// carries the moment the song really started.
+    fn current_track(&self) -> Option<PresenceTrack> {
+        let mut track = self.track.clone()?;
+        if track.playing
+            && let Some(taken) = self.taken
+        {
+            let age = u32::try_from(taken.elapsed().as_millis()).unwrap_or(u32::MAX);
+            track.elapsed_ms = track.elapsed_ms.map(|elapsed| elapsed.saturating_add(age));
+        }
+        Some(track)
+    }
 }
 
 /// Background worker that owns the optional Discord IPC named pipe.
@@ -779,11 +964,28 @@ impl DiscordPresence {
         opener: Box<dyn FnMut() -> Option<P> + Send>,
         reconnect_interval: Duration,
     ) -> Self {
+        Self::start_paced(client_id, opener, reconnect_interval, UPDATE_WINDOW)
+    }
+
+    fn start_paced<P: Read + Write + Send + 'static>(
+        client_id: Option<String>,
+        opener: Box<dyn FnMut() -> Option<P> + Send>,
+        reconnect_interval: Duration,
+        window: Duration,
+    ) -> Self {
         let shared = Arc::new((Mutex::new(SharedState::default()), Condvar::new()));
         let worker_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("banana-discord-rpc".into())
-            .spawn(move || run_worker(worker_shared, client_id, opener, reconnect_interval))
+            .spawn(move || {
+                run_worker(
+                    worker_shared,
+                    client_id,
+                    opener,
+                    reconnect_interval,
+                    Pace::new(window),
+                )
+            })
             .ok();
         Self { shared, thread }
     }
@@ -811,6 +1013,7 @@ impl DiscordPresence {
         }
         state.enabled = enabled;
         state.track = if enabled { track } else { None };
+        state.taken = Some(Instant::now());
         state.version = state.version.wrapping_add(1);
         cv.notify_one();
     }
@@ -859,9 +1062,18 @@ fn needs_update(
     next: &Option<PresenceTrack>,
     now_unix: u64,
 ) -> bool {
-    if !sent_once || comparable_track(next) != comparable_track(last_sent) {
+    if !sent_once
+        || comparable_track(next) != comparable_track(last_sent)
+        || next.as_ref().and_then(sung) != last_sent.as_ref().and_then(sung)
+    {
         return true;
     }
+    moved(last_sent_start, next, now_unix)
+}
+
+/// True when the song's start as Discord has it no longer fits: a seek, a Repeat one restart, or a time that appeared or
+/// went.
+fn moved(last_sent_start: Option<u64>, next: &Option<PresenceTrack>, now_unix: u64) -> bool {
     let start = next.as_ref().and_then(|track| start_ms(track, now_unix));
     match (last_sent_start, start) {
         (Some(prev), Some(curr)) => prev.abs_diff(curr) > SEEK_DRIFT_MS,
@@ -874,6 +1086,7 @@ fn needs_update(
 fn comparable_track(track: &Option<PresenceTrack>) -> Option<PresenceTrack> {
     track.clone().map(|track| PresenceTrack {
         elapsed_ms: None,
+        lyrics: None,
         ..track
     })
 }
@@ -883,6 +1096,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
     client_id: Option<String>,
     mut opener: Box<dyn FnMut() -> Option<P> + Send>,
     reconnect_interval: Duration,
+    mut pace: Pace,
 ) {
     let mut pipe: Option<P> = None;
     let mut last_sent: Option<PresenceTrack> = None;
@@ -923,7 +1137,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
                         sent_once,
                         &last_sent,
                         last_sent_start,
-                        &state.track,
+                        &state.current_track(),
                         now_unix,
                     ))
             {
@@ -932,12 +1146,16 @@ fn run_worker<P: Read + Write + Send + 'static>(
                     .wait_while(state, |s| !s.stop && s.version == seen)
                     .unwrap_or_else(|e| e.into_inner());
             }
-            (state.enabled, state.track.clone(), state.stop)
+            (state.enabled, state.current_track(), state.stop)
         };
 
         if !enabled || stop {
             if let Some(mut handle) = pipe.take() {
-                let _ = send_activity(&mut handle, None, &mut request, unix_now_ms());
+                // Clearing the card never waits for a slot; it still counts towards the ones that follow.
+                let _ = send_activity(&mut handle, None, &mut request, unix_now_ms(), &mut || {
+                    pace.note(Instant::now());
+                    true
+                });
             }
             last_sent = None;
             last_sent_start = None;
@@ -979,18 +1197,52 @@ fn run_worker<P: Read + Write + Send + 'static>(
             continue;
         }
 
+        // A new lyric line alone leaves a slot free; a pause, a seek or a new song may use every one.
+        let only_words = sent_once
+            && comparable_track(&track) == comparable_track(&last_sent)
+            && !moved(last_sent_start, &track, send_unix);
+        let keep = if only_words { KEPT_FOR_CHANGES } else { 0 };
+        // No slot free: wait, then start over, so only the newest state is sent.
+        if let Some(wait) = pace.wait_keeping(Instant::now(), keep) {
+            let (lock, cv) = &*shared;
+            let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            drop(
+                cv.wait_timeout_while(state, wait, |s| {
+                    !s.stop
+                        && s.enabled
+                        && comparable_track(&s.track) == comparable_track(&track)
+                        && !(only_words
+                            && moved(last_sent_start, &s.current_track(), unix_now_ms()))
+                })
+                .unwrap_or_else(|e| e.into_inner()),
+            );
+            continue;
+        }
+
         if let Some(handle) = pipe.as_mut() {
-            if send_activity(handle, track.as_ref(), &mut request, send_unix).is_ok() {
-                last_sent_start = track.as_ref().and_then(|track| start_ms(track, send_unix));
-                last_sent = track;
-                sent_once = true;
-            } else {
-                // Pipe closed or errored, or every form refused: drop quietly and reconnect lazily later.
-                pipe = None;
-                last_sent = None;
-                last_sent_start = None;
-                sent_once = false;
-                next_connect = Instant::now() + reconnect_interval;
+            let mut slot = || {
+                let free = wait_for_slot(&shared, &mut pace, &track);
+                if free {
+                    pace.note(Instant::now());
+                }
+                free
+            };
+            match send_activity(handle, track.as_ref(), &mut request, send_unix, &mut slot) {
+                Ok(true) => {
+                    last_sent_start = track.as_ref().and_then(|track| start_ms(track, send_unix));
+                    last_sent = track;
+                    sent_once = true;
+                }
+                // Given up before Discord took it: the next turn looks at the newest state.
+                Ok(false) => {}
+                Err(_) => {
+                    // Pipe closed or errored, or every form refused: drop quietly and reconnect lazily later.
+                    pipe = None;
+                    last_sent = None;
+                    last_sent_start = None;
+                    sent_once = false;
+                    next_connect = Instant::now() + reconnect_interval;
+                }
             }
         }
     }
@@ -1041,6 +1293,7 @@ mod tests {
             playing,
             play_pending: false,
             position_ms,
+            crossfade_ms: None,
             picks: Vec::new(),
             lane: Vec::new(),
             tail: Vec::new(),
@@ -1079,6 +1332,7 @@ mod tests {
 
     fn song() -> PresenceTrack {
         PresenceTrack {
+            lyrics: None,
             entry: EntryId::from_raw(1),
             title: "Midnight City".into(),
             artist: "M83".into(),
@@ -1542,6 +1796,31 @@ mod tests {
     }
 
     #[test]
+    fn an_apple_song_leaves_the_preview_when_it_leaves_the_queue() {
+        use banana_core::ids::CatalogId;
+        let card = DiscordCard::default();
+        for apple in [true, false] {
+            let mut snapshot = sample_snapshot("Song", "Artist", None, true, 1_000, Some(200_000));
+            if apple
+                && let QueueSnapshot::Open {
+                    current: Some(view),
+                    ..
+                } = &mut snapshot
+            {
+                view.entry.track.identity =
+                    TrackIdentity::Catalog(CatalogId::new("1487438787").expect("id"));
+            }
+            let kept = preview_from_snapshot(&snapshot, card, no_art, |_| None).expect("a song");
+            assert!(kept.clone().kept_after(&snapshot, card).is_some());
+            let mut empty = snapshot;
+            if let QueueSnapshot::Open { current, .. } = &mut empty {
+                *current = None;
+            }
+            assert_eq!(kept.kept_after(&empty, card).is_some(), !apple);
+        }
+    }
+
+    #[test]
     fn the_preview_is_sent_again_only_for_a_change_or_a_jump() {
         let preview = |playing, position, card| {
             let snapshot =
@@ -1847,9 +2126,11 @@ mod tests {
                 }
             }
         });
-        let presence = DiscordPresence::start_with(
+        // A short window: this test is about refusals and sends more than five frames.
+        let presence = DiscordPresence::start_paced(
             Some("1234567890".into()),
             Box::new(move || TcpStream::connect(addr).ok()),
+            Duration::from_millis(50),
             Duration::from_millis(50),
         );
         let next = || rx.recv_timeout(Duration::from_secs(10)).expect("activity");
@@ -1936,6 +2217,7 @@ mod tests {
         presence.update(
             true,
             Some(PresenceTrack {
+                lyrics: None,
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
@@ -1960,6 +2242,7 @@ mod tests {
         presence.update(
             true,
             Some(PresenceTrack {
+                lyrics: None,
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
@@ -2005,6 +2288,7 @@ mod tests {
         presence.update(
             true,
             Some(PresenceTrack {
+                lyrics: None,
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
@@ -2028,6 +2312,357 @@ mod tests {
     }
 
     #[test]
+    fn a_fifth_update_fills_the_window_and_the_next_waits_for_the_oldest_to_leave() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut pace = Pace::new(UPDATE_WINDOW);
+        for second in 0..5 {
+            assert_eq!(pace.wait(at(second)), None);
+            pace.note(at(second));
+        }
+        assert_eq!(pace.wait(at(5)), Some(Duration::from_secs(15)));
+        assert_eq!(pace.wait(at(20)), None);
+        pace.note(at(20));
+        assert_eq!(pace.wait(at(20)), Some(Duration::from_secs(1)));
+        // A quiet spell empties the window, so the first change after it goes at once.
+        assert_eq!(pace.wait(at(120)), None);
+        // Clears go over the limit; the next update waits until there is room again.
+        for _ in 0..7 {
+            pace.note(at(200));
+        }
+        assert_eq!(pace.wait(at(210)), Some(Duration::from_secs(10)));
+    }
+
+    /// A Discord that accepts everything and reports the activity of each update, null for a clear.
+    fn accepting_discord() -> (std::net::SocketAddr, std::sync::mpsc::Receiver<Value>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut pipe, _) = listener.accept().expect("accept client");
+            read_frame(&mut pipe).expect("handshake");
+            let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
+                .expect("encode ready");
+            pipe.write_all(&ready).expect("write ready");
+            while let Ok((_, message)) = read_frame(&mut pipe) {
+                let ack = encode_frame(
+                    OP_FRAME,
+                    &json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": message["nonce"]}),
+                )
+                .expect("encode ack");
+                let activity = message["args"]["activity"].clone();
+                if pipe.write_all(&ack).is_err() || tx.send(activity).is_err() {
+                    break;
+                }
+            }
+        });
+        (addr, rx)
+    }
+
+    fn paced(window: Duration) -> (DiscordPresence, std::sync::mpsc::Receiver<Value>) {
+        let (addr, rx) = accepting_discord();
+        let presence = DiscordPresence::start_paced(
+            Some("1234567890".into()),
+            Box::new(move || std::net::TcpStream::connect(addr).ok()),
+            Duration::from_millis(50),
+            window,
+        );
+        (presence, rx)
+    }
+
+    fn numbered(number: u32) -> PresenceTrack {
+        PresenceTrack {
+            title: format!("Song {number}"),
+            ..song()
+        }
+    }
+
+    #[test]
+    fn skipping_fast_sends_five_updates_and_then_only_the_newest() {
+        let (presence, updates) = paced(Duration::from_secs(2));
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(10))
+                .expect("update")
+        };
+        for number in 1..=5 {
+            presence.update(true, Some(numbered(number)));
+            assert_eq!(next()["details"], format!("Song {number}"));
+        }
+        for number in 6..=9 {
+            presence.update(true, Some(numbered(number)));
+        }
+        assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(next()["details"], "Song 9");
+        assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(presence);
+    }
+
+    #[test]
+    fn a_held_back_update_still_says_when_the_song_started() {
+        let (presence, updates) = paced(Duration::from_secs(2));
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(10))
+                .expect("update")
+        };
+        for number in 1..=5 {
+            presence.update(true, Some(numbered(number)));
+            next();
+        }
+        let started = unix_now_ms() - 10_000;
+        presence.update(
+            true,
+            Some(PresenceTrack {
+                playing: true,
+                elapsed_ms: Some(10_000),
+                ..numbered(6)
+            }),
+        );
+        let held = next();
+        let start = held["timestamps"]["start"].as_u64().expect("a start time");
+        assert!(start.abs_diff(started) < 500, "{start} vs {started}");
+        drop(presence);
+    }
+
+    #[test]
+    fn a_refused_cards_second_try_is_dropped_when_the_song_changes_while_it_waits() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, updates) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut pipe, _) = listener.accept().expect("accept");
+            read_frame(&mut pipe).expect("handshake");
+            let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
+                .expect("encode ready");
+            pipe.write_all(&ready).expect("write ready");
+            while let Ok((_, message)) = read_frame(&mut pipe) {
+                let activity = message["args"]["activity"].clone();
+                let evt = (activity["details"] == "Song 5").then_some("ERROR");
+                let ack = encode_frame(
+                    OP_FRAME,
+                    &json!({"cmd": "SET_ACTIVITY", "evt": evt, "nonce": message["nonce"]}),
+                )
+                .expect("encode ack");
+                if pipe.write_all(&ack).is_err() || tx.send(activity).is_err() {
+                    break;
+                }
+            }
+        });
+        let presence = DiscordPresence::start_paced(
+            Some("1234567890".into()),
+            Box::new(move || std::net::TcpStream::connect(addr).ok()),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+        );
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(10))
+                .expect("update")
+        };
+        // The fifth card takes the last slot and is refused, so its second try has to wait.
+        for number in 1..=5 {
+            presence.update(true, Some(numbered(number)));
+            assert_eq!(next()["details"], format!("Song {number}"));
+        }
+        presence.update(true, Some(numbered(6)));
+        assert_eq!(next()["details"], "Song 6");
+        drop(presence);
+    }
+
+    #[test]
+    fn a_refused_cards_second_try_still_goes_while_the_song_plays_on() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, updates) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut pipe, _) = listener.accept().expect("accept");
+            read_frame(&mut pipe).expect("handshake");
+            let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
+                .expect("encode ready");
+            pipe.write_all(&ready).expect("write ready");
+            while let Ok((_, message)) = read_frame(&mut pipe) {
+                let activity = message["args"]["activity"].clone();
+                let evt = (activity["details"] == "Song 5").then_some("ERROR");
+                let ack = encode_frame(
+                    OP_FRAME,
+                    &json!({"cmd": "SET_ACTIVITY", "evt": evt, "nonce": message["nonce"]}),
+                )
+                .expect("encode ack");
+                if pipe.write_all(&ack).is_err() || tx.send(activity).is_err() {
+                    break;
+                }
+            }
+        });
+        let presence = DiscordPresence::start_paced(
+            Some("1234567890".into()),
+            Box::new(move || std::net::TcpStream::connect(addr).ok()),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+        );
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(10))
+                .expect("update")
+        };
+        for number in 1..=4 {
+            presence.update(true, Some(numbered(number)));
+            next();
+        }
+        let playing = |elapsed_ms| PresenceTrack {
+            playing: true,
+            elapsed_ms: Some(elapsed_ms),
+            ..numbered(5)
+        };
+        let began = Instant::now();
+        presence.update(true, Some(playing(0)));
+        assert!(next()["assets"].is_object());
+        // The core reports the position four times a second while the plain card waits for a slot.
+        let plain = loop {
+            let elapsed = u32::try_from(began.elapsed().as_millis()).expect("short");
+            presence.update(true, Some(playing(elapsed)));
+            if let Ok(card) = updates.recv_timeout(Duration::from_millis(100)) {
+                break card;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "never sent");
+        };
+        assert_eq!(plain["details"], "Song 5");
+        assert!(plain["assets"].is_null(), "{plain}");
+        drop(presence);
+    }
+
+    /// Made up lines: two close together, a short empty one, a long break and a last one.
+    fn singing(elapsed_ms: u32) -> PresenceTrack {
+        let line = |at_ms, text: &str| LyricLine {
+            at_ms,
+            text: text.into(),
+        };
+        PresenceTrack {
+            playing: true,
+            elapsed_ms: Some(elapsed_ms),
+            lyrics: Some(Arc::new(vec![
+                line(5_000, "Paper boats at noon"),
+                line(8_000, "the rain came after three"),
+                line(11_000, ""),
+                line(13_000, "one boat for the river"),
+                line(16_000, ""),
+                line(40_000, "one boat for the sea"),
+            ])),
+            card: DiscordCard {
+                live_lyrics: true,
+                ..DiscordCard::default()
+            },
+            ..song()
+        }
+    }
+
+    #[test]
+    fn live_lyrics_show_the_line_being_sung_and_the_next_with_song_and_artist_under_them() {
+        let card = activity(&singing(9_000));
+        assert_eq!(card["details"], "the rain came after three");
+        assert_eq!(card["state"], "one boat for the river");
+        let song = song();
+        assert_eq!(
+            card["assets"]["large_text"],
+            format!("{} \u{00b7} {}", song.title, song.artist)
+        );
+        // The member list says Banana, never a line.
+        assert_eq!(card["status_display_type"], 0);
+        // A short empty line keeps the words just sung.
+        assert_eq!(
+            activity(&singing(12_000))["details"],
+            "the rain came after three"
+        );
+    }
+
+    #[test]
+    fn the_normal_card_shows_where_there_is_no_line_being_sung() {
+        let normal = song().title;
+        // Before the first line, in a long break, and long after the last.
+        for at in [1_000, 17_000, 30_000, 49_000] {
+            assert_eq!(activity(&singing(at))["details"], normal, "at {at}");
+        }
+        assert_eq!(
+            activity(&singing(47_000))["details"],
+            "one boat for the sea"
+        );
+        let paused = PresenceTrack {
+            playing: false,
+            elapsed_ms: None,
+            ..singing(9_000)
+        };
+        assert_eq!(activity(&paused)["details"], normal);
+        let off = PresenceTrack {
+            card: DiscordCard::default(),
+            ..singing(9_000)
+        };
+        assert_eq!(activity(&off)["details"], normal);
+    }
+
+    #[test]
+    fn a_new_line_is_an_update_and_leaves_one_slot_for_changes() {
+        let now = 1_000_000;
+        let shown = Some(singing(6_000));
+        let start = shown.as_ref().and_then(|track| start_ms(track, now));
+        let later = |ms: u32| Some(singing(6_000 + ms));
+        assert!(!needs_update(
+            true,
+            &shown,
+            start,
+            &later(1_000),
+            now + 1_000
+        ));
+        assert!(needs_update(
+            true,
+            &shown,
+            start,
+            &later(3_000),
+            now + 3_000
+        ));
+
+        let mut pace = Pace::new(UPDATE_WINDOW);
+        let at = Instant::now();
+        for _ in 0..UPDATE_LIMIT - KEPT_FOR_CHANGES {
+            pace.note(at);
+        }
+        assert!(pace.wait_keeping(at, KEPT_FOR_CHANGES).is_some());
+        assert!(pace.wait(at).is_none());
+    }
+
+    #[test]
+    fn turning_off_or_quitting_clears_the_card_without_waiting_for_a_slot() {
+        let (presence, updates) = paced(Duration::from_secs(60));
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(3))
+                .expect("update")
+        };
+        for number in 1..=5 {
+            presence.update(true, Some(numbered(number)));
+            next();
+        }
+        presence.update(true, Some(numbered(6)));
+        presence.update(false, None);
+        assert!(next().is_null());
+
+        let (presence, updates) = paced(Duration::from_secs(60));
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(3))
+                .expect("update")
+        };
+        for number in 1..=5 {
+            presence.update(true, Some(numbered(number)));
+            next();
+        }
+        presence.update(true, Some(numbered(6)));
+        let quitting = Instant::now();
+        drop(presence);
+        assert!(quitting.elapsed() < STOP_JOIN_TIMEOUT + Duration::from_millis(200));
+        assert!(next().is_null());
+    }
+
+    #[test]
     fn drop_returns_within_bound_when_pipe_hangs() {
         use std::net::{TcpListener, TcpStream};
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind hanging server");
@@ -2048,6 +2683,7 @@ mod tests {
         presence.update(
             true,
             Some(PresenceTrack {
+                lyrics: None,
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
@@ -2075,6 +2711,7 @@ mod tests {
     #[test]
     fn seek_or_restart_triggers_update_while_normal_tick_does_not() {
         let track_a = Some(PresenceTrack {
+            lyrics: None,
             entry: EntryId::from_raw(1),
             cover: None,
             link: None,

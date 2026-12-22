@@ -54,6 +54,24 @@ pub struct Preferences {
     /// value this build does not know, without touching the rest of the file.
     #[serde(deserialize_with = "or_default")]
     pub discord_card: DiscordCard,
+    /// Look up lyrics on LRCLIB for a song with none of its own. Off until the user turns it on.
+    pub online_lyrics: bool,
+    /// The user's local playlist genre labels, in oldest-first order.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub playlist_genres: Vec<(String, String)>,
+    /// An Apple Music sign out that was asked for and not yet answered, so the next start does it. Yes or no only.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub apple_sign_out_owed: bool,
+    /// What the Apple Music player last said about a sign-in on this PC: yes, no, or not known. Banana starts the player by
+    /// itself only when there may be one. Yes or no only.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub apple_signed_in: Option<bool>,
 }
 
 impl Default for Preferences {
@@ -74,6 +92,61 @@ impl Default for Preferences {
             watch_folders: false,
             discord: false,
             discord_card: DiscordCard::default(),
+            online_lyrics: false,
+            playlist_genres: Vec::new(),
+            apple_sign_out_owed: false,
+            apple_signed_in: None,
+        }
+    }
+}
+
+const MAX_PLAYLIST_GENRES: usize = 512;
+
+impl Preferences {
+    pub fn playlist_genre(&self, key: &str) -> Option<&str> {
+        self.playlist_genres
+            .iter()
+            .find(|(id, _)| id == key)
+            .map(|(_, genre)| genre.as_str())
+    }
+
+    pub fn set_playlist_genre(&mut self, key: String, genre: Option<String>) -> bool {
+        let valid_key = key.strip_prefix("apple:").is_some_and(|id| {
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        }) || key.strip_prefix("local:").is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 250
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        });
+        if !valid_key
+            || genre.as_ref().is_some_and(|name| {
+                name.trim().is_empty()
+                    || name.len() > 384
+                    || name.chars().count() > 96
+                    || name.chars().any(char::is_control)
+                    || name.eq_ignore_ascii_case("music")
+            })
+        {
+            return false;
+        }
+        self.playlist_genres.retain(|(id, _)| id != &key);
+        if let Some(genre) = genre {
+            if self.playlist_genres.len() == MAX_PLAYLIST_GENRES {
+                self.playlist_genres.remove(0);
+            }
+            self.playlist_genres.push((key, genre));
+        }
+        true
+    }
+
+    fn normalize_playlist_genres(&mut self) {
+        for (key, genre) in std::mem::take(&mut self.playlist_genres) {
+            self.set_playlist_genre(key, Some(genre));
         }
     }
 }
@@ -89,7 +162,7 @@ where
 }
 
 /// Hard cap on the stored preference document in bytes.
-pub const MAX_PREFS_BYTES: usize = 16_384;
+pub const MAX_PREFS_BYTES: usize = 368_640;
 
 /// Persistence boundary for the preference document.
 pub trait PrefsBackend {
@@ -138,6 +211,7 @@ pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
                     }
                     prefs.volume = prefs.volume.min(100);
                     prefs.sound = prefs.sound.sanitized();
+                    prefs.normalize_playlist_genres();
                     (prefs, None)
                 }
                 Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),
@@ -149,12 +223,13 @@ pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
 
 /// Serializes the allowlisted fields only and writes them atomically.
 pub fn save_prefs(b: &mut dyn PrefsBackend, p: &Preferences) -> std::io::Result<()> {
-    let normalized = Preferences {
+    let mut normalized = Preferences {
         schema: 1,
         volume: p.volume.min(100),
         sound: p.sound.sanitized(),
         ..p.clone()
     };
+    normalized.normalize_playlist_genres();
     let bytes = serde_json::to_vec(&normalized).map_err(|_| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,

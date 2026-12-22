@@ -81,6 +81,72 @@ fn sign_in_and_sign_out_reach_the_helper() {
 }
 
 #[test]
+fn the_core_thread_hears_who_is_signed_in_and_again_after_a_refused_sign_out() {
+    use banana_apple::protocol::{AuthStatus, Received};
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let auth = |state, reply_to| {
+        WorkerMsg::Notice(Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state,
+                reason: None,
+            }),
+            reply_to,
+        }))
+    };
+    rig.worker.handle(auth(AuthState::SignedIn, None), &mut out);
+    rig.worker.handle(auth(AuthState::SignedIn, None), &mut out);
+    rig.worker
+        .handle(WorkerMsg::Requests(vec![AppleRequest::SignOut]), &mut out);
+    // Apple's script refused.
+    rig.worker
+        .handle(auth(AuthState::SignedIn, Some(1)), &mut out);
+    rig.worker
+        .handle(auth(AuthState::SignedOut, None), &mut out);
+    let told: Vec<bool> = out
+        .iter()
+        .filter_map(|o| match o {
+            WorkerOut::SignedIn(signed_in) => Some(*signed_in),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [true, true, false]);
+}
+
+#[test]
+fn the_core_thread_hears_when_a_sign_out_is_owed_and_when_it_is_done() {
+    use banana_apple::protocol::{AuthStatus, Received};
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let owed = |out: &[WorkerOut]| -> Vec<bool> {
+        out.iter()
+            .filter_map(|o| match o {
+                WorkerOut::SignOutOwed(owed) => Some(*owed),
+                _ => None,
+            })
+            .collect()
+    };
+    rig.worker
+        .handle(WorkerMsg::Requests(vec![AppleRequest::SignOut]), &mut out);
+    assert_eq!(owed(&out), [true]);
+    out.clear();
+    // The port numbers its commands from one.
+    rig.worker.handle(
+        WorkerMsg::Notice(Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state: AuthState::SignedOut,
+                reason: None,
+            }),
+            reply_to: Some(1),
+        })),
+        &mut out,
+    );
+    assert_eq!(owed(&out), [false]);
+}
+
+#[test]
 fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
     for new_sign_in in [false, true] {
         let mut rig = new_rig(&[]).showing();
@@ -378,6 +444,37 @@ fn the_page_s_sign_out_forgets_the_storefront_of_the_account() {
     assert!(rig.worker.storefront.is_some(), "read for the evidence");
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     assert!(rig.worker.storefront.is_none());
+}
+
+/// A restarted helper signs the account in again before the owed sign-out reaches it.
+#[test]
+fn an_account_with_an_owed_sign_out_is_not_used_until_the_helper_answers() {
+    let account = |out: &[WorkerOut]| {
+        (events(out).iter()).any(|e| matches!(e, AppleEvent::Account(AppleAccount::SignedIn(_))))
+    };
+    let mut rig = new_rig(&[]);
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(account);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Recovering)));
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Ready)));
+    assert_eq!(rig.port.take(), ["signOut", "signOut"]);
+    let before = rig.sent();
+    let mut out = rig.send(auth(AuthState::SignedIn));
+    out.extend(rig.drain(Duration::from_millis(100)));
+    assert!(!account(&out), "{out:?}");
+    assert_eq!(rig.sent(), before, "no storefront read");
+    // Its refusal names the sign-out: the account is in use again.
+    rig.send(WorkerMsg::Notice(Notice::Event(Received {
+        event: Event::AuthStatus(AuthStatus {
+            configured: true,
+            state: AuthState::SignedIn,
+            reason: None,
+        }),
+        reply_to: Some(1),
+    })));
+    rig.until(account);
+    assert!(rig.sent().len() > before.len());
 }
 
 #[test]
@@ -717,4 +814,81 @@ fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_brow
     );
     assert!(!rig.worker.browse.connected);
     assert!(rig.worker.storefront.is_none());
+}
+
+/// The router clears the whole queue, local songs too, when it cannot tell that the account is the same. One read that
+/// fails in passing, as right after a helper restart, must not come to that.
+#[test]
+fn an_evidence_read_that_fails_in_passing_is_asked_again() {
+    for library in [false, true] {
+        let mut rig = new_rig(&[]);
+        // The tries are counted from the sign-in, not from the start of Banana.
+        rig.worker.clock -= Duration::from_secs(600);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.library = vec!["i.one"];
+            if library {
+                a.library_status = Some(500);
+            } else {
+                a.storefront_limited = 1;
+            }
+        }
+        rig.send(auth(AuthState::SignedIn));
+        wait_for_request(
+            &mut rig,
+            if library {
+                "/library/songs"
+            } else {
+                "/storefront"
+            },
+        );
+        rig.link.0.lock().unwrap().library_status = None;
+        let out = rig.until(|seen| evidence_events(seen) > 0);
+        assert!(
+            events(&out).iter().any(|e| matches!(
+                e,
+                AppleEvent::Account(AppleAccount::SignedIn(Some(AccountEvidence {
+                    library_fingerprint: Some(_),
+                    ..
+                })))
+            )),
+            "library {library}: {out:?}"
+        );
+    }
+}
+
+/// Reads sent to a helper that is gone are never answered. They must not hold the slots the next sign-in check needs.
+#[test]
+fn reads_of_a_lost_helper_free_their_slots_at_once() {
+    let mut rig = signed_in_rig(&[]);
+    rig.link.0.lock().unwrap().hold_search = true;
+    for id in 0..MAX_IN_FLIGHT as u32 {
+        rig.send(search(id));
+    }
+    assert_eq!(rig.worker.catalog.in_flight(), MAX_IN_FLIGHT);
+    rig.link
+        .0
+        .lock()
+        .unwrap()
+        .inbox
+        .push_back(Notice::Status(Status::Recovering));
+    let end = Instant::now() + Duration::from_secs(2);
+    while rig.worker.catalog.in_flight() > 0 {
+        assert!(Instant::now() < end, "the slots are still taken");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// An account nobody could check keeps the old queue only for a short while, however slowly the reads fail.
+#[test]
+fn the_evidence_is_not_asked_for_again_long_after_the_sign_in() {
+    let mut rig = new_rig(&[]);
+    rig.worker.evidence_since = rig.worker.now();
+    assert!(!rig.worker.ask_evidence_again(&CatalogError::Forbidden));
+    assert!(rig.worker.ask_evidence_again(&CatalogError::Timeout));
+    rig.worker.clock = Instant::now()
+        .checked_sub(EVIDENCE_WINDOW + Duration::from_secs(1))
+        .expect("the computer has been on for a while");
+    rig.worker.evidence_since = Duration::ZERO;
+    assert!(!rig.worker.ask_evidence_again(&CatalogError::Timeout));
 }

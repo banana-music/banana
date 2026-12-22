@@ -142,7 +142,7 @@ test('SoundCloud items expose their real canonical link in menus, the dialog and
  Lib.songs.delete(item.id);
 });
 
-test('Copy actions report success and failure through the clipboard, and Share prefers system share then copies', async () => {
+test('Copy actions report success and failure through the clipboard, and Share copies a link or says there is none', async () => {
  reset();
  const id = localSong();
  Object.assign(song(id), { format: 'FLAC', filePath: 'C:\\Music\\Song 1.flac' });
@@ -179,21 +179,12 @@ test('Copy actions report success and failure through the clipboard, and Share p
   assert.equal(copied, 'Artist One - Song 1');
   assert.match(toastEl.innerHTML, /Copied artist and title/);
  });
- // System share is used when available and receives the same copy text, also without the local file path.
- let shared = null;
- await withNavigator({ share: async payload => { shared = payload; }, clipboard: { writeText: async () => { throw new Error('must not copy'); } } }, async () => {
-  assert.equal(await info.shareSong(id), true);
-  assert.equal(shared.title, 'Song 1');
-  assert.equal(shared.text, info.songInfo(id).copy.info);
-  assert.doesNotMatch(shared.text, /File:|C:\\Music\\Song 1\.flac/, 'Share never reveals the local file path');
-  assert.match(toastEl.innerHTML, /Shared/);
- });
- // Without system share, Share falls back to copying song info.
+ // A song on this PC has no link: Share copies title and artist and says so. The system share sheet is never opened.
  copied = null;
- await withNavigator({ clipboard: { writeText: async text => { copied = text; } } }, async () => {
+ await withNavigator({ share: async () => { throw new Error('must not share'); }, clipboard: { writeText: async text => { copied = text; } } }, async () => {
   assert.equal(await info.shareSong(id), true);
-  assert.equal(copied, info.songInfo(id).copy.info);
-  assert.match(toastEl.innerHTML, /Copied song info for sharing\./);
+  assert.equal(copied, 'Song 1 by Artist One');
+  assert.match(toastEl.innerHTML, /No link for this song\. Copied title and artist\./);
  });
  await withNavigator({}, async () => {
   assert.equal(await info.copySongField(id, 'copyTitle'), false, 'no clipboard and no execCommand fails calmly');
@@ -201,23 +192,15 @@ test('Copy actions report success and failure through the clipboard, and Share p
  });
 });
 
-test('Now Playing shows sleep timer and song info controls, and info is disabled when nothing plays', () => {
+test('Now Playing shows the lyrics toggle where song info was, beside the sleep timer', () => {
  reset();
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing: false, position_ms: 0, picks: [], lane: [] } });
- let np = env.el('#np').innerHTML;
+ const np = env.el('#np').innerHTML;
  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns">/);
  assert.match(np, /<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">[^]*?<\/button><\/span><\/div>/);
- assert.match(np, /<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits" disabled>/);
+ assert.match(np, /data-act="openFS"[^]*?<\/button><button class="iconbtn" data-act="lyrics" aria-pressed="false" aria-label="Show lyrics" title="Show lyrics">[^]*?<\/button><button class="iconbtn sleepbtn"/);
  assert.match(np, /<button class="iconbtn sleepbtn" data-act="sleepMenu" aria-label="Sleep timer" aria-haspopup="menu" aria-expanded="false" title="Sleep timer">/);
- localSong(); snapshot(true, 600);
- np = env.el('#np').innerHTML;
- assert.match(np, /<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits">/);
- assert.doesNotMatch(np, /data-act="songInfo"[^>]* disabled/);
- fire('click', { target: button({ act: 'songInfo' }) });
- assert.equal(dialog.open, true, 'the Now Playing info button opens the current song dialog');
- assert.ok(dialog.innerHTML.includes('Song 1'));
- fire('click', { target: button({ act: 'closeInfo' }) });
- assert.equal(dialog.open, false);
+ assert.doesNotMatch(np, /data-act="songInfo"/, 'song info stays in the song menu and full screen');
 });
 
 test('the sleep menu starts 15, 30 and 60 minute timers, shows the countdown, extends and cancels', () => {
@@ -344,8 +327,32 @@ test('a modal dialog owns Esc over the full-screen view, and the keys that act o
  } finally { document.querySelector = realQuery; if (fsMod.fsOpen()) fsMod.closeFullscreen(); }
 });
 
-test('an expired minute timer clears first and pauses only if music is playing', () => {
+test('a minute timer is handed to the host, which pauses; the page sends no pause of its own', () => {
  reset();
+ localSong(); snapshot(true, 700);
+ env.take();
+ assert.equal(sleep.setSleepMinutes(15, 5_000), true);
+ assert.deepEqual(env.take(), [['sleepAt', { at: 905_000 }]]);
+ assert.equal(sleep.tickSleep(905_000), true);
+ assert.deepEqual(env.take(), [], 'expiry neither pauses from the page nor cancels the host timer');
+ sleep.setSleepMinutes(30, 5_000); env.take();
+ sleep.cancelSleep();
+ assert.deepEqual(env.take(), [['sleepAt', { at: null }]]);
+});
+
+test('end of track is judged when the snapshot arrives, without waiting for a page timer', () => {
+ reset();
+ localSong(); snapshot(true, 700);
+ assert.equal(sleep.setSleepEndOfTrack(), true);
+ env.take();
+ snapshot(true, 701);
+ assert.equal(sleep.sleepStatus().active, false);
+ assert.ok(env.take().some(([op]) => op === 'togglePlay'));
+});
+
+test('without a host to hold it, an expired minute timer clears first and pauses only if music is playing', () => {
+ reset();
+ sleep.initSleepTimer({ pause: () => { if (S.cur && S.playing) A.toggle(); } });
  localSong(); snapshot(true, 700);
  let now = 5_000;
  assert.equal(sleep.setSleepMinutes(15, now), true);
@@ -488,4 +495,12 @@ test('sleep timer persistence restores only a valid active timer and clears expi
   assert.deepEqual(env.take(), [['togglePlay', undefined]]);
   assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
  } finally { Date.now = realNow; }
+});
+
+test('an Apple song takes the account\'s store country for its link', () => {
+ const s = { id: 'a1', apple: true, identity: { catalog: '7011' } };
+ info.setAppleStorefront('br');
+ assert.deepEqual(info.providerLink(s), { service: 'Apple Music', url: 'https://music.apple.com/br/song/7011' });
+ info.setAppleStorefront(undefined);
+ assert.equal(info.providerLink(s), null);
 });

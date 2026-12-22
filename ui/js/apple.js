@@ -1,15 +1,17 @@
-import {dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
+import {dropFavorites} from './appleFavorites.js';
+import {applyAppleCredits, dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
 import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
 import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
-import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeStatus} from './logic/appleText.js';
+import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, STATE_LINES, describeStatus} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
-import {parseSearchQuery} from './logic/searchDiscovery.js';
+import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {Lib, curSong, inPlayer, isLocal, song, songFromMeta} from './state.js';
 import {artArrived, artBroken, settleArt} from './ui/art.js';
 import {dropArtRegistry} from './ui/artRegistry.js';
+import {setAppleStorefront} from './songInfo.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -36,6 +38,9 @@ export const AP = {
 };
 export const appleOn = () => AP.status !== null;
 export const appleConnected = () => AP.status !== null && AP.status.state === 'connected';
+/* Connect is only for a player that says nobody is signed in. Until then the line says where the player stands. */
+export const appleStarting = () => !!AP.status && (AP.status.state === 'starting' || AP.status.state === 'recovering');
+export const appleBusyLine = () => !AP.status || AP.status.state === 'signedOut' || AP.status.state === 'connected' ? null : STATE_LINES[AP.status.state];
 export const isApple = id => !!(song(id) && song(id).apple);
 export const appleCurrent = () => { const s = curSong(); return !!(s && s.apple); };
 export const signInReady = () => !!AP.status && AP.status.state === 'signedOut' && u32(AP.status.click) && AP.sent !== AP.status.click;
@@ -58,8 +63,9 @@ export function onAppleStatus(p) {
  if (!st) return;
  const was = AP.status && AP.status.state;
  AP.status = st;
+ setAppleStorefront(st.storefront);
  clearWait();
- if (st.state !== 'connected') { dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
+ if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
  repaintCard();
@@ -75,7 +81,8 @@ export function onAppleStatus(p) {
 
 export function appleCardHtml() {
  if (!appleOn()) return '';
- const st = AP.status, sent = st.state === 'signedOut' && u32(st.click) && AP.sent === st.click;
+ // Signed out without a click token means that a sign in is under way.
+ const st = AP.status, sent = st.state === 'signedOut' && (!u32(st.click) || AP.sent === st.click);
  const d = describeStatus(st, {signIn: signInReady(), sent, busy: AP.waiting !== null});
  const buttons = d.actions.map(a => '<button class="btn ' + (a.primary ? 'primary' : 'ghost') + '" data-act="' + a.act + '"' + (a.disabled ? ' disabled' : '') + '>' + esc(a.label) + '</button>').join('');
  return '<section class="sgroup" aria-label="Apple Music"><h3>Apple Music</h3><div class="scard"><div class="srow"><div class="l" role="status"><div class="lt">' + esc(d.line) + '</div>' + (d.note ? '<div class="ld">' + esc(d.note) + '</div>' : '') + '</div>' + buttons + '</div></div></section>';
@@ -132,11 +139,8 @@ function remember(entry) {
   retire(AP.cache.get(oldest)); AP.cache.delete(oldest);
  }
 }
-/* The card and Apple search show only the free-text part of a field-tag query; `lyrics:` stays unavailable. */
-const searchTerm = term => {
- const p = parseSearchQuery(String(term ?? ''));
- return p.lyrics ? '' : p.freeText;
-};
+/* Apple is asked for the text and the name tags of a query (see appleText); `lyrics:` stays unavailable. */
+const searchTerm = term => appleText(String(term ?? ''));
 export const searchOf = q => AP.cache.get(clipQuery(searchTerm(q))) || null;
 
 /* Sends one search for `term` and starts its entry. Asking again for the same text starts it over; other queries are left as
@@ -173,6 +177,7 @@ export function ensureAppleSearch(q, navigated) {
 export function appleTrackId(meta) {
  const id = songFromMeta(meta), s = Lib.songs.get(id);
  if (s && s.transient) s.apple = true;
+ if (s && s.apple) applyAppleCredits(s);
  return id;
 }
 /* The entry a message names, or null: only a search still waiting has one. */
@@ -219,6 +224,7 @@ export function onAppleSearchFailed(p) {
    else what that query's own search has. A query nobody asked yet shows nothing. */
 export function appleSearchHtml(q) {
  if (!appleOn()) return '';
+ if (appleStarting()) return '<section class="sec" aria-label="Apple Music"><p class="scmsg" role="status">' + esc(appleBusyLine()) + '</p></section>';
  if (!appleConnected()) return '<section class="sec" aria-label="Apple Music"><p class="scmsg">' + esc(SEARCH_LINES.notConnected) + ' <button class="textlink" data-act="appleSettings">' + esc(SEARCH_LINES.openSettings) + '</button></p></section>';
  const s = searchOf(q);
  let body = '';

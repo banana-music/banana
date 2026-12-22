@@ -1,4 +1,4 @@
-import {appleConnected, appleOn} from '../apple.js';
+import {appleBusyLine, appleConnected, appleOn, appleStarting} from '../apple.js';
 import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
 import {AM, showsMotion} from '../appleArtistMotion.js';
@@ -21,7 +21,7 @@ import {circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCol
    beside the top songs in two columns of big rows; then Albums and Fans also like.
    Songs play through the same Apple route as search rows. An album card and the latest release open the album's page when the
    host issued a reference for them (the card has Play and More like the cards on Home); one without a reference only shows.
-   Follow is a switch kept on this PC: it is not sent to Apple. */
+   Follow is a switch kept on this PC. A click on it also asks Apple Music to add or remove the artist as a favorite. */
 
 export const SOURCE_KIND = 'appleArtist';
 /* The big rows of Top songs: two columns of three. The rest of the page's songs still play after them. */
@@ -36,9 +36,9 @@ export const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
 /* The local key of a followed Apple artist. */
 export const followKey = id => 'apple.artist.' + id;
 
-export function followButton(key) {
+export function followButton(key, name = '') {
  const on = store.follows.has(key);
- return '<button class="btn ghost" data-act="follow" data-id="' + esc(key) + '" aria-pressed="' + on + '">' + esc(on ? ARTIST_LINES.following : ARTIST_LINES.follow) + '</button>';
+ return '<button class="btn ghost" data-act="follow" data-id="' + esc(key) + '"' + (name ? ' data-name="' + esc(name) + '"' : '') + ' aria-pressed="' + on + '">' + esc(on ? ARTIST_LINES.following : ARTIST_LINES.follow) + '</button>';
 }
 
 /* One big row of Top songs: the whole row plays the song. The Spotify artist page draws its songs with it too. */
@@ -102,6 +102,7 @@ export function tintAppleArtist(id) {
 }
 
 export function viewAppleArtist(id) {
+ if (appleStarting()) return head(ARTIST_LINES.title) + note(appleBusyLine());
  if (!appleOn() || !appleConnected()) {
   return head(ARTIST_LINES.title) + '<div class="empty"><p>' + esc(ARTIST_LINES.notConnected) + ' <button class="textlink" data-act="appleSettings">' + esc(ARTIST_LINES.openSettings) + '</button></p></div>';
  }
@@ -128,12 +129,12 @@ export function viewAppleArtist(id) {
  const title = logoOk
   ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo, token: e.logoToken}) + '</span>'
   : esc(e.name);
- const named = '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(followKey(id)) + '</div>';
+ const named = '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(followKey(id), e.name) + '</div>';
  // In the wide header the buttons sit beside the name; in the centred one they sit under it.
  const top = motion ? motionMedia(e) + '<div class="heroline">' + named + '</div>'
   : banner ? bannerMedia(e) + '<div class="heroline">' + named + '</div>'
   : artHtml(src, 'avatar') + named;
- let html = '<div class="arthead' + (hero ? ' hero' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
+ let html = '<div class="arthead' + (hero ? ' wide' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';

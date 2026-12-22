@@ -11,7 +11,7 @@
 //! stays blank. The add-on's device-code poll decides when the sign-in succeeded: Banana then closes the window
 //! and deletes its profile folder. Closing the window by hand cancels the waiting sign-in.
 
-use crate::signin_window;
+use crate::{app_icon, signin_window};
 use std::cell::Cell;
 use std::fmt;
 use std::io;
@@ -20,7 +20,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
-use tao::platform::windows::WindowBuilderExtWindows;
 use tao::window::{Window, WindowBuilder, WindowId};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
@@ -176,13 +175,9 @@ impl SignInWindow {
         // still runs from the failed open.
         clear_leftover_profile(&profile, remove_profile_dir)?;
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
-        // The same app icon as Banana's main window. A build without the embedded icon keeps the default.
-        let app_icon = signin_window::app_icon();
         let window = match WindowBuilder::new()
             .with_title(window_title(url, user_code))
             .with_inner_size(LogicalSize::new(LOGICAL_WIDTH, LOGICAL_HEIGHT))
-            .with_window_icon(app_icon.clone())
-            .with_taskbar_icon(app_icon)
             .build(target)
         {
             Ok(window) => window,
@@ -191,6 +186,7 @@ impl SignInWindow {
                 return Err(SignInError::Window);
             }
         };
+        app_icon::apply(&window, window.scale_factor());
         // Shrink to the monitor work area when the default size would not fit, so the window never opens under a
         // taskbar. On a 1080p screen at 100% scale the default height fits and no scrollbar shows.
         signin_window::fit_to_work_area(&window, (LOGICAL_WIDTH, LOGICAL_HEIGHT));

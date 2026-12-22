@@ -19,6 +19,9 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
+            mix_line: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Library, ResourceKind::Album, "d8"),
@@ -28,6 +31,9 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
+            mix_line: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Playlist, "d9"),
@@ -37,9 +43,13 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
+            mix_line: None,
         }),
     ];
     let page = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 201,
         generation: 1,
         scope: 61,
@@ -99,4 +109,39 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
         router.apple_event(meta("d7", 61)).is_empty(),
         "retired scope"
     );
+}
+
+#[test]
+fn apple_playlist_genre_key_is_sent_separately_before_the_matching_page() {
+    let (mut router, _) = router();
+    browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+    let mut request = browse_request(AppleBrowseView::PlaylistTracks);
+    request.detail = Some(ResourceRef {
+        provider: ResourceProvider::AppleMusic,
+        namespace: ResourceNamespace::Library,
+        kind: ResourceKind::Playlist,
+        id: "d1".into(),
+    });
+    let key = "01234567".repeat(8);
+    let page = |request| AppleEvent::BrowsePage {
+        id: 17,
+        generation: 1,
+        scope: 2,
+        collection: browse_collection(1),
+        request,
+        items: Vec::new(),
+        next_cursor: None,
+        total: None,
+        playlist_genre_key: Some(key.clone().into_boxed_str()),
+    };
+    let out = router.apple_event(page(request.clone()));
+    assert!(matches!(out.as_slice(), [
+        Outbound::ApplePlaylistGenreKey { id: 17, generation: 1, key: emitted },
+        Outbound::AppleBrowsePage { id: 17, .. }
+    ] if emitted == &key));
+    request.detail.as_mut().unwrap().namespace = ResourceNamespace::Catalog;
+    assert!(matches!(
+        router.apple_event(page(request)).as_slice(),
+        [Outbound::AppleBrowsePage { id: 17, .. }]
+    ));
 }

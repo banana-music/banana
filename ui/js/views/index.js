@@ -5,10 +5,12 @@ import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
-import {sampleImage} from '../ui/art.js';
-import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
+import {paleCovers, sampleImage} from '../ui/art.js';
+import {onArtError, scheduleDemand, syncDemand} from '../ui/artRegistry.js';
+import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
+import {afterPlaylistGenreRender, beginPlaylistGenreRender} from '../ui/playlistGenre.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {tintAppleList, viewAppleList} from './appleBrowse.js';
@@ -20,7 +22,8 @@ import {viewPlaylist} from './playlist.js';
 import {tintScArtist, viewScArtist} from './scArtist.js';
 import {tintScCollection, viewScCollection} from './scCollection.js';
 import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist} from './spotify.js';
-import {allowsApple, applySearchTopGlow, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
+import {dropHold, holdResults, holding, pageRefs} from './resultHold.js';
+import {allowsApple, applySearchTopGlow, evictLeftSongs, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
@@ -34,6 +37,26 @@ function fkOf(v) {
  return a.dataset.fk || null;
 }
 let composing = null, deferredView = null;
+
+/* A playlist name being typed lives only in its heading until the field is left. A redraw of the same page keeps what was
+   typed and where the cursor is. Taking the old heading away blurs it, which must not count as leaving the field. */
+let keepingName = false;
+export const keepingPlaylistName = () => keepingName;
+function typedName(v) {
+ const t = document.activeElement;
+ if (!t || t.id !== 'plTitle' || !v.contains?.(t)) return null;
+ const sel = getSelection();
+ const offset = (node, at) => { if (!node || !t.contains(node)) return null; const r = document.createRange(); r.setStart(t, 0); r.setEnd(node, at); return r.toString().length; };
+ return {id: t.dataset.id, text: t.textContent, anchor: offset(sel.anchorNode, sel.anchorOffset), focus: offset(sel.focusNode, sel.focusOffset)};
+}
+function restoreName(name) {
+ const t = $('#plTitle');
+ if (!t || t.dataset.id !== name.id) return;
+ t.focus({preventScroll: true});
+ t.textContent = name.text;
+ const node = t.firstChild || t, at = n => Math.min(n ?? name.text.length, node.textContent.length);
+ getSelection().setBaseAndExtent(node, at(name.anchor), node, at(name.focus));
+}
 
 export function beginViewComposition(el) {
  if ($('#view').contains?.(el) && textSelection(el)) composing = el;
@@ -56,13 +79,15 @@ export function renderView(opts = {}) {
  }
  if (composing !== active || !opts.keepFocus) composing = null;
  deferredView = null;
+ const before = route.name === 'search' && !opts.now ? pageRefs() : null;
+ if (!before) dropHold();
  ctxs.clear(); clearReg(); measureCols();
- // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
- cancelWithin(v);
- const fk = fkOf(v);
- const text = opts.keepFocus && !opts.resetText && v.contains?.(active) ? textSelection(active) : null;
+ beginPlaylistGenreRender();
  let html;
- switch (route.name) {
+ // Until the host's library is here, the pages made from it say so instead of looking empty.
+ const loading = Lib.data?.loading && ['home', 'library', 'liked'].includes(route.name);
+ switch (loading ? 'loading' : route.name) {
+  case 'loading': html = '<p class="libloading" role="status">' + (Lib.data.failed ? 'Banana could not load your library. Restart Banana to try again.' : 'Loading your library…') + '</p>'; break;
   case 'appleList': html = viewAppleList(route); break;
   case 'appleGenres': html = viewGenreGrid(); break;
   case 'library': html = viewLibrary(route); break;
@@ -84,15 +109,33 @@ export function renderView(opts = {}) {
    html = viewSearch(route.q || ''); break;
   default: ensureHome(); html = viewHome();
  }
+ // New search results wait for their covers out of sight (resultHold.js). `now` is for what the listener picks in the results.
+ const ready = before ? holdResults(html, before, nodes => paint(v, {keepFocus: true}, nodes), quiet => paint(v, opts, quiet)) : null;
+ if (ready !== true) paint(v, opts, ready || html);
+}
+
+/* Puts the page, as HTML or as nodes laid out before, on screen. */
+function paint(v, opts, page) {
+ const active = document.activeElement;
+ // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
+ cancelWithin(v);
+ const fk = fkOf(v);
+ const text = opts.keepFocus && !opts.resetText && v.contains?.(active) ? textSelection(active) : null;
  // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  saveShelves(v);
- v.innerHTML = html;
+ const name = opts.keepFocus ? typedName(v) : null;
+ keepingName = !!name;
+ if (typeof page === 'string') v.innerHTML = page; else v.replaceChildren(...page);
+ keepingName = false;
+ if (name) restoreName(name);
+ evictLeftSongs();
  if (route.name === 'search') { applySearchTopGlow(v); syncPillRow(); }
  syncSuggest();
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  afterGenreRender(v);
+ afterPlaylistGenreRender(v);
  restoreShelves(v);
  syncArtistMotion(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
@@ -109,6 +152,8 @@ export function renderView(opts = {}) {
    anything listened is reported like any other (ui/artRegistry.js). */
 function sampled(img) {
  sampleImage(img);
+ const cover = img.closest?.('.pickart > .art');
+ if (cover) cover.closest('.card').classList.toggle('pale', paleCovers.has(img.getAttribute('src')));
  if (route.name === 'appleArtist') tintAppleArtist(route.id);
  else if (route.name === 'appleList') tintAppleList(route);
  else if (route.name === 'scArtist') tintScArtist(route.id);
@@ -122,12 +167,23 @@ export function watchCover(img) {
  img.addEventListener('load', () => { sampled(img); }, {once: true});
 }
 
-/* Pictures that fail together are redrawn once. */
+/* Pictures that fail together are redrawn once. Results nobody sees yet are drawn again without that pause. */
 let artFailTimer = 0;
 export function artFailed() {
- if (artFailTimer) return;
- artFailTimer = setTimeout(() => { artFailTimer = 0; renderView({keepFocus: true}); }, 150);
+ if (artFailTimer || namedTimer) return;
+ artFailTimer = setTimeout(() => { artFailTimer = 0; renderView({keepFocus: true}); }, holding() ? 0 : 150);
+}
+
+/* The host names the covers of a page right after the page itself. The page is drawn again with their names within about a
+   frame, so the names that come in several messages share one drawing, and the covers in view are asked for at once: until
+   then none of them downloads. */
+export const NAMED_MS = 16;
+let namedTimer = 0;
+export function artNamed() {
+ if (namedTimer) return;
+ clearTimeout(artFailTimer); artFailTimer = 0;
+ namedTimer = setTimeout(() => { namedTimer = 0; renderView({keepFocus: true}); syncDemand(); }, holding() ? 0 : NAMED_MS);
 }
 
 export let resizeRaf = 0, lastCols = '';
-export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }
+export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card:not(.pick) .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }

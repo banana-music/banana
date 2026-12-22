@@ -3,15 +3,15 @@ import {send} from '../host.js';
 import {WIRE, cleanArtBindings, cleanArtPage, cleanArtState} from '../logic/appleWire.js';
 import {artPath} from '../logic/clean.js';
 import {fsOpen, fsQueueOpen} from '../player/fullscreen.js';
-import {UP_NEXT_CAP, npShown, onPlayerChange, upRowHtml, upShown} from '../player/nowplaying.js';
+import {UP_NEXT_CAP, npShown, onPlayerChange, upMoreHtml, upRowHtml, upShown} from '../player/nowplaying.js';
 import {AP, setThumb} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
 import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
-import {artArrived, artBroken, artHtml, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
+import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
-import {artFailed, watchCover} from '../views/index.js';
+import {artFailed, artNamed, watchCover} from '../views/index.js';
 
 /* ---------- Covers of the player ----------
    The host names the cover of every Apple song in the queue by an opaque token and says where it stands: held at a local path,
@@ -202,22 +202,24 @@ export function onArtPage(p) {
  if (reset || ART.revived || told.some(token => bound.has(token)) ||
      (songs.size && queueEntries().some(e => songs.has(e.song)))) afterRecords();
  else scheduleDemand();
- lay(told, true);
+ // The drawn covers may not carry their token yet: the page is drawn again once.
+ lay(told);
+ artNamed();
 }
-/* Lays covers that arrived on what the pages draw of them, only the picture. `named` says the drawn covers may not carry their
-   token yet: the page is then drawn again once. A large cover is drawn again too, for its large form. */
-function lay(tokens, named = false) {
+/* Lays covers that arrived on what the pages draw of them, only the picture. A large cover is drawn again, for its large
+   form, and so is the page when `redraw` says so. */
+function lay(tokens, redraw = false) {
  const changed = new Set(tokens);
- let redraw = named;
- for (const el of $$('#view .art[data-art], #pllist .art[data-art]')) {
-  const token = el.getAttribute('data-art');
+ for (const el of $$('#view .art[data-art], #view .art[data-art-copy], .findstage .art[data-art], #qSuggest .art[data-art], #pllist .art[data-art]')) {
+  const copy = el.getAttribute('data-art-copy'), token = copy || el.getAttribute('data-art');
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
   if (!path || artBroken(path) || now === path) continue;
-  // A genre tile cover is a small picture that takes no tint, so it is not sampled.
-  const plain = el.classList.contains('gcart');
+  // A genre tile cover is a small picture that takes no tint, so it is not sampled, and neither is a Top picks copy.
+  const plain = !!copy || el.classList.contains('gcart'), old = img ? null : el.cloneNode?.(true);
   if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}, '', {tint: !plain}))) { redraw = true; continue; }
   if (!plain) watchCover(base(el));
+  fadeCover(el, old);
  }
  syncAppleSidebar(true);
  if (redraw) artFailed();
@@ -293,7 +295,7 @@ export function onArtError(e) {
  const path = artPath(t.getAttribute('src'));
  if (!path) return;
  reportMiss(path);
- if (markArtBroken(path) && (t.closest('#view, #pllist') || $$('#view img, #pllist img').some(img => img.getAttribute('src') === path))) artFailed();
+ if (markArtBroken(path) && (t.closest('#view, .findstage, #pllist') || $$('#view img, #pllist img').some(img => img.getAttribute('src') === path))) artFailed();
  redrawWithout();
 }
 
@@ -305,7 +307,7 @@ function grow(list) {
  if (count >= S.up.length || count < UP_NEXT_CAP || list.classList.contains('drag-on')) return;
  if (list.scrollTop + 2 * list.clientHeight < list.scrollHeight) return;
  const more = S.up.slice(count, count + UP_NEXT_CAP);
- list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join(''));
+ list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join('') + upMoreHtml(count + more.length));
  upShown[which] = count + more.length;
  paintQueue();
 }
@@ -332,7 +334,7 @@ function onScreen() {
  }
  for (const source of demandSources) for (const token of source()) if (ART.tokens.has(token) && !want.has(token)) want.set(token, 'near');
  for (const token of headerArt()) want.set(token, 'visible');
- for (const root of [$('#view'), $('#pllist')]) {
+ for (const root of [$('#view'), $('.findstage .view'), $('#pllist')]) {
   if (!ART.spots.size || !root || typeof root.querySelectorAll !== 'function') continue;
   const all = root.getBoundingClientRect(), top = Math.max(all.top, 0), bottom = Math.min(all.bottom, innerHeight), height = bottom - top;
   if (!(height > 0)) continue;

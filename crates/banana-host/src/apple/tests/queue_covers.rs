@@ -227,17 +227,21 @@ fn page_covers_go_only_to_items_of_a_page_the_host_still_holds() {
         revision: 2,
     };
     router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 200,
         generation: 1,
         scope: 60,
         collection: collection.clone(),
         request,
         items: vec![AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
+            genre_names: Vec::new(),
             occurrence_key: "w1-60-0".into(),
             position: 0,
             track: apple("701", "Row"),
             availability: AppleRowAvailability::Playable,
             art_key: AppleBrowseArtKey::new("b3c-0"),
+            year: None,
         })],
         next_cursor: None,
         total: None,

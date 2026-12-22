@@ -9,14 +9,21 @@
     window.ipc.postMessage(JSON.stringify({ type, ...fields }));
   }
 
+  // A lone surrogate becomes U+FFFD. The host's JSON reader refuses one, and with it the whole message it came in.
+  function wellFormed(text) {
+    return typeof text.toWellFormed === "function"
+      ? text.toWellFormed()
+      : text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+  }
+
   // Credit text is literal and bounded: whole code points, at most 120.
   function creditText(value) {
-    return typeof value === "string" ? Array.from(value.trim()).slice(0, 120).join("") : "";
+    return typeof value === "string" ? Array.from(wellFormed(value.trim())).slice(0, 120).join("") : "";
   }
 
   // Only a canonical public page is linked; anything else credits the playlist page.
   function creditLink(value) {
-    return typeof value === "string" && /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(value)
+    return typeof value === "string" && value.length <= 200 && /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(value)
       ? value
       : null;
   }
@@ -83,6 +90,10 @@
       publish("error", { reason });
     };
     player.fail = fail;
+    // A song that waits for the network is not paused. One that stopped by itself is, and counts as quiet.
+    player.check = () => widget.isPaused(paused => {
+      if (current === player && paused === false) publish("alive");
+    });
     player.timeout = setTimeout(() => fail("widgetTimeout"), 12000);
     let lastProgress = -Infinity;
     bind(events.PLAY_PROGRESS, data => {
@@ -172,13 +183,140 @@
     }
   }
 
+  // The widget's own data for each song of a playlist, read before any of them is queued so the app knows the
+  // uploader from the start. A hidden widget of its own reads it, so a song that is playing is not disturbed.
+  const maxListed = 200;
+  const listTimeout = 15000;
+  let lister;
+
+  function unlist() {
+    if (!lister) return;
+    const previous = lister;
+    lister = undefined;
+    clearTimeout(previous.timeout);
+    clearTimeout(previous.poll);
+    for (const event of previous.events) previous.widget.unbind(event);
+    previous.frame.remove();
+  }
+
+  // "playable", "preview" or "blocked", from the widget's own fields: `policy` ("ALLOW", "SNIP" for a preview, "BLOCK")
+  // and `playable`. A sound that says nothing is taken as playable: the widget refuses it later if it is not.
+  function access(sound) {
+    if (sound.policy === "BLOCK" || sound.playable === false || sound.access === "blocked") return "blocked";
+    if (sound.policy === "SNIP" || sound.access === "preview") return "preview";
+    return "playable";
+  }
+
+  // The widget lists a playlist at once but fills in the songs after the first few a moment later: until then a song
+  // is only an id with no title, page or uploader. It fills them in by itself (nothing here plays or skips), so the
+  // listing waits, up to a limit, until every song it will give has its details.
+  const hydrateTime = 10000;
+  const hydratePoll = 400;
+  const hydrated = sound => !!sound && typeof sound === "object" && typeof sound.title === "string" && sound.title !== "";
+
+  function member(sound) {
+    const item = sound && typeof sound === "object" ? sound : {};
+    return {
+      // The widget may name a page with http: the canonical form is https.
+      permalink: creditLink(typeof item.permalink_url === "string" ? item.permalink_url.replace(/^http:\/\//, "https://") : null),
+      title: creditText(item.title),
+      uploader: creditText(item.user && item.user.username),
+      // Counted in bytes, as the host counts it: one address over its limit would otherwise cost the whole listing.
+      artwork: typeof item.artwork_url === "string" && item.artwork_url.isWellFormed?.() !== false && byteLength(item.artwork_url) <= 512 ? item.artwork_url : null,
+      access: access(item),
+    };
+  }
+
+  // The host drops an event over 512 KiB, so the listing is cut to fit under this before it is sent: the songs at the
+  // end go first, and `total` still says how many the playlist has. Even 200 songs of the longest allowed text in
+  // four-byte characters leave the first 100 well inside it.
+  const maxListingBytes = 500000;
+  function byteLength(text) {
+    try {
+      return unescape(encodeURIComponent(text)).length;
+    } catch {
+      return text.length * 3;
+    }
+  }
+  function fit(members) {
+    let bytes = 200; // the message around the songs
+    const kept = [];
+    for (const item of members) {
+      bytes += byteLength(JSON.stringify(item)) + 1;
+      if (bytes > maxListingBytes) break;
+      kept.push(item);
+    }
+    return kept;
+  }
+
+  function list(command) {
+    unlist();
+    const listId = command.listId;
+    const fail = () => {
+      if (lister && lister.id === listId) unlist();
+      emit("listFailed", { listId });
+    };
+    if (!window.SC?.Widget) {
+      fail();
+      return;
+    }
+    const frame = document.createElement("iframe");
+    frame.id = `soundcloud-list-${listId}`;
+    frame.title = "SoundCloud playlist";
+    const source = new URL("https://w.soundcloud.com/player/");
+    source.search = new URLSearchParams({
+      url: command.permalink,
+      auto_play: "false",
+      show_artwork: "false",
+      show_user: "false",
+    });
+    frame.src = source.href;
+    document.body.append(frame);
+    const widget = window.SC.Widget(frame);
+    const events = window.SC.Widget.Events;
+    const reading = { id: listId, widget, frame, events: [events.READY, events.ERROR] };
+    reading.timeout = setTimeout(fail, listTimeout);
+    lister = reading;
+    const read = since => widget.getSounds(sounds => {
+      if (lister !== reading) return;
+      const late = performance.now() - since >= hydrateTime;
+      const listed = Array.isArray(sounds) ? sounds : [];
+      if (!late && (listed.length === 0 || !listed.slice(0, maxListed).every(hydrated))) {
+        reading.poll = setTimeout(() => read(since), hydratePoll);
+        return;
+      }
+      if (listed.length === 0) {
+        fail();
+        return;
+      }
+      const members = fit(listed.slice(0, maxListed).map(member));
+      unlist();
+      emit("members", { listId, total: listed.length, members });
+    });
+    widget.bind(events.READY, () => {
+      if (lister === reading) read(performance.now());
+    });
+    widget.bind(events.ERROR, () => {
+      if (lister === reading) fail();
+    });
+  }
+
   function receive(command) {
+    if (command.type === "list") {
+      list(command);
+      return;
+    }
     if (command.type === "load" || command.type === "clear") {
       if (command.type === "clear") unload();
       else load(command);
       return;
     }
     if (!current) return;
+    // Only an answer from the player itself counts. While it loads, its own time limit speaks for it.
+    if (command.type === "check") {
+      if (current.ready) current.check();
+      return;
+    }
     if (current.ready) apply(current, command);
     else if (command.type === "volume") current.volume = command.percent;
     else {

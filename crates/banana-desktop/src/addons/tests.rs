@@ -101,11 +101,17 @@ fn twice(message: &Value) -> Vec<Value> {
 struct Spy {
     launches: AtomicUsize,
     live: AtomicUsize,
+    /// The ids of the ones that still run.
+    alive: Mutex<Vec<String>>,
     removed: Mutex<Vec<String>>,
     /// Every `hello` Banana sent, as the add-on read it.
     hellos: Mutex<Vec<Value>>,
     /// The `action` of every `account` request, in the order the add-on read them.
     account_actions: Mutex<Vec<String>>,
+    /// Set to have add-ons ignore `shutdown`, so only force ends them.
+    stubborn: AtomicBool,
+    /// Set to have Windows refuse to remove a sandbox.
+    sandbox_in_use: AtomicBool,
 }
 
 struct FakeLauncher {
@@ -116,6 +122,7 @@ struct FakeLauncher {
 struct FakeProcess {
     ended: Arc<AtomicBool>,
     spy: Arc<Spy>,
+    id: String,
     counted: bool,
 }
 
@@ -128,6 +135,10 @@ impl AddonProcess for FakeProcess {
         self.ended.store(true, Ordering::SeqCst);
         if std::mem::take(&mut self.counted) {
             self.spy.live.fetch_sub(1, Ordering::SeqCst);
+            let mut alive = self.spy.alive.lock().unwrap();
+            if let Some(at) = alive.iter().position(|id| *id == self.id) {
+                alive.remove(at);
+            }
         }
     }
 }
@@ -172,6 +183,9 @@ impl Launcher for FakeLauncher {
             let _ = err_out.write_all(b"noise the host throws away\n");
             while let Some(message) = read_frame(&mut from_banana) {
                 if message["type"] == "shutdown" {
+                    if spy.stubborn.load(Ordering::SeqCst) {
+                        return;
+                    }
                     break;
                 }
                 if message["type"] == "hello" {
@@ -191,6 +205,7 @@ impl Launcher for FakeLauncher {
         });
         self.spy.launches.fetch_add(1, Ordering::SeqCst);
         self.spy.live.fetch_add(1, Ordering::SeqCst);
+        self.spy.alive.lock().unwrap().push(found.id.clone());
         Ok(Launched {
             stdin: Box::new(to_addon),
             stdout: Box::new(from_addon),
@@ -198,13 +213,22 @@ impl Launcher for FakeLauncher {
             process: Box::new(FakeProcess {
                 ended,
                 spy: Arc::clone(&self.spy),
+                id: found.id.clone(),
                 counted: true,
             }),
         })
     }
 
-    fn remove_sandbox(&mut self, id: &str) {
+    fn remove_sandbox(&mut self, id: &str) -> io::Result<()> {
+        assert!(
+            !self.spy.alive.lock().unwrap().iter().any(|one| one == id),
+            "a process still runs in it"
+        );
+        if self.spy.sandbox_in_use.load(Ordering::SeqCst) {
+            return Err(io::Error::other("in use"));
+        }
         self.spy.removed.lock().unwrap().push(id.to_owned());
+        Ok(())
     }
 }
 
@@ -337,6 +361,22 @@ impl Harness {
 
     fn request(&mut self, request: AddonRequest) -> Vec<Outbound> {
         self.addons.request(request, self.now)
+    }
+
+    /// Feeds events until every process that was told to end has ended, and what waited for it is done.
+    fn settled(&mut self) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        while !self.addons.stopping.is_empty() {
+            let event = self.events.recv_timeout(Duration::from_secs(5)).unwrap();
+            out.extend(self.addons.event(event, self.now));
+        }
+        out
+    }
+
+    fn uninstall(&mut self, id: &str) -> Vec<Outbound> {
+        let mut out = self.request(AddonRequest::Uninstall { id: id.into() });
+        out.extend(self.settled());
+        out
     }
 
     fn switch(&mut self, id: &str, enabled: bool) -> Vec<Outbound> {
@@ -778,13 +818,12 @@ fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_o
     // Nothing is installed any more, so only the two official cards are left.
     let left: Vec<_> = list(&out).unwrap().iter().map(|view| view.state).collect();
     assert_eq!(left, [AddonState::Available, AddonState::Available]);
-    assert_eq!(*harness.spy.removed.lock().unwrap(), ["running", "was-on"]);
-    // "was-on" was retired on its own thread when it was turned off; "running" was ended right away.
-    let give_up = Instant::now() + Duration::from_secs(5);
-    while harness.spy.live.load(Ordering::SeqCst) != 0 {
-        assert!(Instant::now() < give_up, "an add-on still runs");
-        thread::sleep(Duration::from_millis(10));
-    }
+    // Each sandbox goes once its own process has ended, in either order.
+    harness.settled();
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+    let mut removed = harness.spy.removed.lock().unwrap().clone();
+    removed.sort();
+    assert_eq!(removed, ["running", "was-on"]);
     assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
     // Nothing left to remove the next time.
     harness.request(AddonRequest::Refresh);
@@ -1100,6 +1139,152 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     assert!(out.contains("[%USERNAME%]"), "{out}");
     assert!(out.contains("Packages"), "{out}");
     assert!(out.contains("written"), "{out}");
+}
+
+/// How long the core thread may be kept by one request. The waits it must not make are a second long.
+const BRIEF: Duration = Duration::from_millis(500);
+
+#[test]
+fn an_add_on_that_does_not_end_holds_up_nothing_while_it_is_uninstalled() {
+    let mut harness = Harness::new(
+        "stubborn",
+        &[
+            ("a", "soundcloud", hello_search),
+            ("b", "spotify", hello_only),
+        ],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.switch("b", true);
+    harness.until(has_state("b", AddonState::On));
+    harness.switch("a", false);
+    harness.settled();
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    let started = Instant::now();
+    harness.request(AddonRequest::Uninstall { id: "b".into() });
+    assert!(started.elapsed() < BRIEF, "{:?}", started.elapsed());
+    // Its files stay until the process is gone, and nothing starts it again meanwhile.
+    assert!(harness.folder("b").exists());
+    let launches = harness.spy.launches.load(Ordering::SeqCst);
+    harness.switch("b", true);
+    harness.request(AddonRequest::Uninstall { id: "b".into() });
+    harness.request(AddonRequest::Refresh);
+    assert!(harness.folder("b").exists());
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), launches);
+
+    let out = harness.settled();
+    assert_eq!(state_of(&out, "b"), None);
+    assert!(!harness.folder("b").exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["b"]);
+}
+
+#[test]
+fn an_add_on_can_be_turned_on_again_or_uninstalled_while_its_process_still_ends() {
+    let mut harness = Harness::new("off-and-on", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    harness.switch("a", false);
+    harness.switch("a", true);
+    assert_eq!(
+        harness.spy.launches.load(Ordering::SeqCst),
+        1,
+        "not beside the old one"
+    );
+    harness.until(has_state("a", AddonState::On));
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 2);
+
+    harness.switch("a", false);
+    let started = Instant::now();
+    harness.request(AddonRequest::Uninstall { id: "a".into() });
+    assert!(started.elapsed() < BRIEF, "{:?}", started.elapsed());
+    harness.settled();
+    assert!(!harness.folder("a").exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["a"]);
+}
+
+#[test]
+fn a_sandbox_that_is_in_use_stays_on_the_saved_list_until_it_can_be_removed() {
+    let mut harness = Harness::new("sandbox-in-use", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    harness.uninstall("a");
+    assert!(!harness.folder("a").exists());
+    // The choice is gone, and what is left to do is on disk for the next run.
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": ["a"]})
+    );
+    harness.request(AddonRequest::Refresh);
+    assert!(harness.spy.removed.lock().unwrap().is_empty());
+
+    harness.spy.sandbox_in_use.store(false, Ordering::SeqCst);
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["a"]);
+    assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(harness.spy.removed.lock().unwrap().len(), 1, "once");
+}
+
+#[test]
+fn quitting_during_an_uninstall_finishes_it() {
+    let mut harness = Harness::new("quit-uninstall", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+    harness.request(AddonRequest::Uninstall { id: "a".into() });
+    let started = Instant::now();
+    harness.addons.shutdown();
+    assert!(started.elapsed() <= SHUTDOWN_WAIT + BRIEF);
+    assert!(!harness.folder("a").exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["a"]);
+}
+
+#[test]
+fn the_longest_allowed_texts_of_every_add_on_fit_one_page_message() {
+    let ids: Vec<String> = (0..banana_addon::MAX_ADDONS)
+        .map(|n| format!("{n:040}"))
+        .collect();
+    let scratch = Scratch::new("long-texts");
+    for id in &ids {
+        scratch.addon(id, "soundcloud");
+        let path = scratch.0.join(id).join(MANIFEST_FILE);
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["name"] = json!("\u{65e5}".repeat(60));
+        manifest["description"] = json!("\u{65e5}".repeat(300));
+        manifest["disclaimer"] = json!("\u{65e5}".repeat(600));
+        manifest["homepage"] = json!(format!("https://{}", "a".repeat(192)));
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    }
+    let sink: EventSink = Arc::new(|_| true);
+    let mut addons = Addons::with_store(
+        scratch.0.clone(),
+        Box::new(SharedStore::default()),
+        Box::new(FakeLauncher {
+            behaviors: HashMap::new(),
+            spy: Arc::default(),
+        }),
+        sink,
+    );
+    let out = addons.start(Instant::now());
+    let shown = list(&out).unwrap();
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|view| view.disclaimer.as_deref() == Some("\u{65e5}".repeat(600).as_str()))
+            .count(),
+        banana_addon::MAX_ADDONS
+    );
+    for message in &out {
+        assert!(banana_ipc::encode(message).is_ok());
+    }
 }
 
 #[test]
@@ -2776,4 +2961,68 @@ fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
         } => assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS),
         other => panic!("unexpected oversized collection reply: {other:?}"),
     }
+}
+
+#[test]
+fn an_add_on_whose_process_ends_is_started_again_twice_and_then_left_for_the_user() {
+    let mut harness = Harness::new("restart-tries", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let launches = |harness: &Harness| harness.spy.launches.load(Ordering::SeqCst);
+    let crash = |harness: &mut Harness, at: Instant| {
+        let slot = harness.addons.slots.get_mut("crasher").unwrap();
+        slot.running.as_mut().unwrap().process.kill();
+        let out = harness.addons.tick(at);
+        assert_eq!(
+            state_of(&out, "crasher"),
+            Some((AddonState::Failed, Some("stopped")))
+        );
+    };
+    let restart = |harness: &mut Harness, at: Instant, pause: Duration| {
+        let before = launches(harness);
+        assert!(
+            harness
+                .addons
+                .tick(at + pause - Duration::from_millis(1))
+                .is_empty()
+        );
+        assert_eq!(launches(harness), before);
+        harness.addons.tick(at + pause);
+        assert_eq!(launches(harness), before + 1);
+        harness.until(has_state("crasher", AddonState::On));
+    };
+
+    let mut at = harness.now;
+    for pause in RESTART_PAUSES {
+        crash(&mut harness, at);
+        restart(&mut harness, at, pause);
+        at += pause;
+    }
+    crash(&mut harness, at);
+    assert!(harness.addons.tick(at + RESTART_FORGET).is_empty());
+    assert_eq!(launches(&harness), 3);
+
+    // The user's Restart gives both tries back, and so does a long enough run.
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    crash(&mut harness, at);
+    restart(&mut harness, at, RESTART_PAUSES[0]);
+    let later = at + RESTART_PAUSES[0] + RESTART_FORGET;
+    crash(&mut harness, later);
+    restart(&mut harness, later, RESTART_PAUSES[0]);
+}
+
+#[test]
+fn turning_a_crashed_add_on_off_cancels_its_restart() {
+    let mut harness = Harness::new("restart-off", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let slot = harness.addons.slots.get_mut("crasher").unwrap();
+    slot.running.as_mut().unwrap().process.kill();
+    harness.addons.tick(harness.now);
+    harness.switch("crasher", false);
+    harness.addons.tick(harness.now + RESTART_PAUSES[0]);
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
 }

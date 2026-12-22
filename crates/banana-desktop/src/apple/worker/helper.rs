@@ -1,8 +1,21 @@
 //! Helper commands and notices, account resets and supervisor diagnostics.
 
 use super::*;
+use banana_apple::supervisor::is_supervisor_id;
 
 impl<P: HelperPort> Worker<P> {
+    /// Asks for the playing song's artists once the catalog has a free request. The song may play for minutes, and nothing
+    /// else would ask again while it does. A request that fails is not repeated until the song plays again.
+    pub(super) fn drive_playing_artists(&mut self) {
+        let Some(id) = self.playing_artists.clone() else {
+            return;
+        };
+        self.ask_artists(vec![id.clone()]);
+        if self.artist_of.contains_key(&id) || self.artist_asked.contains(&id) {
+            self.playing_artists = None;
+        }
+    }
+
     /// Everything the worker holds for the account that is signing out: its storefront, its work in flight and the images that
     /// its searches were waiting for. Run for the page's Sign out and for a sign-out the helper reports, before any answer is
     /// settled.
@@ -22,6 +35,10 @@ impl<P: HelperPort> Worker<P> {
         // Playback lookups in flight (or waiting for their storefront) belong to the account that asked: their answers are
         // told apart by this number, since the engine may still be waiting for the item and asks again. Browse state
         // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
+        self.evidence_retries = 0;
+        self.evidence_retry_at = None;
+        self.evidence_since = self.now();
+        self.refresh.new_sign_in();
         self.artist_play = None;
         self.artist_play_seeds.clear();
         self.artist_motion.clear();
@@ -48,6 +65,8 @@ impl<P: HelperPort> Worker<P> {
                     | Waiting::Artist(..)
                     | Waiting::ArtistExtras(..)
                     | Waiting::Mix(..)
+                    | Waiting::Write(..)
+                    | Waiting::WriteCheck(..)
                     | Waiting::Artists(..)
                     | Waiting::Storefront(_, _, AfterStorefront::Search(..))
                     | Waiting::Storefront(_, _, AfterStorefront::Artist(..))
@@ -57,8 +76,12 @@ impl<P: HelperPort> Worker<P> {
         });
         self.queued_artist_extras.clear();
         self.mix = None;
+        // What was clicked in the old account must not reach the next one. The host answers these itself when it hears of
+        // the lost connection or account.
+        self.writes.clear();
         self.artist_of.clear();
         self.artist_asked.clear();
+        self.playing_artists = None;
         self.artist_pictures.clear();
         // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
         // running finishes and is dropped by its generation.
@@ -81,12 +104,26 @@ impl<P: HelperPort> Worker<P> {
                 // account generation rises and old evidence reads, searches, artist pages, lookups and browse state
                 // are retired together.
                 self.forget_account_work();
+                self.refresh.helper_lost();
                 self.signed_in = false;
                 self.invalidate_browse(AppleBrowseFailure::Expired, out);
             }
             Notice::Event(received) => match &received.event {
+                Event::SignInWindow(window) => self.refresh.window(*window),
                 Event::AuthStatus(auth) => {
-                    let signed_in = auth.state == AuthState::SignedIn;
+                    // The answer to the supervisor's own question that only repeats the sign-in is no news about the account.
+                    // Everything else is, also while a sign out is owed.
+                    let repeats = received.reply_to.is_some_and(is_supervisor_id)
+                        && auth.state == AuthState::SignedIn
+                        && self.signed_in;
+                    if !repeats {
+                        self.refresh.account_reported();
+                    }
+                    // A restarted helper can report the account signed in before the sign out reaches it. Its refusal of
+                    // the sign out answers a command, and then the account is in use again.
+                    let signed_in = auth.state == AuthState::SignedIn
+                        && (!self.engine.owes_sign_out()
+                            || self.engine.answers_sign_out(received.reply_to));
                     // The helper names no account. Another account's sign-in is always preceded by a sign-out or a restart of
                     // the helper, so a repeated "signed in" keeps everything; covers rely on that like the rest of this worker.
                     if signed_in && !self.signed_in {
@@ -103,7 +140,7 @@ impl<P: HelperPort> Worker<P> {
                         self.signed_in = false;
                         self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
                     }
-                    if matches!(auth.state, AuthState::SignedIn | AuthState::SignedOut) {
+                    if signed_in || auth.state == AuthState::SignedOut {
                         self.signed_in = signed_in;
                     }
                 }
@@ -121,11 +158,13 @@ impl<P: HelperPort> Worker<P> {
                         && id == track.id
                         && let Ok(id) = CatalogId::new(id)
                     {
+                        self.playing_artists = Some(id.clone());
                         self.artist_links_for(vec![id], out);
                     }
                 }
                 _ => {}
             },
+            Notice::RestartSoon => self.refresh_evidence(out),
             Notice::Status(_) | Notice::Dropped { .. } => {}
         }
         let engine_out = self.engine.notice(self.now(), notice, &mut self.port);

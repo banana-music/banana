@@ -10,6 +10,8 @@ compile_error!("the apple-dev feature is only allowed in debug builds");
 pub mod apple;
 
 pub mod addons;
+#[cfg(windows)]
+pub mod app_icon;
 pub mod art;
 pub mod bridge;
 pub mod config;
@@ -20,8 +22,11 @@ mod discord_rpc;
 mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
+pub mod listener;
+mod lyrics_worker;
 #[cfg(windows)]
 pub mod media;
+mod online_lyrics;
 pub mod roots;
 pub mod shell;
 #[cfg(windows)]
@@ -35,6 +40,7 @@ pub mod spotify_signin;
 pub mod startup;
 #[cfg(windows)]
 pub mod taskbar;
+pub mod themes;
 #[cfg(windows)]
 pub mod tray;
 #[cfg(windows)]

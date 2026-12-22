@@ -66,18 +66,19 @@ impl ArtPipe {
         Ok(path)
     }
 
-    /// A high-resolution cover: its type and bytes, or `None` when it could not be fetched or is not a JPEG or PNG within
-    /// [`MAX_HIRES_ART_BYTES`]. The worker stores it only while the account that asked is still the current one.
-    pub(super) fn fetch_hires(&self, url: &ArtworkUrl) -> Option<(ArtKind, Vec<u8>)> {
-        let bytes = self.fetcher.fetch_hires(url).ok()?;
+    /// A high-resolution cover: its type and bytes, or why there are none. [`ArtError::Fetch`] says nothing about the
+    /// image; the others mean it is not a JPEG or PNG within [`MAX_HIRES_ART_BYTES`]. The worker stores it only while the
+    /// account that asked is still the current one.
+    pub(super) fn fetch_hires(&self, url: &ArtworkUrl) -> Result<(ArtKind, Vec<u8>), ArtError> {
+        let bytes = self.fetcher.fetch_hires(url)?;
         if bytes.len() as u64 > MAX_HIRES_ART_BYTES {
-            return None;
+            return Err(ArtError::TooLarge);
         }
-        let kind = match sniff(&bytes)? {
+        let kind = match sniff(&bytes).ok_or(ArtError::NotAnImage)? {
             banana_apple::art::ArtKind::Jpeg => ArtKind::Jpeg,
             banana_apple::art::ArtKind::Png => ArtKind::Png,
         };
-        Some((kind, bytes))
+        Ok((kind, bytes))
     }
 }
 

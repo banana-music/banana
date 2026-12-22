@@ -25,7 +25,7 @@ fn only_the_current_apple_entry_shows_its_art() {
     let shown = router.apple_event(art(entry, ART));
     assert_eq!(art_in(&shown), Some(Some(ART.into())));
     assert!(matches!(
-        router.snapshot_with_art(),
+        router.current_with_art(),
         QueueSnapshot::Open { current: Some(view), .. } if view.art_url.as_deref() == Some(ART)
     ));
     // Later snapshots keep it while the entry is current.
@@ -64,7 +64,8 @@ fn demo_shows_the_apple_status_but_keeps_the_route_off() {
             [Outbound::AppleStatus {
                 state: AppleState::NotSetUp,
                 reason: None,
-                click: None
+                click: None,
+                ..
             }]
         ),
         "{out:?}"

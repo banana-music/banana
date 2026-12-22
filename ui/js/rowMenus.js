@@ -2,6 +2,7 @@ import {A} from './host.js';
 import {canProviderBrowse, providerCollectionState} from './addons.js';
 import {appleContextTarget, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu} from './appleBrowse.js';
 import {openSongContextMenu} from './actions.js';
+import {regOf} from './browse/collections.js';
 import {keyOk} from './logic/availability.js';
 import {sortStateOf} from './logic/listTools.js';
 import {cleanCredits, isSpotifyId, spotifyLink, spotifyRef} from './logic/spotify.js';
@@ -277,6 +278,9 @@ export function openContextMenuFor(el, at, opts = {}) {
  // An artist's name inside a song row or card has its own menu: the click is about the artist, not the song.
  const artist = artistMenuTarget(el);
  if (artist) return openArtistContextMenu(artist, at, {btn, returnTo: wantedReturn || btn || artist.anchor});
+ // The playing song's cover, title and artist line (play bar, big cover, Now playing, full screen) open its song menu.
+ const now = typeof el.closest === 'function' ? el.closest('#barNow .barcover, #barNow .tl, #barNow .ar, #sideCover, #np .nptitle, #np .bigart, #fs .fs-art, #fs .fs-ti') : null;
+ if (now && S.cur && song(S.cur.song)) return openSongContextMenu(S.cur.song, at, {playable: !S.cur.unavailable, btn, returnTo: wantedReturn || btn || el});
  const songEl = typeof el.closest === 'function' ? el.closest('[data-song]') : null;
  if (songEl) {
   const id = songEl.dataset.song;
@@ -287,7 +291,9 @@ export function openContextMenuFor(el, at, opts = {}) {
   const index = tr && tr.dataset ? Number(tr.dataset.playlistIndex !== undefined ? tr.dataset.playlistIndex : tr.dataset.i) : NaN;
   const playlistEdit = playlist && playlist.local && tr && Number.isInteger(index) && index >= 0
    ? {id: playlist.id, title: playlist.title, index, count: Array.isArray(playlist.songIds) ? playlist.songIds.length : 0, canReorder: !sortStateOf(store.listSort, 'playlist:' + playlist.id).key} : null;
-  const songOpts = {playable: !unavailable, btn, returnTo: wantedReturn || btn || songEl};
+  // A row of an Apple list names itself, so its menu can offer to take it out of that playlist.
+  const x = tr ? regOf(tr) : null, appleRow = x && x.entry && x.item ? {entry: x.entry, item: x.item} : null;
+  const songOpts = {appleRow, playable: !unavailable && (!appleRow || appleRow.item.availability === 'playable'), btn, returnTo: wantedReturn || btn || songEl};
   return openSongContextMenu(id, at, playlistEdit ? {...songOpts, playlistEdit} : songOpts);
  }
  const list = localPlaylistTarget(el);

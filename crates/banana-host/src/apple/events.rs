@@ -27,6 +27,11 @@ impl Router {
                 if artist_play.is_some() {
                     self.cancel_artist_play();
                 }
+                let writes = if state != AppleState::Connected {
+                    self.end_writes()
+                } else {
+                    Vec::new()
+                };
                 self.apple.state = Some((state, reason));
                 // Every helper status ends a sign-in attempt and starts the refresh count again.
                 self.apple.signing_in = false;
@@ -35,12 +40,19 @@ impl Router {
                 self.apple.click = (state == AppleState::SignedOut).then(one_shot);
                 self.apple_status()
                     .into_iter()
+                    .chain(writes)
                     .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
                         request,
                         tracks: Vec::new(),
                         done: true,
                     }))
                     .collect()
+            }
+            AppleEvent::SigningIn => {
+                self.apple.state = Some((AppleState::SignedOut, None));
+                self.apple.signing_in = true;
+                self.apple.click = None;
+                self.apple_status().into_iter().collect()
             }
             AppleEvent::SearchResults { query_id, tracks } => {
                 // Only the answer to a live search: a late one (after a sign out or an account change) changes nothing.
@@ -312,6 +324,30 @@ impl Router {
                     code: failure,
                 }]
             }
+            AppleEvent::Favorite { request, result } => {
+                let Some(at) = self
+                    .apple
+                    .favorite_requests
+                    .iter()
+                    .position(|waiting| *waiting == request)
+                else {
+                    return Vec::new();
+                };
+                self.apple.favorite_requests.remove(at);
+                vec![Outbound::AppleFavorite { request, result }]
+            }
+            AppleEvent::LibraryWrite { request, result } => {
+                let Some(at) = self
+                    .apple
+                    .library_requests
+                    .iter()
+                    .position(|waiting| *waiting == request)
+                else {
+                    return Vec::new();
+                };
+                self.apple.library_requests.remove(at);
+                vec![Outbound::AppleLibraryWrite { request, result }]
+            }
             AppleEvent::HiResArt {
                 request,
                 path,
@@ -409,6 +445,10 @@ impl Router {
                 Vec::new()
             }
             AppleEvent::Account(account) => self.apple_account(account),
+            AppleEvent::AccountRefreshed(evidence) => {
+                self.refresh_apple_evidence(evidence);
+                Vec::new()
+            }
             AppleEvent::CommandFailed { busy } => vec![Outbound::Error {
                 code: if busy {
                     IpcError::AppleBusy
@@ -443,6 +483,7 @@ impl Router {
             }
             AppleEvent::BrowsePage {
                 id,
+                playlist_genre_key,
                 generation,
                 scope,
                 collection,
@@ -478,7 +519,26 @@ impl Router {
                 self.remember_browse_art(scope, generation, &collection, &items);
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
-                vec![Outbound::AppleBrowsePage {
+                let mut out = Vec::new();
+                if request.view == AppleBrowseView::PlaylistTracks
+                    && request.detail.as_ref().is_some_and(|detail| {
+                        detail.namespace == ResourceNamespace::Library
+                            && detail.kind == ResourceKind::Playlist
+                    })
+                    && let Some(key) = playlist_genre_key.filter(|key| {
+                        key.len() == 64
+                            && key
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                {
+                    out.push(Outbound::ApplePlaylistGenreKey {
+                        id,
+                        generation,
+                        key: key.into_string(),
+                    });
+                }
+                out.push(Outbound::AppleBrowsePage {
                     id,
                     provider: ResourceProvider::AppleMusic,
                     generation,
@@ -488,7 +548,8 @@ impl Router {
                     items,
                     next_cursor,
                     total,
-                }]
+                });
+                out
             }
             AppleEvent::BrowseScopeRetired { generation, scope } => {
                 if generation == self.apple.browse_generation {

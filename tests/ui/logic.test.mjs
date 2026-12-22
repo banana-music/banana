@@ -100,3 +100,17 @@ test('formatting and colour helpers', () => {
   assert.equal(parseColor('url(x)'), null);
   assert.equal(fallbackCover('x')[0], 'blank');
 });
+
+test('a local song keeps its performer, and only a local song', () => {
+  const id = 'l.' + '1'.repeat(32);
+  const lib = cleanLibrary({
+    artists: [{ id: 'ar.va', name: 'Various Artists' }],
+    songs: [
+      { id, title: 'One', artistId: 'ar.va', performer: 'Mira Vale', identity: { local: id } },
+      { id: 'c1', title: 'Two', artistId: 'ar.va', performer: 'Nobody', identity: { catalog: 'c1' } }
+    ]
+  });
+  assert.equal(lib.songs[0].performer, 'Mira Vale');
+  assert.equal(lib.songs[0].artistId, 'ar.va');
+  assert.equal(lib.songs[1].performer, undefined);
+});

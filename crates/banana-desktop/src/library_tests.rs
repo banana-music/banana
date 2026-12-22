@@ -663,6 +663,40 @@ fn wait_settings(
     }
 }
 
+#[test]
+fn the_page_gets_the_color_themes_of_the_data_folder() {
+    let scratch = Scratch::new("themes");
+    let dir = scratch.0.join(crate::themes::THEMES_DIR).join("sea");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("theme.json"),
+        r##"{"id":"sea","name":"Sea","author":"A","version":"1","base":"light","colors":{"--accent":"#5FD3C4"}}"##,
+    )
+    .unwrap();
+    let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) = start_core(&scratch, &[], ScanCache::default(), scanner);
+    let ask = || loop {
+        core.send(ui_frame("requestThemes", json!({}))).unwrap();
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap()
+            && let Some(message) = messages
+                .iter()
+                .find(|message| matches!(message, Outbound::Themes(_)))
+        {
+            return serde_json::to_value(message).unwrap();
+        }
+    };
+    assert_eq!(
+        ask(),
+        json!({"op": "themes", "payload": {
+            "themes": [{"id": "sea", "name": "Sea", "author": "A", "version": "1", "base": "light",
+                "colors": {"--accent": "#5fd3c4"}}],
+            "refused": [], "more": false
+        }})
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
 fn count_picks(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> usize {
     let deadline = Instant::now() + window;
     let mut picks = 0;
@@ -1213,7 +1247,7 @@ fn start_core_with_apple_prefs(
     let (library, _) = setup(scratch, &[], ScanCache::default(), scanner);
     let (events_tx, events) = mpsc::channel();
     let (requests_tx, requests) = mpsc::channel();
-    let start: crate::core_thread::AppleStart = Box::new(move |core: mpsc::Sender<CoreMsg>| {
+    let start: crate::core_thread::AppleStart = Box::new(move |core: mpsc::Sender<CoreMsg>, _| {
         let _ = core.send(CoreMsg::Apple(banana_host::AppleEvent::Status {
             state: banana_ipc::AppleState::Connected,
             reason: None,
@@ -2068,4 +2102,150 @@ fn a_saved_queue_is_deleted_when_resume_is_off_at_start_up() {
     wait_until(|| !resume_file(&scratch).exists());
     core.shutdown().unwrap();
     worker.join().unwrap();
+}
+
+/// A second of silence as 8 kHz mono 16-bit WAV: the smallest song the scanner takes.
+fn silent_wav() -> Vec<u8> {
+    let data = 16_000u32;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    for field in [1u16, 1] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [8_000u32, 16_000] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [2u16, 16] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    wav.resize(wav.len() + data as usize, 0);
+    wav
+}
+
+#[test]
+fn the_core_thread_answers_a_lyrics_request_from_the_file_beside_the_song() {
+    let scratch = Scratch::new("lyrics");
+    let music = scratch.0.join("music");
+    fs::create_dir_all(&music).unwrap();
+    fs::write(music.join("Paper boats.wav"), silent_wav()).unwrap();
+    fs::write(music.join("Paper boats.lrc"), "[00:00.50]down the gutter").unwrap();
+    let out = scan(
+        std::slice::from_ref(&music),
+        &ScanCache::default(),
+        &scratch.art_dir(),
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    let song = out.library.songs[0].identity.clone();
+    let (scanner, _started) = FakeScanner::new(vec![], out);
+    let root = music.to_string_lossy().into_owned();
+    let (core, worker, events, _indexes) =
+        start_core(&scratch, &[&root], ScanCache::default(), scanner);
+    wait_settings(&events, |settings| {
+        matches!(settings.scan, ScanStatus::Idle { songs: 1, .. })
+    });
+
+    core.send(ui_frame(
+        "playNow",
+        json!({"track": {"identity": song, "libraryId": null, "title": "t", "artist": "a", "album": null,
+            "durationMs": 1000}, "origin": "pick"}),
+    ))
+    .unwrap();
+    let entry = loop {
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap()
+            && let Some(entry) = messages.iter().find_map(|message| match message {
+                Outbound::Snapshot(banana_core::session::QueueSnapshot::Open {
+                    current: Some(view),
+                    ..
+                }) => Some(view.entry.id),
+                _ => None,
+            })
+        {
+            break entry;
+        }
+    };
+    core.send(ui_frame("requestLyrics", json!({"entry": entry.get()})))
+        .unwrap();
+    let found = loop {
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap()
+            && let Some(found) = messages.into_iter().find_map(|message| match message {
+                Outbound::Lyrics {
+                    entry: answered,
+                    lyrics,
+                    ..
+                } if answered == entry => Some(lyrics),
+                _ => None,
+            })
+        {
+            break found.expect("lyrics");
+        }
+    };
+    assert_eq!(found.source, banana_core::lyrics::LyricsSource::File);
+    assert_eq!(
+        serde_json::to_value(&found).unwrap(),
+        json!({"source": "file", "synced": [{"atMs": 500, "text": "down the gutter"}]})
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn an_owed_apple_sign_out_is_the_first_thing_the_worker_gets() {
+    let scratch = Scratch::new("apple-owed-sign-out");
+    let prefs = Preferences {
+        apple_sign_out_owed: true,
+        ..Preferences::default()
+    };
+    let (core, worker, _events, requests) = start_core_with_apple_prefs(&scratch, true, prefs);
+    assert_eq!(
+        requests.recv_timeout(WAIT).unwrap(),
+        [banana_host::AppleRequest::SignOut]
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn the_apple_side_is_told_what_the_last_run_left() {
+    use crate::core_thread::AppleLeft;
+    for (owed, signed_in, left) in [
+        (false, None, AppleLeft::MaybeSignedIn),
+        (false, Some(true), AppleLeft::MaybeSignedIn),
+        (false, Some(false), AppleLeft::SignedOut),
+        (true, Some(false), AppleLeft::SignOutOwed),
+    ] {
+        let scratch = Scratch::new("apple-left");
+        let (scanner, _started) = FakeScanner::new(vec![], real_scan(&scratch.art_dir()));
+        let (library, _) = setup(&scratch, &[], ScanCache::default(), scanner);
+        let (left_tx, told) = mpsc::channel();
+        let start: crate::core_thread::AppleStart = Box::new(move |_, left| {
+            left_tx.send(left).unwrap();
+            Box::new(FakeApple {
+                local: true,
+                requests: mpsc::channel().0,
+            }) as Box<dyn crate::core_thread::AppleSide>
+        });
+        let (core, worker) = CoreHandle::spawn_desktop_with_apple(
+            HostMode::Demo,
+            Preferences {
+                apple_sign_out_owed: owed,
+                apple_signed_in: signed_in,
+                ..Preferences::default()
+            },
+            Box::new(MemoryPrefsBackend::default()),
+            Some(library),
+            None,
+            Some(start),
+            |_| true,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(told.recv_timeout(WAIT).unwrap(), left);
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+    }
 }

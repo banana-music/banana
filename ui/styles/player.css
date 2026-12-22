@@ -23,11 +23,13 @@
    scrollbars.js adds .scroll-on for the same three states, because Chromium does not repaint the thumb when
    only :hover or :focus-within on the list changes. */
 .uplist::-webkit-scrollbar{width:4px}
-.uplist::-webkit-scrollbar-track{background:transparent}
-.uplist::-webkit-scrollbar-thumb{background:transparent;border-radius:4px}
-.uplist:hover::-webkit-scrollbar-thumb,.uplist:focus-within::-webkit-scrollbar-thumb,.uplist.scroll-on::-webkit-scrollbar-thumb,.uplist::-webkit-scrollbar-thumb:active{background:var(--b3)}
-.uplist::-webkit-scrollbar-thumb:hover,.uplist::-webkit-scrollbar-thumb:active{background:var(--text2)}
-@supports not selector(::-webkit-scrollbar){.uplist{scrollbar-width:thin;scrollbar-color:transparent transparent}.uplist:hover,.uplist:focus-within,.uplist.scroll-on,.uplist:active{scrollbar-color:var(--b3) transparent}}
+.plgenreoptions::-webkit-scrollbar{width:4px}
+.uplist::-webkit-scrollbar-track,.plgenreoptions::-webkit-scrollbar-track{background:transparent}
+.uplist::-webkit-scrollbar-thumb,.plgenreoptions::-webkit-scrollbar-thumb{background:transparent;border-radius:4px}
+.uplist:hover::-webkit-scrollbar-thumb,.uplist:focus-within::-webkit-scrollbar-thumb,.uplist.scroll-on::-webkit-scrollbar-thumb,.uplist::-webkit-scrollbar-thumb:active,.plgenreoptions:hover::-webkit-scrollbar-thumb,.plgenreoptions:focus-within::-webkit-scrollbar-thumb,.plgenreoptions.scroll-on::-webkit-scrollbar-thumb,.plgenreoptions::-webkit-scrollbar-thumb:active{background:var(--b3)}
+.uplist::-webkit-scrollbar-thumb:hover,.uplist::-webkit-scrollbar-thumb:active,.plgenreoptions::-webkit-scrollbar-thumb:hover,.plgenreoptions::-webkit-scrollbar-thumb:active{background:var(--text2)}
+.plgenreoptions::-webkit-scrollbar-button{display:none}
+@supports not selector(::-webkit-scrollbar){.uplist{scrollbar-width:thin;scrollbar-color:transparent transparent}.plgenreoptions{scrollbar-width:thin;scrollbar-color:transparent transparent}.uplist:hover,.uplist:focus-within,.uplist.scroll-on,.uplist:active{scrollbar-color:var(--b3) transparent}.plgenreoptions:hover,.plgenreoptions:focus-within,.plgenreoptions.scroll-on,.plgenreoptions:active{scrollbar-color:var(--b3) transparent}}
 .uprow{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:10px;row-gap:2px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
 .upbtn{position:relative;display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;border-radius:8px;padding:2px 0;transition:padding-left 130ms var(--ease)}
 .upbtn:hover .tl{text-decoration:underline}
@@ -35,7 +37,13 @@
 .uprow .tx{flex:1;min-width:0}
 .uprow .tl{font-size:14px;font-weight:500;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uprow .ar{font-size:12px;color:var(--text2);line-height:16px;margin-top:2px}
-.autotag{display:inline-block;margin-left:4px;padding:0 5px;border:1px solid var(--b2);border-radius:4px;font-size:10px;line-height:14px;font-weight:600;color:var(--text2);vertical-align:1px;white-space:nowrap}
+/* A song Banana added: a sparkle 6px after the artist, always shown, and a tooltip over the row (ui/autoMark.js). */
+.uprow .marked{display:flex;align-items:center;gap:6px;min-width:0}
+.marked .arname,.marked>.warn{min-width:0}
+.autospark{flex:none;color:var(--accent-text)}
+.autotip{position:fixed;z-index:70;display:flex;align-items:center;gap:6px;box-sizing:border-box;height:28px;padding:0 10px;border:1px solid var(--ctl-line);border-radius:13px;background:var(--ctl-sel);color:var(--text);font:600 12px/1 var(--ui);white-space:nowrap;pointer-events:none;box-shadow:0 8px 20px rgba(0,0,0,.45);animation:autotipIn 140ms cubic-bezier(.2,.8,.2,1)}
+:root.light .autotip{box-shadow:var(--shadow)}
+@keyframes autotipIn{from{opacity:0;transform:translateY(4px)}}
 .uprow .tm{font-size:13px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap;transition:opacity 100ms}
 /* Duration and Remove share one grid cell. The hidden button stays in the tab order. */
 .upend{display:flex;align-items:center;gap:4px;flex:none}
@@ -58,8 +66,6 @@
 .uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key] .upgrip{opacity:0}
 .uprow:hover:has(.upact:not(:disabled)) .tm,.uprow.hv:has(.upact:not(:disabled)) .tm,.uprow:focus-within:has(.upact:not(:disabled)) .tm{opacity:0}
 .uprow:hover .upact:not(:disabled),.uprow.hv .upact:not(:disabled),.uprow:focus-within .upact:not(:disabled){opacity:1;pointer-events:auto}
-.uprow .autotag{opacity:0}
-.uprow:hover .autotag,.uprow.hv .autotag,.uprow:focus-within .autotag{opacity:1}
 /* An unavailable row also holds Skip and Retry, so its short status may wrap to a second line instead of being cut
    ("Blocked by Apple" must stay whole); the controls sit on the next flex line below so the title keeps its width.
    Past two lines the status ends in an ellipsis; the full sentence stays the tooltip and screen-reader text. */
@@ -73,14 +79,15 @@
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
+:root.light .fs .npwarn .warn{color:rgba(255,255,255,.78)}
 .now .mini{flex:none}
-.upempty{color:var(--faint);font-size:13px;padding:6px 0}
+.upempty,.upmore{color:var(--faint);font-size:13px;padding:6px 0}
 /* SoundCloud credit in Now playing, a queue row and the bar */
 .sccredit{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:13px;line-height:18px;color:var(--text2)}
 .sclinks{display:flex;align-items:center;gap:8px;margin-left:-6px}
 .sclinks .textlink{font-size:13px;color:var(--text2)}
 /* The small cloud mark starts a queue row's artist line, matching the 12px faint mark in search result rows. */
-.uprow .sclogo-row{display:inline-flex;vertical-align:-2px;padding:0;border-radius:0;color:var(--faint)}
+.uprow .sclogo-row{display:inline-flex;vertical-align:-2px;padding:0;margin-right:5px;border-radius:0;color:var(--faint)}
 .uprow .scmark{display:block;width:12px;height:12px}
 .uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
 .uprow .iconbtn svg{width:15px;height:15px}
