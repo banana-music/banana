@@ -178,10 +178,6 @@ impl Harness {
         self.request(AddonRequest::Install { id: id.into() })
     }
 
-    fn uninstall(&mut self, id: &str) -> Vec<Outbound> {
-        self.request(AddonRequest::Uninstall { id: id.into() })
-    }
-
     /// Installs and waits for the install thread.
     fn installed(&mut self, id: &'static str) -> Vec<Outbound> {
         let out = self.install(id);
@@ -1387,4 +1383,99 @@ fn installs_the_real_soundcloud_release() {
         Installer::github().prepare(listed, &scratch.0),
         Ok(super::super::install::Prepared::UpToDate { signed: Some(_) })
     ));
+}
+
+#[test]
+fn an_update_waits_for_a_stubborn_add_on_without_holding_up_anything() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("update-stubborn", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.install(ID);
+    let mut longest = Duration::ZERO;
+    let give_up = Instant::now() + Duration::from_secs(5);
+    let mut out = Vec::new();
+    while !has_state(ID, AddonState::On)(&out) {
+        assert!(Instant::now() < give_up, "timed out; got {out:?}");
+        let Ok(event) = harness.events.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        // The old program stays in place for as long as it runs.
+        if harness.spy.live.load(Ordering::SeqCst) == 1 && !harness.addons.stopping.is_empty() {
+            assert!(harness.exe().is_some());
+        }
+        let started = Instant::now();
+        out.extend(harness.addons.event(event, harness.now));
+        longest = longest.max(started.elapsed());
+    }
+    assert!(longest < BRIEF, "{longest:?}");
+    assert_eq!(harness.exe().unwrap(), b"second program");
+    assert!(harness.addons.is_verified(ID));
+}
+
+#[test]
+fn a_new_install_never_gets_the_data_of_the_one_uninstalled_before() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("old-data", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    harness.uninstall(ID);
+
+    let out = harness.installed(ID);
+    assert_eq!(
+        state_of(&out, ID),
+        Some((AddonState::Available, Some("oldDataNotRemoved")))
+    );
+    // Nothing is left behind, and the old data is still on the list of what to remove.
+    assert!(harness.entries().is_empty(), "{:?}", harness.entries());
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": [ID]})
+    );
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+
+    // Free again, the next try removes it first and then installs and starts the add-on.
+    harness.spy.sandbox_in_use.store(false, Ordering::SeqCst);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
+    assert_eq!(harness.exe().as_deref(), Some(&b"the program"[..]));
+    // An update keeps the data of the copy it replaces.
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.exe().as_deref(), Some(&b"second program"[..]));
+}
+
+#[test]
+fn a_program_changed_while_the_old_one_still_ends_is_not_turned_on() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("changed-in-wait", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.install(ID);
+    while harness.addons.stopping.is_empty() {
+        let event = harness.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        harness.addons.event(event, harness.now);
+    }
+    let After::Install(Prepared::Staged { folder, .. }) = &harness.addons.stopping[ID].after else {
+        panic!("the update does not wait");
+    };
+    std::fs::write(folder.join("bin").join(EXE), b"swapped").unwrap();
+
+    let out = harness.settled();
+    assert_eq!(state_of(&out, ID), Some((AddonState::Changed, None)));
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+    assert!(!harness.addons.is_verified(ID));
 }

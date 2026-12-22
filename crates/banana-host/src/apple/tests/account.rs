@@ -375,3 +375,68 @@ fn signing_out_wipes_and_reopens_and_an_expiry_suspends() {
         IpcError::NotAllowed
     ));
 }
+
+fn refreshed(router: &mut Router, storefront: &str, fingerprint: Option<&str>) {
+    let mut newer = evidence(storefront, "x").unwrap();
+    newer.library_fingerprint = fingerprint.map(str::to_owned);
+    let before = router.snapshot();
+    assert!(
+        router
+            .apple_event(AppleEvent::AccountRefreshed(newer))
+            .is_empty(),
+        "nothing for the page"
+    );
+    assert_eq!(router.snapshot(), before);
+    assert!(router.take_wiped().is_empty());
+}
+
+fn sign_in(router: &mut Router, storefront: &str, fingerprint: &str) -> Vec<WipeReason> {
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        storefront,
+        fingerprint,
+    ))));
+    router.take_wiped()
+}
+
+#[test]
+fn a_refreshed_library_keeps_the_queue_at_the_next_sign_in_and_another_account_still_clears_it() {
+    let (mut router, _) = router();
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    assert!(sign_in(&mut router, "us", "aa").is_empty());
+    // A song was added while signed in, and then the helper restarts.
+    refreshed(&mut router, "us", Some("bb"));
+    assert!(sign_in(&mut router, "us", "bb").is_empty());
+    assert!(open(&router).0.is_some());
+    // The old library is another account's now, like any other.
+    refreshed(&mut router, "us", Some("cc"));
+    assert_eq!(
+        sign_in(&mut router, "us", "bb"),
+        [WipeReason::AccountChanged]
+    );
+}
+
+#[test]
+fn a_refresh_that_does_not_fit_the_sign_in_changes_nothing() {
+    let (mut router, _) = router();
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    // Before the first sign-in there is nothing to refresh.
+    refreshed(&mut router, "us", Some("bb"));
+    assert!(sign_in(&mut router, "us", "aa").is_empty());
+    refreshed(&mut router, "gb", Some("bb"));
+    refreshed(&mut router, "us", None);
+    assert!(
+        sign_in(&mut router, "us", "aa").is_empty(),
+        "still the first"
+    );
+    // An expired sign-in stays suspended.
+    router.apple_event(AppleEvent::Account(AppleAccount::Expired));
+    refreshed(&mut router, "us", Some("aa"));
+    assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
+    // After a sign-out nothing is remembered, so the next account has nothing to be compared with.
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+    router.take_wiped();
+    refreshed(&mut router, "us", Some("bb"));
+    assert!(router.apple.evidence.is_none());
+}

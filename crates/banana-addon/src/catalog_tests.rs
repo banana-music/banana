@@ -76,7 +76,7 @@ fn the_real_soundcloud_release_verifies_and_matches_its_manifest() {
     assert_eq!(manifest.provider.source, card.source);
     assert_eq!(manifest.name.as_str(), card.name);
     // The 0.1.0 release fixture keeps its historical signed disclaimer; the catalog card now carries the shortened copy.
-    assert!(!manifest.disclaimer.as_str().is_empty());
+    assert!(!manifest.disclaimer.is_empty());
     assert_eq!(card.disclaimer, "Unofficial. Use at your own risk.");
 }
 

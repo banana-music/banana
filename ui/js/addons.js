@@ -18,7 +18,7 @@ const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'fai
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'tooOld', 'didNotStart', 'stopped', 'sourceTaken',
- 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
+ 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch']);
@@ -63,7 +63,8 @@ const PROBLEM_TEXT = {
  downloadFailed: 'Download failed. Check your connection and try again.',
  badSignature: 'Download could not be verified. Nothing was installed.',
  badPackage: 'The download was incomplete or invalid. Nothing was installed.',
- sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.'
+ sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.',
+ oldDataNotRemoved: 'Data from the last install is still in use, so nothing was installed. Try again, or restart your PC first.'
 };
 
 const NOTICE_TEXT = {
@@ -87,7 +88,7 @@ let postUninstallFocusId = null;
 const addonNotices = new Map();
 
 function cleanText(value, max) {
- return typeof value === 'string' ? value.trim().slice(0, max) : '';
+ return typeof value === 'string' ? Array.from(value.trim()).slice(0, max).join('') : '';
 }
 
 function cleanHomepage(value) {
@@ -467,7 +468,8 @@ const ROW_PROBLEM = {
  badPackage: 'The download was incomplete. Nothing was installed.',
  newerSchema: 'Needs a newer version of Banana.',
  tooOld: 'This release is too old to install. Nothing was installed.',
- sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.'
+ sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.',
+ oldDataNotRemoved: 'Data from the last install is still in use. Try again, or restart your PC first.'
 };
 const FAILED_TEXT = {
  didNotStart: 'Didn\'t start.',
