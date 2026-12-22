@@ -774,6 +774,19 @@ mod wave5_local {
         assert!(!router.take_prefs_to_save().unwrap().media_keys);
     }
 
+    #[test]
+    fn a_scan_that_changes_nothing_keeps_the_library_number_and_its_pages() {
+        let mut router = Router::new(HostMode::Local);
+        router.set_library(catalog(2, "Tide"));
+        let first = router.settings_snapshot().library_rev;
+        assert!(!ui(&mut router, "requestLibrary", json!({})).is_empty());
+        router.set_library(catalog(2, "Tide"));
+        assert_eq!(router.settings_snapshot().library_rev, first);
+        assert!(page_count(&router.tick(0)) > 0);
+        router.set_library(catalog(3, "Tide"));
+        assert_ne!(router.settings_snapshot().library_rev, first);
+    }
+
     fn saved(
         current: Option<usize>,
         position_ms: u32,
