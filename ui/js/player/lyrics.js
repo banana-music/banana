@@ -200,9 +200,11 @@ function createView(variant) {
   get element() { return el; },
   get on() { return on; },
   get following() { return following; },
-  /* On screen: open, and not in a hidden panel or window. */
+  /* On screen: open, and not in a hidden panel or window, or behind the full screen view. */
   visible() {
    if (inTray || !on || !el || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return false;
+   // Full screen leaves the panel laid out underneath it and makes it inert.
+   if (typeof el.closest === 'function' && el.closest('[inert]')) return false;
    return typeof el.getClientRects !== 'function' || el.getClientRects().length > 0;
   },
   /* Before the host's markup is replaced: remember the scroll and focus the move would lose. */

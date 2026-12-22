@@ -88,6 +88,16 @@ test('plain lyrics have no buttons', () => {
   assert.match(lyrics.lyricsHtml('idle', null), /Nothing playing\./);
 });
 
+test('the panel counts as off screen behind the full screen view', () => {
+  toggleNPLyrics(true);
+  const element = lyrics.panelLyrics.element;
+  assert.ok(lyrics.panelLyrics.visible());
+  element.closest = selector => selector === '[inert]' ? np : null;
+  assert.equal(lyrics.panelLyrics.visible(), false);
+  delete element.closest;
+  toggleNPLyrics(false);
+});
+
 test('the full screen column fills the grid, which centres its other items', async () => {
   const { readFile } = await import('node:fs/promises');
   const css = await readFile(new URL('../../ui/styles/lyrics.css', import.meta.url), 'utf8');
