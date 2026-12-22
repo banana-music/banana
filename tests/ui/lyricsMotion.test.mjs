@@ -17,10 +17,12 @@ const node = () => {
     getContext() { return this.pen || (this.pen = pen()); }
   };
 };
-/* A canvas pen that remembers what it copied, and how strong. */
+/* A canvas pen that remembers what it copied, and how strong. Every pen notes how far its clips reach. */
+let clips = [];
 const pen = () => {
   const g = { drawn: [], cleared: 0, clearRect() { this.cleared++; this.drawn = []; }, drawImage(...a) { this.drawn.push({ from: a[0], y: a[6], alpha: this.globalAlpha }); }, measureText: () => ({ fontBoundingBoxAscent: 20, fontBoundingBoxDescent: 6 }) };
-  for (const name of ['setTransform', 'fillText', 'fillRect', 'save', 'restore', 'beginPath', 'rect', 'clip']) g[name] = () => {};
+  for (const name of ['setTransform', 'fillText', 'fillRect', 'save', 'restore', 'beginPath', 'clip']) g[name] = () => {};
+  g.rect = (x, y, w, h) => clips.push([x + w, y + h]);
   return g;
 };
 globalThis.getComputedStyle = () => ({ fontWeight: '700', fontSize: '20px', fontFamily: 'x', color: '#fff' });
@@ -32,6 +34,7 @@ globalThis.requestAnimationFrame = f => pending.push(f);
 globalThis.cancelAnimationFrame = () => { pending = []; };
 
 const { createPanelMotion, splitLine, isGap, lineEnd, LAST_LINE_MS } = await import('../../ui/js/player/lyricsPanel.js');
+const { createLetters } = await import('../../ui/js/player/lyricsLetters.js');
 const { S } = await import('../../ui/js/state.js');
 
 test('a line splits into words of whole characters, and joined scripts stay whole', () => {
@@ -97,6 +100,14 @@ test('only the sung line is split, and the frame loop runs only while it moves',
   S.posMs = 8000 + LAST_LINE_MS; motion.update();
   assert.equal(motion.running, false, 'past the end of the last line');
   motion.stop();
+});
+
+test('a full sheet of glows starts again before a glow would reach over its edge', () => {
+  const letters = Array.from({ length: 40 }, (_, i) => Object.assign(node(), { textContent: String.fromCodePoint(0x4e00 + i) }));
+  clips = [];
+  assert.ok(createLetters(node(), node(), letters, () => false, true));
+  assert.ok(clips.length > 40 * 6, 'more glows than one sheet holds');
+  assert.deepEqual(clips.filter(([right, bottom]) => right > 1024 || bottom > 1024), []);
 });
 
 test('a sung line scrolled out of view is not redrawn', () => {
