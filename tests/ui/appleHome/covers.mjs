@@ -34,7 +34,7 @@ test('Home cards and rows draw the local cover the host sends for their key, and
   bart(rec, 'b1-0', 'ca1');
   let html = viewHome();
   assert.deepEqual(imgs(html), [ART1]);
-  assert.match(html, new RegExp('aria-label="Open Covered"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART1) + '"'));
+  assert.match(html, new RegExp('aria-label="Open Covered"><span class="pickart"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART1) + '"'));
   // Stale or mismatched covers change nothing: another generation, collection, revision, resource or key, or a remote path.
   bart(recent, 'b2-0', 'ca3', ART2, { generation: GEN + 1 });
   bart(rec, 'b2-0', 'ca3', ART2);
@@ -59,7 +59,7 @@ test('an album page shows its card cover in the header and its rows get their ow
   const asked0 = hiAsks().length;
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('hd1', 'Header album', { artKey: 'b3-0' }), card('hd2', 'No cover album')])]);
   bart(rec, 'b3-0', 'hd1');
-  const cardSvg = /aria-label="Open No cover album"><span class="art ">(<svg[^]*?<\/svg>)/.exec(viewHome())[1];
+  const cardSvg = /aria-label="Open No cover album"><span class="pickart"><span class="art ">(<svg[^]*?<\/svg>)/.exec(viewHome())[1];
   assert.equal(hiAsks().length, asked0, 'Home cards never ask for a large cover');
   act('appleOpen', 'Open Header album');
   const id = lastId('albumTracks');

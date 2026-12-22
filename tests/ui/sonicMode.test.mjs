@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createSonicMode, isSonicTrack, SONIC_TIMING} from '../../ui/js/sonicMode.js';
 
 test('Sonic tracks match title or album using the handoff rules', () => {
@@ -105,6 +106,17 @@ test('Sonic mode builds one hidden copy and one streak, then spins at entry and 
   await finish(dashMs);
   assert.equal(mode.state, 'off');
   assert.equal(base.style.opacity, '1');
+});
+
+test('the ball only spins while the streak is crossing', async t => {
+  const {mode, streak, finish} = fixture(t);
+  assert.notEqual(streak.attributes['data-flying'], '1');
+  mode.set(true);
+  assert.equal(streak.attributes['data-flying'], '1');
+  await finish(dashMs);
+  assert.equal(streak.attributes['data-flying'], '0');
+  const css = readFileSync(new URL('../../ui/styles/sonic-mode.css', import.meta.url), 'utf8');
+  assert.deepEqual(css.match(/^.*animation: bn-spin.*$/gm).map(line => line.split(' {')[0]), ['.bn-streak[data-flying="1"] .bn-streak__sheen']);
 });
 
 test('rapid playback updates finish the current dash and take the latest target', async t => {

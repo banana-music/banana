@@ -13,7 +13,7 @@ use banana_api::apple_json::{
     LIBRARY_ARTISTS_LIMIT, LIBRARY_PLAYLISTS_LIMIT, LIBRARY_SONGS_LIMIT, MAX_BROWSE_OFFSET,
     RECENT_PLAYED_LIMIT, RECENT_TRACKS_MAX_LIMIT, RECENTLY_ADDED_LIMIT,
     RECOMMENDATION_CONTENTS_LIMIT, RECOMMENDATIONS_LIMIT, TRACKS_MAX_LIMIT, clean_text,
-    is_apple_resource_id, is_language_tag, is_storefront_code,
+    is_apple_resource_id, is_catalog_song_id, is_language_tag, is_storefront_code,
 };
 use banana_core::{secret::Secret, track::PlainText};
 use serde::Deserialize;
@@ -281,6 +281,74 @@ impl BrowseRequest {
     }
 }
 
+/// What [`Command::FavoriteAdd`] and [`Command::FavoriteRemove`] can name. A closed list, as in the helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FavoriteKind {
+    Song,
+    Album,
+    Playlist,
+    Artist,
+}
+
+impl FavoriteKind {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Song => "songs",
+            Self::Album => "albums",
+            Self::Playlist => "playlists",
+            Self::Artist => "artists",
+        }
+    }
+}
+
+/// What [`Command::LibraryAdd`] can save. A closed list, as in the helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryKind {
+    Songs,
+    Albums,
+}
+
+impl LibraryKind {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Songs => "songs",
+            Self::Albums => "albums",
+        }
+    }
+}
+
+/// The most songs or albums one write names.
+pub const MAX_WRITE_ITEMS: usize = 100;
+/// The longest name of a new playlist, in characters.
+pub const MAX_PLAYLIST_NAME: usize = 100;
+/// The longest description that goes back to Apple with a new name, in characters.
+pub const MAX_PLAYLIST_DESCRIPTION: usize = 4000;
+/// The longest playlist whose order can change, in entries. The whole list goes in one command.
+pub const MAX_PLAYLIST_ORDER: usize = 500;
+
+fn write_ids(ids: &[String], min: usize) -> bool {
+    (min..=MAX_WRITE_ITEMS).contains(&ids.len()) && ids.iter().all(|id| is_catalog_song_id(id))
+}
+
+/// A playlist name the helper takes: 1 to [`MAX_PLAYLIST_NAME`] characters, no control characters, no outer spaces.
+/// U+FEFF counts as a space, because it does in the helper.
+pub fn is_playlist_name(name: &str) -> bool {
+    let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+    !name.is_empty()
+        && !name.starts_with(space)
+        && !name.ends_with(space)
+        && name.chars().count() <= MAX_PLAYLIST_NAME
+        && !name.chars().any(char::is_control)
+}
+
+/// A description the helper takes. Line breaks and tabs are part of the listener's text.
+fn is_playlist_description(text: &str) -> bool {
+    text.chars().count() <= MAX_PLAYLIST_DESCRIPTION
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 /// Host to helper commands, with the exact names of `PROTOCOL.md`.
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -317,6 +385,55 @@ pub enum Command {
     /// A typed Home or Library read; the helper constructs the only path and query it can have.
     BrowseRequest {
         request: BrowseRequest,
+    },
+    /// Add one item to the listener's Apple Music favorites. The helper builds the request; nothing here names one.
+    FavoriteAdd {
+        kind: FavoriteKind,
+        id: String,
+    },
+    /// Take one item out of those favorites again. A command of its own, so adding can never turn into removing.
+    FavoriteRemove {
+        kind: FavoriteKind,
+        id: String,
+    },
+    /// Add catalog songs to the end of one library playlist, in order.
+    PlaylistAdd {
+        id: String,
+        songs: Vec<String>,
+    },
+    /// Make a library playlist, with catalog songs in it or empty.
+    PlaylistCreate {
+        name: String,
+        songs: Vec<String>,
+    },
+    /// Take every copy of one library song out of a library playlist.
+    PlaylistRemoveSong {
+        id: String,
+        song: String,
+    },
+    /// Give a library playlist a new name. The description and visibility it has go along, because Apple may drop what is
+    /// left out; one that Apple did not name is `None`.
+    PlaylistRename {
+        id: String,
+        name: String,
+        description: Option<String>,
+        is_public: Option<bool>,
+    },
+    /// Delete a library playlist for good.
+    PlaylistDelete {
+        id: String,
+    },
+    /// Replace what a library playlist holds with this whole list, which is the same entries in another order. `videos` are the
+    /// places of the music videos in it, in rising order.
+    PlaylistReorder {
+        id: String,
+        entries: Vec<String>,
+        videos: Vec<usize>,
+    },
+    /// Save catalog songs or albums to the listener's library.
+    LibraryAdd {
+        kind: LibraryKind,
+        ids: Vec<String>,
     },
     RetryCdm,
 }
@@ -473,6 +590,15 @@ impl Command {
             Self::GetState => "getState",
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
+            Self::FavoriteAdd { .. } => "favoriteAdd",
+            Self::FavoriteRemove { .. } => "favoriteRemove",
+            Self::PlaylistAdd { .. } => "playlistAdd",
+            Self::PlaylistCreate { .. } => "playlistCreate",
+            Self::PlaylistRemoveSong { .. } => "playlistRemoveSong",
+            Self::PlaylistRename { .. } => "playlistRename",
+            Self::PlaylistDelete { .. } => "playlistDelete",
+            Self::PlaylistReorder { .. } => "playlistReorder",
+            Self::LibraryAdd { .. } => "libraryAdd",
             Self::RetryCdm => "retryCdm",
         }
     }
@@ -518,6 +644,37 @@ impl Command {
                     })
             }
             Self::BrowseRequest { request } => request.validate(),
+            Self::FavoriteAdd { id, .. } | Self::FavoriteRemove { id, .. } => {
+                is_catalog_song_id(id)
+            }
+            Self::PlaylistAdd { id, songs } => is_apple_resource_id(id) && write_ids(songs, 1),
+            Self::PlaylistCreate { name, songs } => is_playlist_name(name) && write_ids(songs, 0),
+            Self::PlaylistRemoveSong { id, song } => {
+                is_apple_resource_id(id) && is_apple_resource_id(song)
+            }
+            Self::PlaylistRename {
+                id,
+                name,
+                description,
+                ..
+            } => {
+                is_apple_resource_id(id)
+                    && is_playlist_name(name)
+                    && description.as_deref().is_none_or(is_playlist_description)
+            }
+            Self::PlaylistDelete { id } => is_apple_resource_id(id),
+            Self::PlaylistReorder {
+                id,
+                entries,
+                videos,
+            } => {
+                is_apple_resource_id(id)
+                    && (2..=MAX_PLAYLIST_ORDER).contains(&entries.len())
+                    && entries.iter().all(|entry| is_apple_resource_id(entry))
+                    && videos.iter().all(|at| *at < entries.len())
+                    && videos.is_sorted_by(|a, b| a < b)
+            }
+            Self::LibraryAdd { ids, .. } => write_ids(ids, 1),
             Self::Authorize
             | Self::SignOut
             | Self::Play
@@ -611,6 +768,77 @@ impl Command {
                 request.encode_fields(&mut out)?;
                 out.push(b'}');
             }
+            Self::FavoriteAdd { kind, id } | Self::FavoriteRemove { kind, id } => {
+                out.extend_from_slice(format!("{{\"type\":\"{}\",\"id\":", kind.wire()).as_bytes());
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistAdd { id, songs } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"songs\":");
+                serde_json::to_writer(&mut *out, songs).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistCreate { name, songs } => {
+                out.extend_from_slice(b"{\"name\":");
+                serde_json::to_writer(&mut *out, name).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"songs\":");
+                serde_json::to_writer(&mut *out, songs).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistRemoveSong { id, song } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"song\":");
+                serde_json::to_writer(&mut *out, song).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistRename {
+                id,
+                name,
+                description,
+                is_public,
+            } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"name\":");
+                serde_json::to_writer(&mut *out, name).map_err(|_| ProtocolError::Json)?;
+                if let Some(description) = description {
+                    out.extend_from_slice(b",\"description\":");
+                    serde_json::to_writer(&mut *out, description)
+                        .map_err(|_| ProtocolError::Json)?;
+                }
+                if let Some(is_public) = is_public {
+                    out.extend_from_slice(format!(",\"isPublic\":{is_public}").as_bytes());
+                }
+                out.push(b'}');
+            }
+            Self::PlaylistDelete { id } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistReorder {
+                id,
+                entries,
+                videos,
+            } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"entries\":");
+                serde_json::to_writer(&mut *out, entries).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"videos\":");
+                serde_json::to_writer(&mut *out, videos).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::LibraryAdd { kind, ids } => {
+                out.extend_from_slice(
+                    format!("{{\"type\":\"{}\",\"ids\":", kind.wire()).as_bytes(),
+                );
+                serde_json::to_writer(&mut *out, ids).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
             Self::Authorize
             | Self::SignOut
             | Self::Play
@@ -670,6 +898,11 @@ wire_enum!(
 wire_enum!(
     /// Whose developer token the helper uses: the one of Apple's web player, or the one Banana stored.
     TokenOrigin { Web = "web", Stored = "stored" }
+);
+
+wire_enum!(
+    /// Whether an Apple sign-in window is open in the helper, whoever asked for it.
+    SignInWindow { Open = "open", Closed = "closed" }
 );
 
 impl Playback {
@@ -801,6 +1034,7 @@ pub enum Event {
     Ready(Ready),
     AuthStatus(AuthStatus),
     Token(TokenInUse),
+    SignInWindow(SignInWindow),
     State(PlayerState),
     NowPlaying(NowPlaying),
     Time(Time),
@@ -851,6 +1085,12 @@ struct AuthWire {
 struct TokenWire {
     source: TokenOrigin,
     expires_in_s: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowWire {
+    state: SignInWindow,
 }
 
 #[derive(Deserialize)]
@@ -1004,6 +1244,10 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                 }),
             )?
         }
+        "signInWindow" => {
+            let w: WindowWire = parse(env.payload)?;
+            Event::SignInWindow(w.state)
+        }
         "state" => {
             let w: StateWire = parse(env.payload)?;
             schema(
@@ -1021,10 +1265,8 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                 Event::NowPlaying(NowPlaying::Cleared)
             } else {
                 let w: ItemWire = parse(env.payload)?;
-                let artwork = match w.artwork_url.as_deref() {
-                    None => None,
-                    Some(u) => Some(ArtworkUrl::parse(u).ok_or(ProtocolError::Schema)?),
-                };
+                // A refused address costs the picture, never the song: without the event it counts as never started.
+                let artwork = w.artwork_url.as_deref().and_then(ArtworkUrl::parse);
                 schema(
                     valid_id(&w.id) && w.duration_ms <= 86_400_000,
                     Event::NowPlaying(NowPlaying::Item(TrackInfo {
@@ -1219,6 +1461,254 @@ mod browse_protocol_tests {
             assert_eq!(
                 std::str::from_utf8(encoded.as_bytes()).expect("utf8"),
                 format!("{expected}\n")
+            );
+        }
+    }
+
+    #[test]
+    fn library_writes_encode_exactly_and_refuse_anything_out_of_bounds() {
+        let text = |command: &Command| {
+            String::from_utf8(command.encode(7).expect("valid").as_bytes().to_vec()).expect("utf8")
+        };
+        let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let add = |id: &str, songs: Vec<String>| Command::PlaylistAdd {
+            id: id.into(),
+            songs,
+        };
+        let create = |name: &str, songs: Vec<String>| Command::PlaylistCreate {
+            name: name.into(),
+            songs,
+        };
+        let save = |kind, ids| Command::LibraryAdd { kind, ids };
+        for (command, op, payload) in [
+            (
+                add("p.abc", ids(&["2", "1"])),
+                "playlistAdd",
+                r#"{"id":"p.abc","songs":["2","1"]}"#,
+            ),
+            (
+                create("Früh \"wach\"", Vec::new()),
+                "playlistCreate",
+                r#"{"name":"Früh \"wach\"","songs":[]}"#,
+            ),
+            (
+                save(LibraryKind::Songs, ids(&["1", "2"])),
+                "libraryAdd",
+                r#"{"type":"songs","ids":["1","2"]}"#,
+            ),
+            (
+                save(LibraryKind::Albums, ids(&["9"])),
+                "libraryAdd",
+                r#"{"type":"albums","ids":["9"]}"#,
+            ),
+        ] {
+            assert_eq!(command.op(), op);
+            assert!(!command.needs_cdm() && !command.is_serial() && !command.is_user_transport());
+            assert_eq!(
+                text(&command),
+                format!("{{\"v\":1,\"id\":7,\"op\":\"{op}\",\"payload\":{payload}}}\n")
+            );
+        }
+        // The longest list still fits one line.
+        let full = vec!["1".repeat(64); MAX_WRITE_ITEMS];
+        assert!(add("p.a", full.clone()).encode(u32::MAX).is_ok());
+        assert!(
+            create(&"é".repeat(MAX_PLAYLIST_NAME), full.clone())
+                .encode(1)
+                .is_ok()
+        );
+        let mut over = full;
+        over.push("1".into());
+        for bad in [
+            add("p.a", Vec::new()),
+            add("p.a", over.clone()),
+            add("p.a", ids(&["1,2"])),
+            add("", ids(&["1"])),
+            add("p.a/tracks", ids(&["1"])),
+            add("..", ids(&["1"])),
+            create("", Vec::new()),
+            create(" a", Vec::new()),
+            create("a\u{feff}", Vec::new()),
+            create("a\nb", Vec::new()),
+            create(&"a".repeat(MAX_PLAYLIST_NAME + 1), Vec::new()),
+            create("a", over.clone()),
+            save(LibraryKind::Songs, Vec::new()),
+            save(LibraryKind::Songs, over),
+            save(LibraryKind::Albums, ids(&["../1"])),
+        ] {
+            assert!(
+                matches!(bad.encode(1), Err(ProtocolError::InvalidCommand)),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// One song, and no way to name a method, a path or a body.
+    #[test]
+    fn favorite_add_names_one_catalog_song_and_refuses_anything_else() {
+        let favorite = |id: &str| Command::FavoriteAdd {
+            kind: FavoriteKind::Song,
+            id: id.into(),
+        };
+        let command = favorite("1440857781");
+        assert_eq!(command.op(), "favoriteAdd");
+        assert!(!command.needs_cdm());
+        assert!(!command.is_serial());
+        assert!(!command.is_user_transport());
+        assert_eq!(
+            std::str::from_utf8(command.encode(7).expect("valid").as_bytes()).expect("utf8"),
+            "{\"v\":1,\"id\":7,\"op\":\"favoriteAdd\",\"payload\":{\"type\":\"songs\",\"id\":\"1440857781\"}}\n"
+        );
+        for (kind, wire) in [
+            (FavoriteKind::Album, "albums"),
+            (FavoriteKind::Playlist, "playlists"),
+            (FavoriteKind::Artist, "artists"),
+        ] {
+            let command = Command::FavoriteAdd {
+                kind,
+                id: "pl.u-1".into(),
+            };
+            let line = command.encode(7).expect("valid");
+            let line = std::str::from_utf8(line.as_bytes()).expect("utf8");
+            assert!(line.contains(&format!("{{\"type\":\"{wire}\",\"id\":\"pl.u-1\"}}")));
+        }
+        for bad in [
+            "",
+            "..",
+            "../1",
+            "1,2",
+            "1&x=2",
+            "a b",
+            "1\n",
+            &"1".repeat(65),
+        ] {
+            assert!(
+                matches!(favorite(bad).encode(1), Err(ProtocolError::InvalidCommand)),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn playlist_edits_carry_only_their_own_checked_fields() {
+        let line = |command: Command| {
+            let line = command.encode(7).expect("valid");
+            std::str::from_utf8(line.as_bytes())
+                .expect("utf8")
+                .to_owned()
+        };
+        let rename =
+            |id: &str, name: &str, description: Option<&str>, is_public| Command::PlaylistRename {
+                id: id.into(),
+                name: name.into(),
+                description: description.map(str::to_owned),
+                is_public,
+            };
+        let remove = |id: &str, song: &str| Command::PlaylistRemoveSong {
+            id: id.into(),
+            song: song.into(),
+        };
+        let delete = |id: &str| Command::PlaylistDelete { id: id.into() };
+        assert!(line(remove("p.a", "i.1")).ends_with(
+            "\"op\":\"playlistRemoveSong\",\"payload\":{\"id\":\"p.a\",\"song\":\"i.1\"}}\n"
+        ));
+        assert!(
+            line(delete("p.a"))
+                .ends_with("\"op\":\"playlistDelete\",\"payload\":{\"id\":\"p.a\"}}\n")
+        );
+        assert!(line(rename("p.a", "New", Some("a\n\"b"), Some(true))).ends_with(
+            "\"payload\":{\"id\":\"p.a\",\"name\":\"New\",\"description\":\"a\\n\\\"b\",\"isPublic\":true}}\n"
+        ));
+        assert!(
+            line(rename("p.a", "New", None, None))
+                .ends_with("\"payload\":{\"id\":\"p.a\",\"name\":\"New\"}}\n")
+        );
+        let long = "a".repeat(MAX_PLAYLIST_DESCRIPTION + 1);
+        for bad in [
+            remove("..", "i.1"),
+            remove("p.a", ""),
+            remove("p.a", "i.1,i.2"),
+            delete(""),
+            delete("p.a/tracks"),
+            rename("p.a", " New", None, None),
+            rename("p.a", "New", Some("a\u{0}"), None),
+            rename("p.a", "New", Some(&long), None),
+        ] {
+            assert!(
+                matches!(bad.encode(1), Err(ProtocolError::InvalidCommand)),
+                "{}",
+                bad.op()
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_order_is_a_bounded_list_that_says_which_entries_are_videos() {
+        let order = |id: &str, entries: &[&str], videos: &[usize]| Command::PlaylistReorder {
+            id: id.into(),
+            entries: entries.iter().map(|id| (*id).to_owned()).collect(),
+            videos: videos.to_vec(),
+        };
+        let good = order("p.a", &["i.2", "i.v", "i.1"], &[1]);
+        assert!(!good.needs_cdm() && !good.is_serial());
+        let line = good.encode(7).expect("valid");
+        assert!(std::str::from_utf8(line.as_bytes()).expect("utf8").ends_with(
+            "\"op\":\"playlistReorder\",\"payload\":{\"id\":\"p.a\",\"entries\":[\"i.2\",\"i.v\",\"i.1\"],\"videos\":[1]}}\n"
+        ));
+        let id = "i.123456789012345678";
+        assert!(
+            order("p.a", &[id; MAX_PLAYLIST_ORDER], &[])
+                .encode(1)
+                .is_ok()
+        );
+        for bad in [
+            order("..", &["i.1", "i.2"], &[]),
+            order("p.a", &[], &[]),
+            order("p.a", &["i.1"], &[]),
+            order("p.a", &["i.1", "i.2,i.3"], &[]),
+            order("p.a", &["i.1", "i.2"], &[2]),
+            order("p.a", &["i.1", "i.2"], &[1, 0]),
+            order("p.a", &["i.1", "i.2"], &[1, 1]),
+            order("p.a", &[id; MAX_PLAYLIST_ORDER + 1], &[]),
+        ] {
+            assert!(matches!(bad.encode(1), Err(ProtocolError::InvalidCommand)));
+        }
+        let long = "i".repeat(100);
+        assert!(matches!(
+            order("p.a", &[long.as_str(); MAX_PLAYLIST_ORDER], &[]).encode(1),
+            Err(ProtocolError::CommandTooLarge)
+        ));
+    }
+
+    #[test]
+    fn favorite_remove_is_a_command_of_its_own_with_the_same_checks() {
+        let remove = |kind: FavoriteKind, id: &str| Command::FavoriteRemove {
+            kind,
+            id: id.into(),
+        };
+        for (kind, wire) in [
+            (FavoriteKind::Song, "songs"),
+            (FavoriteKind::Album, "albums"),
+            (FavoriteKind::Playlist, "playlists"),
+            (FavoriteKind::Artist, "artists"),
+        ] {
+            let command = remove(kind, "1440857781");
+            assert!(!command.needs_cdm() && !command.is_serial());
+            let line = command.encode(7).expect("valid");
+            assert_eq!(
+                std::str::from_utf8(line.as_bytes()).expect("utf8"),
+                format!(
+                    "{{\"v\":1,\"id\":7,\"op\":\"favoriteRemove\",\"payload\":{{\"type\":\"{wire}\",\"id\":\"1440857781\"}}}}\n"
+                )
+            );
+        }
+        for bad in ["", "..", "../1", "1,2", "1&x=2", &"1".repeat(65)] {
+            assert!(
+                matches!(
+                    remove(FavoriteKind::Song, bad).encode(1),
+                    Err(ProtocolError::InvalidCommand)
+                ),
+                "{bad:?}"
             );
         }
     }

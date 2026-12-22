@@ -41,10 +41,24 @@ impl Router {
                 if !self.apple.signed_in {
                     return Vec::new();
                 }
-                let mut outbound = self.apply(Input::Account(AccountEvent::Suspended)).0;
+                let mut outbound = self.end_writes();
+                outbound.extend(self.apply(Input::Account(AccountEvent::Suspended)).0);
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
+        }
+    }
+
+    /// Swaps the remembered evidence and does nothing else: no compare, no resume, no wipe. Without a sign-in, or without
+    /// complete evidence of the same storefront to replace, it is ignored.
+    pub(super) fn refresh_apple_evidence(&mut self, newer: AccountEvidence) {
+        if self.apple.signed_in
+            && newer.library_fingerprint.is_some()
+            && let Some(known) = &mut self.apple.evidence
+            && known.library_fingerprint.is_some()
+            && known.storefront == newer.storefront
+        {
+            *known = newer;
         }
     }
 
@@ -69,6 +83,7 @@ impl Router {
         self.apple.hires_requests.clear();
         self.apple.browse_enabled = AppleBrowseEnabled::NONE;
         let covers = self.forget_queue_art();
+        let writes = self.end_writes();
         let searches =
             self.apple
                 .search_requests
@@ -98,10 +113,44 @@ impl Router {
             .chain(searches)
             .chain(artists)
             .chain(mixes)
+            .chain(writes)
             .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
                 request,
                 tracks: Vec::new(),
                 done: true,
+            }))
+            .collect()
+    }
+
+    /// Ends every like and library change still waiting, because the worker drops them with the connection or the account.
+    /// One that is still in the router is taken back and was never sent. The worker had the others, so Apple may have kept
+    /// them.
+    pub(super) fn end_writes(&mut self) -> Vec<Outbound> {
+        let mut unsent = HashSet::new();
+        self.apple.requests.retain(|request| match request {
+            AppleRequest::Favorite { request, .. } | AppleRequest::LibraryWrite { request, .. } => {
+                unsent.insert(*request);
+                false
+            }
+            _ => true,
+        });
+        let result = |request: u32| {
+            if unsent.contains(&request) {
+                AppleFavoriteResult::AppleUnavailable
+            } else {
+                AppleFavoriteResult::Unconfirmed
+            }
+        };
+        let favorites = self.apple.favorite_requests.drain(..);
+        let library = self.apple.library_requests.drain(..);
+        favorites
+            .map(|request| Outbound::AppleFavorite {
+                request,
+                result: result(request),
+            })
+            .chain(library.map(|request| Outbound::AppleLibraryWrite {
+                request,
+                result: result(request),
             }))
             .collect()
     }

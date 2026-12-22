@@ -17,6 +17,11 @@ export const SOUND_DEFAULTS = {eq: false, eqPreset: 'flat', eqBands: new Array(E
 const SOURCES = ['idle', 'tags', 'soundCheck', 'measured', 'measuring', 'unavailable'];
 const LOCKS = ['apple', 'soundCloud', 'addon'];
 
+/* These count for the next song from the PC, so they can be changed while a streaming song plays; the row then says which
+   songs they are for. The equalizer is not one of them: it is set by ear. */
+export const NEXT_SONG_KEYS = ['gapless', 'normalization', 'crossfade', 'crossfadeSec'];
+export const NEXT_SONG_NOTE = 'Only for songs from your folders.';
+
 /* Why the controls are locked. Each is one short sentence, shown on every locked control. */
 export const SOUND_NOTES = {
  apple: 'Uses the Apple Music player.',
@@ -24,13 +29,8 @@ export const SOUND_NOTES = {
  addon: 'Uses the add-on\'s player.',
  demo: 'Add a music folder to use sound settings.'
 };
-/* The same three reasons for crossfade, which is about the change between two songs rather than the sound of one. */
-export const CROSSFADE_NOTES = {
- apple: 'Uses the Apple Music player.',
- soundCloud: '',
- addon: 'Uses the add-on\'s player.',
- demo: 'Add a music folder to use crossfade.'
-};
+/* Crossfade is about the change between two songs rather than the sound of one, so it says its own reason. */
+export const CROSSFADE_NOTES = {demo: 'Add a music folder to use crossfade.'};
 
 const int = v => Number.isInteger(v) ? v : 0;
 const secs = v => Number.isInteger(v) && v >= CROSSFADE_MIN && v <= CROSSFADE_MAX;

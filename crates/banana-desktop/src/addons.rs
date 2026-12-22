@@ -55,6 +55,8 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// After `shutdown`, the longest Banana waits before it ends the process.
 pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+/// The longest wait for a process that was ended by force to be gone. Until then Windows keeps its files in use.
+const KILLED_WAIT: Duration = Duration::from_secs(1);
 /// The folder under Banana's data folder that holds one folder per add-on.
 pub const ADDONS_DIR: &str = "addons";
 /// The most timed-out requests remembered per add-on. An answer to an older one counts as a protocol break.
@@ -65,6 +67,11 @@ const MAX_ARTIST_PICTURES: usize = 256;
 pub const SIGN_IN_POLL: Duration = Duration::from_secs(3);
 /// The longest a sign-in waits for the user.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The pause before each try to start an add-on again after its process ended on its own. After the last one it stays
+/// off and Settings offers Restart.
+pub const RESTART_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(15)];
+/// An add-on that ran this long since its last restart gets all its tries back.
+pub const RESTART_FORGET: Duration = Duration::from_secs(10 * 60);
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
@@ -78,6 +85,8 @@ const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
+/// The row `problem` of an install that stopped because the data of the copy uninstalled before could not be deleted.
+const OLD_DATA_NOT_REMOVED: &str = "oldDataNotRemoved";
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
 /// answer of a sign-in that ended without an account, as before.
 pub const SIGN_IN_WINDOW_ADDON: &str = "soundcloud-web";
@@ -141,8 +150,8 @@ impl std::fmt::Debug for Launched {
 /// Starts add-on processes. The executable was checked and its hash matched the pinned one just before.
 pub trait Launcher: Send {
     fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched>;
-    /// Removes the sandbox (and the data in it) of add-on `id`, whose folder was deleted. Best effort.
-    fn remove_sandbox(&mut self, id: &str);
+    /// Removes the sandbox (and the data in it) of add-on `id`, whose folder was deleted and whose process has ended.
+    fn remove_sandbox(&mut self, id: &str) -> io::Result<()>;
 }
 
 /// Something an add-on's reader thread saw.
@@ -162,12 +171,31 @@ enum EventKind {
     Ended,
     /// The install thread is done with this id.
     Installed(Result<Prepared, Failure>),
+    /// The process of an add-on in [`Addons::stopping`] has ended.
+    Stopped,
     /// The update check read this id's newest release: the version this Banana can run that is newer, if any.
     Checked(Result<Option<String>, Failure>),
     /// The update check has been through every add-on. The id is empty.
     CheckDone,
     /// A cover of a search result is here.
     Cover(covers::Arrived),
+}
+
+/// What goes on once the process of an add-on has ended and its files are free.
+#[derive(Debug)]
+enum After {
+    /// Its folder is deleted, and then its sandbox.
+    Uninstall,
+    /// The new release takes the place of its folder.
+    Install(Prepared),
+    /// The add-ons that are on are started, this one too if it was turned on again. When the user deleted its folder, its
+    /// sandbox is removed.
+    Nothing,
+}
+
+struct Stopping {
+    after: After,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 /// The way an add-on's reader thread reaches the core thread. False when the core thread is gone.
@@ -181,6 +209,9 @@ pub struct Addons {
     found: Vec<Discovered>,
     slots: BTreeMap<String, Slot>,
     launcher: Box<dyn Launcher>,
+    /// Add-ons whose process is ending on a thread of its own. None of them starts, and their files are left alone, until
+    /// its [`EventKind::Stopped`].
+    stopping: BTreeMap<String, Stopping>,
     sink: EventSink,
     next_run: u64,
     banana: String,
@@ -241,6 +272,10 @@ struct Slot {
     /// The state while no process runs. A running one is `starting` until its `hello`, then `on`.
     state: SlotState,
     running: Option<Running>,
+    /// Restarts used since the user turned it on or it last ran for [`RESTART_FORGET`].
+    restarts: usize,
+    restarted: Option<Instant>,
+    restart_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -709,6 +744,7 @@ impl Addons {
             found: Vec::new(),
             slots: BTreeMap::new(),
             launcher,
+            stopping: BTreeMap::new(),
             sink,
             next_run: 0,
             banana: env!("CARGO_PKG_VERSION").to_owned(),
@@ -1128,6 +1164,7 @@ impl Addons {
         let AddonEvent { id, run, kind } = event;
         match kind {
             EventKind::Installed(result) => self.installed(&id, result, now),
+            EventKind::Stopped => self.stopped(&id, now),
             EventKind::Checked(result) => self.checked(&id, result),
             EventKind::CheckDone => {
                 self.checking = false;
@@ -1168,10 +1205,15 @@ impl Addons {
                 } else {
                     DID_NOT_START
                 };
-                return self.stop_failed(&id, problem, now);
+                return if matches!(kind, EventKind::Ended) {
+                    self.ended(&id, problem, now)
+                } else {
+                    self.stop_failed(&id, problem, now)
+                };
             }
             // Handled in `event`.
             EventKind::Installed(_)
+            | EventKind::Stopped
             | EventKind::Checked(_)
             | EventKind::CheckDone
             | EventKind::Cover(_) => return Vec::new(),
@@ -1297,7 +1339,7 @@ impl Addons {
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
         self.tick_play(now);
         let mut out = Vec::new();
-        let mut changed = false;
+        let mut changed = self.restart_due(now);
         let ids: Vec<String> = self.slots.keys().cloned().collect();
         for id in ids {
             let Some(running) = self.slots.get_mut(&id).and_then(|s| s.running.as_mut()) else {
@@ -1313,7 +1355,7 @@ impl Addons {
                 } else {
                     DID_NOT_START
                 };
-                out.extend(self.stop_failed(&id, problem, now));
+                out.extend(self.ended(&id, problem, now));
                 continue;
             }
             let late: Vec<u32> = running
@@ -1419,12 +1461,22 @@ impl Addons {
         while Instant::now() < until {
             processes.retain_mut(|process| !process.exited());
             if processes.is_empty() {
-                return;
+                break;
             }
             thread::sleep(Duration::from_millis(20));
         }
         for process in &mut processes {
             process.kill();
+        }
+        // An uninstall that waited for its process is finished, or the add-on would be back at the next start.
+        for (id, mut stopping) in std::mem::take(&mut self.stopping) {
+            if let Some(thread) = stopping.thread.take() {
+                let _ = thread.join();
+            }
+            if matches!(stopping.after, After::Uninstall) {
+                let _ = install::remove_folder(&self.dir, &id);
+                self.refresh();
+            }
         }
     }
 
@@ -1440,10 +1492,10 @@ impl Addons {
             .collect();
         for id in gone {
             if let Some(mut slot) = self.slots.remove(&id)
-                && let Some(mut running) = slot.running.take()
+                && let Some(running) = slot.running.take()
             {
-                // Ended at once, not retired: its sandbox may be removed next.
-                running.process.kill();
+                // Its sandbox is removed once the process is gone, when nothing in it is written any more.
+                self.stop(&id, running, After::Nothing);
             }
         }
         // Only a folder that is really gone counts, not one past the limit or one that failed to read.
@@ -1460,9 +1512,13 @@ impl Addons {
         } else {
             self.missing_session_cleaned = false;
         }
-        let removed = self.enabled.remove_deleted(deleted);
+        let mut removed = self.enabled.remove_deleted(deleted);
         for id in &removed.sandboxes {
-            self.launcher.remove_sandbox(id);
+            // One that cannot be removed now, such as while a file in it is open, is tried again at the next read.
+            if !self.stopping.contains_key(id) && self.launcher.remove_sandbox(id).is_ok() {
+                self.enabled.sandbox_removed(id);
+                removed.changed = true;
+            }
         }
         let out = if removed.changed {
             self.save()
@@ -1575,7 +1631,7 @@ impl Addons {
     /// off, or one that changed by itself, stays as it is.
     fn install(&mut self, id: &str) -> Vec<Outbound> {
         let mut out = self.refresh();
-        if official(id).is_some() && !self.installing.iter().any(|one| one == id) {
+        if official(id).is_some() && !self.is_busy(id) {
             self.install_problems.remove(id);
             let installed = self.found.iter().any(|one| one.id == id);
             if !installed || self.enabled.pinned(id).is_some() {
@@ -1635,6 +1691,23 @@ impl Addons {
         if self.installing.front().is_none_or(|front| front != id) {
             return Vec::new();
         }
+        let result = match result {
+            // The files change only once nothing runs from them. `stopped` comes back here.
+            Ok(staged @ Prepared::Staged { .. }) => {
+                if let Some(stopping) = self.stopping.get_mut(id) {
+                    stopping.after = After::Install(staged);
+                    return Vec::new();
+                }
+                match self.take_running(id) {
+                    Some((running, out)) => {
+                        self.stop(id, running, After::Install(staged));
+                        return out;
+                    }
+                    None => Ok(staged),
+                }
+            }
+            other => other,
+        };
         // Forgets a deleted folder's old choice first, so a fresh copy can never start on it.
         let mut out = self.refresh();
         let turn_on = self.start_on.remove(id);
@@ -1657,17 +1730,24 @@ impl Addons {
                             .get(id)
                             .and_then(|slot| slot.running.as_ref())
                             .is_some_and(|running| !running.verified);
-                    if stale {
-                        out.extend(self.stop_now(id));
+                    if stale && let Some((running, failed)) = self.take_running(id) {
+                        out.extend(failed);
                         self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
+                        self.stop(id, running, After::Nothing);
                     }
                 }
+            }
+            // `refresh` just tried again to remove it. Installed over it, the new copy would get the old one's data, and
+            // with its folder back the sandbox would no longer count as one to remove.
+            Ok(Prepared::Staged { folder: staged, .. }) if self.has_old_sandbox(id) => {
+                let _ = fs::remove_dir_all(&staged);
+                self.install_problems
+                    .insert(id.to_owned(), OLD_DATA_NOT_REMOVED);
             }
             Ok(Prepared::Staged {
                 folder: staged,
                 release,
             }) => {
-                out.extend(self.stop_now(id));
                 // An update is new code even when the executable is the same, so an add-on that is on waits for the
                 // user again. That is saved before the files move, so a crash in between cannot start them unasked.
                 let before = self.enabled.clone();
@@ -1694,12 +1774,12 @@ impl Addons {
                     self.updates.remove(id);
                     // Recorded only here, after the release passed every check and its files are in place, and for
                     // what the signed list vouched for. It is what makes the add-on count as official.
+                    let signed = release.executable.clone();
                     self.enabled.mark_verified(id, release);
                     if turn_on {
-                        out.extend(self.pin_installed(id));
-                    } else {
-                        out.extend(self.save());
+                        self.pin_installed(id, &signed);
                     }
+                    out.extend(self.save());
                 }
             }
         }
@@ -1710,8 +1790,15 @@ impl Addons {
         out
     }
 
-    /// Turns on the add-on that was just installed, pinned to the executable now in its folder. `start_ready` starts it.
-    fn pin_installed(&mut self, id: &str) -> Vec<Outbound> {
+    /// Whether the folder of add-on `id` is gone and its sandbox is not.
+    fn has_old_sandbox(&self, id: &str) -> bool {
+        self.enabled.has_sandbox(id)
+            && matches!(fs::symlink_metadata(self.dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }
+
+    /// Turns on the add-on that was just installed, if the executable now in its folder is still the `signed` one. The
+    /// caller saves, and `start_ready` starts it.
+    fn pin_installed(&mut self, id: &str, signed: &str) {
         let hashed = self
             .found
             .iter()
@@ -1721,12 +1808,8 @@ impl Addons {
                 let exe = executable_path(&found.folder, manifest).ok()?;
                 hash_file(&exe).ok()
             });
-        match hashed {
-            Some(hash) => {
-                self.enabled.turn_on(id, hash);
-                self.save()
-            }
-            None => Vec::new(),
+        if let Some(hash) = hashed.filter(|hash| hash == signed) {
+            self.enabled.turn_on(id, hash);
         }
     }
 
@@ -1734,7 +1817,7 @@ impl Addons {
     fn uninstall(&mut self, id: &str, now: Instant) -> Vec<Outbound> {
         let mut out = self.refresh();
         let installed = self.found.iter().any(|one| one.id == id);
-        if installed && !self.installing.iter().any(|one| one == id) {
+        if installed && !self.is_busy(id) {
             // An open or still closing sign-in window uses its profile folder. Its sign-in is cancelled, the shell
             // closes it and clears the folder, and the uninstall goes on from `sign_in_window_cleared` with the checks
             // below. A repeated Uninstall meanwhile keeps waiting.
@@ -1760,40 +1843,83 @@ impl Addons {
             }
             self.install_problems.remove(id);
             self.updates.remove(id);
-            out.extend(self.stop_now(id));
             // The release record goes with the folder, so a copy put there later starts with no claim to be official.
             let forgot = self.enabled.forget_verified(id);
             if self.enabled.turn_off(id) || forgot {
                 out.extend(self.save());
             }
             self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
-            // A folder that cannot be moved stays listed, turned off. Once it is gone, `refresh` removes the sandbox.
-            let _ = install::remove_folder(&self.dir, id);
-            out.extend(self.refresh());
+            // Just turned off, and its process is still ending.
+            if let Some(stopping) = self.stopping.get_mut(id) {
+                stopping.after = After::Uninstall;
+                return out;
+            }
+            match self.take_running(id) {
+                Some((running, failed)) => {
+                    out.extend(failed);
+                    // The page hears of it once, when the add-on is gone.
+                    self.stop(id, running, After::Uninstall);
+                    return out;
+                }
+                None => out.extend(self.delete(id)),
+            }
             self.start_ready(now);
         }
         out.extend(self.views());
         out
     }
 
-    /// Ends add-on `id` before its files are touched, waiting for it up to [`SHUTDOWN_WAIT`].
-    fn stop_now(&mut self, id: &str) -> Vec<Outbound> {
-        let Some(mut running) = self.slots.get_mut(id).and_then(|slot| slot.running.take()) else {
+    /// Deletes the folder of an add-on that does not run. One that cannot be moved stays listed, turned off. Once it is
+    /// gone, `refresh` removes the sandbox.
+    fn delete(&mut self, id: &str) -> Vec<Outbound> {
+        let _ = install::remove_folder(&self.dir, id);
+        self.refresh()
+    }
+
+    /// Whether add-on `id` is being installed or removed, so nothing else may be done with it.
+    fn is_busy(&self, id: &str) -> bool {
+        self.installing.iter().any(|one| one == id)
+            || self
+                .stopping
+                .get(id)
+                .is_some_and(|one| !matches!(one.after, After::Nothing))
+    }
+
+    /// Takes add-on `id` out of its slot, with the answers to its open requests.
+    fn take_running(&mut self, id: &str) -> Option<(Running, Vec<Outbound>)> {
+        let mut running = self.slots.get_mut(id)?.running.take()?;
+        let failed = fail_open(&mut running);
+        Some((running, failed))
+    }
+
+    /// Ends `running` and goes on with `after` once its process is gone. The wait is on a thread of its own, because an
+    /// add-on that does not end would hold up the core thread, and with it every playback control.
+    fn stop(&mut self, id: &str, running: Running, after: After) {
+        let (sink, ended) = (Arc::clone(&self.sink), id.to_owned());
+        let thread = end(running, move || {
+            // The core thread is gone when this fails, and `shutdown` has seen to the rest.
+            sink(AddonEvent {
+                id: ended,
+                run: 0,
+                kind: EventKind::Stopped,
+            });
+        });
+        self.stopping
+            .insert(id.to_owned(), Stopping { after, thread });
+    }
+
+    /// The process of add-on `id` has ended.
+    fn stopped(&mut self, id: &str, now: Instant) -> Vec<Outbound> {
+        let Some(stopping) = self.stopping.remove(id) else {
             return Vec::new();
         };
-        let out = fail_open(&mut running);
-        let Running {
-            writer,
-            mut process,
-            ..
-        } = running;
-        let _ = writer.send(HostMessage::Shutdown);
-        drop(writer);
-        let until = Instant::now() + SHUTDOWN_WAIT;
-        while Instant::now() < until && !process.exited() {
-            thread::sleep(Duration::from_millis(20));
-        }
-        process.kill();
+        let mut out = match stopping.after {
+            After::Install(prepared) => return self.installed(id, Ok(prepared), now),
+            After::Uninstall => self.delete(id),
+            After::Nothing => self.refresh(),
+        };
+        self.start_ready(now);
+        out.extend(self.views());
         out
     }
 
@@ -1819,6 +1945,9 @@ impl Addons {
     /// Starts add-on `id` if it may start. `verified` is its executable when the caller just hashed it and pinned that
     /// hash, so it is not hashed a second time.
     fn try_start(&mut self, id: &str, verified: Option<PathBuf>, now: Instant) {
+        if self.stopping.contains_key(id) {
+            return;
+        }
         let Some(found) = self.found.iter().find(|one| one.id == id) else {
             return;
         };
@@ -1938,6 +2067,56 @@ impl Addons {
         })
     }
 
+    /// Stops an add-on whose process ended on its own and, if it had been running, plans to start it again.
+    fn ended(&mut self, id: &str, problem: &'static str, now: Instant) -> Vec<Outbound> {
+        let was_ready = self
+            .slots
+            .get(id)
+            .and_then(|slot| slot.running.as_ref())
+            .is_some_and(Running::ready);
+        let out = self.stop_failed(id, problem, now);
+        if let Some(slot) = self.slots.get_mut(id) {
+            if slot
+                .restarted
+                .is_some_and(|at| now.saturating_duration_since(at) >= RESTART_FORGET)
+            {
+                slot.restarts = 0;
+            }
+            // One that never answered `hello` is only tried again when it is itself a restart.
+            if was_ready || slot.restarts > 0 {
+                slot.restart_at = RESTART_PAUSES.get(slot.restarts).map(|&pause| now + pause);
+            }
+        }
+        out
+    }
+
+    /// Starts the add-ons whose pause is over. True when one was tried.
+    fn restart_due(&mut self, now: Instant) -> bool {
+        let due: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.restart_at.is_some_and(|at| now >= at))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut tried = false;
+        for id in due {
+            let wanted = self.enabled.pinned(&id).is_some() && !self.installing.contains(&id);
+            let Some(slot) = self.slots.get_mut(&id) else {
+                continue;
+            };
+            slot.restart_at = None;
+            if !wanted || slot.running.is_some() || slot.state.state != Some(AddonState::Failed) {
+                continue;
+            }
+            slot.restarts += 1;
+            slot.restarted = Some(now);
+            // Checked like any start: a program file that changed meanwhile does not run.
+            self.try_start(&id, None, now);
+            tried = true;
+        }
+        tried
+    }
+
     /// Stops a running add-on that broke, answers its open requests as failed, and starts one that waited for its source.
     fn stop_failed(&mut self, id: &str, problem: &'static str, now: Instant) -> Vec<Outbound> {
         let Some(slot) = self.slots.get_mut(id) else {
@@ -1956,7 +2135,7 @@ impl Addons {
 
     fn set_enabled(&mut self, id: &str, on: bool, now: Instant) -> Vec<Outbound> {
         let mut out = self.refresh();
-        let busy = self.installing.iter().any(|one| one == id);
+        let busy = self.is_busy(id);
         if !busy {
             self.install_problems.remove(id);
         }
@@ -1966,6 +2145,11 @@ impl Addons {
             out.extend(self.views());
             return out;
         };
+        // The user's own switch or Restart starts the count of tries again.
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.restarts = 0;
+            slot.restart_at = None;
+        }
         if on {
             let running = self
                 .slots
@@ -2000,9 +2184,9 @@ impl Addons {
             }
             let slot = self.slots.entry(id.to_owned()).or_default();
             slot.state = SlotState::OFF;
-            if let Some(mut running) = slot.running.take() {
-                out.extend(fail_open(&mut running));
-                retire(running);
+            if let Some((running, failed)) = self.take_running(id) {
+                out.extend(failed);
+                self.stop(id, running, After::Nothing);
             }
             self.start_ready(now);
         }
@@ -2806,9 +2990,9 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
     out
 }
 
-/// Stops an add-on the user turned off without holding up the core thread: it gets `shutdown` and up to
-/// [`SHUTDOWN_WAIT`] to end on its own on a short-lived thread, then it is ended.
-fn retire(running: Running) {
+/// Ends `running` on a short-lived thread: it gets `shutdown` and up to [`SHUTDOWN_WAIT`] to end on its own, then it is
+/// ended by force. `ended` is called once the process is gone, or [`KILLED_WAIT`] after that.
+fn end(running: Running, ended: impl FnOnce() + Send + 'static) -> Option<thread::JoinHandle<()>> {
     let Running {
         writer,
         mut process,
@@ -2816,16 +3000,36 @@ fn retire(running: Running) {
     } = running;
     let _ = writer.send(HostMessage::Shutdown);
     drop(writer);
-    // When the thread cannot start, the closure and the process in it are dropped at once, which ends the process.
-    let _ = thread::Builder::new()
+    let ended = Ended(Some(ended));
+    // When the thread cannot start, the closure is dropped at once: that ends the process and calls `ended`.
+    thread::Builder::new()
         .name("banana-addon-stop".into())
         .spawn(move || {
-            let until = Instant::now() + SHUTDOWN_WAIT;
-            while Instant::now() < until && !process.exited() {
-                thread::sleep(Duration::from_millis(20));
-            }
+            let _ended = ended;
+            wait_for_end(&mut *process, SHUTDOWN_WAIT);
             process.kill();
-        });
+            wait_for_end(&mut *process, KILLED_WAIT);
+            drop(process);
+        })
+        .ok()
+}
+
+/// Calls its function when it is dropped, so also when a thread that owns it panics or never starts.
+struct Ended<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for Ended<F> {
+    fn drop(&mut self) {
+        if let Some(ended) = self.0.take() {
+            ended();
+        }
+    }
+}
+
+fn wait_for_end(process: &mut dyn AddonProcess, longest: Duration) {
+    let until = Instant::now() + longest;
+    while Instant::now() < until && !process.exited() {
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn write_frames(mut stdin: Box<dyn Write + Send>, rx: &mpsc::Receiver<HostMessage>) {
