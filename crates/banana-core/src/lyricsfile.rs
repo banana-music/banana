@@ -36,12 +36,21 @@ pub fn add_words(lines: &mut [LyricLine], file: &str, duration_ms: u32) {
     let Some(timed) = read(file, duration_ms) else {
         return;
     };
+    // Worked out once: every line may have to be compared with every other.
+    let sung: Vec<String> = timed
+        .iter()
+        .map(|line| {
+            let words = line.words.iter().flat_map(|word| letters(&word.text));
+            words.map(|(c, _)| c).collect()
+        })
+        .collect();
     let mut found: Vec<Vec<LyricWord>> = Vec::with_capacity(lines.len());
     let mut next = 0;
     for line in lines.iter() {
         let mut words = Vec::new();
         let wanted = letters(&line.text);
         if !wanted.is_empty() {
+            let same: String = wanted.iter().map(|(c, _)| c).collect();
             // Both lists run forward in time, so nothing before the last match is looked at again.
             for (at, other) in timed.iter().enumerate().skip(next) {
                 let start = other.start.unwrap_or_default();
@@ -49,6 +58,7 @@ pub fn add_words(lines: &mut [LyricLine], file: &str, duration_ms: u32) {
                     break;
                 }
                 if start.saturating_add(MAX_APART_MS) >= line.at_ms
+                    && sung[at] == same
                     && let Some(placed) = place(&wanted, &line.text, other)
                 {
                     words = placed;
@@ -59,9 +69,9 @@ pub fn add_words(lines: &mut [LyricLine], file: &str, duration_ms: u32) {
         }
         found.push(words);
     }
-    let sung = lines.iter().filter(|line| !letters(&line.text).is_empty());
+    let all = lines.iter().filter(|line| !letters(&line.text).is_empty());
     let agreed = found.iter().filter(|words| !words.is_empty()).count();
-    if agreed == 0 || agreed * 3 < sung.count() * 2 {
+    if agreed == 0 || agreed * 3 < all.count() * 2 {
         return;
     }
     // Lines that share a time, such as a line and its translation, move together. None may pass the line before or after.
