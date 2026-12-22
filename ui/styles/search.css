@@ -116,10 +116,10 @@
 .findTop .findHeart{position:absolute;top:22px;right:22px;width:36px;height:36px;background:var(--hover);z-index:1}
 .findTop .findHeart svg{width:19px;height:19px}
 .findCard .findPlay:hover{transform:scale(1.06)}
-.findRow{display:grid;grid-template-columns:40px minmax(0,1fr) 44px 68px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:14px;font-variant-numeric:tabular-nums}
-.full .findRow{grid-template-columns:48px minmax(0,1fr) minmax(0,.8fr) 54px 68px}
+.findRow{display:grid;grid-template-columns:52px minmax(0,1fr) 44px 68px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:14px;font-variant-numeric:tabular-nums}
+.full .findRow{grid-template-columns:60px minmax(0,1fr) minmax(0,.8fr) 54px 68px}
 /* A SoundCloud release or artist list without an Album column. */
-.full.noalbum .findRow{grid-template-columns:48px minmax(0,1fr) 54px 68px}
+.full.noalbum .findRow{grid-template-columns:60px minmax(0,1fr) 54px 68px}
 .findRow .heart{justify-self:center}
 .findRow .findacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
 .findRow .findacts .iconbtn{width:28px;height:28px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
@@ -154,7 +154,7 @@
 .findRow[aria-busy="true"] .findNum>span{display:none}
 @keyframes findBusy{to{opacity:.35}}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
-@container (max-width:600px){.findAlbum{display:none}.full .findRow,.full.noalbum .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
+@container (max-width:600px){.findAlbum{display:none}.full .findRow,.full.noalbum .findRow,.findRow{grid-template-columns:32px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
 @container main (max-width:760px){.topbar .search{width:auto;flex:1;min-width:0}}
 @container main (max-width:560px){.srcpill .srcname{display:none}}
 @media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){animation:none}}
@@ -181,6 +181,9 @@
 .qsuggest,.fmenu{box-sizing:border-box;display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:18px;background:var(--s4);border:1px solid var(--sg-line);box-shadow:0 18px 40px rgba(0,0,0,.55);transform-origin:top left}
 .qsuggest{position:absolute;z-index:30;left:-1px;right:-1px;top:calc(100% + 9px)}
 .qsuggest[hidden]{display:none}
+/* While the panel is open the field takes its solid colour, so the two read as one. */
+.topbar .search:has(>.qsuggest:not([hidden])){background:var(--s4);--src-ring:var(--s4)}
+.sgquiet{display:flex;align-items:center;flex:none;height:52px;padding:0 10px;font-size:13px;color:var(--text2)}
 .qsuggest.fresh,.fmenu.fresh{animation:sgIn 140ms cubic-bezier(.2,.8,.2,1)}
 @keyframes sgIn{from{opacity:0;transform:translateY(-6px) scale(.98)}}
 .sgrow{display:flex;align-items:center;gap:12px;flex:none;box-sizing:border-box;height:52px;padding:0 10px;border-radius:12px;cursor:pointer}

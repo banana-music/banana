@@ -694,6 +694,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestPlaylistGenre,
         OpName::SetPlaylistGenre,
         OpName::SetSetting,
+        OpName::SaveListenerData,
         OpName::SetSound,
         OpName::WindowTheme,
         OpName::WindowMode,
@@ -1267,6 +1268,47 @@ fn window_mode_accepts_only_the_two_booleans_from_the_ui() {
     for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
         assert_eq!(
             decode(&set(name, json!({"mini": true, "onTop": true})), sender).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn listener_data_parts_are_bounded_and_come_from_the_ui_only() {
+    let send = |sender, payload| input(&envelope(sender, "saveListenerData", payload));
+    let good = json!({"save": 3, "part": 1, "parts": 2, "text": "{}"});
+    let (_, message) = decode(&send("ui", good.clone()), Sender::Ui).unwrap();
+    // The text is the listener's own, so it never reaches a log line.
+    assert_eq!(
+        format!("{message:?}"),
+        "SaveListenerData { part: 1, text_len: 2 }"
+    );
+    assert!(matches!(
+        message,
+        Inbound::SaveListenerData(part) if (part.save, part.part, part.parts) == (3, 1, 2)
+    ));
+    for (key, value, error) in [
+        ("save", json!(0), IpcError::Bounds),
+        ("part", json!(2), IpcError::Bounds),
+        (
+            "parts",
+            json!(crate::MAX_LISTENER_PARTS + 1),
+            IpcError::Bounds,
+        ),
+        ("text", json!({}), IpcError::Schema),
+        ("extra", json!(1), IpcError::Schema),
+    ] {
+        let mut payload = good.clone();
+        payload[key] = value;
+        assert_eq!(
+            decode(&send("ui", payload), Sender::Ui).unwrap_err(),
+            error,
+            "{key}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(&send(name, good.clone()), sender).unwrap_err(),
             IpcError::NotAllowed
         );
     }
@@ -2308,6 +2350,7 @@ fn search_contract_fixture_matches_the_wire_types() {
     };
     let song = |position: u32, id: &str, title: &str, artist: &str, album: &str, ms: u32| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key: format!("w2-9-{position}"),
             position,
@@ -2321,6 +2364,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             },
             availability: AppleRowAvailability::Playable,
             art_key: key(&format!("b9-{position}")),
+            year: None,
         })
     };
     let card = |kind,
@@ -2339,6 +2383,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             catalog_id: Some(catalog.into()),
             art_key: art.and_then(key),
             year,
+            mix_line: None,
         })
     };
     let shelf = |handle: &str, title: &str, items| {
@@ -2741,20 +2786,24 @@ fn apple_browse_outbound_messages_have_exact_json() {
         collection: collection.clone(),
         items: vec![
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: "w3-7-0".into(),
                 position: 0,
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new("b7-0"),
+                year: None,
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: "w3-7-1".into(),
                 position: 1,
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
+                year: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Library, ResourceKind::Playlist, "d9"),
@@ -2764,6 +2813,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
+                mix_line: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
@@ -2773,6 +2823,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
                 year: None,
+                mix_line: None,
             }),
         ],
         next_cursor: Some("k14".into()),
@@ -2963,6 +3014,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
     let rows: Vec<AppleBrowseItem> = (0..MAX_APPLE_BROWSE_ROWS)
         .map(|n| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: format!("w3-7-{n}"),
                 position: n as u32,
@@ -2976,6 +3028,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 },
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new(format!("b7-{n}")),
+                year: Some(2999),
             })
         })
         .collect();

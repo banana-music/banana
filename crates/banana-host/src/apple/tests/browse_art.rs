@@ -10,12 +10,14 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
     let key = |text: &str| AppleBrowseArtKey::new(text).unwrap();
     let items = vec![
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key: "w1-60-0".into(),
             position: 0,
             track: apple("701", "Row"),
             availability: AppleRowAvailability::Playable,
             art_key: Some(key("b3c-0")),
+            year: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Library, ResourceKind::Playlist, "d7"),
@@ -25,6 +27,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
             catalog_id: None,
             art_key: Some(key("b3c-1")),
             year: None,
+            mix_line: None,
         }),
         AppleBrowseItem::Shelf(AppleBrowseShelf {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d8"),
@@ -38,14 +41,17 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
                     catalog_id: None,
                     art_key: Some(key("b3c-2")),
                     year: None,
+                    mix_line: None,
                 }),
                 AppleBrowseItem::Song(AppleBrowseSongRow {
+                    popular: false,
                     genre_names: Vec::new(),
                     occurrence_key: "w1-60-1".into(),
                     position: 1,
                     track: apple("702", "Nested row"),
                     availability: AppleRowAvailability::Playable,
                     art_key: Some(key("b3c-3")),
+                    year: None,
                 }),
             ],
         }),
@@ -281,12 +287,14 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         ..collection.clone()
     };
     let refreshed_items = vec![AppleBrowseItem::Song(AppleBrowseSongRow {
+        popular: false,
         genre_names: Vec::new(),
         occurrence_key: "w1-61-0".into(),
         position: 0,
         track: apple("703", "Refreshed"),
         availability: AppleRowAvailability::Playable,
         art_key: Some(key("b3d-0")),
+        year: None,
     })];
     router.apple_event(AppleEvent::BrowsePage {
         playlist_genre_key: None,
@@ -352,6 +360,7 @@ fn browse_art_binds_only_items_that_survive_frame_fitting() {
                 catalog_id: None,
                 art_key: Some(key),
                 year: None,
+                mix_line: None,
             }));
         }
         items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {

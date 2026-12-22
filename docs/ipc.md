@@ -61,11 +61,23 @@ The add-on operations (`providerSearch`, `providerSearchCatalog`, `providerArtis
 
 A library playlist track row in `appleBrowsePage` may include `genreNames` with up to eight Apple genre names, each at most 96 bytes. A local library song may carry the same field with its one file tag, and `performer`, the track artist, when it differs from the album artist that `artistId` names. Lists, search and playback show `performer` in that case. Empty lists are omitted. Pages without these fields still load normally.
 
+An Apple album song row may include `popular: true` when Apple marks the song as popular on that album. It is omitted otherwise.
+
 For a successful Apple library playlist read, the host may send `applePlaylistGenreKey {id, generation, key}` just before `appleBrowsePage`. The page accepts it only for the pending playlist request in the current Apple generation. The key is 64 lowercase hex characters. Windows Credential Manager holds the per-install HMAC secret. The key message contains no Apple playlist ID, name, or browse reference.
 
 The desktop host keeps up to 512 playlist genre choices in local preferences. The page reads one label with `requestPlaylistGenre { key }`, and changes or removes it with `setPlaylistGenre { key, genre }` (a null genre removes the choice). Both operations reply with `playlistGenre { key, genre }`. The browser preview uses its own local store. Each Apple choice stores only its opaque key and genre. Sign-out clears the browse data and leaves the choices on disk. Apple gives a playlist a new library ID if it is removed and added again. That new library entry has no saved genre.
 
 An older page ignores the key message. With an older host, the Apple playlist page still opens and omits the editable chip.
+
+## What the listener made
+
+Likes, playlists, folders, follows, play counts, page settings and layout live in the page's `store` (`ui/js/state.js`). The window runs in private mode, so the browser's own storage does not outlive a quit. The host keeps this state in `listener.json` in the data folder.
+
+- **Saving.** The page sends the whole document with `saveListenerData {save, part, parts, text}`. `text` is a piece of the JSON, because a message holds 65,536 bytes at most. Parts arrive in order, up to 512 of them and 8 MiB in all. The host answers each complete document with `listenerSaved {save, state}`: `saved`, `failed` (the disk refused it and the host tries again), `resend` (a part is missing), `tooLarge`, `refused` or `off`.
+- **On disk.** `ListenerFile` in `crates/banana-store/src/listener.rs` writes `{"version": 1, "data": {...}}` to a temporary file and renames it, at most once a second and once more when Banana closes, also when Windows signs out or an update closes it. `listener.backup.json` is an older good copy, renewed at each start and every ten minutes of changes.
+- **Reading.** The page imports `js/saved.js`. In the repository that file is empty, for the browser preview. The desktop answers the same address with `{state, data}` from memory, always the newest document, so a web view that is rebuilt after a crash loses nothing.
+- **Damage.** A damaged or oversized file is renamed to `listener.json.damaged` and the backup takes its place. A file from a newer version, or one Windows will not open, is left alone and nothing is saved in that run. The page tells the listener in each case.
+- **What may go in.** `LISTENER_KEYS` in the same file lists the allowed top-level names, and the host drops every other name. Account names, tokens and rows that a provider account returned do not belong here. To save something new, add its name to `LISTENER_KEYS` and to `listenerDocument` in `state.js`; a test compares the two. Ids made up for one run (`x1`) are left out, because they name another song after a restart.
 
 ## Adding a command
 

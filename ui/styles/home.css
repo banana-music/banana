@@ -28,6 +28,7 @@
 .acard.off .open{cursor:default}
 .acard.off .hoverplay{opacity:1;transform:none;background:var(--s5);color:var(--text2);box-shadow:none}
 .card .s.note{color:var(--text-soft)}
+.card .s.mixline{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;white-space:normal;overflow-wrap:anywhere}
 .skel .art{aspect-ratio:1;border-radius:10px;width:100%;background:var(--s4)}
 .skel .t,.skel .s{height:12px;border-radius:6px;background:var(--s4);margin-top:13px;width:72%}
 .skel .s{margin-top:8px;width:46%;height:10px}
@@ -51,6 +52,7 @@
 .card.pick .pickinfo .r{font-size:13px;line-height:18px;color:rgba(255,255,255,.84)}
 .card.pick .pickinfo .t{font-size:15px;font-weight:600;line-height:20px}
 .card.pick .pickinfo .s{font-size:13px;line-height:18px}
+.card.pick .pickinfo>.mixline{white-space:normal;-webkit-line-clamp:2;line-clamp:2}
 .card.pick .hoverplay{top:calc(75% - 60px)}
 .card.pick.skel .art{aspect-ratio:3/4;border-radius:18px}
 @media (prefers-reduced-motion:reduce){.card.pick{transition:none}}

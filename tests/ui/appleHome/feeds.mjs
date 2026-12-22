@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   env, wire, browse, browseAct, homeShelves, isHeavyRotation, setRoute, back, renderView, APPLE_FRUIT,
   SERVICE_PATHS, W, BAD, read, view, browses, ALL, status, ref, track, row, card, plCard, shelf, page,
-  failed, h3s, el, act, connect, REC
+  failed, h3s, el, act, connect, REC, ESCAPED
 } from './fixture.mjs';
 
 // ---------- the wire ----------
@@ -282,4 +282,27 @@ test('offline says so once with Retry for both feeds; an expired sign in goes to
   html = view();
   assert.match(html, /<p role="status">Reconnect Apple Music in Settings\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button>/);
   assert.doesNotMatch(html, /browseRetry/);
+});
+
+test('a personal mix shows the first sentence of Apple\'s own text, all of it on hover; other cards keep the usual line', () => {
+  const mix = (id, line) => ({ kind: 'card', reference: ref('playlist', id), title: 'Mix ' + id, subtitle: 'Apple Music', trackCount: null, mixLine: line });
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('m', 'Playlists Made for You', [mix('a', BAD), mix('b', 'Second artist list'), card('d9')])]);
+  const html = view();
+  assert.ok(html.includes('<span class="s mixline" title="' + ESCAPED + '">' + ESCAPED + '</span>'), 'Apple\'s text is escaped, also in the hover text');
+  assert.ok(html.includes('<span class="s mixline" title="Second artist list">Second artist list</span>'));
+  assert.equal(html.split('<span class="s mixline"').length, 3, 'a card without a description has no hover text');
+  const whole = 'Your must-hear songs. Updated every week for you.';
+  page(connect().rec, 'recommendations', [shelf('m', 'Made for You', [mix('a', whole)])]);
+  assert.ok(view().includes('title="' + whole + '">Your must-hear songs.<span class="sr"> Updated every week for you.</span></span>'), 'it ends after a sentence, and the rest is still read out');
+  const kept = wire.cleanBrowseItems([{ ...mix('x', 'y'), reference: ref('album', 'x') }, mix('z', '   ')]);
+  assert.ok(kept.every(c => c.mixLine === undefined), 'catalog playlists only, never blank');
+});
+
+test('a tall Top picks mix carries the same first sentence, with all of it as the card\'s hover text', () => {
+  const whole = 'Your must-hear songs. Updated every week for you.';
+  page(connect().rec, 'recommendations', [shelf('tp', 'Top Picks for You', [{ kind: 'card', reference: ref('playlist', 'm'), title: 'Essentials', subtitle: 'Apple Music', trackCount: null, mixLine: whole }])]);
+  const html = view();
+  assert.ok(html.includes('<button class="open" title="' + whole + '" data-act="appleOpen"'), 'the words let the pointer through to the card');
+  assert.match(html, /<span class="pickinfo"><span class="t">Essentials<\/span><span class="s mixline" title="[^"]+">Your must-hear songs\.<span class="sr">/);
 });

@@ -5,7 +5,9 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, S, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
+import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
+import {SAVED} from './saved.js';
+import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
@@ -35,6 +37,8 @@ export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE
 
 // Only this module talks to the desktop bridge. It also handles library transfers and settings.
 export const live = typeof window.banana === 'object' && window.banana !== null && typeof window.banana.onMessage === 'function';
+// A host that serves a library sends it itself, the demo one included.
+export const servesLibrary = live && typeof window.banana.requestLibrary === 'function';
 
 /* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
@@ -157,6 +161,16 @@ export function onSettings(p) {
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
 }
 
+let listenerSaver = null;
+const tellListener = text => { if (text) toast(text, undefined, undefined, 12000); };
+/* The host refused while the first library was still awaited: say so instead of loading for ever. A library that does
+   arrive later replaces this like the loading state. */
+function libraryFailed() {
+ if (!Lib.data?.loading || LIB.got || PG.gen !== null) return;
+ Lib.data.failed = true;
+ renderView({keepFocus: true});
+}
+
 export function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -204,6 +218,8 @@ export function onBridge(m) {
     }
     break;
    }
+   // What became of the likes, playlists and page settings the page sent to be kept.
+   case 'listenerSaved': listenerSaver?.answer(m.payload); break;
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.
@@ -226,7 +242,7 @@ export function onBridge(m) {
    case WIRE.out.artBindings: onArtBindings(m.payload); break;
    case WIRE.out.artPage: onArtPage(m.payload); break;
    case WIRE.out.artState: onArtState(m.payload); break;
-   case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
+   case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); else if (recentPull()) libraryFailed(); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
  // Any host message means delivery works now: ask again for what has not come yet.
@@ -239,4 +255,7 @@ export const hasOp = op => live && typeof window.banana[op] === 'function';
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();
  window.banana.onMessage(onBridge);
+ if (!SAVED || !hasOp('saveListenerData')) return;
+ listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
+ tellListener(START_PROBLEMS[SAVED.state]);
 }

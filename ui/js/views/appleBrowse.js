@@ -40,6 +40,17 @@ const subOf = it => {
 };
 let noteN = 0;
 
+/* A personal mix shows where Apple's text first makes sense: its first sentence, on up to three lines (home.css). A very
+   short start is an abbreviation as often as a sentence, so the next one joins it. The rest is read out and shown on hover. */
+const SENTENCES = new Intl.Segmenter(undefined, {granularity: 'sentence'});
+const MIN_SENTENCE = 15;
+function mixLineHtml(text) {
+ let shown = '';
+ for (const part of SENTENCES.segment(text)) { shown += part.segment; if (shown.trim().length >= MIN_SENTENCE) break; }
+ const rest = text.slice(shown.length);
+ return '<span class="s mixline" title="' + esc(text) + '">' + esc(shown.trimEnd()) + (rest ? '<span class="sr"> ' + esc(rest) + '</span>' : '') + '</span>';
+}
+
 /* One card. A song has one main action, Play (there is no verified album link for it); an album or playlist opens its page from
    the cover and has a separate Play button; both have a More menu with Add to queue. An upload or unavailable song keeps its
    card, with Play turned off and the reason next to it. */
@@ -62,8 +73,8 @@ export function appleCard(it, entry, fk, pick = null) {
  const heart = it.kind === 'song' ? songHeart(it, 'cardheart') : '';
  const cls = pick ? ' pick' : '';
  const art = () => pick ? pickArt(it) : artOf(it);
- const words = (extra = '') => {
-  const lines = '<span class="t">' + t + '</span><span class="s">' + sub + '</span>' + extra;
+ const words = (extra = '', under = '<span class="s">' + sub + '</span>') => {
+  const lines = '<span class="t">' + t + '</span>' + under + extra;
   return pick ? '<span class="pickinfo">' + (pick.line && !extra ? '<span class="r">' + esc(pick.line) + '</span>' : '') + lines + '</span>' : lines;
  };
  if (it.kind === 'song' && it.availability !== 'playable') {
@@ -74,7 +85,9 @@ export function appleCard(it, entry, fk, pick = null) {
  if (it.kind === 'song') {
   return '<div class="card acard' + cls + '"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + art() + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + words() + '</div>';
  }
- return '<div class="card acard' + cls + '"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + art() + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + words() + '</div>';
+ // A tall card's words let the pointer through to the card, so a mix's full text is the card's own hover text there.
+ const tip = pick && it.mixLine ? ' title="' + esc(it.mixLine) + '"' : '';
+ return '<div class="card acard' + cls + '"><button class="open"' + tip + ' data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + art() + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + words('', it.mixLine ? mixLineHtml(it.mixLine) : undefined) + '</div>';
 }
 
 /* A library playlist as a row tile in the .plcards grid: the row opens its page; Play and More sit over it, shown on hover,
@@ -326,7 +339,7 @@ export function appleRowHtml(it, i, entry, title, hearts = true) {
  const heart = hearts ? songHeart(it) : '';
  const more = playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '';
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
-  '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button></td>' +
+  '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
   '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +

@@ -910,6 +910,8 @@ test('resume needs a local host that sends the saved choice', () => {
   settings({ resume: true, mode: 'demo' });
   assert.equal(isLocked('resume'), true, 'only a local library has a queue to bring back');
   settings({ resume: true });
+  // Going from the demo to local music can also ask for the library, depending on how long ago the page last did.
+  env.take();
   assert.equal(isLocked('resume'), false);
   assert.equal(valueOf('resume'), true);
   assert.match(sectionHtml('playback'), /data-set="resume" aria-checked="true"/);
@@ -924,6 +926,29 @@ test('resume needs a local host that sends the saved choice', () => {
   assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: true }]]);
   settings({ resume: 'yes' });
   assert.equal(isLocked('resume'), true);
+});
+
+test('Opus songs stay in the list greyed with a plain reason and cannot be played', () => {
+ const raw = localLibrary([{ id: 'al.opus', size: 3, title: 'Opus Album' }]);
+ raw.songs[0].unplayable = 'opus';
+ raw.songs[1].unplayable = 'somethingElse';
+ onBridge({ op: 'library', payload: raw });
+ const opus = raw.songs[0].id, bogus = raw.songs[1].id, good = raw.songs[2].id;
+ assert.equal(Lib.songs.get(opus).unplayable, 'opus');
+ assert.equal(Lib.songs.get(bogus).unplayable, undefined, 'only known reasons are kept');
+ const table = viewLibrary();
+ const row = id => (table.match(new RegExp('<tr[^>]*data-song="' + id + '"[^>]*>[\\s\\S]*?</tr>')) || [''])[0];
+ assert.match(row(opus), /data-unavailable="true"/);
+ assert.match(row(opus), /class="(?:playing )?off"/);
+ assert.match(row(opus), /<button class="rowplay"[^>]* disabled/);
+ assert.ok(table.includes('<div class="ar note">Opus files can&#39;t play yet</div>'));
+ assert.doesNotMatch(row(bogus), /data-unavailable|\boff\b|disabled/);
+ assert.doesNotMatch(row(good), /data-unavailable|\boff\b|disabled/);
+ const albumHtml = viewAlbum('al.opus');
+ assert.equal((albumHtml.match(/Opus files can&#39;t play yet/g) || []).length, 1, 'the album table carries the same note');
+ assert.match(albumHtml, new RegExp('<tr[^>]*data-song="' + opus + '"[^>]*data-unavailable="true"'));
+ const artistHtml = viewArtist('ar.one');
+ assert.equal(artistHtml.includes('data-song="' + opus + '"'), false, 'Top songs leaves out a song that cannot play');
 });
 
 test('album cards without a year end at the artist name, with no loose dot', () => {

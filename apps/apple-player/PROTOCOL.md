@@ -51,6 +51,11 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
 
+`catalogAlbumTracks` also sends `meta[albums:tracks]=popularity`, an undocumented parameter Apple's web player uses on
+album pages. Each track then carries `meta.popularity` (0 to 1), and the host marks a song popular above 0.7. A missing
+value means not popular. If Apple answers 400 or 403, the helper reads the album again without the parameter and stops
+sending it for the rest of the run.
+
 The host parses the returned Apple body (never a raw `next` link) into bounded typed pages. `apiRequest` stays only for the
 existing storefront, search, lookup and artist paths.
 
@@ -76,7 +81,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
 | `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
-| `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null. |
+| `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null; an address that is not, or is over 512 characters, is sent as null and the rest of the event is kept. |
 | `time` | `{s, durationS?}`, at most 4 per second |
 | `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |

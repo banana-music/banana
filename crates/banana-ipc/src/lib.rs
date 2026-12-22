@@ -22,6 +22,8 @@ pub use settings::*;
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
 pub const MAX_QUERY_BYTES: usize = 256;
+/// The most parts one `saveListenerData` document may come in.
+pub const MAX_LISTENER_PARTS: u16 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +72,7 @@ pub enum OpName {
     RequestPlaylistGenre,
     SetPlaylistGenre,
     SetSetting,
+    SaveListenerData,
     /// The equalizer and loudness normalization for local playback.
     SetSound,
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
@@ -128,8 +131,47 @@ pub struct RawEnvelope {
     pub payload: serde_json::Value,
 }
 
+/// One part of the page's own document: likes, playlists, play counts and page settings. `text` is a piece of its JSON.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerPart {
+    /// Counts up with every save, from 1 for each page.
+    pub save: u32,
+    /// From 0, in order.
+    pub part: u16,
+    pub parts: u16,
+    pub text: String,
+}
+
+/// The text is the listener's own, so it never reaches a log line.
+impl fmt::Debug for ListenerPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveListenerData")
+            .field("part", &self.part)
+            .field("text_len", &self.text.len())
+            .finish()
+    }
+}
+
+/// What became of a `saveListenerData` document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListenerSave {
+    Saved,
+    /// A part did not arrive: send the whole document again.
+    Resend,
+    /// The disk refused it. The host keeps trying.
+    Failed,
+    TooLarge,
+    /// Not a document.
+    Refused,
+    /// The saved file is not Banana's to change in this run, so nothing is written.
+    Off,
+}
+
 /// Stage 2: typed. Each payload struct uses deny_unknown_fields.
 pub enum Inbound {
+    SaveListenerData(ListenerPart),
     Command(banana_core::session::Command),
     Search {
         query: String,
@@ -298,6 +340,7 @@ impl fmt::Debug for Inbound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Command(command) => f.debug_tuple("Command").field(command).finish(),
+            Self::SaveListenerData(part) => part.fmt(f),
             Self::Search { query } => f
                 .debug_struct("Search")
                 .field("query_len", &query.len())
@@ -576,6 +619,11 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// The answer to a `saveListenerData` document, once it is on disk or cannot be.
+    ListenerSaved {
+        save: u32,
+        state: ListenerSave,
+    },
     /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
     /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
     DiscordPreview(serde_json::Value),
@@ -1244,6 +1292,9 @@ pub enum AppleRowAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseSongRow {
+    /// Apple marks this song as popular on its album.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popular: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genre_names: Vec<banana_core::track::PlainText>,
     pub occurrence_key: String,
@@ -1252,6 +1303,9 @@ pub struct AppleBrowseSongRow {
     pub availability: AppleRowAvailability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
+    /// The song's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search song rows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
 }
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog
@@ -1275,6 +1329,9 @@ pub struct AppleBrowseCard {
     /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple's description of a personal mix, at most [`MAX_APPLE_CARD_TEXT_BYTES`]. Catalog playlist cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_line: Option<String>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
@@ -1509,6 +1566,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestPlaylistGenre
                 | SetPlaylistGenre
                 | SetSetting
+                | SaveListenerData
                 | SetSound
                 | WindowTheme
                 | WindowMode
@@ -2115,6 +2173,13 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 return Err(IpcError::Bounds);
             }
             Inbound::SetSound(change)
+        }
+        SaveListenerData => {
+            let part: ListenerPart = parse(payload)?;
+            if part.save == 0 || part.part >= part.parts || part.parts > MAX_LISTENER_PARTS {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SaveListenerData(part)
         }
         WindowTheme => {
             let WindowThemePayload { light } = parse(payload)?;
