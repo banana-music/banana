@@ -17,7 +17,8 @@
 //! * while music should play, a helper that has said nothing for `silence` is asked for its state. After [`ASK_TIMES`] questions
 //!   without a word, each given `answer_within`, it counts as hung and is replaced like a crashed one. The page answers from
 //!   what it already has, so waiting for the network is not silence, and neither is the time the computer slept;
-//! * exit code 4 (bad data dir) and 5 (another instance) and a failed configure are final until the user retries;
+//! * exit code 4 (bad data dir) and 5 (another instance), a failed configure, and installed helper files that are not the ones
+//!   Banana was built with are final until the user retries;
 //! * the helper takes the developer token of Apple's web player and falls back to the one the host sent. It says which, and how
 //!   long the web one lasts. When Apple refuses the token of a running helper, the token is renewed at the next quiet moment,
 //!   at most once per [`TOKEN_REJECTED_GAP`];
@@ -143,6 +144,8 @@ pub enum UnavailableReason {
     ConfigureFailed,
     TokenFailed,
     HelperFailing,
+    /// A file of the installed helper is missing, changed or added, so it was not started.
+    HelperAltered,
 }
 
 /// What the rest of the app may show. The supervisor publishes it whenever it changes.
@@ -162,6 +165,8 @@ pub enum Input {
     Start,
     Spawned,
     SpawnFailed,
+    /// The installed helper's files are not the ones Banana was built with. Trying again at once cannot help.
+    HelperAltered,
     Event(Event),
     /// An overlong, non-UTF-8 or unparsable line, or an event over the rate limit.
     Malformed,
@@ -456,6 +461,11 @@ impl Machine {
             Input::SpawnFailed => {
                 if self.phase == Phase::Spawning {
                     self.process_failure(now);
+                }
+            }
+            Input::HelperAltered => {
+                if self.phase == Phase::Spawning {
+                    self.fail_final(UnavailableReason::HelperAltered);
                 }
             }
             Input::Event(event) => self.on_event(now, event),

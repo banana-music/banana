@@ -198,6 +198,7 @@ fn waiting_artist_requests_are_capped_and_the_oldest_answer_is_dropped() {
             play_excluded: Vec::new(),
             motion: false,
             banner: false,
+            singles: None,
             latest: None,
             similar: Vec::new(),
             years: Vec::new(),
@@ -294,6 +295,26 @@ fn settings_requests_also_get_the_apple_status() {
         plain.relay(Inbound::RequestSettings).as_slice(),
         [Outbound::Settings(_)]
     ));
+}
+
+/// What the helper reported before the page had loaded never reached the page. A refused helper reports only once.
+#[test]
+fn a_page_that_has_just_loaded_gets_the_apple_status() {
+    let (mut router, _) = router();
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::Unavailable,
+        reason: Some(AppleReason::ConfigureFailed),
+    });
+    assert_eq!(
+        status_in(&router.relay(Inbound::Activate)),
+        Some((
+            AppleState::Unavailable,
+            Some(AppleReason::ConfigureFailed),
+            None
+        ))
+    );
+    let mut plain = Router::with_local(Box::new(Recorder::default()), library());
+    assert_eq!(status_in(&plain.relay(Inbound::Activate)), None);
 }
 
 #[test]

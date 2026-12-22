@@ -1,5 +1,6 @@
-//! Asks LRCLIB for lyrics on a thread of its own. One request at a time, only the newest song, answers kept in memory
-//! until Banana closes (nothing on disk, nothing in the log), and nothing sent while the server asked for a pause.
+//! Asks LRCLIB for lyrics on a thread of its own. One request at a time, only the newest job, and only while its song is
+//! still wanted. Answers are kept in memory until Banana closes (nothing on disk, nothing in the log), and nothing is sent
+//! while the server asked for a pause.
 
 use banana_api::lrclib::{Answer, Lrclib, Song};
 use banana_core::{ids::EntryId, lyrics::Lyrics};
@@ -9,7 +10,7 @@ use std::{
     io,
     panic::{self, AssertUnwindSafe},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -29,52 +30,59 @@ const KEPT: usize = 200;
 
 /// What the page is told: the lyrics, or none, or that LRCLIB could not be asked.
 pub type Outcome = Result<Option<Lyrics>, ()>;
-/// How a job ended. `None`: it was not sent, because only the card wanted it and the card had stopped.
-pub type Report = Option<Outcome>;
 
 pub struct OnlineLyrics {
-    jobs: mpsc::Sender<(EntryId, Song, bool)>,
+    jobs: mpsc::Sender<(EntryId, Song)>,
     allowed: Arc<AtomicBool>,
-    card: Arc<AtomicBool>,
+    /// The songs still current or next. `None` until the first call, when every job is wanted.
+    wanted: Arc<Mutex<Option<Vec<EntryId>>>>,
 }
 
 impl OnlineLyrics {
     /// `report` runs on the worker thread. It returns false when nobody listens any more, which ends the worker.
-    pub fn spawn(report: impl Fn(EntryId, Report) -> bool + Send + 'static) -> io::Result<Self> {
+    pub fn spawn(report: impl Fn(EntryId, Outcome) -> bool + Send + 'static) -> io::Result<Self> {
         let client = Lrclib::new(USER_AGENT);
         Self::spawn_with(move |song| client.get(song), report)
     }
 
     fn spawn_with(
         fetch: impl Fn(&Song) -> Answer + Send + 'static,
-        report: impl Fn(EntryId, Report) -> bool + Send + 'static,
+        report: impl Fn(EntryId, Outcome) -> bool + Send + 'static,
     ) -> io::Result<Self> {
-        let (jobs, queue) = mpsc::channel::<(EntryId, Song, bool)>();
+        let (jobs, queue) = mpsc::channel::<(EntryId, Song)>();
         let allowed = Arc::new(AtomicBool::new(true));
-        let card = Arc::new(AtomicBool::new(true));
         let switch = Arc::clone(&allowed);
-        let card_switch = Arc::clone(&card);
+        let wanted: Arc<Mutex<Option<Vec<EntryId>>>> = Arc::default();
+        let still = Arc::clone(&wanted);
         thread::Builder::new()
             .name("banana-lrclib".into())
             .spawn(move || {
                 let mut cache = Cache::default();
                 let mut blocked_until = Instant::now();
+                let mut next_send = Instant::now();
                 while let Ok(mut job) = queue.recv() {
-                    while let Ok(newer) = queue.try_recv() {
-                        job = newer;
-                    }
-                    // A job queued before the switch was turned off is not sent.
-                    if !switch.load(Ordering::SeqCst) {
-                        continue;
-                    }
-                    let (entry, song, for_card) = job;
-                    // Nor is one only the Discord card wanted, once the card shows no lyrics.
-                    if for_card && !card_switch.load(Ordering::SeqCst) {
-                        if !report(entry, None) {
+                    // Waits out the space between requests before choosing, so a newer song takes the place of this one.
+                    // A kept answer sends nothing and waits for nothing.
+                    loop {
+                        while let Ok(newer) = queue.try_recv() {
+                            job = newer;
+                        }
+                        let wait = next_send.saturating_duration_since(Instant::now());
+                        if wait.is_zero() || cache.answers.contains_key(&job.1) {
                             break;
                         }
+                        thread::sleep(wait);
+                    }
+                    // A job queued before the switch was turned off, or for a song since skipped, is not sent.
+                    let skipped = still
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                        .is_some_and(|wanted| !wanted.contains(&job.0));
+                    if !switch.load(Ordering::SeqCst) || skipped {
                         continue;
                     }
+                    let (entry, song) = job;
                     let outcome = if let Some(kept) = cache.answers.get(&song) {
                         Ok(kept.clone())
                     } else if Instant::now() < blocked_until {
@@ -91,10 +99,10 @@ impl OnlineLyrics {
                             }
                             Answer::Failed => Err(()),
                         };
-                        thread::sleep(SPACING);
+                        next_send = Instant::now() + SPACING;
                         outcome
                     };
-                    if !report(entry, Some(outcome)) {
+                    if !report(entry, outcome) {
                         break;
                     }
                 }
@@ -102,7 +110,7 @@ impl OnlineLyrics {
         Ok(Self {
             jobs,
             allowed,
-            card,
+            wanted,
         })
     }
 
@@ -111,14 +119,13 @@ impl OnlineLyrics {
         self.allowed.store(on, Ordering::SeqCst);
     }
 
-    /// Follows whether the Discord card shows lyrics.
-    pub fn allow_card(&self, on: bool) {
-        self.card.store(on, Ordering::SeqCst);
+    /// Names the entries a waiting lookup may still be sent for.
+    pub fn want(&self, entries: Vec<EntryId>) {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some(entries);
     }
 
-    /// `for_card`: nothing on screen asked, only the Discord card.
-    pub fn find(&self, entry: EntryId, song: Song, for_card: bool) {
-        let _ = self.jobs.send((entry, song, for_card));
+    pub fn find(&self, entry: EntryId, song: Song) {
+        let _ = self.jobs.send((entry, song));
     }
 }
 
@@ -164,7 +171,7 @@ mod tests {
         }
     }
 
-    fn worker(answer: Answer) -> (OnlineLyrics, mpsc::Receiver<Report>, Arc<AtomicUsize>) {
+    fn worker(answer: Answer) -> (OnlineLyrics, mpsc::Receiver<Outcome>, Arc<AtomicUsize>) {
         let asked = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&asked);
         let (tx, rx) = mpsc::channel();
@@ -183,11 +190,7 @@ mod tests {
         EntryId::from_raw(1)
     }
 
-    fn next(rx: &mpsc::Receiver<Report>) -> Outcome {
-        report(rx).expect("a job that was sent")
-    }
-
-    fn report(rx: &mpsc::Receiver<Report>) -> Report {
+    fn next(rx: &mpsc::Receiver<Outcome>) -> Outcome {
         rx.recv_timeout(Duration::from_secs(10)).expect("an answer")
     }
 
@@ -195,14 +198,14 @@ mod tests {
     fn not_found_is_remembered_and_a_failure_is_not() {
         let (lyrics, answers, asked) = worker(Answer::Missing);
         for _ in 0..2 {
-            lyrics.find(entry(), song("one"), false);
+            lyrics.find(entry(), song("one"));
             assert_eq!(next(&answers), Ok(None));
         }
         assert_eq!(asked.load(Ordering::SeqCst), 1);
 
         let (lyrics, answers, asked) = worker(Answer::Failed);
         for _ in 0..2 {
-            lyrics.find(entry(), song("one"), false);
+            lyrics.find(entry(), song("one"));
             assert_eq!(next(&answers), Err(()));
         }
         assert_eq!(asked.load(Ordering::SeqCst), 2);
@@ -211,10 +214,23 @@ mod tests {
     #[test]
     fn nothing_is_sent_while_the_server_asked_for_a_pause() {
         let (lyrics, answers, asked) = worker(Answer::Wait(Duration::from_secs(60)));
-        lyrics.find(entry(), song("one"), false);
+        lyrics.find(entry(), song("one"));
         assert_eq!(next(&answers), Err(()));
-        lyrics.find(entry(), song("two"), false);
+        lyrics.find(entry(), song("two"));
         assert_eq!(next(&answers), Err(()));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_job_for_a_song_no_longer_wanted_is_not_sent() {
+        let (lyrics, answers, asked) = worker(Answer::Missing);
+        lyrics.want(vec![EntryId::from_raw(2)]);
+        lyrics.find(entry(), song("skipped"));
+        lyrics.find(EntryId::from_raw(2), song("playing"));
+        assert_eq!(next(&answers), Ok(None));
+        lyrics.want(Vec::new());
+        lyrics.find(entry(), song("skipped too"));
+        assert!(answers.recv_timeout(Duration::from_millis(700)).is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
@@ -232,42 +248,15 @@ mod tests {
             move |_, outcome| tx.send(outcome).is_ok(),
         )
         .expect("a thread");
-        lyrics.find(entry(), song("one"), false);
+        lyrics.find(entry(), song("one"));
         assert_eq!(
             starts.recv_timeout(Duration::from_secs(10)).as_deref(),
             Ok("one")
         );
-        lyrics.find(entry(), song("two"), false);
+        lyrics.find(entry(), song("two"));
         lyrics.allow(false);
         release.send(()).expect("the worker");
         assert_eq!(next(&answers), Ok(None));
-        assert!(starts.recv_timeout(Duration::from_secs(2)).is_err());
-    }
-
-    #[test]
-    fn a_queued_job_only_the_card_wanted_is_not_sent_once_the_card_stops() {
-        let (started, starts) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
-        let (tx, answers) = mpsc::channel();
-        let lyrics = OnlineLyrics::spawn_with(
-            move |song| {
-                let _ = started.send(song.title.clone());
-                let _ = released.recv_timeout(Duration::from_secs(10));
-                Answer::Missing
-            },
-            move |_, outcome| tx.send(outcome).is_ok(),
-        )
-        .expect("a thread");
-        lyrics.find(entry(), song("one"), false);
-        assert_eq!(
-            starts.recv_timeout(Duration::from_secs(10)).as_deref(),
-            Ok("one")
-        );
-        lyrics.find(entry(), song("two"), true);
-        lyrics.allow_card(false);
-        release.send(()).expect("the worker");
-        assert_eq!(next(&answers), Ok(None));
-        assert_eq!(report(&answers), None, "the skipped job is reported");
         assert!(starts.recv_timeout(Duration::from_secs(2)).is_err());
     }
 

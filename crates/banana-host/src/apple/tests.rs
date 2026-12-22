@@ -125,6 +125,7 @@ fn library() -> LocalLibrary {
             cover: vec!["orb".into(), "#123abc".into()],
             song_ids: ids.clone(),
             collection: true,
+            single: false,
             art: None,
         }],
         songs,

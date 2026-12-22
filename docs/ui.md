@@ -22,7 +22,7 @@ Views draw by building HTML strings and replacing the view's content. Clicks and
 
 Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. From the keyboard, use Ctrl+Space to toggle a row, Shift+Up or Shift+Down to extend the range, and Tab to reach the actions. Ctrl+A selects the current list, including rows that Up next has yet to draw. Escape clears the selection.
 
-`selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only.
+`selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only. Liked songs reads them when you open it, at most once a minute, and lists a favorite that is also a Banana like only once under All.
 
 ## Dragging songs
 
@@ -40,7 +40,9 @@ In the panel, synced lines slide up at each change, the current line's letters f
 
 In full screen, synced lyrics get a mode of their own: the player leaves and only the line being sung shows (`player/fullscreenLyrics.js`). `logic/fullscreenLyricsMotion.js` is the design's own code and returns every letter's look for a place in the song, so change the motion there and nowhere else. `logic/fullscreenLyricsLines.js` prepares the lines: it splits them into letters, or into whole words where the letters of a script join. Lyrics without times keep the list beside the cover, and so do SoundCloud songs, whose uploader and logo must stay in sight. Esc closes Up next when focus is in it, then this mode, then full screen.
 
-A local song's lyrics come from the file's tags or a `.lrc` file with the same name beside it. With **Find lyrics online** on (Settings, Playback; off by default) other songs are looked up on LRCLIB. The view says while it is looking and when LRCLIB cannot be reached, and credits LRCLIB under lyrics from there.
+Where the words of a line have times, `logic/lyricWords.js` works out how far the line has been sung, and both views give that to the design's motion as its progress in place of the steady pace. The motion files stay as delivered. The fill and the wave each get their own progress, so both stand at the letter being sung. A word without an end lasts until the next word starts. If the last word has no end, it fills in a quarter of a second. Lines without word times are drawn as before, and a time is never guessed.
+
+A local song's lyrics come from the file's tags or a `.lrc` file with the same name beside it. With **Find lyrics online** on (Settings, Playback; off by default) other songs are looked up on LRCLIB as soon as they play, and the next song in Up next ahead of time, so lyrics are usually there when the view opens. The view says while it is looking and when LRCLIB cannot be reached, and credits LRCLIB under lyrics from there.
 
 ## Talking to the host
 
@@ -55,6 +57,8 @@ The message format is shared with the Rust side. See [ipc.md](ipc.md) before you
 ## Color themes
 
 A color theme from the listener's PC ([themes.md](themes.md)) is a set of values for the color variables in `tokens.css`. `ui/js/themes.js` sets them on `<html>` with `style.setProperty`, as `appearance.js` does for the accent from the album cover, and turns on the `light` class when the theme's base is light. A new color in `tokens.css` has to be added to `VARIABLES` in `crates/banana-desktop/src/themes.rs` or left out there on purpose; a test compares the two. Use a variable for every color in the shell. A plain color stays as it is when a theme changes the rest, so the ones that exist are listed in `ui/styles/themes.css`, which applies only while a theme is on.
+
+Blackout is built in: `ui/js/logic/blackout.js` holds its colors in the format of a theme file, and a Rust test puts them through the same checks. Its id, `banana:blackout`, can't be a folder name. It alone puts the class `blackout` on `<html>`, for the rules at the end of `themes.css`, and sends `black` with `windowTheme` for a black window frame.
 
 ## Styles and the CSP
 

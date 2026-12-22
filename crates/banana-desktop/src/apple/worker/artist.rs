@@ -227,8 +227,8 @@ impl<P: HelperPort> Worker<P> {
             reference: refs
                 .entry(album.id.clone())
                 .or_insert_with(|| {
-                    self.browse
-                        .artist_album_ref(&owner, scope, album.id.as_str())
+                    let target = DetailTarget::CatalogAlbum(album.id.as_str().to_owned());
+                    self.browse.artist_page_ref(&owner, scope, target)
                 })
                 .clone(),
         };
@@ -237,6 +237,11 @@ impl<P: HelperPort> Worker<P> {
             .latest
             .as_ref()
             .map(|album| Box::new(wire_album(album)));
+        let singles = self.browse.artist_page_ref(
+            &owner,
+            scope,
+            DetailTarget::ArtistSingles(page.id.as_str().to_owned()),
+        );
         let similar: Vec<AppleSimilarArtist> = page
             .similar
             .iter()
@@ -268,6 +273,7 @@ impl<P: HelperPort> Worker<P> {
             play_excluded,
             motion: self.remember_motion(&page),
             banner: editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false).is_some(),
+            singles,
         }));
         let pairs = artist_pairs(&page.songs);
         self.remember_artists(&pairs);

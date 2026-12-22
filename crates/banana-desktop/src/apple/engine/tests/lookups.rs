@@ -35,14 +35,14 @@ fn upcoming_apple_items_are_confirmed_by_lookup_once() {
     );
     assert!(again.is_empty(), "no second lookup");
     assert_eq!(
-        reports(&engine.confirmed(WindowRev(3), entry(5), true)),
+        reports(&engine.confirmed(WindowRev(3), entry(5), CatalogAnswer::Playable)),
         [PlayerReport::Accepted {
             rev: WindowRev(3),
             entry: entry(5)
         }]
     );
     assert_eq!(
-        reports(&engine.confirmed(WindowRev(3), entry(6), false)),
+        reports(&engine.confirmed(WindowRev(3), entry(6), CatalogAnswer::Missing)),
         [PlayerReport::Rejected {
             rev: WindowRev(3),
             entry: entry(6),
@@ -50,7 +50,9 @@ fn upcoming_apple_items_are_confirmed_by_lookup_once() {
         }]
     );
     assert!(
-        engine.confirmed(WindowRev(3), entry(9), true).is_empty(),
+        engine
+            .confirmed(WindowRev(3), entry(9), CatalogAnswer::Playable)
+            .is_empty(),
         "not upcoming"
     );
     assert!(
@@ -106,7 +108,7 @@ fn a_failed_lookup_is_retried_with_backoff_a_few_times() {
     engine.lookup_failed(ms(0), &[entry(5)]);
     assert_eq!(engine.tick(ms(2_000), &mut helper), lookup(1));
     assert_eq!(
-        reports(&engine.confirmed(WindowRev(1), entry(5), true)),
+        reports(&engine.confirmed(WindowRev(1), entry(5), CatalogAnswer::Playable)),
         [PlayerReport::Accepted {
             rev: WindowRev(1),
             entry: entry(5)
@@ -145,6 +147,41 @@ fn a_lookup_that_met_a_restart_does_not_use_up_its_tries() {
         assert!(
             asked(&engine.tick(ms(3_000 + n * 2_000), &mut helper)),
             "try {n}"
+        );
+    }
+}
+
+/// Only a song the storefront does not have is about the region. An answer Banana cannot read decides nothing.
+#[test]
+fn a_lookup_names_the_region_only_for_a_missing_song() {
+    for (answer, reason) in [
+        (
+            CatalogAnswer::Missing,
+            Some(UnavailableReason::NotInStorefront),
+        ),
+        (CatalogAnswer::NotPlayable, Some(UnavailableReason::Unknown)),
+        (CatalogAnswer::Unclear, None),
+    ] {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        let upcoming = |rev| window(rev, None, [Some(slot(5, "n5")), None], false, 0);
+        engine.player(ms(0), upcoming(1), &mut helper);
+        let out = engine.confirmed(WindowRev(1), entry(5), answer);
+        let expected: Vec<_> = reason
+            .map(|reason| PlayerReport::Rejected {
+                rev: WindowRev(1),
+                entry: entry(5),
+                reason,
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(reports(&out), expected, "{answer:?}");
+        assert!(out.iter().any(|o| matches!(o, EngineOut::Log(_))));
+        assert!(
+            engine
+                .player(ms(60_000), upcoming(2), &mut helper)
+                .is_empty(),
+            "{answer:?}: not asked again"
         );
     }
 }

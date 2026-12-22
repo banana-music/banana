@@ -51,6 +51,9 @@ pub(crate) fn plan(
     }
     Some(match helper {
         Err(LocateError::HelperMissing) => Plan::Status(AppleState::NotInstalled, None),
+        Err(LocateError::Unverifiable) => {
+            Plan::Status(AppleState::Unavailable, Some(AppleReason::ConfigureFailed))
+        }
         Err(LocateError::UnsafePath | LocateError::Io(_)) => {
             Plan::Status(AppleState::Unavailable, Some(AppleReason::DataDirUnusable))
         }
@@ -387,6 +390,7 @@ mod tests {
             electron_exe: PathBuf::from("C:/Banana/apple-player/electron.exe"),
             app_dir: PathBuf::from("C:/Banana/apple-player/app"),
             data_dir: PathBuf::from("C:/Users/x/AppData/Local/Banana/apple-player"),
+            files: None,
         }
     }
 
@@ -540,6 +544,10 @@ mod tests {
         assert_eq!(
             shown(Err(LocateError::HelperMissing)),
             Some((S::NotInstalled, None))
+        );
+        assert_eq!(
+            shown(Err(LocateError::Unverifiable)),
+            Some((S::Unavailable, Some(R::ConfigureFailed)))
         );
         assert_eq!(
             shown(Err(LocateError::UnsafePath)),

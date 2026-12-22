@@ -1,9 +1,10 @@
 import {motionReduced, whenMotionReduced} from '../motion.js';
+import {wordClock, wordFrames, wordProgress} from '../logic/lyricWords.js';
 import {bezier} from '../shellResize.js';
 import {S, curSong, position} from '../state.js';
 import {themeKey} from '../themes.js';
 import {createLetters} from './lyricsLetters.js';
-import {LYRICS_MOTION as M, dotFrames, letterFrames, lineStyle} from './lyricsMotion.js';
+import {LYRICS_MOTION as M, dotFrames, lineStyle} from './lyricsMotion.js';
 
 /* ---------- How synced lyrics move in the Now playing panel ----------
    The numbers and the math are lyricsMotion.js. The lines stay where layout puts them inside the view's own scroll box, so
@@ -35,9 +36,10 @@ const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segme
 
 /* A line as words of what a reader sees as single characters, with the spaces between them; null for a line kept whole.
    `count` is every character, spaces included, as the wave counts them. */
+const charsOf = text => segmenter ? [...segmenter.segment(text)].map(s => s.segment) : [...text];
 export function splitLine(text) {
  if (WHOLE.test(text)) return null;
- const chars = segmenter ? [...segmenter.segment(text)].map(s => s.segment) : [...text];
+ const chars = charsOf(text);
  const parts = [];
  let word = null;
  chars.forEach((ch, i) => {
@@ -105,7 +107,7 @@ export function createPanelMotion({element, visible}) {
   if (sizes) sizes.disconnect();
   lines = synced; first = last = -1; placed = false;
   rows = [...nodes].map((node, k) => {
-   const text = synced[k].text, row = {node, text, gap: isGap(text), space: 0, box: null, letters: null, art: null, look: '', size: '', dots: null, blur: 0, fade: null, moves: []};
+   const {text, words} = synced[k], row = {node, text, words, clock: null, end: -1, gap: isGap(text), space: 0, box: null, letters: null, art: null, look: '', size: '', dots: null, blur: 0, fade: null, moves: []};
    node.textContent = '';
    if (row.gap) {
     node.classList.add('lyr-gap');
@@ -149,8 +151,9 @@ export function createPanelMotion({element, visible}) {
   row.box.textContent = row.text;
  }
 
- /* One line at progress `p`. `t` is the song's own clock, so a pause holds the swell too. */
- function paint(row, k, state, p, t, still) {
+ /* One line at progress `p`. `t` is the song's own clock, so a pause holds the swell too. `fill` is how far the letters are
+    bright, where the words' own times say so. */
+ function paint(row, k, state, p, t, still, fill = p) {
   // Reduced motion shows the current line finished: nothing fills across it.
   const frame = {p: still && state === 'active' ? 1 : p, t, lineIndex: k, state};
   if (row.gap) {
@@ -165,7 +168,7 @@ export function createPanelMotion({element, visible}) {
   if (still) return;
   if (!row.letters) split(row);
   if (!row.count) {
-   const at = Math.min(1, p / M.fillEnd) * 100, to = row.rtl ? 270 : 90;
+   const at = Math.min(1, fill / M.fillEnd) * 100, to = row.rtl ? 270 : 90;
    const whole = row.letters[0];
    set(whole, 'backgroundImage', `linear-gradient(${to}deg, var(--lyr-sung) ${at.toFixed(1)}%, var(--lyr-unsung) ${at.toFixed(1)}%)`);
    // The dots' first swell is the line's own.
@@ -182,18 +185,26 @@ export function createPanelMotion({element, visible}) {
    row.box.classList.toggle('lyr-drawn', !!row.art);
    if (sizes) sizes.observe(row.box);
   }
-  if (row.art) row.art.draw(letterFrames('x'.repeat(row.count), frame), !flat);
+  if (row.art) row.art.draw(wordFrames(row.count, frame, fill), !flat);
  }
 
+ /* How far each line being sung is: at a steady pace from its start to its end, or as its words are sung. `p` is the line that
+    has the furthest to go. */
  function progress() {
-  if (first < 0) return {p: 0, t: 0};
+  if (first < 0) return {p: 0, t: 0, sung: []};
   const ms = position(), start = lines[first].atMs, end = lineEnd(lines, last, (curSong() || {}).durationMs);
-  return {p: Math.max(0, Math.min(1, (ms - start) / (end - start || 1))), t: ms / 1000};
+  const p = Math.max(0, Math.min(1, (ms - start) / (end - start || 1)));
+  const sung = rows.slice(first, last + 1).map(row => {
+   if (!row.words) return {p};
+   if (row.end !== end) { row.end = end; row.clock = wordClock(row.words, charsOf(row.text), row.text, end); }
+   return row.clock ? wordProgress(row.clock, ms) : {p};
+  });
+  return {p: Math.min(...sung.map(s => s.p)), t: ms / 1000, sung};
  }
 
  function draw() {
-  const {p, t} = progress(), still = motionReduced();
-  for (let k = first; k >= 0 && k <= last; k++) if (!away.has(rows[k].node)) paint(rows[k], k, 'active', p, t, still);
+  const {p, t, sung} = progress(), still = motionReduced();
+  for (let k = first; k >= 0 && k <= last; k++) if (!away.has(rows[k].node)) paint(rows[k], k, 'active', sung[k - first].p, t, still, sung[k - first].fill);
   return p;
  }
 

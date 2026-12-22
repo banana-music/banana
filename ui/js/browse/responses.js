@@ -7,7 +7,7 @@ import {cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, r
 import {identKey} from '../logic/clean.js';
 import {backStack, fwdStack, route, setRoute} from '../router.js';
 import {renderView} from '../views/index.js';
-import {AB, LIST_MAX_PAGES, MAX_LIST_ITEMS, SIDEBAR_VIEW, clearReg, colOf, isSidebar, pruneOrigins, purgeSongs, retire, viewOn} from './collections.js';
+import {AB, SIDEBAR_VIEW, clearReg, colOf, isSidebar, listPages, listRows, pruneOrigins, purgeSongs, retire, viewOn} from './collections.js';
 import {clearSavedSession, relinkSaved, savedRecords, savedRefs} from './savedPlaylists.js';
 import {announce, focusRow, pageRegion, repaintFor} from './pageUpdates.js';
 import {autoFollow, clearSideRetry, countSideProgress, dropSidebar, fail, followSidebar, syncAppleSidebar} from './requests.js';
@@ -37,6 +37,15 @@ export function onApplePlaylistGenreKey(p) {
  if (typeof p.key === 'string' && /^[a-f0-9]{64}$/.test(p.key)) pend.genreKey = p.key;
 }
 
+/* The favorites arrive as many pages nobody clicked for. Reading them again keeps the rows on screen until as many are back, so
+   the list does not shrink under the listener, and past the first hundred only every eighth page is drawn. */
+function holdRedraw(entry, mode, quiet, before) {
+ if (entry.view !== 'favorites' || entry.cursor === null || (mode === 'more' && !quiet)) { entry.redrawAt = 0; return false; }
+ if (mode === 'refresh') entry.redrawAt = before;
+ if (entry.items.length < (entry.redrawAt || 0)) return true;
+ entry.redrawAt = 0;
+ return entry.items.length > 100 && entry.pages % 8 !== 0;
+}
 export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
  const pend = page && pendingOf(page.id);
@@ -51,8 +60,11 @@ export function onAppleBrowsePage(p) {
  if (mode !== 'more') entry.songs = new Set();
  const ordered = ORDERED.includes(entry.view);
  const seen = new Set(mode === 'more' ? entry.items.map(it => itemKey(it, ordered)) : []);
- const fresh = [];
- for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it, entry)); }
+ const fresh = [], rows = listRows(entry.view), pages = listPages(entry.view), before = entry.items.length;
+ // A page of favorites can overlap the one before it (the host reads on behind a page Apple did not link). A song from an
+ // earlier page is not listed again.
+ const known = new Set(mode === 'more' && entry.view === 'favorites' ? entry.items.map(it => itemKey(it, false)) : []);
+ for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k) || known.has(itemKey(it, false))) continue; seen.add(k); fresh.push(adopt(it, entry)); }
  entry.collection = page.collection;
  if (mode !== 'more' || pend.genreKey) entry.genreKey = pend.genreKey;
  /* The wire cannot distinguish upstream exhaustion from frame trimming, a short page or the UI list cap, since all
@@ -63,24 +75,24 @@ export function onAppleBrowsePage(p) {
  if (mode !== 'more') entry.total = page.total ?? null;
  else if (page.total !== undefined) entry.total = page.total;
  if (mode === 'more') {
-  const room = Math.max(0, MAX_LIST_ITEMS - entry.items.length), added = fresh.slice(0, room);
+  const room = Math.max(0, rows - entry.items.length), added = fresh.slice(0, room);
   entry.focusFrom = added.length ? entry.items.length : -1;
   entry.items = entry.items.concat(added);
   entry.doneAt = Date.now();
   entry.pages = (entry.pages || 1) + 1;
   // A page that added nothing is no verified progress, and the page-count cap stops Load more even when short pages
-  // left the list under MAX_LIST_ITEMS: the worker retires a cached page per page loaded, not per 25 rows.
-  entry.cursor = added.length && entry.items.length < MAX_LIST_ITEMS && entry.pages < LIST_MAX_PAGES ? page.cursor : null;
+  // left the list under its row cap: the worker retires a cached page per page loaded, not per 25 rows.
+  entry.cursor = added.length && entry.items.length < rows && entry.pages < pages ? page.cursor : null;
   entry.more = 'idle'; entry.moreError = null;
   // A page the sidebar followed on its own moves no focus and says nothing: nobody asked for it.
   if (quiet) entry.focusFrom = -1;
   else announce(added.length ? added.length + (added.length === 1 ? ' item' : ' items') + ' added' : 'No more items');
  } else {
-  entry.items = fresh.slice(0, MAX_LIST_ITEMS);
+  entry.items = fresh.slice(0, rows);
   entry.doneAt = Date.now();
   entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1; entry.staleTries = 0;
   entry.pages = 1;
-  entry.cursor = entry.items.length < MAX_LIST_ITEMS && entry.pages < LIST_MAX_PAGES ? page.cursor : null;
+  entry.cursor = entry.items.length < rows && entry.pages < pages ? page.cursor : null;
   purgeSongs(oldSongs);
  }
  const sidebar = isSidebar(entry);
@@ -88,7 +100,7 @@ export function onAppleBrowsePage(p) {
  if (hasSaved) { relinkSaved(); syncAppleSidebar(); }
  if (sidebar) { clearSideRetry(); syncAppleSidebar(); }
  const after = entry.after; entry.after = [];
- repaintFor(entry);
+ if (!holdRedraw(entry, mode, quiet, before)) repaintFor(entry);
  if (mode === 'more' && !quiet) focusRow(entry);
  for (const run of after) run(entry);
  if (sidebar && AB.cols.get(entry.key) === entry) {

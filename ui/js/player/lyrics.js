@@ -1,5 +1,6 @@
 import {hasOp, live, send} from '../host.js';
 import {keyOk} from '../logic/availability.js';
+import {cleanWords} from '../logic/lyricWords.js';
 import {motionReduced} from '../motion.js';
 import {S, curSong, position} from '../state.js';
 import {esc} from '../ui/dom.js';
@@ -29,7 +30,7 @@ export function cleanLyrics(value) {
  const text = t => typeof t === 'string' ? t.slice(0, LYRIC_CHARS) : '';
  if (Array.isArray(value.synced)) {
   const lines = value.synced.slice(0, LYRIC_LINES).filter(l => l && Number.isFinite(l.atMs) && l.atMs >= 0)
-   .map(l => ({atMs: l.atMs, text: text(l.text)})).sort((a, b) => a.atMs - b.atMs);
+   .map(l => { const line = {atMs: l.atMs, text: text(l.text)}, words = cleanWords(l.words, line.text); return words ? {...line, words} : line; }).sort((a, b) => a.atMs - b.atMs);
   return lines.some(l => l.text) ? {synced: lines, ...from(value)} : null;
  }
  if (Array.isArray(value.plain)) {
@@ -78,8 +79,7 @@ document.addEventListener('banana:tray-shown', () => setInTray(false));
 // A hidden window stops the panel's frame loop, and coming back starts it.
 document.addEventListener('visibilitychange', () => { for (const view of views) view.sync(); });
 
-/* The app sends a lookup only when asked again after the song has started, so ask while lyrics are on screen and not
-   otherwise: closed or hidden lyrics send nothing. */
+/* The app answers on its own when a lookup ends. Asking again while lyrics are on screen covers a lost answer. */
 function ping() {
  clearTimeout(song.timer);
  song.timer = setTimeout(() => {

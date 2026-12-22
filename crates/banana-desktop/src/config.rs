@@ -9,6 +9,18 @@ pub const UI_ORIGIN: &str = "https://banana.localhost";
 pub const ORIGIN_ALLOWLIST: &[&str] = &[UI_ORIGIN];
 pub const WINDOW_CLASS: &str = "Banana.Main";
 pub const WINDOW_TITLE: &str = "Banana";
+/// What the Windows Volume mixer shows for the programs that play Apple Music and the SoundCloud widget.
+#[cfg(windows)]
+pub const MIXER_NAMES: [banana_win32::audio_sessions::HelperName; 2] = [
+    banana_win32::audio_sessions::HelperName {
+        program: "electron.exe",
+        name: "Banana Music Player",
+    },
+    banana_win32::audio_sessions::HelperName {
+        program: "msedgewebview2.exe",
+        name: "Banana SoundCloud",
+    },
+];
 
 /// The one policy for the page. It is sent as a header on every UI response and
 /// is not repeated in a `<meta>` tag. Scripts and styles come only from the
