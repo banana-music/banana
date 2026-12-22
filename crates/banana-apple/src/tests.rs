@@ -1,7 +1,7 @@
 //! Crate-level tests: the host gate and its confinement, the state machine, the protocol, and the supervisor against the fake
 //! helper.
 
-use crate::integrity::{HelperFiles, tests::Folder};
+use crate::integrity::{HelperFiles, PROGRAM, tests::Folder};
 use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
@@ -2160,14 +2160,14 @@ fn stderr_of_a_failing_helper_is_kept_locally_and_scrubbed() {
     handle.shutdown();
 }
 
-/// An installed helper: the fake one as `electron.exe`, with its app folder beside it, and the list packaging would write.
+/// An installed helper: the fake one under the packaged name, with its app folder beside it, and the list packaging would write.
 fn installed() -> (Folder, SupervisorConfig) {
     let exe = std::fs::read(fake_exe()).expect("fake helper");
-    let folder = Folder::new(&[("electron.exe", &exe), ("app/mode", b"normal")]);
-    let list = folder.list(&["electron.exe", "app/mode"]);
+    let folder = Folder::new(&[(PROGRAM, &exe), ("app/mode", b"normal")]);
+    let list = folder.list(&[PROGRAM, "app/mode"]);
     let config = SupervisorConfig {
         spec: SpawnSpec {
-            electron_exe: folder.0.join("electron.exe"),
+            electron_exe: folder.0.join(PROGRAM),
             app_dir: folder.0.join("app"),
             data_dir: folder.0.with_extension("data"),
             files: Some(HelperFiles::parse(&list).expect("list")),
