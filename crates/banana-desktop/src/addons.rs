@@ -1752,12 +1752,12 @@ impl Addons {
                     self.updates.remove(id);
                     // Recorded only here, after the release passed every check and its files are in place, and for
                     // what the signed list vouched for. It is what makes the add-on count as official.
+                    let signed = release.executable.clone();
                     self.enabled.mark_verified(id, release);
                     if turn_on {
-                        out.extend(self.pin_installed(id));
-                    } else {
-                        out.extend(self.save());
+                        self.pin_installed(id, &signed);
                     }
+                    out.extend(self.save());
                 }
             }
         }
@@ -1774,8 +1774,9 @@ impl Addons {
             && matches!(fs::symlink_metadata(self.dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
     }
 
-    /// Turns on the add-on that was just installed, pinned to the executable now in its folder. `start_ready` starts it.
-    fn pin_installed(&mut self, id: &str) -> Vec<Outbound> {
+    /// Turns on the add-on that was just installed, if the executable now in its folder is still the `signed` one. The
+    /// caller saves, and `start_ready` starts it.
+    fn pin_installed(&mut self, id: &str, signed: &str) {
         let hashed = self
             .found
             .iter()
@@ -1785,12 +1786,8 @@ impl Addons {
                 let exe = executable_path(&found.folder, manifest).ok()?;
                 hash_file(&exe).ok()
             });
-        match hashed {
-            Some(hash) => {
-                self.enabled.turn_on(id, hash);
-                self.save()
-            }
-            None => Vec::new(),
+        if let Some(hash) = hashed.filter(|hash| hash == signed) {
+            self.enabled.turn_on(id, hash);
         }
     }
 
