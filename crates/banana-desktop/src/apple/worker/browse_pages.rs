@@ -29,6 +29,7 @@ impl<P: HelperPort> Worker<P> {
         let next_offset = outcome_next_offset(&outcome);
         let total = outcome_total(&outcome);
         let hidden = outcome_hidden(&outcome);
+        let settled = self.additions_settled(&job.key);
         let mut art = BrowseArtCollector::new(job.scope);
         let items = self.browse_items(&job, outcome, &mut art);
         let art_refs = art.refs;
@@ -113,6 +114,7 @@ impl<P: HelperPort> Worker<P> {
                     &items,
                     hidden,
                     next_offset,
+                    settled,
                 );
             }
         }

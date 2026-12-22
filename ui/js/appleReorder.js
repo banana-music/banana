@@ -90,7 +90,7 @@ function sendNext(entry, m) {
    refused: 'Apple Music did not accept the new order of ' + list + ', so it stays as it was.',
    cannotReorder: 'Banana can\'t change the order of ' + list + '. It is too long, or Apple Music did not show all of it. Nothing was changed.',
    notListed: list + ' has changed on Apple Music, so nothing was moved. Banana is loading it again.',
-   appleBusy: 'Apple Music is busy, so nothing was moved. Try again in a moment.',
+   appleBusy: 'Apple Music is not ready for this yet, so nothing was moved. Try again in a minute or two.',
    appleUnavailable: 'Apple Music isn\'t connected, so nothing was moved.'
   }[result] || 'Apple Music did not confirm the new order of ' + list + '. Banana is loading it again to show what is there.');
   if (current && !['refused', 'cannotReorder', 'appleBusy', 'appleUnavailable'].includes(result)) rereadLater(() => [colOf('playlistTracks', ref)]);

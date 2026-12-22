@@ -856,3 +856,54 @@ fn a_playlist_that_may_have_just_been_made_waits() {
         assert_eq!(told(&out), [(8, result)], "{songs:?} {listed_before}");
     }
 }
+
+/// The songs added are the last ones already, so the end of an old list looks like the new one.
+#[test]
+fn an_old_list_that_ends_with_the_added_songs_is_told_apart() {
+    for (songs, reread) in [
+        (&["7001"][..], false),
+        (&["7001"], true),
+        (&["7000", "7001"], false),
+        (&["7000", "7001"], true),
+    ] {
+        let (mut rig, mine, mut keys) = ordered(&["i.a", "i.b"]);
+        ask(&mut rig, 7, add(&mine, songs));
+        if reread {
+            keys = rows(&mut rig, 210, &mine);
+        }
+        let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(8, Told::AppleBusy)], "{songs:?} {reread}");
+        assert!(orders(&rig).is_empty(), "{songs:?} {reread}");
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            for song in songs {
+                a.mine.push((*song).to_owned());
+                let id = if *song == "7000" { "i.a" } else { "i.b" };
+                a.mine_ids.push(id.into());
+            }
+        }
+        let out = ask(&mut rig, 9, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(9, Told::Moved)], "{songs:?} {reread}");
+        assert_eq!(orders(&rig)[0].len(), 2 + songs.len() + 1);
+    }
+}
+
+/// Nobody knows how the playlist ended before the addition, so even a list that shows it waits.
+#[test]
+fn an_addition_to_a_playlist_not_loaded_whole_waits() {
+    let mut rig = signed_in(Duration::from_millis(400), &["7000", "7001"]);
+    let mine = card(&mut rig, 201, "Mine");
+    ask(&mut rig, 7, add(&mine, &["7001"]));
+    let keys = rows(&mut rig, 203, &mine);
+    let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(8, Told::AppleBusy)], "never opened before");
+
+    let ids: Vec<String> = (0..30).map(|n| format!("i.n{n}")).collect();
+    let list: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (mut rig, mine, keys) = ordered(&list);
+    assert_eq!(keys.len(), 25);
+    ask(&mut rig, 7, add(&mine, &["7029"]));
+    let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(8, Told::AppleBusy)], "partly loaded");
+    assert!(orders(&rig).is_empty());
+}

@@ -34,6 +34,8 @@ pub(super) struct ListOrder {
     hidden: usize,
     /// Where the next page starts.
     next: Option<u32>,
+    /// All of the playlist is here, and it was read when no addition from here could still be missing from it.
+    whole: bool,
 }
 
 impl ListOrder {
@@ -44,12 +46,14 @@ impl ListOrder {
         items: &[AppleBrowseItem],
         hidden: usize,
         next: Option<u32>,
+        settled: bool,
     ) -> Option<Self> {
         let mut order = if offset == 0 {
             Self {
                 rows: Vec::new(),
                 hidden: 0,
                 next: Some(0),
+                whole: false,
             }
         } else {
             before?
@@ -72,6 +76,7 @@ impl ListOrder {
         }
         order.hidden += hidden;
         order.next = next;
+        order.whole = next.is_none() && settled;
         Some(order)
     }
 
@@ -146,18 +151,22 @@ pub(super) struct RecentEdit {
     added: Vec<CatalogId>,
     /// The songs taken out, also when nobody knows whether Apple did it.
     removed: Vec<(LibraryId, Option<CatalogId>)>,
-    /// Everything the list held when its last new order was sent, without what was removed since.
-    known: Vec<LibraryId>,
+    /// What the list held before `added`, without what was removed since. `None` when nobody knows: then an old list cannot be
+    /// told from the new one, for example when the song added was the last one already.
+    known: Option<Vec<LibraryId>>,
 }
 
 impl RecentEdit {
     fn shows_in(&self, fresh: &[PlaylistEntry]) -> bool {
+        if self.known.is_none() && !self.added.is_empty() {
+            return false;
+        }
         let Some(start) = fresh.len().checked_sub(self.added.len()) else {
             return false;
         };
         let (before, end) = fresh.split_at(start);
         let mut missing: HashMap<&LibraryId, usize> = HashMap::new();
-        for id in &self.known {
+        for id in self.known.iter().flatten() {
             *missing.entry(id).or_default() += 1;
         }
         for entry in before {
@@ -365,6 +374,17 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Whether a list read now can lack a song that was added here.
+    pub(super) fn additions_settled(&self, key: &BrowseCollectionKey) -> bool {
+        let BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(id)) = key else {
+            return true;
+        };
+        self.browse
+            .edits
+            .get(id)
+            .is_none_or(|edit| edit.added.is_empty() || edit.at.elapsed() >= EDIT_TIME)
+    }
+
     fn recent_edit(&self, playlist: &LibraryId) -> Option<&RecentEdit> {
         self.browse
             .edits
@@ -409,7 +429,7 @@ impl<P: HelperPort> Worker<P> {
                 at: Instant::now(),
                 added: Vec::new(),
                 removed: Vec::new(),
-                known: Vec::new(),
+                known: None,
             });
         edit.at = Instant::now();
         let key = BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(id));
@@ -423,6 +443,13 @@ impl<P: HelperPort> Worker<P> {
                 // Apple may give a song that comes back the id it had.
                 edit.removed
                     .retain(|(_, song)| song.as_ref().is_none_or(|song| !songs.contains(song)));
+                if let Some(order) = order.and_then(Option::as_mut) {
+                    if order.whole && edit.known.is_none() && edit.added.is_empty() {
+                        let rows = order.rows.iter().map(|row| &row.id);
+                        edit.known = Some(rows.cloned().collect());
+                    }
+                    order.whole = false;
+                }
                 edit.added.extend(songs.iter().cloned());
             }
             Write::RemoveSong { song, .. } => {
@@ -431,7 +458,9 @@ impl<P: HelperPort> Worker<P> {
                     .and_then(|order| order.as_ref()?.rows.iter().find(|row| row.id == *song))
                     .and_then(|row| row.catalog.clone());
                 edit.added.retain(|added| Some(added) != catalog.as_ref());
-                edit.known.retain(|id| id != song);
+                if let Some(known) = &mut edit.known {
+                    known.retain(|id| id != song);
+                }
                 edit.removed.push((song.clone(), catalog));
                 if let Some(slot) = order {
                     if let Some(order) = slot.as_mut().filter(|_| done) {
@@ -447,7 +476,7 @@ impl<P: HelperPort> Worker<P> {
                 row, after, sent, ..
             } => {
                 // In the old order or the new one, it holds these.
-                edit.known.clone_from(sent);
+                edit.known = Some(sent.clone());
                 edit.added.clear();
                 if let Some(slot) = order {
                     let known = slot
