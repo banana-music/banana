@@ -8,7 +8,7 @@ import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
-import {likesGoToApple, unlikesGoToApple} from '../appleFavorites.js';
+import {isAppleFavorite, likesGoToApple, unlikesGoToApple} from '../appleFavorites.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 
 /* ---------- Rendering: shared pieces ---------- */
@@ -20,14 +20,20 @@ export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && 
 export const streamedLikeLabel = (s, on) => (on ? 'Unlike ' : 'Like ') + (s.title || '') + ((on ? unlikesGoToApple : likesGoToApple)(s) ? ' in Banana and on Apple Music' : ' in Banana');
 /* A local format the scanner lists but the engine cannot play yet. */
 export const unplayableNote = s => s && s.unplayable === 'opus' ? 'Opus files can\'t play yet' : '';
-export function heartBtn(id, extra = '') {
+/* The heart of a row in the Apple Music library is also filled for a song that is only a favorite at Apple. */
+export function libraryHeart(s) {
+ const liked = isLikedSong(s.id), on = liked || isAppleFavorite(s);
+ return {on, label: on && !liked ? 'Remove ' + (s.title || '') + ' from your Apple Music favorites' : streamedLikeLabel(s, on)};
+}
+export function heartBtn(id, extra = '', library = false) {
  const s = song(id);
  if (!likeableSong(s)) return '';
- const on = isLikedSong(id);
+ const own = library ? libraryHeart(s) : null;
+ const on = own ? own.on : isLikedSong(id);
  const slot = likeSlot(s);
  const key = slot ? ' data-like-key="' + esc(slot.name) + '"' : '';
- const label = slot ? esc(streamedLikeLabel(s, on)) : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
- return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
+ const label = own ? esc(own.label) : slot ? esc(streamedLikeLabel(s, on)) : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
+ return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '"' + (library ? ' data-library' : '') + '>' + heartInner() + '</button>';
 }
 export function overflowBtn(label, extra = '', attrs = '') {
  return '<button class="iconbtn' + (extra ? ' ' + extra : '') + '" data-act="rowMore"' + attrs + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(label) + '">' + icon('more') + '</button>';

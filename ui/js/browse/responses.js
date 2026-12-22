@@ -1,5 +1,6 @@
 // Host replies, cover metadata and account changes.
 
+import {drawLibraryHearts} from '../actions.js';
 import {appleConnected, appleTrackId} from '../apple.js';
 import {forgetArtistLinks} from '../appleArtist.js';
 import {dropHiRes} from '../appleHiRes.js';
@@ -47,6 +48,12 @@ function holdRedraw(entry, mode, quiet, before) {
  if (entry.items.length < (entry.redrawAt || 0)) return true;
  entry.redrawAt = 0;
  return all && entry.items.length > 100 && entry.pages % 8 !== 0;
+}
+/* Until all of them are read again, the ones known before still count. */
+function noteFavorites(entry) {
+ const ids = entry.items.map(it => it.track?.identity.catalog).filter(Boolean);
+ AB.favorites = new Set(entry.cursor === null ? ids : [...(AB.favorites || []), ...ids]);
+ drawLibraryHearts();
 }
 export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
@@ -97,6 +104,7 @@ export function onAppleBrowsePage(p) {
   entry.cursor = entry.items.length < rows && entry.pages < pages ? page.cursor : null;
   purgeSongs(oldSongs);
  }
+ if (entry.view === 'favorites') noteFavorites(entry);
  const sidebar = isSidebar(entry);
  const hasSaved = savedRecords().length > 0;
  if (hasSaved) { relinkSaved(); syncAppleSidebar(); }
@@ -219,7 +227,7 @@ export function dropBrowse(accountEnded = true) {
  clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = [];
  // Large covers go with the account generation too: the host forgot them and their requests.
  if (accountEnded) { dropHiRes(); AB.played.clear(); savedRefs.clear(); clearSavedSession(); }
- AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
+ AB.cols.clear(); AB.favorites = null; AB.pending.clear(); AB.announced.clear();
  AB.origins.clear(); AB.cardArt.clear(); AB.cardToken.clear();
  clearReg();
  purgeSongs();

@@ -16,7 +16,8 @@ import {$$} from '../ui/dom.js';
    holds its own state, the loaded items in source order and the next cursor the host verified. AB.pending maps the message id
    of each request still waiting to its entry and the generation it was sent in; an id is in there only until its answer, a
    failure or the timeout, so a late answer has nothing to change. Everything here lives in memory only: a sign-out, a new
-   account or a new storefront clears it at once, and nothing is written to the page's saved state. */
+   account or a new storefront clears it at once, and nothing is written to the page's saved state.
+   AB.favorites holds the catalog ids of the favorites as they were last read, or null while they are not known. */
 
 /* Bounded like the host: at most eight collections, and a collection keeps at most eight pages of 25 rows in the worker.
    Page nine retires the oldest page and its play/open bindings, so the UI list cap is derived from those retained rows
@@ -36,7 +37,7 @@ export const HOME_FEEDS = ['recommendations', 'recent', 'charts'];
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), countTimer: 0, countDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, cardArt: new Map(), cardToken: new Map()};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), favorites: null, pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), countTimer: 0, countDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, cardArt: new Map(), cardToken: new Map()};
 const CARD_ART_LIMIT = 256;
 
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
