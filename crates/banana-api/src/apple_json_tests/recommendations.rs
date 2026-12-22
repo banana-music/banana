@@ -378,3 +378,47 @@ fn heavy_rotation_and_recently_added_parse_mixed_pages() {
     assert!(unknown.items.is_empty());
     assert_eq!(unknown.unsupported, 1);
 }
+
+#[test]
+fn only_a_personal_mix_keeps_its_description_as_plain_text() {
+    let mix = |id: &str, kind: &str, description: Value| {
+        json!({"id": id, "type": "playlists", "attributes": {
+            "name": "Mix", "playlistType": kind, "description": description}})
+    };
+    let page = browse_page(
+        vec![
+            mix(
+                "pl.1",
+                "personal-mix",
+                json!({"short": "A, <b>B</b>\nand C", "standard": "long"}),
+            ),
+            mix(
+                "pl.2",
+                "personal-mix",
+                json!({"standard": "Only <a href=\"x\">this</a>\u{202E}"}),
+            ),
+            mix(
+                "pl.3",
+                "editorial",
+                json!({"standard": "An editor wrote this"}),
+            ),
+            mix("pl.4", "personal-mix", json!("not an object")),
+            mix("pl.5", "personal-mix", json!({"short": "<br>"})),
+        ],
+        None,
+    );
+    let parsed = parse_heavy_rotation(&page, 8, 0, None).expect("parses");
+    let lines: Vec<Option<&str>> = parsed
+        .items
+        .iter()
+        .map(|item| match item {
+            BrowseItem::Playlist(p) => p.mix_line.as_ref().map(|line| line.as_str()),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [Some("A, B and C"), Some("Only this"), None, None, None]
+    );
+    assert_eq!(parsed.malformed, 0);
+}

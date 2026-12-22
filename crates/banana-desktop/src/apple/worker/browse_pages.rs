@@ -382,6 +382,7 @@ impl<P: HelperPort> Worker<P> {
                 .map(str::to_owned),
             art_key,
             year: None,
+            mix_line: None,
         })
     }
 
@@ -437,16 +438,24 @@ impl<P: HelperPort> Worker<P> {
                 None,
                 album.artwork.as_ref(),
             ),
-            BrowseItem::Playlist(playlist) => self.browse_card(
-                job,
-                art,
-                DetailTarget::CatalogPlaylist(playlist.id.as_str().to_owned()),
-                playlist.title.as_str(),
-                playlist.curator.as_ref().map(|curator| curator.as_str()),
-                playlist.track_count,
-                Some(playlist.id.as_str()),
-                playlist.artwork.as_ref(),
-            ),
+            BrowseItem::Playlist(playlist) => {
+                let mut card = self.browse_card(
+                    job,
+                    art,
+                    DetailTarget::CatalogPlaylist(playlist.id.as_str().to_owned()),
+                    playlist.title.as_str(),
+                    playlist.curator.as_ref().map(|curator| curator.as_str()),
+                    playlist.track_count,
+                    Some(playlist.id.as_str()),
+                    playlist.artwork.as_ref(),
+                );
+                if let AppleBrowseItem::Card(card) = &mut card {
+                    card.mix_line = playlist
+                        .mix_line
+                        .map(|text| bounded_text(text.as_str(), MAX_APPLE_CARD_TEXT_BYTES));
+                }
+                card
+            }
             BrowseItem::LibraryPlaylist(playlist) => self.browse_card(
                 job,
                 art,

@@ -46,7 +46,7 @@ let noteN = 0;
 const artOf = it => artHtml(coverOf(it));
 /* An Apple browse song gets the shared heart when it can be liked in Banana: Apple catalog songs, never uploads. */
 const songHeart = (it, extra = '') => it && it.kind === 'song' && it.sid && likeableSong(song(it.sid)) ? heartBtn(it.sid, extra) : '';
-export function appleCard(it, entry, fk) {
+export function appleCard(it, entry, fk, tall = false) {
  if (it.kind === 'card' && (it.ref.kind === 'artist' || it.ref.kind === 'genre')) return '';
  const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
  const x = reg({item: it, entry});
@@ -60,7 +60,7 @@ export function appleCard(it, entry, fk) {
  if (it.kind === 'song') {
   return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
  }
- return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artOf(it) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+ return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artOf(it) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span>' + (tall ? '<span class="s mix">' + esc(it.mixLine) + '</span>' : '<span class="s">' + sub + '</span>') + '</div>';
 }
 
 /* A library playlist as a row tile in the .plcards grid: the row opens its page; Play and More sit over it, shown on hover,
@@ -128,7 +128,9 @@ function shelfHtml(n, key, title, items, entry, see) {
   end += '<span class="shelfnav" role="group" aria-label="Scroll ' + esc(title) + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh:' + esc(key) + ':p" aria-disabled="true" aria-label="Scroll ' + esc(title) + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh:' + esc(key) + ':n" aria-label="Scroll ' + esc(title) + ' forward">' + icon('right', 2) + '</button></span>';
  }
  if (end) head += '<span class="shelfend">' + end + '</span>';
- return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs" data-cols="' + shelfCols + '" data-sk="' + esc(key) + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)))).join('') + '</div></section>';
+ // A shelf made only of mixes Apple wrote for the listener draws tall cards with Apple's own text under the cover.
+ const tall = preview.every(it => !!it.mixLine);
+ return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs' + (tall ? ' mixes' : '') + '" data-cols="' + shelfCols + '" data-sk="' + esc(key) + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)), tall)).join('') + '</div></section>';
 }
 
 /* Artist circles are circles, not album cards, so an artist card never becomes a square Home card. */

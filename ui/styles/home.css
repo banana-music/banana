@@ -39,6 +39,10 @@
 .shelf.hs{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:calc((100% - (var(--cols,6) - 1) * 20px) / var(--cols,6));overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:none;padding:8px 8px 20px;margin:-8px -8px -20px;scroll-padding-inline:8px}
 .shelf.hs::-webkit-scrollbar{display:none}
 .shelf.hs>*{scroll-snap-align:start;min-width:0}
+/* Tall cards for a shelf of personal mixes: the whole cover, then Apple's description on a panel, up to four lines. */
+.shelf.mixes>.card{border-radius:10px;background:var(--s2);padding-bottom:12px}
+.shelf.mixes>.card>.t,.shelf.mixes>.card>.s{padding-inline:10px}
+.shelf.mixes>.card>.s.mix{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow-wrap:anywhere;height:76px;margin-inline:10px;padding:0;margin-top:4px}
 .shelfend{display:flex;align-items:center;gap:8px;flex:none}
 .shelfnav{display:inline-flex;align-items:center;gap:2px}
 .shelfnav .iconbtn[aria-disabled="true"]{opacity:.35;cursor:default}
