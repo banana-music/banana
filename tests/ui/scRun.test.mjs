@@ -7,12 +7,12 @@ import {installEnv} from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const {onBridge, songStarts} = await import('../../ui/js/host.js');
+const {A, LIB: libraryPull, onBridge, SET: settingsPull, send, songStarts} = await import('../../ui/js/host.js');
 const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
-const {RUN_LOW, RUN_WINDOW, SC, cancelRun, resetLink} = await import('../../ui/js/soundcloud.js');
-const {playPage} = await import('../../ui/js/scPlay.js');
+const {RUN_LOW, RUN_WINDOW, SC, cancelAdds, cancelRun, playLink, resetLink} = await import('../../ui/js/soundcloud.js');
+const {playPage, queuePage} = await import('../../ui/js/scPlay.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 const {S} = await import('../../ui/js/state.js');
@@ -52,7 +52,10 @@ function endSong() {
 const playToTheEnd = () => { for (let i = 0; i < 400 && current; i++) endSong(); };
 
 function setup({feed = true, tracks = range(1, 8), pages = []} = {}) {
- resetAddons(); resetLink(); cancelRun();
+ resetAddons(); cancelAdds(); resetLink(); cancelRun();
+ // The fake host has already delivered its library and settings, so bridge messages here never add catch-up requests to
+ // the calls these tests check.
+ libraryPull.got = true; settingsPull.got = true;
  SC.random = Math.random;
  nextId = 100; current = null; tail = []; played = []; asked = []; widest = 0; request = 900;
  env.take();
@@ -311,6 +314,101 @@ test('Play on a release with a filter active plays the matching songs, an upload
  clearListQuery('scCollection:' + SET);
 });
 
+/* A release of `total` songs whose answer holds the first `held`, on an add-on that pages releases (`feed`). `answerPage` replies to
+   the newest page request. */
+function setupRelease({total = 74, held = 50, feed = true} = {}) {
+ setup({feed, tracks: []});
+ setRoute({name: 'scCollection', id: SET});
+ viewScCollection(SET);
+ asked.length = 0;
+ onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: request, failed: false, collection: {id: 'soundcloud:playlists:7', title: 'Long Mix', kind: 'playlist', artist: 'Uploader', permalink: SET, trackCount: total}, tracks: range(1, held)}});
+ viewScCollection(SET);
+ return {answerPage: payload => onBridge({op: 'providerArtistTracks', payload: {source: 'soundcloud', query_id: request, failed: false, ...payload}})};
+}
+
+test('Play on a release of 74 songs starts at once on the 50 it holds and keeps loading the rest, in order, as the queue runs low', () => {
+ const {answerPage} = setupRelease();
+ assert.equal(asked.length, 1, 'the first page is asked for as the page opens');
+ assert.equal(playPage('collection', SET, false), true);
+ // The first song does not wait for any page.
+ assert.deepEqual(env.calls.map(([op, p]) => [op, p.permalink, p.placement]), [['addSoundCloudLink', link(1), 'now']]);
+ settleHost();
+ assert.deepEqual(tail.map(e => e.entry.track.identity.soundCloud), linksOf(range(2, 7)), 'Up next is filled from the songs it holds');
+ // The first page arrives with the same songs again: they are not queued twice.
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ while (asked.length < 2 && current) endSong();
+ assert.deepEqual(asked[1], {source: 'soundcloud', ref: SET, cursor: 'set~50'}, 'the next page is asked for once the run runs low');
+ answerPage({tracks: range(51, 74)});
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 74)), 'all 74, each once, in the release\'s order');
+ assert.ok(widest <= RUN_LOW + RUN_WINDOW, 'the host never holds the whole list: ' + widest);
+ assert.equal(SC.run, null);
+});
+
+test('Shuffle on a release mixes all 74 songs, also the ones that came on a later page', () => {
+ const {answerPage} = setupRelease();
+ let seed = 5;
+ SC.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ assert.equal(playPage('collection', SET, true), true);
+ settleHost();
+ while (asked.length < 2 && current) endSong();
+ answerPage({tracks: range(51, 74)});
+ playToTheEnd();
+ assert.equal(played.length, 74);
+ assert.deepEqual([...played].sort(), linksOf(range(1, 74)).sort(), 'every song once');
+ assert.notDeepEqual(played, linksOf(range(1, 74)), 'in a mixed order');
+});
+
+test('a page of a release that fails keeps the songs already queued, and playing something else stops the run', () => {
+ let {answerPage} = setupRelease();
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ playPage('collection', SET, false);
+ settleHost();
+ while (asked.length < 2 && current) endSong();
+ answerPage({tracks: [], failed: true});
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 50)), 'what was loaded still plays, quietly');
+ assert.equal(SC.run, null);
+
+ ({answerPage} = setupRelease());
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ playPage('collection', SET, false);
+ settleHost();
+ songStarts.n++;
+ current = entry(++nextId, 'https://soundcloud.com/other/song'); tail = []; publish();
+ settleHost();
+ assert.equal(SC.run, null, 'the run is cancelled');
+ const before = asked.length;
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ assert.equal(asked.length, before, 'no page is asked for after the listener moved on');
+ assert.deepEqual(env.take(), [], 'and nothing more is sent');
+});
+
+test('with an add-on that cannot page a release Play queues the 50 songs the answer holds and asks for no page', () => {
+ setupRelease({feed: false});
+ assert.equal(asked.length, 0);
+ assert.equal(playPage('collection', SET, false), true);
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 50)));
+ assert.equal(asked.length, 0);
+});
+
+test('Play on a release with a filter active plays the matching songs of every page', () => {
+ const {answerPage} = setupRelease();
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ setListQuery('scCollection:' + SET, 'track 6');
+ assert.equal(playPage('collection', SET, false), true);
+ settleHost();
+ while (asked.length < 2 && current) endSong();
+ answerPage({tracks: range(51, 74)});
+ playToTheEnd();
+ const wanted = range(1, 74).filter(t => /6/.test(t.title.slice(6)));
+ assert.deepEqual(played, linksOf(wanted), 'the matches of both pages, in the release\'s order');
+ clearListQuery('scCollection:' + SET);
+});
+
 test('Play pressed before the first page arrives starts with the first song that does', () => {
  const {answer} = setup({tracks: []});
  assert.equal(playPage('artist', REF, false), true, 'the press is kept, not lost');
@@ -356,4 +454,88 @@ test('playing something else while a song of the run is being read stops the res
  tail.push(entry(++nextId, link(2))); publish();
  settleHost();
  assert.deepEqual(sentLinks(), [], 'no further song is sent');
+});
+
+const tailLinks = () => tail.map(e => e.entry.track.identity.soundCloud);
+/* Answers one request the page has sent, so a test can act between two songs of a batch. */
+function readOne() {
+ const calls = env.take().filter(([op]) => op === 'addSoundCloudLink');
+ assert.equal(calls.length, 1, 'one link is read at a time');
+ tail.push(entry(++nextId, calls[0][1].permalink)); publish();
+}
+
+test('Add to queue on a release of 74 songs adds the 50 it holds, then the rest in order as pages arrive', () => {
+ const {answerPage} = setupRelease();
+ queuePage(SET);
+ assert.deepEqual(env.calls.map(([op, p]) => [op, p.permalink, p.placement]), [['addSoundCloudLink', link(1), 'end']]);
+ settleHost();
+ assert.deepEqual(tailLinks(), linksOf(range(1, 50)));
+ // The first page holds the same songs again: none is added twice, and the page after it is asked for.
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ assert.deepEqual(asked[1], {source: 'soundcloud', ref: SET, cursor: 'set~50'});
+ assert.deepEqual(env.take(), []);
+ answerPage({tracks: range(51, 74)});
+ settleHost();
+ assert.deepEqual(tailLinks(), linksOf(range(1, 74)));
+ assert.deepEqual(played, [], 'nothing started by itself');
+});
+
+test('Add to queue keeps what it added when a page fails', () => {
+ const {answerPage} = setupRelease();
+ queuePage(SET);
+ settleHost();
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ answerPage({tracks: [], failed: true});
+ settleHost();
+ assert.deepEqual(tailLinks(), linksOf(range(1, 50)));
+ // The add is over: a later answer brings nothing more in.
+ answerPage({tracks: range(51, 74)});
+ assert.deepEqual(env.take(), []);
+});
+
+test('Add to queue goes on while the listener skips through the queue, and stops when they start something else', () => {
+ for (const [stop, name] of [[() => send('playNow', {}), 'another song'], [() => send('startCollection', {}), 'another list'],
+  [() => playLink('https://soundcloud.com/other/song'), 'a SoundCloud song'], [() => playPage('collection', SET, false), 'Play']]) {
+  setupRelease();
+  queuePage(SET);
+  send('next'); send('jump', {});
+  readOne();
+  assert.equal(env.calls.filter(([op]) => op === 'addSoundCloudLink').at(-1)[1].permalink, link(2), 'skipping does not stop it');
+  stop();
+  // The host's next word, as after any choice: the song it was reading is queued and nothing after it is asked for.
+  settleHost();
+  publish();
+  assert.ok(!tailLinks().includes(link(10)) || name === 'Play', name + ' stops the songs not sent yet');
+  assert.ok(!SC.batch.includes(link(50)) || name === 'Play', name);
+  if (name === 'Play') { cancelRun(); assert.ok(!tailLinks().includes(link(50)), 'Play replaces the add'); }
+  assert.equal(SC.state === 'adding', false, name);
+ }
+});
+
+test('Add to queue on a release with a filter active adds the matching songs of every page', () => {
+ const {answerPage} = setupRelease();
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ setListQuery('scCollection:' + SET, 'track 6');
+ queuePage(SET);
+ settleHost();
+ answerPage({tracks: range(51, 74)});
+ settleHost();
+ assert.deepEqual(tailLinks(), linksOf(range(1, 74).filter(t => /6/.test(t.title.slice(6)))));
+ clearListQuery('scCollection:' + SET);
+});
+
+test('Clear ends a long Add to queue or Play, so Up next stays empty', () => {
+ for (const [start, name] of [[() => queuePage(SET), 'Add to queue'], [() => playPage('collection', SET, false), 'Play']]) {
+  const {answerPage} = setupRelease();
+  start();
+  settleHost();
+  A.clear();
+  assert.deepEqual(env.take().map(([op]) => op), ['clearQueue'], name);
+  tail = [];
+  publish();
+  answerPage({tracks: range(1, 50), next: 'set~50'});
+  answerPage({tracks: range(51, 74)});
+  settleHost();
+  assert.deepEqual(tailLinks(), [], name);
+ }
 });

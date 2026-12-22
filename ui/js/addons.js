@@ -32,6 +32,9 @@ const MAX_RESULTS = 50;
 const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
 const SEARCH_DEBOUNCE_MS = 250;
+/* Artists and albums are asked for only once the text has not changed for this long, whenever its songs were asked for. A word
+   typed quickly then costs no lookups, and the songs are not slowed by them. */
+const CATALOG_IDLE_MS = 400;
 const SEARCH_TIMEOUT_MS = 15000;
 /* The host sends one request for artists and albums at a time. This one may first wait out the 15 s of the one before it and
    then has 15 s of its own, so the page gives up only after both, with some room for the host's own clock. */
@@ -706,6 +709,7 @@ function clearProviderEntry(entry) {
 export function resetProviderSearch() {
  for (const entry of providerSearches.values()) clearProviderEntry(entry);
  providerSearches.clear();
+ lastTyped.clear();
  evictProviderSearchSongs();
 }
 
@@ -746,6 +750,19 @@ function askCatalog(entry) {
  found.timer = setTimeout(() => { if (providerSearches.get(entry.source) === entry) failed(); }, CATALOG_TIMEOUT_MS);
 }
 
+/* By source: the text last typed and when, so the pause counts from the last keystroke and not from the song request. */
+const lastTyped = new Map();
+function catalogWhenIdle(entry) {
+ const typed = lastTyped.get(entry.source), left = typed ? typed.at + CATALOG_IDLE_MS - Date.now() : 0;
+ // On its way from here on, so a search without songs does not say "No results" before the rest was asked for.
+ entry.found.state = 'loading';
+ clearTimeout(entry.found.timer);
+ entry.found.timer = setTimeout(() => {
+  entry.found.timer = 0;
+  if (providerSearches.get(entry.source) === entry && lastTyped.get(entry.source)?.term === entry.term) askCatalog(entry);
+ }, Math.max(0, Math.min(left, CATALOG_IDLE_MS)));
+}
+
 function startProviderSearch(source, term, fresh = false) {
  clearProviderEntry(providerSearches.get(source));
  evictProviderSearchSongs(source);
@@ -754,10 +771,10 @@ function startProviderSearch(source, term, fresh = false) {
   // The user typed on before the artists landed, or they failed: the kept songs show at once and only those are asked for.
   const ask = hit.found.state !== 'done' && canCatalogSearch(source);
   // They count as on their way from the first drawing on, so a kept answer without songs does not say "No results" yet.
-  if (ask) hit.found = {...newFound(), state: 'loading'};
+  if (ask) hit.found = newFound();
   const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
-  if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);
+  if (ask) catalogWhenIdle(kept);
   return;
  }
  const entry = {source, term, request: null, tracks: [], found: newFound(), state: 'loading', timer: 0};
@@ -770,7 +787,7 @@ function startProviderSearch(source, term, fresh = false) {
    if (route.name === 'search') renderView({keepFocus: true});
    return;
   }
-  askCatalog(entry);
+  if (canCatalogSearch(source)) catalogWhenIdle(entry);
   entry.timer = setTimeout(() => {
    if (providerSearches.get(source) !== entry) return;
    entry.request = null;
@@ -784,6 +801,7 @@ export function scheduleProviderSearch(source, raw) {
  if (!canProviderSearch(source)) return;
  const term = String(raw || '').trim();
  if (!term || new TextEncoder().encode(term).length > MAX_QUERY_BYTES) return;
+ if (lastTyped.get(source)?.term !== term) lastTyped.set(source, {term, at: Date.now()});
  const cur = providerSearches.get(source);
  if (cur && cur.term === term) return;
  startProviderSearch(source, term);
@@ -1088,12 +1106,17 @@ export function requestProviderCollection(source, rawRef, force = false) {
  return entry;
 }
 
-/* All of an artist's tracks, newest first, a page at a time. Each page is asked for with the cursor the one before named, so a big
-   catalog never loads at once. A page keeps its own pictures, which the host numbers from 1 like any artist page. */
+/* All of an artist's tracks, newest first, or all the songs of an album or playlist in its own order, a page at a time. Each page is
+   asked for with the cursor the one before named, so a big catalog never loads at once. A page keeps its own pictures, which the
+   host numbers from 1 like any artist page. The list hangs on the page's entry (the artist's, or the release's), found by its link. */
 const MAX_FEED_PAGES = 40;
 
+const feedOwner = (source, ref) => providerArtists.get(browseKey(source, ref)) || providerCollections.get(browseKey(source, ref)) || null;
+const feedOwners = () => [...providerArtists.values(), ...providerCollections.values()];
+const showingFeed = ref => (route.name === 'scArtist' || route.name === 'scCollection') && route.id === ref;
+
 export function providerFeedState(source, ref) {
- return providerArtists.get(browseKey(source, ref))?.feed || null;
+ return feedOwner(source, ref)?.feed || null;
 }
 
 /* The feed names another page and the page limit has not been reached. A list that names one beyond the limit is cut short
@@ -1103,7 +1126,7 @@ export const feedCapped = feed => !!feed && !!feed.next && feed.pages.length >= 
 
 export function requestProviderArtistTracks(source, rawRef) {
  const ref = String(rawRef || '').trim();
- const entry = providerArtists.get(browseKey(source, ref));
+ const entry = feedOwner(source, ref);
  if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
  const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
  if (feed.state === 'loading') return feed;
@@ -1118,7 +1141,7 @@ export function requestProviderArtistTracks(source, rawRef) {
    if (entry.feed !== feed || feed.request !== request) return;
    feed.request = null;
    feed.state = 'failed';
-   if (route.name === 'scArtist' && route.id === ref) renderView({keepFocus: true});
+   if (showingFeed(ref)) renderView({keepFocus: true});
    runBus.wake();
   }, SEARCH_TIMEOUT_MS);
  }
@@ -1127,7 +1150,7 @@ export function requestProviderArtistTracks(source, rawRef) {
 
 export function onProviderArtistTracks(payload) {
  if (!payload || typeof payload !== 'object') return;
- const entry = [...providerArtists.values()].find(
+ const entry = feedOwners().find(
   e => e.source === payload.source && e.feed && e.feed.request !== null && e.feed.request === payload.query_id
  );
  if (!entry) return;
@@ -1146,7 +1169,7 @@ export function onProviderArtistTracks(payload) {
   if (payload.partial === true) feed.partial = true;
   feed.state = 'ready';
  }
- if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
+ if (showingFeed(entry.ref)) renderView({keepFocus: true});
  runBus.wake();
 }
 
@@ -1204,7 +1227,7 @@ export function onProviderCollection(payload) {
 
 /* The pictures of one page of an artist's tracks: `index` 1 is its first track, and each place on the page is named `p<query>.<index>`. */
 function feedArt(entry, page, covers) {
- const shown = route.name === 'scArtist' && route.id === entry.ref;
+ const shown = showingFeed(entry.ref);
  for (const cover of covers.slice(0, 1 + MAX_RESULTS)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 1) continue;
@@ -1225,7 +1248,7 @@ function feedArt(entry, page, covers) {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- const page = [...providerArtists.values()].flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
+ const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);
  const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;
  const artist = [...providerArtists.values()].find(holds);
