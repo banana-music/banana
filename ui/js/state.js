@@ -1,10 +1,12 @@
 import {DEMO} from './demo.js';
-import {APPLE_ID, identKey, scLink} from './logic/clean.js';
+import {APPLE_ID, LOCAL_ID, identKey, scLink} from './logic/clean.js';
+import {accountId, keepKeys, listenerSaver, madeUpId} from './logic/listenerData.js';
 import {cleanListSort, persistentListSort} from './logic/listTools.js';
 import {cleanPlaylistFolders} from './logic/playlistEditing.js';
 import {cleanPlaylistGenres} from './logic/playlistGenres.js';
 import {PLAYLIST_SORTS, SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
+import {SAVED} from './saved.js';
 import {RESIZE} from './shellResize.js';
 import {cleanZoom} from './shellZoom.js';
 
@@ -28,7 +30,7 @@ export function loadLibrary(data) {
 export const song = id => Lib.songs.get(id);
 export const album = id => Lib.albums.get(id);
 export const artist = id => Lib.artists.get(id);
-export const artistName = s => s ? (artist(s.artistId)?.name ?? s.artistName ?? '') : '';
+export const artistName = s => s ? (s.performer || (artist(s.artistId)?.name ?? s.artistName ?? '')) : '';
 export const albumTitle = s => s ? (album(s.albumId)?.title ?? s.albumName ?? '') : '';
 export const songsOf = ids => ids.map(song).filter(Boolean);
 export const totalMs = ids => songsOf(ids).reduce((a, s) => a + (s.durationMs || 0), 0);
@@ -39,8 +41,10 @@ export function songFromMeta(tr) {
  tr = tr || {};
  const k = identKey(tr.identity);
  if (Lib.byIdent.has(k)) return Lib.byIdent.get(k);
- const id = 'x' + (++Lib.extra);
  const ident = tr.identity;
+ // A local song's identity is its library id, so a song that plays before the library arrives is liked and counted under
+ // the id it keeps. Any other made-up id is good for this run only and is never saved.
+ const id = ident && LOCAL_ID.test(ident.local) ? ident.local : 'x' + (++Lib.extra);
  const service = ident && typeof ident === 'object' && typeof ident.spotify === 'string' ? 'spotify' : ident && typeof ident === 'object' && typeof ident.soundcloud === 'string' ? 'soundcloud' : null;
  const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: ident, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
  if (service) { s.service = service; s.serviceId = ident[service]; }
@@ -75,6 +79,9 @@ export function songPlays(id) {
 }
 
 /* ---------- Persistent state ---------- */
+/* The desktop window runs in private mode, so its localStorage is empty after every quit. There the host keeps this state in
+   listener.json: it hands the last document over as saved.js and takes a new one after each change. The browser preview has
+   no host and uses localStorage. */
 export const KEY = 'banana.ui.v1';
 /* The sidebar's Custom order (sidebar-motion handoff): playlist ids in the user's own order. An Apple Music row's id comes
    from the connected account's library and, like the saved Apple playlists below, is never written to localStorage: its
@@ -222,25 +229,29 @@ export const DEFAULT_SETTINGS = {
 export const PLAY_FROM = ['apple', 'spotify', 'soundcloud', 'local'];
 export const store = (() => {
  let s = null;
- try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { s = null; }
- const seed = DEMO.seed;
+ if (SAVED) s = SAVED.data;
+ else try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { s = null; }
+ // The demo's likes and history are for the preview only. In the app they would be saved as the listener's own.
+ const seed = SAVED ? {library: [], likes: [], recent: [], plays: {}, plPlayed: {}} : DEMO.seed;
  s = s && typeof s === 'object' ? s : {};
+ const ids = v => v.filter(id => typeof id === 'string' && !madeUpId(id));
+ const counts = v => keepKeys(v, id => !madeUpId(id));
  const settings = {...DEFAULT_SETTINGS, ...(s.settings || {})};
  settings.zoom = cleanZoom(settings.zoom);
  if (!PLAY_FROM.includes(settings.playFrom)) settings.playFrom = DEFAULT_SETTINGS.playFrom;
  const savedWidth = (v, lim) => typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(lim.max, Math.max(lim.min, v))) : null;
  return {
   settings,
-  library: new Set(Array.isArray(s.library) ? s.library : seed.library),
-  likes: new Set(Array.isArray(s.likes) ? s.likes : seed.likes),
+  library: new Set(Array.isArray(s.library) ? ids(s.library) : seed.library),
+  likes: new Set(Array.isArray(s.likes) ? ids(s.likes) : seed.likes),
   appleLikes: readAppleLikes(s.appleLikes),
   scLikes: readScLikes(s.scLikes),
   follows: new Set(Array.isArray(s.follows) ? s.follows : []),
-  recent: Array.isArray(s.recent) ? s.recent : seed.recent.slice(),
+  recent: Array.isArray(s.recent) ? ids(s.recent) : seed.recent.slice(),
   plays: s.plays && typeof s.plays === 'object' ? s.plays : {...seed.plays},
-  songPlays: s.songPlays && typeof s.songPlays === 'object' ? s.songPlays : {},
+  songPlays: s.songPlays && typeof s.songPlays === 'object' ? counts(s.songPlays) : {},
   plPlayed: s.plPlayed && typeof s.plPlayed === 'object' ? s.plPlayed : {...seed.plPlayed},
-  playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string') : [],
+  playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string' && Array.isArray(p.songIds)).map(p => ({...p, songIds: ids(p.songIds)})) : [],
   playlistGenres: cleanPlaylistGenres(s.playlistGenres),
   plSort: PLAYLIST_SORTS.includes(s.plSort) ? s.plSort : 'custom',
   plOrder: readPlaylistOrder(s.plOrder),
@@ -259,11 +270,32 @@ export const store = (() => {
  };
 })();
 export let saveTimer = 0;
-function write() {
+let saver = null;
+/* host.js hands over the way to the host while the page starts, before the first save is due. */
+export function connectListenerSaver(send, tell) {
+ saver = listenerSaver({send, tell});
+ return saver;
+}
+/* Everything the listener made in Banana, and nothing an account returned. Song ids go through `keep`. The host has the
+   same list of names (LISTENER_KEYS in crates/banana-store/src/listener.rs) and drops any other. */
+export function listenerDocument(keep) {
+ return {
+  settings: store.settings, library: [...store.library].filter(keep), likes: [...store.likes].filter(keep),
+  appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows],
+  recent: store.recent.filter(keep).slice(0, 50), plays: store.plays, songPlays: keepKeys(store.songPlays, keep),
+  plPlayed: keepKeys(store.plPlayed, keep),
+  playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
+  plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
+  plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
+  coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+ };
+}
+function write(urgent = false) {
  trimAppleLikes();
  trimAppleLikes(store.scLikes);
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, ...(hostPlaylistGenres ? {} : {playlistGenres: [...store.playlistGenres]}), plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plFolders: store.plFolders, plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  if (saver) saver.push(JSON.stringify(listenerDocument(id => !madeUpId(id) && !accountId(id))), {urgent});
+  else if (!SAVED) localStorage.setItem(KEY, JSON.stringify({...listenerDocument(id => !madeUpId(id)), ...(hostPlaylistGenres ? {} : {playlistGenres: [...store.playlistGenres]}), resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
@@ -274,8 +306,17 @@ export function useHostPlaylistGenres() {
  hostPlaylistGenres = true;
  store.playlistGenres.clear();
 }
-export function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; write(); }, 150); }
-export function flushSave() { if (!saveTimer) return; clearTimeout(saveTimer); saveTimer = 0; write(); }
+export function save() {
+ clearTimeout(saveTimer);
+ saveTimer = setTimeout(() => { saveTimer = 0; write(); }, 150);
+ // A page in the tray has slow timers, and Banana can quit from there: write as soon as the current code is done.
+ if (typeof document !== 'undefined' && document.visibilityState === 'hidden') queueMicrotask(flushSave);
+}
+export function flushSave() {
+ // With nothing new to write, a long document can still be waiting for its turn.
+ if (!saveTimer) { saver?.flush(); return; }
+ clearTimeout(saveTimer); saveTimer = 0; write(true);
+}
 
 export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 /* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from

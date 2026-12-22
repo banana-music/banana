@@ -85,7 +85,7 @@ function verifyDist(distDir, manifest, { ignore = [] } = {}) {
     result.checked += 1;
     if (sha256File(path.join(distDir, ...rel.split('/'))) !== manifest.files[rel]) result.mismatched.push(rel);
   }
-  for (const rel of files) if (!(rel in manifest.files)) result.extra.push(rel);
+  for (const rel of files) if (!Object.hasOwn(manifest.files, rel)) result.extra.push(rel);
   result.ok = !result.error && !result.missing.length && !result.extra.length && !result.mismatched.length && !result.symlinks.length;
   return result;
 }

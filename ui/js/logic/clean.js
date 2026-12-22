@@ -99,6 +99,7 @@ export function cleanLibrary(raw) {
   if (songs.has(storedId)) continue;
   const ms = +s.durationMs;
   const song = {id: storedId, title: str(s.title), artistId: artists.has(s.artistId) ? s.artistId : undefined, albumId: typeof s.albumId === 'string' ? s.albumId : undefined, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : 0, identity};
+  if (identity.local && typeof s.performer === 'string' && s.performer) song.performer = str(s.performer);
   if (identity.local && Array.isArray(s.genreNames)) {
    const genre = s.genreNames[0];
    if (typeof genre === 'string' && genre.length <= 96) song.genre = str(genre);

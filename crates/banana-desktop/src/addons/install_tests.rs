@@ -178,10 +178,6 @@ impl Harness {
         self.request(AddonRequest::Install { id: id.into() })
     }
 
-    fn uninstall(&mut self, id: &str) -> Vec<Outbound> {
-        self.request(AddonRequest::Uninstall { id: id.into() })
-    }
-
     /// Installs and waits for the install thread.
     fn installed(&mut self, id: &'static str) -> Vec<Outbound> {
         let out = self.install(id);
@@ -228,7 +224,7 @@ impl Harness {
 #[test]
 fn installing_an_official_add_on_turns_it_on() {
     let github = FakeGitHub::default();
-    let release = Release::new("0.1.0", b"first program");
+    let release = Release::new("0.2.0", b"first program");
     release.publish(&github);
     let mut harness = harness("install", &github);
     // Nothing is fetched until the user asks.
@@ -252,10 +248,10 @@ fn installing_an_official_add_on_turns_it_on() {
         *github.asked.lock().unwrap(),
         [
             API.to_owned(),
-            asset("v0.1.0", "banana-addon.json"),
-            asset("v0.1.0", "banana-addon.json.sig"),
-            asset("v0.1.0", EXE),
-            asset("v0.1.0", "addon.json"),
+            asset("v0.2.0", "banana-addon.json"),
+            asset("v0.2.0", "banana-addon.json.sig"),
+            asset("v0.2.0", EXE),
+            asset("v0.2.0", "addon.json"),
         ]
     );
 
@@ -268,12 +264,12 @@ fn installing_an_official_add_on_turns_it_on() {
 #[test]
 fn an_update_of_a_running_add_on_keeps_it_on_with_the_new_program() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("update", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
-    Release::new("0.2.0", b"second program").publish(&github);
+    Release::new("0.3.0", b"second program").publish(&github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
@@ -288,12 +284,12 @@ fn an_update_of_a_running_add_on_keeps_it_on_with_the_new_program() {
 #[test]
 fn an_update_that_keeps_the_executable_also_keeps_the_add_on_on() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"the program").publish(&github);
+    Release::new("0.2.0", b"the program").publish(&github);
     let mut harness = harness("same-exe", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
-    Release::new("0.2.0", b"the program").publish(&github);
+    Release::new("0.3.0", b"the program").publish(&github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
@@ -303,13 +299,13 @@ fn an_update_that_keeps_the_executable_also_keeps_the_add_on_on() {
 #[test]
 fn an_update_of_an_add_on_that_was_off_leaves_it_off() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("update-off", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
     harness.switch(ID, false);
 
-    Release::new("0.2.0", b"second program").publish(&github);
+    Release::new("0.3.0", b"second program").publish(&github);
     let out = harness.installed(ID);
     assert_eq!(state_of(&out, ID), Some((AddonState::Off, None)));
     assert_eq!(harness.exe().as_deref(), Some(&b"second program"[..]));
@@ -321,7 +317,7 @@ fn an_update_of_an_add_on_that_was_off_leaves_it_off() {
 #[test]
 fn files_changed_any_other_way_than_an_install_are_still_found_and_stay_stopped() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("changed-by-hand", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -340,15 +336,15 @@ fn files_changed_any_other_way_than_an_install_are_still_found_and_stay_stopped(
 #[test]
 fn the_same_or_an_older_release_changes_nothing() {
     let github = FakeGitHub::default();
-    Release::new("0.2.0", b"current program").publish(&github);
+    Release::new("0.3.0", b"current program").publish(&github);
     let mut harness = harness("same", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
     for release in [
-        Release::new("0.2.0", b"current program"),
+        Release::new("0.3.0", b"current program"),
         // A signed but older release served as the newest one.
-        Release::new("0.1.0", b"old program"),
+        Release::new("0.2.0", b"old program"),
     ] {
         release.publish(&github);
         github.asked.lock().unwrap().clear();
@@ -367,9 +363,110 @@ fn the_same_or_an_older_release_changes_nothing() {
 }
 
 #[test]
+fn an_old_signed_release_served_as_latest_is_not_freshly_installed() {
+    let github = FakeGitHub::default();
+    let mut harness = harness("fresh-old", &github);
+    for version in ["0.1.0", "0.1.1", "0.1.9"] {
+        Release::new(version, b"old program").publish(&github);
+        github.asked.lock().unwrap().clear();
+        let out = harness.installed(ID);
+        assert_eq!(
+            state_of(&out, ID),
+            Some((AddonState::Available, Some("tooOld"))),
+            "{version}"
+        );
+        assert_eq!(view_of(&out, ID).version, "", "{version}");
+        assert_eq!(harness.exe(), None, "{version}");
+        assert!(
+            harness.entries().is_empty(),
+            "{version}: nothing is left on disk"
+        );
+        assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 0, "{version}");
+        // Only the listing, the file list and its signature were read; no add-on file was downloaded.
+        let asked = github.asked.lock().unwrap();
+        assert_eq!(asked.as_slice(), &check_asks(&format!("v{version}"))[..3]);
+    }
+    // The allowed release installs and turns on as before.
+    Release::new("0.2.0", b"new program").publish(&github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.exe().as_deref(), Some(&b"new program"[..]));
+    assert!(harness.addons.is_verified(ID));
+}
+
+#[test]
+fn a_working_install_is_left_alone_when_an_old_release_is_republished() {
+    let github = FakeGitHub::default();
+    Release::new("0.3.0", b"current program").publish(&github);
+    let mut harness = harness("republished-old", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+
+    Release::new("0.1.1", b"old program").publish(&github);
+    github.asked.lock().unwrap().clear();
+    let out = harness.installed(ID);
+    assert_eq!(state_of(&out, ID), Some((AddonState::On, None)));
+    assert_eq!(view_of(&out, ID).notice, Some("upToDate"));
+    assert_eq!(harness.exe().as_deref(), Some(&b"current program"[..]));
+    assert_eq!(
+        *github.asked.lock().unwrap(),
+        check_asks("v0.1.1")[..3],
+        "the working install is not downloaded again"
+    );
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
+    let out = harness.check(false);
+    assert!(list(&out).is_none_or(|views| views.iter().all(|view| !view.update)));
+    assert!(!view_of(&harness.addons.views(), ID).update);
+}
+
+#[test]
+fn an_old_install_from_before_the_floor_keeps_working_and_updates_to_an_allowed_release() {
+    let github = FakeGitHub::default();
+    let old = Release::new("0.1.0", b"old program");
+    old.publish(&github);
+    let mut harness = Harness::with_fakes("old-before-floor", &[], &[(ID, hello_search)]);
+    // An add-on installed by a Banana before the floor existed: 0.1.0 on disk and turned on.
+    for (_, path, bytes) in old.files() {
+        let file = harness.folder(ID).join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    harness.addons.enabled.turn_on(ID, hex(b"old program"));
+    let _ = harness.addons.save();
+    let out = harness.addons.start(harness.now);
+    assert_eq!(state_of(&out, ID), Some((AddonState::Starting, None)));
+    let out = harness.until(has_state(ID, AddonState::On));
+    assert_eq!(state_of(&out, ID), Some((AddonState::On, None)));
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
+    harness.addons.installer = Some(
+        Installer::new(Arc::new(github.clone()), signed).idle_timeout(Duration::from_millis(200)),
+    );
+
+    // 0.1.1 is newer than what is installed but below the floor: it is not offered as an update.
+    Release::new("0.1.1", b"still old program").publish(&github);
+    let out = harness.check(false);
+    assert!(list(&out).is_none_or(|views| views.iter().all(|view| !view.update)));
+    assert!(!view_of(&harness.addons.views(), ID).update);
+    // Even asked for, the old release is refused and the running add-on is untouched with the plain reason on it.
+    let out = harness.installed(ID);
+    assert_eq!(state_of(&out, ID), Some((AddonState::On, Some("tooOld"))));
+    assert_eq!(harness.exe().as_deref(), Some(&b"old program"[..]));
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
+
+    // Once the allowed 0.2.0 release is latest, the check offers it and the update installs and starts.
+    Release::new("0.2.0", b"new program").publish(&github);
+    let out = harness.check(false);
+    assert!(view_of(&out, ID).update);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.exe().as_deref(), Some(&b"new program"[..]));
+    assert!(harness.addons.is_verified(ID));
+}
+
+#[test]
 fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
-    let good = || Release::new("0.1.0", b"the program");
-    let exe = asset("v0.1.0", EXE);
+    let good = || Release::new("0.2.0", b"the program");
+    let exe = asset("v0.2.0", EXE);
     type Break = Box<dyn Fn(&FakeGitHub)>;
     let cases: Vec<(&str, &str, Break)> = vec![
         (
@@ -407,7 +504,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             "no file list",
             "badPackage",
             Box::new(|github| {
-                let listing = json!({"tag_name": "v0.1.0", "assets": []});
+                let listing = json!({"tag_name": "v0.2.0", "assets": []});
                 set(
                     github,
                     API,
@@ -419,7 +516,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             "file listed somewhere else",
             "badPackage",
             Box::new(|github| {
-                let listing = json!({"tag_name": "v0.1.0", "assets": [
+                let listing = json!({"tag_name": "v0.2.0", "assets": [
                     {"name": "banana-addon.json", "browser_download_url": "https://github.com/someone/else/x"}
                 ]});
                 set(
@@ -435,7 +532,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             Box::new(|github| {
                 set(
                     github,
-                    &asset("v0.1.0", "banana-addon.json.sig"),
+                    &asset("v0.2.0", "banana-addon.json.sig"),
                     Answer::Body(200, vec![1; 64]),
                 );
             }),
@@ -446,7 +543,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             Box::new(|github| {
                 set(
                     github,
-                    &asset("v0.1.0", "banana-addon.json.sig"),
+                    &asset("v0.2.0", "banana-addon.json.sig"),
                     Answer::Body(200, vec![1; 65]),
                 );
             }),
@@ -455,10 +552,10 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             "file list changed",
             "badSignature",
             Box::new(|github| {
-                let other = Release::new("0.1.0", b"something else").index();
+                let other = Release::new("0.2.0", b"something else").index();
                 set(
                     github,
-                    &asset("v0.1.0", "banana-addon.json"),
+                    &asset("v0.2.0", "banana-addon.json"),
                     Answer::Body(200, other),
                 );
             }),
@@ -469,7 +566,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             Box::new(|github| {
                 set(
                     github,
-                    &asset("v0.1.0", "banana-addon.json"),
+                    &asset("v0.2.0", "banana-addon.json"),
                     Answer::Body(200, vec![b' '; 70_000]),
                 );
             }),
@@ -577,17 +674,17 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
 }
 
 fn exe_again() -> String {
-    asset("v0.1.0", EXE)
+    asset("v0.2.0", EXE)
 }
 
 #[test]
 fn a_redirect_to_a_github_download_host_is_followed() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"the program").publish(&github);
+    Release::new("0.2.0", b"the program").publish(&github);
     let stored = "https://release-assets.githubusercontent.com/file?token=abc%2F1";
     set(
         &github,
-        &asset("v0.1.0", EXE),
+        &asset("v0.2.0", EXE),
         Answer::Redirect(stored.into()),
     );
     set(&github, stored, Answer::Body(200, b"the program".to_vec()));
@@ -614,23 +711,23 @@ fn a_release_whose_manifest_is_not_the_listed_add_on_is_refused() {
         ),
     ] {
         let github = FakeGitHub::default();
-        let mut release = Release::new("0.1.0", b"the program");
+        let mut release = Release::new("0.2.0", b"the program");
         let (field, value) = change;
         release.manifest[field] = value;
-        // The list still says 0.1.0, so only the manifest is wrong.
-        let listed = json!("0.1.0");
+        // The list still says 0.2.0, so only the manifest is wrong.
+        let listed = json!("0.2.0");
         let mut index: Value = serde_json::from_slice(&release.index()).unwrap();
         index["version"] = listed;
         release.publish(&github);
         let index = serde_json::to_vec(&index).unwrap();
         set(
             &github,
-            &asset("v0.1.0", "banana-addon.json.sig"),
+            &asset("v0.2.0", "banana-addon.json.sig"),
             Answer::Body(200, stand_in(&index)),
         );
         set(
             &github,
-            &asset("v0.1.0", "banana-addon.json"),
+            &asset("v0.2.0", "banana-addon.json"),
             Answer::Body(200, index),
         );
         let mut harness = harness(&format!("manifest-{}", what.replace(' ', "-")), &github);
@@ -647,7 +744,7 @@ fn a_release_whose_manifest_is_not_the_listed_add_on_is_refused() {
 #[test]
 fn a_failed_update_leaves_the_add_on_running_with_the_reason_on_it() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("failed-update", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -668,12 +765,12 @@ fn a_failed_update_leaves_the_add_on_running_with_the_reason_on_it() {
 #[test]
 fn installs_run_one_at_a_time_and_the_switch_and_uninstall_wait() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("one-at-a-time", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
     let saved = harness.store.saved();
-    Release::new("0.2.0", b"second program").publish(&github);
+    Release::new("0.3.0", b"second program").publish(&github);
     github.asked.lock().unwrap().clear();
 
     let held = github.gate.lock().unwrap();
@@ -710,7 +807,7 @@ fn installs_run_one_at_a_time_and_the_switch_and_uninstall_wait() {
 #[test]
 fn uninstall_stops_the_add_on_and_removes_its_folder_choice_and_data() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"the program").publish(&github);
+    Release::new("0.2.0", b"the program").publish(&github);
     let mut harness = harness("remove", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -759,7 +856,7 @@ impl Harness {
 #[test]
 fn an_install_records_the_signed_program_and_only_that_program_counts_as_official() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("verified", &github);
     assert!(!harness.addons.is_verified(ID));
     harness.installed(ID);
@@ -778,13 +875,13 @@ fn an_install_records_the_signed_program_and_only_that_program_counts_as_officia
     assert!(harness.addons.is_verified(ID));
 
     // An update records its own program, and an update of an add-on that was off records it too.
-    Release::new("0.2.0", b"second program").publish(&github);
+    Release::new("0.3.0", b"second program").publish(&github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
     assert!(harness.addons.is_verified(ID));
     assert_eq!(harness.verified_hash(ID), Some(hex(b"second program")));
     harness.switch(ID, false);
-    Release::new("0.3.0", b"third program").publish(&github);
+    Release::new("0.4.0", b"third program").publish(&github);
     harness.installed(ID);
     assert_eq!(harness.verified_hash(ID), Some(hex(b"third program")));
     harness.switch(ID, true);
@@ -795,12 +892,12 @@ fn an_install_records_the_signed_program_and_only_that_program_counts_as_officia
 #[test]
 fn a_failed_or_refused_release_records_nothing() {
     let github = FakeGitHub::default();
-    let release = Release::new("0.1.0", b"first program");
+    let release = Release::new("0.2.0", b"first program");
     release.publish(&github);
     // The program on offer is not the one the signed list names.
     set(
         &github,
-        &asset("v0.1.0", EXE),
+        &asset("v0.2.0", EXE),
         Answer::Body(200, b"a different program".to_vec()),
     );
     let mut harness = harness("verified-refused", &github);
@@ -816,7 +913,7 @@ fn a_failed_or_refused_release_records_nothing() {
 #[test]
 fn files_changed_by_hand_after_an_install_never_count_as_official() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("verified-edited", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -850,7 +947,7 @@ fn a_copied_in_folder_with_an_official_id_is_not_official() {
 #[test]
 fn uninstalling_forgets_the_release_record_so_a_copy_put_there_later_is_not_official() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"the program").publish(&github);
+    Release::new("0.2.0", b"the program").publish(&github);
     let mut harness = harness("verified-uninstall", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -870,7 +967,7 @@ fn only_the_hash_the_signed_list_names_for_the_executable_can_be_recorded() {
     std::fs::write(&file, b"the program").unwrap();
     let relative = std::path::Path::new("bin").join(EXE);
     let index = |path: &std::path::Path, bytes: &[u8]| banana_addon::PackageIndex {
-        version: "0.1.0".into(),
+        version: "0.2.0".into(),
         files: vec![banana_addon::PackageFile {
             asset: EXE.into(),
             path: path.to_path_buf(),
@@ -902,7 +999,7 @@ fn only_the_hash_the_signed_list_names_for_the_executable_can_be_recorded() {
 #[test]
 fn files_changed_beside_the_program_after_an_install_stop_it_counting_as_official() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"the program").publish(&github);
+    Release::new("0.2.0", b"the program").publish(&github);
     let mut harness = harness("launch-package", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -944,7 +1041,7 @@ fn files_changed_beside_the_program_after_an_install_stop_it_counting_as_officia
 
 /// An add-on as an earlier Banana left it: the release's files are installed and on, with no record.
 fn installed_before_the_record(tag: &str, github: &FakeGitHub) -> Harness {
-    Release::new("0.1.0", b"the program").publish(github);
+    Release::new("0.2.0", b"the program").publish(github);
     let mut harness = harness(tag, github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -1006,7 +1103,7 @@ fn a_version_later_than_the_release_is_left_alone_and_gets_no_record() {
     let mut harness = installed_before_the_record("migrate-later", &github);
     std::fs::write(
         harness.folder(ID).join("addon.json"),
-        serde_json::to_vec(&Release::new("0.2.0", b"").manifest).unwrap(),
+        serde_json::to_vec(&Release::new("0.3.0", b"").manifest).unwrap(),
     )
     .unwrap();
 
@@ -1064,17 +1161,17 @@ fn check_asks(tag: &str) -> Vec<String> {
 #[test]
 fn a_check_shows_a_newer_release_without_downloading_or_installing_it() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("check-newer", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
-    Release::new("0.2.0", b"second program").publish(&github);
+    Release::new("0.3.0", b"second program").publish(&github);
     github.asked.lock().unwrap().clear();
     let out = harness.check(false);
     assert!(view_of(&out, ID).update);
     assert_eq!(view_of(&out, ID).state, AddonState::On);
-    assert_eq!(*github.asked.lock().unwrap(), check_asks("v0.2.0"));
+    assert_eq!(*github.asked.lock().unwrap(), check_asks("v0.3.0"));
     // Nothing was installed or restarted: the user clicks Update for that.
     assert_eq!(harness.exe().as_deref(), Some(&b"first program"[..]));
     assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
@@ -1092,15 +1189,15 @@ fn a_check_shows_a_newer_release_without_downloading_or_installing_it() {
 #[test]
 fn a_check_never_offers_the_same_or_an_older_release() {
     let github = FakeGitHub::default();
-    Release::new("0.2.0", b"current program").publish(&github);
+    Release::new("0.3.0", b"current program").publish(&github);
     let mut harness = harness("check-older", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
     for release in [
-        Release::new("0.2.0", b"current program"),
-        Release::new("0.1.0", b"old program"),
-        Release::new("0.1.9", b"older program"),
+        Release::new("0.3.0", b"current program"),
+        Release::new("0.2.0", b"old program"),
+        Release::new("0.2.9", b"older program"),
     ] {
         release.publish(&github);
         let out = harness.check(false);
@@ -1117,7 +1214,7 @@ fn a_check_never_offers_the_same_or_an_older_release() {
 fn a_check_does_not_offer_the_installed_version_when_local_files_differ_but_reinstall_repairs_them()
 {
     let github = FakeGitHub::default();
-    Release::new("0.2.0", b"current program").publish(&github);
+    Release::new("0.3.0", b"current program").publish(&github);
     let mut harness = harness("check-same-version-differs", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -1135,7 +1232,7 @@ fn a_check_does_not_offer_the_installed_version_when_local_files_differ_but_rein
     std::fs::write(again.folder(ID).join("bin").join(EXE), b"edited by hand").unwrap();
     std::fs::write(
         again.folder(ID).join("addon.json"),
-        serde_json::to_vec(&Release::new("0.2.0", b"").manifest).unwrap(),
+        serde_json::to_vec(&Release::new("0.3.0", b"").manifest).unwrap(),
     )
     .unwrap();
     again.addons.start(again.now);
@@ -1157,14 +1254,14 @@ fn a_check_does_not_offer_the_installed_version_when_local_files_differ_but_rein
 fn a_check_does_not_offer_a_release_this_banana_cannot_read_and_an_install_leaves_the_working_one()
 {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("check-unreadable", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
     // Newer, correctly signed, but it names a capability this Banana does not know. (Browse was the one when this was
     // first written; this Banana reads it now, so the example is one no Banana knows yet.)
-    let mut newer = Release::new("0.2.0", b"second program");
+    let mut newer = Release::new("0.3.0", b"second program");
     newer.manifest["provider"]["capabilities"] = json!(["search", "teleport"]);
     newer.publish(&github);
     let out = harness.check(false);
@@ -1187,7 +1284,7 @@ fn a_check_does_not_offer_a_release_this_banana_cannot_read_and_an_install_leave
 #[test]
 fn a_check_that_cannot_reach_github_says_nothing() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("check-offline", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -1210,7 +1307,7 @@ fn a_check_that_cannot_reach_github_says_nothing() {
 #[test]
 fn only_the_debug_check_reports_what_it_found() {
     let github = FakeGitHub::default();
-    Release::new("0.1.0", b"first program").publish(&github);
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("check-manual", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
@@ -1254,7 +1351,7 @@ fn the_debug_button_is_offered_only_when_there_is_an_installer_and_a_debug_build
 #[test]
 fn start_checks_the_installed_official_add_ons_once() {
     let github = FakeGitHub::default();
-    Release::new("0.2.0", b"second program").publish(&github);
+    Release::new("0.3.0", b"second program").publish(&github);
     let mut harness = Harness::with_fakes("check-start", &[(ID, "soundcloud", hello_search)], &[]);
     harness.addons.installer = Some(
         Installer::new(Arc::new(github.clone()), signed).idle_timeout(Duration::from_millis(200)),
@@ -1264,7 +1361,7 @@ fn start_checks_the_installed_official_add_ons_once() {
     assert!(!view_of(&out, ID).update);
     let out = harness.until(|out| list(out).is_some_and(|views| views.iter().any(|v| v.update)));
     assert!(view_of(&out, ID).update);
-    assert_eq!(*github.asked.lock().unwrap(), check_asks("v0.2.0"));
+    assert_eq!(*github.asked.lock().unwrap(), check_asks("v0.3.0"));
 }
 
 /// Installs the real SoundCloud release from GitHub with the built-in key. Run by hand:
@@ -1286,4 +1383,99 @@ fn installs_the_real_soundcloud_release() {
         Installer::github().prepare(listed, &scratch.0),
         Ok(super::super::install::Prepared::UpToDate { signed: Some(_) })
     ));
+}
+
+#[test]
+fn an_update_waits_for_a_stubborn_add_on_without_holding_up_anything() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("update-stubborn", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.install(ID);
+    let mut longest = Duration::ZERO;
+    let give_up = Instant::now() + Duration::from_secs(5);
+    let mut out = Vec::new();
+    while !has_state(ID, AddonState::On)(&out) {
+        assert!(Instant::now() < give_up, "timed out; got {out:?}");
+        let Ok(event) = harness.events.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        // The old program stays in place for as long as it runs.
+        if harness.spy.live.load(Ordering::SeqCst) == 1 && !harness.addons.stopping.is_empty() {
+            assert!(harness.exe().is_some());
+        }
+        let started = Instant::now();
+        out.extend(harness.addons.event(event, harness.now));
+        longest = longest.max(started.elapsed());
+    }
+    assert!(longest < BRIEF, "{longest:?}");
+    assert_eq!(harness.exe().unwrap(), b"second program");
+    assert!(harness.addons.is_verified(ID));
+}
+
+#[test]
+fn a_new_install_never_gets_the_data_of_the_one_uninstalled_before() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("old-data", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    harness.uninstall(ID);
+
+    let out = harness.installed(ID);
+    assert_eq!(
+        state_of(&out, ID),
+        Some((AddonState::Available, Some("oldDataNotRemoved")))
+    );
+    // Nothing is left behind, and the old data is still on the list of what to remove.
+    assert!(harness.entries().is_empty(), "{:?}", harness.entries());
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": [ID]})
+    );
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+
+    // Free again, the next try removes it first and then installs and starts the add-on.
+    harness.spy.sandbox_in_use.store(false, Ordering::SeqCst);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
+    assert_eq!(harness.exe().as_deref(), Some(&b"the program"[..]));
+    // An update keeps the data of the copy it replaces.
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.exe().as_deref(), Some(&b"second program"[..]));
+}
+
+#[test]
+fn a_program_changed_while_the_old_one_still_ends_is_not_turned_on() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("changed-in-wait", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.install(ID);
+    while harness.addons.stopping.is_empty() {
+        let event = harness.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        harness.addons.event(event, harness.now);
+    }
+    let After::Install(Prepared::Staged { folder, .. }) = &harness.addons.stopping[ID].after else {
+        panic!("the update does not wait");
+    };
+    std::fs::write(folder.join("bin").join(EXE), b"swapped").unwrap();
+
+    let out = harness.settled();
+    assert_eq!(state_of(&out, ID), Some((AddonState::Changed, None)));
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+    assert!(!harness.addons.is_verified(ID));
 }
