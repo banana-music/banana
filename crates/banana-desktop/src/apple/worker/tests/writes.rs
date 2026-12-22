@@ -19,10 +19,18 @@ fn sent(rig: &Rig) -> Vec<(&'static str, String, Vec<String>)> {
     rig.link.0.lock().unwrap().writes_sent.clone()
 }
 
+/// Asks for a page and waits for it. A cached page comes back at once.
+fn read(rig: &mut Rig, id: u32, request: AppleBrowseRequest) -> Vec<WorkerOut> {
+    let mut out = rig.send(browse_msg(id, request));
+    if page_for(&out, id).is_none() {
+        out.extend(rig.until(|seen| pages(seen).iter().any(|page| page.0 == id)));
+    }
+    out
+}
+
 /// The page asks for the library playlists and gets the card with this title.
 fn card(rig: &mut Rig, id: u32, title: &str) -> AppleBrowseCard {
-    rig.send(browse_msg(id, req(AppleBrowseView::LibraryPlaylists)));
-    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+    let out = read(rig, id, req(AppleBrowseView::LibraryPlaylists));
     let page = page_for(&out, id).expect("library playlists");
     page.4
         .iter()
@@ -166,8 +174,7 @@ fn a_playlist_that_changed_is_read_again_when_the_page_opens_it() {
             detail: Some(mine.reference.clone()),
             ..req(AppleBrowseView::PlaylistTracks)
         };
-        rig.send(browse_msg(id, request));
-        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+        let out = read(rig, id, request);
         page_for(&out, id).expect("tracks").4.len()
     };
     assert_eq!(open(&mut rig, 202), 1);
