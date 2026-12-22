@@ -180,6 +180,23 @@ test('a page asks only for the covers on screen, past the sixth of a shelf too, 
   assert.deepEqual(imgs(viewHome()), [PATH(9)]);
 });
 
+test('covers in view are asked for within a frame of being named, once for all the messages that name them', async t => {
+  // A redraw that an earlier test left behind.
+  await new Promise(r => setTimeout(r, 200));
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', ['nm0', 'nm1'].map((id, i) => card(id, 'Card ' + i, { artKey: 'b1-' + i })))]);
+  env.take();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  laidOut(() => {
+    artPage(rec, [['b1-0', 'nm0', named(51)]]);
+    artPage(rec, [['b1-1', 'nm1', named(52)]]);
+    t.mock.timers.tick(20);
+    assert.deepEqual(sentArt('appleArtDemand').map(m => m.add.map(w => [w.token, w.visibility])), [[[TOK(51), 'visible'], [TOK(52), 'visible']]]);
+    t.mock.timers.tick(500);
+    assert.equal(sentArt('appleArtDemand').length, 1, 'and not again');
+  });
+});
+
 test('an item that gets another picture while it is on screen is asked for again under its new revision', () => {
   const { rec } = connect();
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('rv1', 'Renewed', { artKey: 'b1-0' })])]);
