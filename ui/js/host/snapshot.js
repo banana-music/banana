@@ -4,6 +4,7 @@ import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
 import {onLinkQueued, scSong} from '../soundcloud.js';
+import {trimScQueueSongs} from '../scQueueSongs.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../apple.js';
 import {onQueueSnapshot} from '../radio.js';
 import {settleQueueArt} from '../ui/artRegistry.js';
@@ -92,5 +93,6 @@ export function applySnapshot(p) {
  if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
  onQueueSnapshot({upKeys: prevUpKeys});
  onPlayerChange();
+ trimScQueueSongs();
  if (artChanged) refreshSearchArt();
 }

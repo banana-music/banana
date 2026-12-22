@@ -306,3 +306,29 @@ test('an artist name has its own menu: SoundCloud copies or searches, Apple open
   Lib.songs.delete(s.id); Lib.songs.delete('local.row');
   reset();
 });
+
+test('songs that left the queue are dropped after a while, not the queued, shown or recent ones', async () => {
+  const { SC_KEPT } = await import('../../ui/js/scQueueSongs.js');
+  const { store } = await import('../../ui/js/state.js');
+  reset();
+  const link = n => 'https://soundcloud.com/artist/long-' + n;
+  const recent = [...store.recent], all = document.querySelectorAll;
+  store.recent = ['sc.1001'];
+  document.querySelectorAll = css => css === '[data-song], [data-id]' ? [{ dataset: { song: 'sc.1002' } }] : all(css);
+  try {
+    const last = 1000 + SC_KEPT + 50;
+    for (let n = 1000; n <= last; n++) snapshot(entry(n, link(n)), [], [entry(5000, link(5000))]);
+    const held = id => Lib.songs.has('sc.' + id);
+    assert.ok(held(last) && held(5000), 'queued');
+    assert.ok(held(1001) && held(1002), 'in recents and on the page');
+    assert.ok(!held(1000) && !held(1003), 'the oldest are gone');
+    assert.ok(held(last - 1) && held(last - 50), 'the last ones stay');
+    // Undo or Previous sends a dropped entry again.
+    snapshot(entry(1003, link(1003)));
+    assert.equal(Lib.songs.get('sc.1003').sc.link, link(1003));
+  } finally {
+    store.recent = recent;
+    document.querySelectorAll = all;
+    reset();
+  }
+});
