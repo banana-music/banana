@@ -141,22 +141,23 @@ test('a paged library replaces the current library only after its last page', t 
   assert.deepEqual(localLibraryIds(Lib), [localId(1), localId(2)]);
 });
 
-test('Opus songs never start or join the queue, and an artist with one plays its other songs explicitly', () => {
+test('Opus songs never start or join the queue, and a library or artist with one still skips it in host collections', () => {
  const raw = localLibrary([{ id: 'al.a', size: 3 }]);
  raw.songs[0].unplayable = 'opus';
  loadLibrary(cleanLibrary(raw)); env.take();
  const ids = localLibraryIds(Lib), opus = raw.songs[0].id;
  assert.equal(Lib.songs.get(opus).unplayable, 'opus');
  const plays = calls => calls.filter(([op]) => ['playNow', 'playNext', 'addToEnd'].includes(op)).map(([op, p]) => [op, p.track.identity.local]);
+ // The whole library still starts on the host, at the first playable song; the host leaves out its Opus song.
  A.playList(ids, 0, LIBRARY);
  const sent = env.take();
- assert.ok(!sent.some(([op]) => op === 'startCollection'), 'no host collection that could include the Opus file');
- assert.deepEqual(plays(sent), [['playNow', localId(2)], ['playNext', localId(3)]]);
+ assert.deepEqual(sent, [['startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: 1}]], 'Play all uses the host library collection');
+ assert.deepEqual(plays(sent), []);
+ // Shuffle also picks a playable start inside the host collection, not the Opus song.
  S.shuffle = false;
- withRandom(0.5, () => A.playList(ids, 0, LIBRARY, true));
- const shuffled = env.take();
- assert.ok(!shuffled.some(([op]) => op === 'startCollection'));
- assert.deepEqual(plays(shuffled).map(([, id]) => id).sort(), [localId(2), localId(3)].sort());
+ const shuffled = withRandom(0.5, () => { A.playList(ids, 0, LIBRARY, true); return env.take(); });
+ assert.deepEqual(shuffled.filter(([op]) => op === 'startCollection'), [['startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: 2}]], 'Shuffle starts at the picked playable song');
+ assert.deepEqual(plays(shuffled), []);
  A.queueNext([opus, localId(2)]);
  assert.deepEqual(plays(env.take()), [['playNext', localId(2)]]);
  A.addToQueue([opus]);

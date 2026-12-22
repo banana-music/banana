@@ -134,7 +134,7 @@ impl Local {
         .ok_or(ApiError::NotFound)?;
         // The page counts positions in the album song lists it received. When an album was cut to
         // fit a page, those positions skip the cut songs, so map them back to the full order.
-        let start_at = if self.album_wire_lengths.is_empty() {
+        let mut start_at = if self.album_wire_lengths.is_empty() {
             start_at as usize
         } else {
             match source.kind {
@@ -149,8 +149,21 @@ impl Local {
             }
             .ok_or(ApiError::NotFound)?
         };
+        // Files Banana cannot play yet (Opus) never enter a collection. The page's position counts the whole order, so
+        // map it to the same place among the playable songs.
+        let playable = |song_id: &str| {
+            self.library
+                .song(song_id)
+                .is_none_or(|song| song.unplayable.is_none())
+        };
+        start_at = order
+            .iter()
+            .take(start_at)
+            .filter(|song_id| playable(song_id))
+            .count();
         let tracks = order
             .iter()
+            .filter(|song_id| playable(song_id))
             .take(DEMO_COLLECTION_CAP)
             .map(|id| self.tracks.get(id).cloned())
             .collect::<Option<Vec<_>>>()

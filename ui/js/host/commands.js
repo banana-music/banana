@@ -174,13 +174,13 @@ export const A = {
    ids = playableOrder;
   }
   // A local library host plays the whole library in its own order, up to its first HOST_COLLECTION_CAP
-  // songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random song
-  // inside the cap. A filtered or reordered view sends its visible tracks instead.
+  // playable songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random playable
+  // song inside the cap. A filtered or reordered view sends its visible tracks instead.
   if (src && src.kind === 'library' && isLocal()) {
-   const full = localLibraryIds(Lib);
+   const full = localLibraryIds(Lib).filter(id => isSongPlayable(null, song(id)));
    const wholeLibrary = ids.length === full.length && ids.every((id, index) => id === full[index]);
    if (wholeLibrary) {
-    const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP);
+    const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP && isSongPlayable(null, song(e.id)));
     const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
     if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
    }
