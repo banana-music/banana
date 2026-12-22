@@ -4,12 +4,13 @@
    moves down, the inner one (b) gives the bottom end and moves up. */
 .bn-np { position: relative; display: inline-block; line-height: 0; }
 .bn-np > svg { display: block; }
-.bn-eq { display: none; position: absolute; top: 0; height: 100%; }
+/* Laid out four times larger and scaled back: at true size each box snaps to whole pixels and equal bars come out unequal. */
+.bn-eq { display: none; position: absolute; top: 0; height: 400%; transform: scale(.25); transform-origin: 0 0; }
 .bn-eq i { display: block; position: absolute; overflow: hidden; }
 .bn-eq b { display: block; width: 100%; height: 100%; border-radius: inherit; background: #FFD23F; }
 .bn-np.is-playing > .bn-eq { display: block; }
 .bn-np.is-playing > svg { visibility: hidden; }
-.bn-np--s > .bn-eq { left: 0.11%; width: 99.781%; }
+.bn-np--s > .bn-eq { left: 0.11%; width: 399.123%; }
 .bn-np--s > .bn-eq .b0 { left: 5.769%; width: 11.538%; top: 51.533%; height: 31.145%; border-radius: 50% / 25.349%; }
 @keyframes bn-eq-s0a {
   0.0% { transform: translateY(11.893%); }
@@ -295,7 +296,7 @@
 }
 .bn-np.is-playing.bn-np--s > .bn-eq .b4 { animation: bn-eq-s4a 1.6s linear infinite; }
 .bn-np.is-playing.bn-np--s > .bn-eq .b4 > b { animation: bn-eq-s4b 1.6s linear infinite; }
-.bn-np--m > .bn-eq { left: 1.961%; width: 96.078%; }
+.bn-np--m > .bn-eq { left: 1.961%; width: 384.314%; }
 .bn-np--m > .bn-eq .b0 { left: 3.061%; width: 8.163%; top: 56.538%; height: 29.348%; border-radius: 50% / 20.65%; }
 @keyframes bn-eq-m0a {
   0.0% { transform: translateY(11.9%); }
