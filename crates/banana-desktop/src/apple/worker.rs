@@ -490,7 +490,7 @@ impl<P: HelperPort> Worker<P> {
                     self.request(request, out);
                 }
             }
-            WorkerMsg::SignInWhenReady => self.engine.sign_in_when_ready(),
+            WorkerMsg::SignInWhenReady => self.engine.sign_in_when_ready(self.now()),
             WorkerMsg::Notice(notice) => self.notice(notice, out),
             WorkerMsg::Art {
                 entry,

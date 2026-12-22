@@ -510,7 +510,7 @@ fn the_card_warns_days_before_the_token_runs_out() {
 fn a_sign_in_that_starts_the_helper_goes_out_once_nobody_is_signed_in() {
     let mut engine = AppleEngine::default();
     let mut helper = FakeHelper::default();
-    engine.sign_in_when_ready();
+    engine.sign_in_when_ready(ms(0));
     let mut out = engine.notice(ms(0), Notice::Status(Status::Starting), &mut helper);
     out.extend(engine.notice(ms(1), Notice::Status(Status::Recovering), &mut helper));
     out.extend(engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper));
@@ -552,7 +552,7 @@ fn a_waiting_sign_in_is_not_needed_when_signed_in_and_ends_when_the_helper_fails
     use banana_apple::machine::UnavailableReason as Why;
     let mut engine = AppleEngine::default();
     let mut helper = FakeHelper::default();
-    engine.sign_in_when_ready();
+    engine.sign_in_when_ready(ms(0));
     engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
     let out = engine.notice(ms(1), auth_status(AuthState::SignedIn), &mut helper);
     assert!(helper.take().is_empty());
@@ -562,11 +562,45 @@ fn a_waiting_sign_in_is_not_needed_when_signed_in_and_ends_when_the_helper_fails
         Status::CdmUnavailable(None),
     ] {
         let mut engine = AppleEngine::default();
-        engine.sign_in_when_ready();
+        engine.sign_in_when_ready(ms(0));
         engine.notice(ms(0), Notice::Status(failed), &mut helper);
         engine.notice(ms(1), Notice::Status(Status::Ready), &mut helper);
         let out = engine.notice(ms(2), auth_status(AuthState::SignedOut), &mut helper);
         assert!(helper.take().is_empty(), "no window long after the click");
         assert_eq!(status_events(&out), [(AppleState::SignedOut, None)]);
     }
+}
+
+/// A helper that needs several tries can be ready minutes after the click. No window opens then, and the card offers Sign in.
+#[test]
+fn a_sign_in_that_waited_too_long_for_the_helper_opens_no_window() {
+    for ticked in [true, false] {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        let clicked = ms(7_000);
+        let deadline = clicked + START_SIGN_IN_DEADLINE;
+        engine.sign_in_when_ready(clicked);
+        engine.notice(clicked, Notice::Status(Status::Recovering), &mut helper);
+        assert!(status_events(&engine.tick(deadline - ms(1), &mut helper)).is_empty());
+        if ticked {
+            let out = engine.tick(deadline, &mut helper);
+            assert_eq!(status_events(&out), [(AppleState::Recovering, None)]);
+            assert!(status_events(&engine.tick(deadline, &mut helper)).is_empty());
+        }
+        engine.notice(deadline, Notice::Status(Status::Ready), &mut helper);
+        let out = engine.notice(deadline, auth_status(AuthState::SignedOut), &mut helper);
+        assert!(helper.take().is_empty(), "no window long after the click");
+        assert_eq!(status_events(&out), [(AppleState::SignedOut, None)]);
+        // The next click works as usual.
+        engine.sign_in(deadline, &mut helper);
+        assert_eq!(helper.take(), ["other"], "the authorize");
+    }
+    // Just in time still goes out.
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.sign_in_when_ready(ms(0));
+    let late = START_SIGN_IN_DEADLINE - ms(1);
+    engine.notice(late, Notice::Status(Status::Ready), &mut helper);
+    engine.notice(late, auth_status(AuthState::SignedOut), &mut helper);
+    assert_eq!(helper.take(), ["other"], "the authorize");
 }
