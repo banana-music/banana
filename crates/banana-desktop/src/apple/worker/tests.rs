@@ -603,7 +603,7 @@ fn events(out: &[WorkerOut]) -> Vec<&AppleEvent> {
     out.iter()
         .filter_map(|o| match o {
             WorkerOut::Event(e) => Some(e),
-            WorkerOut::Log(_) => None,
+            WorkerOut::Log(_) | WorkerOut::SignOutOwed(_) => None,
         })
         .collect()
 }
@@ -612,7 +612,7 @@ fn logs(out: &[WorkerOut]) -> Vec<&str> {
     out.iter()
         .filter_map(|o| match o {
             WorkerOut::Log(line) => Some(line.as_str()),
-            WorkerOut::Event(_) => None,
+            WorkerOut::Event(_) | WorkerOut::SignOutOwed(_) => None,
         })
         .collect()
 }

@@ -176,6 +176,8 @@ pub enum CoreMsg {
     Apple(AppleEvent),
     /// A line for the local log from the Apple worker. It never reaches the page.
     AppleLog(String),
+    /// The Apple worker's word on whether a sign out is still waiting for the player.
+    AppleSignOutOwed(bool),
     /// The add-on supervisor, handed over once the main window's page has loaded. The core thread then reads the
     /// add-ons, starts the ones that are on, and routes the page's add-on requests to it.
     Addons(Box<Addons>),
@@ -990,6 +992,12 @@ fn run(
         // The saved level was applied before the route existed; seed Apple now that it can receive it.
         router.sync_apple_volume();
     }
+    // A sign out that an earlier run did not finish goes first, before the player can report the old account.
+    if router.preferences().apple_sign_out_owed
+        && let Some(side) = apple.as_mut()
+    {
+        side.send(vec![banana_host::AppleRequest::SignOut]);
+    }
     let mut playback_file = resume_store.map(|backend| {
         let enabled = router.preferences().resume;
         let saved = enabled.then(|| load_resume(&backend)).flatten();
@@ -1154,6 +1162,19 @@ fn run(
                 }
             }
             Ok(CoreMsg::AppleLog(line)) => log_line(&line),
+            Ok(CoreMsg::AppleSignOutOwed(owed)) => {
+                router.set_apple_sign_out_owed(owed);
+                if !flush_prefs(
+                    &mut router,
+                    &mut *store,
+                    &mut sink,
+                    &mut prefs_save,
+                    Instant::now(),
+                    false,
+                ) {
+                    break;
+                }
+            }
             Ok(CoreMsg::Addons(mut supervisor)) => {
                 router.enable_addons();
                 let messages = supervisor.start(Instant::now());

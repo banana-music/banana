@@ -488,6 +488,14 @@ impl Router {
         &self.prefs
     }
 
+    /// Marks or clears the Apple sign out the next start still has to do.
+    pub fn set_apple_sign_out_owed(&mut self, owed: bool) {
+        if self.prefs.apple_sign_out_owed != owed {
+            self.prefs.apple_sign_out_owed = owed;
+            self.prefs_dirty = true;
+        }
+    }
+
     /// The preferences to write to disk, once per change. `None` when nothing
     /// changed since the last call.
     pub fn take_prefs_to_save(&mut self) -> Option<Preferences> {

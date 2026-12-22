@@ -441,3 +441,17 @@ fn a_refresh_that_does_not_fit_the_sign_in_changes_nothing() {
     refreshed(&mut router, "us", Some("bb"));
     assert!(router.apple.evidence.is_none());
 }
+
+#[test]
+fn the_page_s_sign_out_is_marked_to_be_saved_until_it_is_done() {
+    let (mut router, _) = router();
+    router.take_prefs_to_save();
+    router.relay(Inbound::AppleSignOut);
+    let saved = router.take_prefs_to_save().expect("the mark is saved");
+    assert!(saved.apple_sign_out_owed);
+    router.set_apple_sign_out_owed(false);
+    let saved = router.take_prefs_to_save().expect("and cleared");
+    assert!(!saved.apple_sign_out_owed);
+    router.set_apple_sign_out_owed(false);
+    assert!(router.take_prefs_to_save().is_none());
+}
