@@ -463,11 +463,16 @@ impl Catalog {
     ) -> Result<Pending<AppleArtist>, CatalogError> {
         // The editorial extension is optional: the pipeline parses its fields when Apple returns them and keeps
         // ordinary artwork/name when Apple withholds or omits them.
-        self.artist_read(storefront, id, ARTIST_EXTRA_VIEWS, Some("editorialArtwork"))
+        self.artist_read(
+            storefront,
+            id,
+            ARTIST_EXTRA_VIEWS,
+            Some("editorialArtwork,editorialVideo"),
+        )
     }
 
-    /// The same optional views without the editorial extension: the fallback when Apple refuses `extend=editorialArtwork`,
-    /// so the latest release and similar artists still arrive while only the banner and wordmark stay absent.
+    /// The same optional views without the editorial extension: the fallback when Apple refuses it, so the latest release
+    /// and similar artists still arrive while only the banner, wordmark and motion header stay absent.
     pub fn artist_extras_plain(
         &self,
         storefront: &StorefrontId,

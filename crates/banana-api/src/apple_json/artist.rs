@@ -55,6 +55,8 @@ pub struct AppleArtist {
     pub banner: Option<ArtworkTemplate>,
     /// An optional artist wordmark/logo from `editorialArtwork` (Apple may withhold the extension).
     pub logo: Option<ArtworkTemplate>,
+    /// An optional motion header from `editorialVideo`.
+    pub motion: Option<AppleArtistMotion>,
     /// At most [`MAX_ARTIST_SONGS`], in Apple's order. Their `artist` is this artist when the response named none.
     pub songs: Vec<AppleSong>,
     /// At most [`MAX_ARTIST_ALBUMS`], in Apple's order.
@@ -163,6 +165,7 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
         artwork: artwork_of(attrs),
         banner: editorial.banner,
         logo: editorial.logo,
+        motion: editorial_motion_of(attrs),
         songs,
         albums,
         latest,

@@ -95,6 +95,16 @@ pub enum AppleRequest {
         artist: CatalogId,
     },
     CancelArtistPlay,
+    /// The motion header of an artist page for the `appleArtistMotion` with this id: the still frame, then the clip
+    /// unless `still_only`. It replaces the header held before.
+    ArtistMotion {
+        request: u32,
+        artist: CatalogId,
+        wide: bool,
+        still_only: bool,
+    },
+    /// No artist page with a motion header is on screen: what is held is dropped.
+    CancelArtistMotion,
     /// Build a Banana Similar artists mix around one artist for the `appleMix` message with this id.
     Mix {
         request: u32,
@@ -161,6 +171,14 @@ pub enum AppleEvent {
         similar: Vec<AppleSimilarArtist>,
         years: Vec<AppleSongYear>,
         play_excluded: Vec<CatalogId>,
+        motion: bool,
+        banner: bool,
+    },
+    /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
+    ArtistMotion {
+        request: u32,
+        still: Option<String>,
+        video: Option<String>,
     },
     ArtistFailed {
         request: u32,
@@ -313,6 +331,8 @@ pub(super) struct Apple {
     /// artist page or failure is accepted only for a request in here, once, and only for the artist that was asked for.
     artist_requests: VecDeque<(u32, CatalogId)>,
     artist_play: Option<u32>,
+    /// The `appleArtistMotion` whose header the page waits for or shows. Only its answers are passed on.
+    artist_motion: Option<u32>,
     /// Similar-artists mix requests waiting for an answer, as (request id, seed song, credited artist), oldest first.
     mix_requests: VecDeque<(u32, CatalogId, CatalogId)>,
     /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
@@ -380,6 +400,17 @@ pub(super) fn is_apple(slot: &WindowSlot) -> bool {
 }
 
 /// An art route path: `/art/` then 32 lowercase hex digits and `.jpg` or `.png`, nothing else.
+pub(super) fn is_media_path(path: &str) -> bool {
+    path.strip_prefix("/media/")
+        .and_then(|rest| rest.strip_suffix(".mp4"))
+        .is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
 pub(super) fn is_art_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/art/") else {
         return false;

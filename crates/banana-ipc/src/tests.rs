@@ -708,6 +708,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleSearch,
         OpName::AppleArtist,
         OpName::AppleArtistPlay,
+        OpName::AppleArtistMotion,
         OpName::AppleMix,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
@@ -1616,6 +1617,31 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         decode(&request("ui", "appleArtist", json!({"artist": "5765.a_b-c"})), Sender::Ui),
         Ok((7, Inbound::AppleArtist { artist })) if artist.as_str() == "5765.a_b-c"
     ));
+    // The motion header names an artist, or nothing when the page leaves it.
+    assert!(matches!(
+        decode(&request("ui", "appleArtistMotion", json!({"artist": "5765", "wide": true})), Sender::Ui),
+        Ok((7, Inbound::AppleArtistMotion { artist: Some(artist), wide: true, still: false })) if artist.as_str() == "5765"
+    ));
+    assert!(matches!(
+        decode(
+            &request(
+                "ui",
+                "appleArtistMotion",
+                json!({"wide": false, "still": false})
+            ),
+            Sender::Ui
+        ),
+        Ok((7, Inbound::AppleArtistMotion { artist: None, .. }))
+    ));
+    for bad in [
+        json!({"artist": "../x"}),
+        json!({"url": "https://mvod.itunes.apple.com/a"}),
+    ] {
+        assert!(
+            decode(&request("ui", "appleArtistMotion", bad.clone()), Sender::Ui).is_err(),
+            "{bad}"
+        );
+    }
     assert!(matches!(
         decode(
             &request(
@@ -1906,6 +1932,8 @@ fn apple_outbound_messages_have_exact_json() {
     let cid = |id: &str| banana_core::ids::CatalogId::new(id).unwrap();
     let page = Outbound::AppleArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
+        banner: false,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1946,6 +1974,8 @@ fn apple_outbound_messages_have_exact_json() {
     );
     let full = Outbound::AppleArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
+        banner: true,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1970,7 +2000,7 @@ fn apple_outbound_messages_have_exact_json() {
     };
     assert_eq!(
         serde_json::to_value(&full).unwrap(),
-        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "songs": [], "albums": [],
+        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "banner": true, "songs": [], "albums": [],
             "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
             "similar": [{"id": "77", "name": "Other"}],
             "years": [{"id": "301", "year": 2018}]}})

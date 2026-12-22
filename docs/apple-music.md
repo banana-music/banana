@@ -76,6 +76,10 @@ MusicKit files the listener's sign in under the issuer of the developer token. R
 
 `api.music.apple.com` answers HTTP 400 to a read with `extend=editorialArtwork`, also with the web player's token. `amp-api.music.apple.com`, the host the web player itself uses, answers it. The player page sends catalog reads that ask for an `editorial` extension there and leaves every other read on MusicKit's host. When such a read fails, the worker asks again without the extension, so the page keeps its latest release and similar artists and shows the typed artist name.
 
+An artist page with a banner or a motion video draws a wide header. For a video, the app reads Apple's HLS playlists from its video host, takes one silent H.264 rendition (1920 or 1280 pixels wide) and downloads that single MP4 file into memory. The page plays it from the app's own `/media/` route, so the page itself never reaches Apple. The clip is dropped when the page is left, and nothing is written to disk. With reduced motion only the still frame is fetched and shown.
+
+The helper throws away a reply that contains something shaped like a credential. Picture addresses on `mzstatic.com` can be long enough to look like one, so their paths are left out of the length check. A token anywhere in the reply is still caught.
+
 ## Covers
 
 Apple covers reach the page through the same `/art/` route as local covers, never as Apple URLs. `crates/banana-desktop/src/apple/art_registry.rs` keeps track of which cover belongs to which Apple item:

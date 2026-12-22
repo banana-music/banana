@@ -9,7 +9,7 @@ import {AA} from '../appleArtist.js';
 import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
 import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
-import {artArrived, artBroken, artHtml, markArtBroken, settleArt, songCover, tokenArt} from './art.js';
+import {artArrived, artBroken, artHtml, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
 import {artFailed, watchCover} from '../views/index.js';
 
@@ -44,19 +44,20 @@ export const demandSources = new Set();
 export const pageHooks = new Set();
 
 function forget() { ART.entries.clear(); prune(); }
-function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); }
+function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); goneArt.clear(); }
 /* Keeps the records of the covers a queue entry or a page still names. */
 function prune() {
  while (ART.spots.size > MAX_SPOTS) ART.spots.delete(ART.spots.keys().next().value);
  const live = new Set(ART.entries.values());
- for (const token of ART.tokens.keys()) if (!live.has(token) && !ART.spots.has(token)) { ART.tokens.delete(token); tokenArt.delete(token); }
+ for (const token of ART.tokens.keys()) if (!live.has(token) && !ART.spots.has(token)) { ART.tokens.delete(token); tokenArt.delete(token); goneArt.delete(token); }
  return live;
 }
 const queueEntries = () => [S.cur, ...S.up].filter(Boolean);
 
+const GONE = ['absent', 'rejected', 'failed'];
 /* Takes one record in. Returns the paths that can be drawn again though they had failed. */
 function take(r) {
- if (r.state === 'stale') { ART.tokens.delete(r.token); ART.spots.delete(r.token); ART.asked.delete(r.token); tokenArt.delete(r.token); return; }
+ if (r.state === 'stale') { ART.tokens.delete(r.token); ART.spots.delete(r.token); ART.asked.delete(r.token); tokenArt.delete(r.token); goneArt.delete(r.token); return; }
  const known = ART.tokens.get(r.token);
  if (known && r.revision < known.revision) return;
  // The host sends the path of a picture it holds: that clears an earlier failure, and the next failure is told again.
@@ -65,6 +66,7 @@ function take(r) {
  else if (path && known && known.missed) ART.revived = true;
  ART.tokens.set(r.token, {token: r.token, revision: r.revision, state: r.state, path, missed: undefined});
  if (path) tokenArt.set(r.token, path); else tokenArt.delete(r.token);
+ if (GONE.includes(r.state)) goneArt.add(r.token); else goneArt.delete(r.token);
 }
 
 /* Gives every Apple song of the queue the cover of its entry and takes it from songs that left. True when a song draws
@@ -236,7 +238,7 @@ export function onArtState(p) {
   changed.push(r.token);
  }
  afterRecords();
- if (changed.some(token => ART.spots.has(token))) lay(changed, headerArt().some(token => tokenArt.has(token) && changed.includes(token)));
+ if (changed.some(token => ART.spots.has(token))) lay(changed, headerArt().some(token => (tokenArt.has(token) || goneArt.has(token)) && changed.includes(token)));
  if (retry) wait(retry);
 }
 
