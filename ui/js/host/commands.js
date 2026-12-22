@@ -5,7 +5,7 @@ import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {route} from '../router.js';
 import {Lib, S, album, artist, isLocal, metaOf, position, save, scTrackLink, seekMarker, song, store} from '../state.js';
-import {cancelAdds, cancelRun, playLink, playNextLink} from '../soundcloud.js';
+import {cancelAdds, cancelRun, cancelWaiting, playLink, playNextLink} from '../soundcloud.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
@@ -387,8 +387,8 @@ export const A = {
   }
   return true;
  },
- // A long Play or Add to queue still loading would fill Up next again, so Clear ends both, even while it looks empty.
- clear() { cancelAutoplay(); cancelRun(); cancelAdds(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ // A long Play or Add to queue still loading, or a SoundCloud song still waiting its turn, would fill Up next again, so Clear ends both, even while it looks empty.
+ clear() { cancelAutoplay(); cancelRun(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
