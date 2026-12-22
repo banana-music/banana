@@ -66,9 +66,9 @@ Banana passes the current track's title, artist, album, duration and playback st
 
 ### Online lyrics (LRCLIB)
 
-**Find lyrics online** in Settings is off by default. When it is on and lyrics are on screen, or the Discord card shows live lyrics, Banana asks [LRCLIB](https://lrclib.net) about the song that is playing if it has no lyrics of its own. It does so after about two seconds of playback and sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
+**Find lyrics online** in Settings is off by default. When it is on, Banana asks [LRCLIB](https://lrclib.net) about every song you play that has no lyrics of its own, as soon as it starts, and about the next song in Up next, also while lyrics are closed. It sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
 
-Turning the switch off before then means nothing is sent. So does closing lyrics, unless the Discord card shows live lyrics; then closing them does not stop the lookup, but turning off Discord status or Live lyrics does. A request already on its way cannot be taken back.
+Turning the switch off drops every lookup that is still waiting; a request already on its way cannot be taken back. A song skipped before its request goes out is not sent. Nothing is looked up while a restored queue is paused and lyrics are closed.
 
 Banana does not send file paths or file names, and does not look up a local file whose tags lack a title or an artist. It does not look up a SoundCloud set, and private SoundCloud links cannot be added to Banana. Lyrics from LRCLIB are kept in memory until Banana closes. They are not written to disk or to the log. LRCLIB's handling of requests is its own; Banana does not control it.
 
