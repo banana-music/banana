@@ -359,6 +359,35 @@ fn both_reads_of_an_artist_page_are_on_their_way_before_either_answers() {
     assert_eq!(rig.link.0.lock().unwrap().artist_views_sent.len(), 2);
 }
 
+/// While Banana counts playlists in the background there is nearly always one such read under way.
+#[test]
+fn both_reads_of_an_artist_page_go_out_next_to_one_background_read() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.hold_browse();
+    rig.send(browse_msg(301, req(AppleBrowseView::LibrarySongs)));
+    for _ in 0..100 {
+        if rig.worker.catalog.in_flight() == 1 && rig.worker.browse_in_flight() == 1 {
+            break;
+        }
+        rig.drain(Duration::from_millis(5));
+    }
+    assert_eq!(rig.worker.catalog.in_flight(), 1);
+    rig.link.0.lock().unwrap().hold_artist = true;
+    rig.send(artist_request(9, "5765"));
+    wait_for_request(&mut rig, "/artists/");
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums", "latest-release,similar-artists"]
+    );
+    assert_eq!(
+        rig.worker.catalog.in_flight(),
+        3,
+        "one slot stays free for Play"
+    );
+}
+
 fn quick_policy(rig: &mut Rig, page_budget_ms: u64, extras_wait_ms: u64) {
     rig.worker.artist_policy = ArtistPolicy {
         page_budget: Duration::from_millis(page_budget_ms),
