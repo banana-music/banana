@@ -1313,6 +1313,10 @@ test('the Accounts row offers Connect only once the player says nobody is signed
   assert.match(card(), /data-act="appleRetry"/);
   status('signedOut', { click: 7 });
   assert.match(appleRow(), /Not connected[^]*data-act="accountConnect" data-service="apple">Connect/);
+  // The card with the reason is further down, so the row beside Connect gives it too.
+  status('signedOut', { reason: 'backupSignIn', click: 8 });
+  assert.match(appleRow(), /using its backup connection[^]*sign in once more[^]*data-act="accountConnect" data-service="apple">Connect/);
+  assert.doesNotMatch(appleRow(), /Not connected/);
   status('connected');
   assert.match(appleRow(), /Connected[^]*data-act="accountDisconnect"/);
 });
