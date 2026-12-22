@@ -24,6 +24,10 @@ export const COL_LIMIT = 8;
 export const LIST_MAX_PAGES = 8;
 export const LIST_PAGE_ROWS = 25;
 export const MAX_LIST_ITEMS = LIST_MAX_PAGES * LIST_PAGE_ROWS;
+/* Liked songs shows all of the listener's Apple Music favorites, so that one list may be longer. The host keeps as many pages of it. */
+export const FAVORITES_MAX_PAGES = 80;
+export const listPages = view => view === 'favorites' ? FAVORITES_MAX_PAGES : LIST_MAX_PAGES;
+export const listRows = view => listPages(view) * LIST_PAGE_ROWS;
 
 export const HOME_FEEDS = ['recommendations', 'recent', 'charts'];
 

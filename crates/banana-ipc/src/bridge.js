@@ -10,13 +10,13 @@
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache",
+        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleFavorite", "appleLibraryWrite", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
         "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates"
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "addFolder", "rescan", "clearArtCache", "appleSignOut", "appleRetry", "checkAddonUpdates"
+        "requestSettings", "addFolder", "rescan", "clearArtCache", "requestThemes", "appleSignOut", "appleRetry", "checkAddonUpdates"
     ]);
     const listeners = new Set();
     let nextId = 1;
