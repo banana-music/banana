@@ -2439,6 +2439,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             catalog_id: Some(catalog.into()),
             art_key: art.and_then(key),
             year,
+            mix_line: None,
         })
     };
     let shelf = |handle: &str, title: &str, items| {
@@ -2868,6 +2869,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
+                mix_line: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
@@ -2877,6 +2879,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
                 year: None,
+                mix_line: None,
             }),
         ],
         next_cursor: Some("k14".into()),
@@ -3827,6 +3830,18 @@ fn addons_and_provider_results_have_stable_wire_names() {
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})
+    );
+}
+
+#[test]
+fn a_position_message_is_small_and_names_its_song() {
+    let position = Outbound::Position {
+        entry: banana_core::ids::EntryId::from_raw(7),
+        position_ms: 61_250,
+    };
+    assert_eq!(
+        serde_json::to_value(&position).unwrap(),
+        json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
     );
 }
 
