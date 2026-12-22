@@ -250,7 +250,7 @@ export function sectionHtml(id) {
    return group('Look', [
     seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
     pick('themePack', 'Color theme', themeNote(), themeOptions()),
-    seg('accent', 'Accent color', 'Uses colors from the current cover.', [['banana', 'Banana yellow'], ['art', 'From album art']]),
+    seg('accent', 'Accent color', 'Uses colors from the current cover.', [['banana', activeTheme() ? 'From the theme' : 'Banana yellow'], ['art', 'From album art']]),
     zoom
    ]) + group('Layout and motion', [
    sw('showNowPlaying', 'Show Now playing panel', 'Cover and Up next sidebar.'),

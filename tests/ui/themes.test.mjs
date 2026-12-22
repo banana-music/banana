@@ -70,11 +70,12 @@ test('the choice under Theme waits while a color theme is on', () => {
  const html = sectionHtml('appearance');
  assert.match(html, /data-set="theme" data-val="dark" aria-checked="true"[^>]* disabled data-locked="true"/);
  assert.match(html, /The color theme decides this\./);
+ assert.match(html, />From the theme</);
  setSetting('theme', 'system');
  assert.equal(store.settings.theme, 'light', 'a locked choice is not written');
  setSetting('themePack', '');
  assert.equal(env.classes.has('light'), true);
- assert.doesNotMatch(sectionHtml('appearance'), /The color theme decides this/);
+ assert.doesNotMatch(sectionHtml('appearance'), /The color theme decides this|From the theme/);
 });
 
 test('From album art works on top of a theme and hands its accent back', () => {
