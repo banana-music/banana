@@ -31,7 +31,7 @@ const set = (n, extra = {}) => ({id: 'soundcloud:playlists:' + n, title: 'Mix ' 
 const person = n => ({id: 'soundcloud:users:' + n, name: 'Artist ' + n, permalink: 'https://soundcloud.com/artist-' + n});
 
 // Leave no request timer behind for the test process to wait on.
-test.after(() => resetAddons());
+test.after(() => { resetAddons(); clearTimeout(SC.timer); });
 
 let asked, nextId;
 /* A new page with the account as given. */
