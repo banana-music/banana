@@ -112,3 +112,17 @@ test('the page hooks see elements that are never in the document and new audio c
   assert.equal(context.createMediaElementSource(element), 'node');
   assert.deepEqual(played, [element]);
 });
+
+test('a stopped element that left the page is let go, and comes back when it plays again', async () => {
+  const { output } = setup();
+  const old = Object.assign(element(), { paused: true, isConnected: false });
+  await output.attach(old);
+  await output.set({ seq: 1, device: null });
+  await output.attach(element());
+  const before = old.sinks.length;
+  await output.set({ seq: 2, device: null });
+  assert.equal(old.sinks.length, before);
+  old.paused = false;
+  await output.attach(old);
+  assert.equal(old.sinks.length, before + 1);
+});

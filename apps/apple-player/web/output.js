@@ -85,6 +85,10 @@
       // A media element or an AudioContext that will make sound.
       attach: function (t) {
         if (!t || held.has(t)) return chain;
+        // Elements that stopped and left the page are let go, so one per song does not pile up. play() brings one back.
+        held.forEach(function (other) {
+          if (other.paused === true && other.isConnected === false) held.delete(other);
+        });
         held.add(t);
         return target ? queue() : chain;
       },
