@@ -34,13 +34,13 @@ use crate::{
     bridge::ShellIds,
     discord_rpc::{
         ArtistPicture, DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot,
-        preview_payload, unix_now_ms,
+        preview_payload, timed_lines, unix_now_ms,
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
     listener::ListenerData,
     lyrics_worker::LyricsWorker,
-    online_lyrics::{OnlineLyrics, Outcome},
+    online_lyrics::{OnlineLyrics, Report},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -166,7 +166,7 @@ pub enum CoreMsg {
     /// From the LRCLIB worker: how the lookup for a queue entry ended.
     OnlineLyrics {
         entry: banana_core::ids::EntryId,
-        outcome: Outcome,
+        outcome: Report,
     },
     /// From the Apple worker.
     Apple(AppleEvent),
@@ -1189,11 +1189,14 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => {
-                if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
-                    break;
+            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => match outcome {
+                Some(outcome) => {
+                    if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
+                        break;
+                    }
                 }
-            }
+                None => router.skip_online_lyrics(entry),
+            },
             Ok(CoreMsg::Stop(waiting)) => {
                 saving = waiting;
                 break;
@@ -1256,6 +1259,10 @@ fn run(
                                 .clone()
                                 .unwrap_or_else(|| Preview::sample(card)),
                         );
+                        let lyrics = router.card_lyrics().and_then(timed_lines);
+                        if let Some(current) = &mut preview.current {
+                            current.set_lyrics(lyrics.clone());
+                        }
                         // The page draws only Banana's own pictures, so the artist's is downloaded off this thread: a
                         // SoundCloud one here, an Apple one by the Apple side.
                         if let Some(current) = &mut preview.current
@@ -1286,7 +1293,12 @@ fn run(
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }
-                        presence_from_snapshot(&snapshot, card, address_of, artist_picture)
+                        presence_from_snapshot(&snapshot, card, address_of, artist_picture).map(
+                            |mut track| {
+                                track.lyrics = lyrics;
+                                track
+                            },
+                        )
                     } else {
                         None
                     };
@@ -1361,7 +1373,9 @@ fn run(
         }
         if let Some(worker) = &online_lyrics {
             worker.allow(router.preferences().online_lyrics);
+            worker.allow_card(router.card_wants_lyrics());
         }
+        let for_card = router.lookup_is_for_card();
         if let Some(request) = router.take_online_lyrics_request() {
             let entry = request.entry;
             match &online_lyrics {
@@ -1373,6 +1387,7 @@ fn run(
                         album: request.names.album,
                         duration_secs: request.duration_secs,
                     },
+                    for_card,
                 ),
                 None => {
                     if !deliver(&mut sink, router.finish_online_lyrics(entry, Err(()))) {

@@ -154,3 +154,4 @@ Banana can't install this add-on because it has no published release. If you alr
 - Pick which buttons appear and where Open Song takes people.
 - Preview the playing and paused cards before sharing.
 - Share what you're playing in Settings under Integrations. This is off by default and needs Discord running with your account signed in and a Banana build with Discord support.
+- Show the line being sung on your Discord card by turning on Live lyrics in Settings under Integrations. It's off by default and the lines can fall out of sync, because Discord limits how often the card can change.
