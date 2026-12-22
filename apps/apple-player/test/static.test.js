@@ -182,7 +182,7 @@ test('a configure only reaches the page through the token keeper, and only a sig
   const body = /async function configurePlayer\(cmd\) \{[^]*?\n\}\n/.exec(main)[0];
   assert.ok(body.indexOf('seq !== configureSeq') < body.indexOf('webContents.send'), 'a page that went away gets nothing');
   assert.ok(body.indexOf("emit('token'") < body.indexOf('webContents.send'), 'the host knows the token source before the answer');
-  assert.equal((main.match(/forgetOtherSignIns\(\)\.then/g) || []).length, 1, 'one sign-out clear call');
+  assert.equal((main.match(/forgetOtherSignIns\(\)\.catch\(\(\) => forgetOtherSignIns\(\)\)\.then/g) || []).length, 1, 'one sign-out clear, tried twice');
   assert.equal((main.match(/clearStorageData\(/g) || []).length, 1, 'the sign-out clear is the only storage clear');
   assert.equal((main.match(/cmd\.op === 'signOut'/g) || []).length, 1, 'the signOut command alone sets the flag');
   assert.match(main, /if \(cmd\.op === 'signOut'\) \{\s*signingOut = true;\s*signOutId = cmd\.id;\s*\}/);
@@ -211,8 +211,9 @@ test('a configure only reaches the page through the token keeper, and only a sig
   assert.deepEqual(await done([['authorizing'], ['failed', 7], ['signedOut']]), { cleared: 1, signingOut: false });
   assert.deepEqual(await done([['failed']]), { cleared: 0, signingOut: true });
   assert.deepEqual((await runGate([['signedOut'], ['signedOut', 6]])).sent, ['signedOut', 'signedOut 6']);
-  assert.deepEqual(await runGate([['signedOut', 6]], 1), { cleared: 1, signingOut: true, sent: [] }, 'a failed clear is not a sign out');
-  assert.deepEqual(await runGate([['signedOut'], ['signedOut', 6]], 1), { cleared: 2, signingOut: false, sent: ['signedOut 6'] }, 'and is tried again');
+  assert.deepEqual(await runGate([['signedOut', 6]], 1), { cleared: 2, signingOut: false, sent: ['signedOut 6'] }, 'one failure is retried at once');
+  assert.deepEqual(await runGate([['signedOut', 6]], 2), { cleared: 2, signingOut: true, sent: [] }, 'a failed clear is not a sign out');
+  assert.deepEqual(await runGate([['signedOut'], ['signedOut', 6]], 2), { cleared: 3, signingOut: false, sent: ['signedOut 6'] }, 'and a later report tries again');
   // Run the real clear function: it wipes cookies and local storage for every origin in the shared session.
   const fn = /function forgetOtherSignIns\(\) \{[^]*?\n\}/.exec(source)[0];
   const calls = [];

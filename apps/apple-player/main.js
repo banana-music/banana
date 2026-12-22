@@ -397,7 +397,8 @@ ipcMain.on('banana:event', (event, json) => {
   }
   if (signingOut && r.op === 'authStatus' && r.payload && r.payload.state === 'signedOut') {
     signingOut = false;
-    clearing = forgetOtherSignIns().then(() => true, () => {
+    // Tried twice here: the command's own answer usually arrives while this runs, so no later report would try again.
+    clearing = forgetOtherSignIns().catch(() => forgetOtherSignIns()).then(() => true, () => {
       slog('storage not cleared');
       signingOut = true; // the next signed out report tries again
       clearing = undefined;
