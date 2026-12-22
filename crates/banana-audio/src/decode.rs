@@ -17,6 +17,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 use crate::loudness::Tags;
@@ -29,6 +30,9 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_PACKET_FRAMES: usize = 65_536;
 const MAX_PACKET_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CHANNELS: usize = 32;
+/// How many seconds of damaged audio in a row play as silence before the song fails. A lost 64 KiB block of a 128 kbps file
+/// is 4 seconds.
+const MAX_DAMAGE_SECS: f64 = 5.0;
 
 pub(crate) struct Decoder {
     tags: Tags,
@@ -48,6 +52,10 @@ pub(crate) struct Decoder {
     /// The bits per sample the file declares: lossless files do, compressed ones have none.
     bits: Option<u16>,
     source_channels: Option<usize>,
+    /// The rate and channel count of the last packet that decoded, which a damaged packet's silence takes over.
+    shape: Option<(u32, usize)>,
+    /// The seconds of damaged packets since the last good one.
+    damage: f64,
     eof: bool,
 }
 
@@ -133,6 +141,8 @@ impl Decoder {
             source_rate: None,
             bits,
             source_channels: None,
+            shape: None,
+            damage: 0.0,
             eof: false,
         })
     }
@@ -192,6 +202,7 @@ impl Decoder {
         self.resample = None;
         self.source_rate = None;
         self.first_packet = None;
+        self.damage = 0.0;
         self.eof = false;
         Ok(())
     }
@@ -245,13 +256,9 @@ impl Decoder {
     fn decode_packet(&mut self) -> Result<Option<(u32, usize, Timestamp)>, UnavailableReason> {
         let packet = match self.reader.next_packet() {
             Ok(Some(packet)) => packet,
-            Ok(None) => {
-                self.eof = true;
-                return Ok(None);
-            }
+            Ok(None) => return self.end(),
             Err(Error::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => {
-                self.eof = true;
-                return Ok(None);
+                return self.end();
             }
             Err(_) => return Err(DecodeFailed),
         };
@@ -261,7 +268,16 @@ impl Decoder {
         if packet.data.len() > MAX_PACKET_BYTES {
             return Err(DecodeFailed);
         }
-        let audio = self.codec.decode(&packet).map_err(|_| DecodeFailed)?;
+        let audio = match self.codec.decode(&packet) {
+            Ok(audio) => audio,
+            // Before anything decoded, a feature the codec lacks is the file's own. Later it is a damaged packet read as one.
+            Err(Error::Unsupported(_)) if self.shape.is_none() => return Err(DecodeFailed),
+            // The packet is in memory by now, so an I/O error only means that its data ended too soon.
+            Err(Error::DecodeError(_) | Error::IoError(_) | Error::Unsupported(_)) => {
+                return self.damaged(&packet);
+            }
+            Err(_) => return Err(DecodeFailed),
+        };
         let rate = audio.spec().rate();
         let source_channels = audio.spec().channels().count();
         if !(8_000..=384_000).contains(&rate)
@@ -272,7 +288,43 @@ impl Decoder {
         }
         self.samples.resize(audio.samples_interleaved(), 0.0);
         audio.copy_to_slice_interleaved(&mut self.samples);
+        self.shape = Some((rate, source_channels));
+        self.damage = 0.0;
         Ok(Some((rate, source_channels, packet.pts)))
+    }
+
+    /// The end of the file. One in which nothing decoded is broken, not an empty song.
+    fn end(&mut self) -> Result<Option<(u32, usize, Timestamp)>, UnavailableReason> {
+        if self.shape.is_none() && self.damage > 0.0 {
+            return Err(DecodeFailed);
+        }
+        self.eof = true;
+        Ok(None)
+    }
+
+    /// Stands in for a packet that does not decode: silence of the same length, so one damaged spot does not end the song
+    /// and the time shown stays right. Nothing before the first good packet. Fails once too much in a row is damaged.
+    fn damaged(
+        &mut self,
+        packet: &Packet,
+    ) -> Result<Option<(u32, usize, Timestamp)>, UnavailableReason> {
+        let seconds = i64::try_from(packet.dur.get())
+            .ok()
+            .zip(self.time_base)
+            .and_then(|(dur, base)| base.calc_time(Timestamp::from(dur)))
+            .map_or(0.0, |time| time.as_secs_f64());
+        // A packet that names no length still counts for something.
+        self.damage += seconds.max(0.001);
+        if self.damage > MAX_DAMAGE_SECS {
+            return Err(DecodeFailed);
+        }
+        let Some((rate, channels)) = self.shape else {
+            return Ok(None);
+        };
+        let frames = ((seconds * f64::from(rate)).round() as usize).min(MAX_PACKET_FRAMES);
+        self.samples.clear();
+        self.samples.resize(frames * channels, 0.0);
+        Ok(Some((rate, channels, packet.pts)))
     }
 
     fn read_packet(&mut self, output: Format) -> Result<(), UnavailableReason> {

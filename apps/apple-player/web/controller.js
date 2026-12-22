@@ -225,6 +225,116 @@
     return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
   }
 
+  // The writes. Each one is a command of its own, and the method, path and query are made here from checked fields. This
+  // mirrors lib/protocol.js, like the reads above.
+  var FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
+  function favoriteCall(method, p) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    var keys = Object.keys(p);
+    if (keys.length !== 2 || keys.indexOf('type') === -1 || keys.indexOf('id') === -1) return null;
+    if (FAVORITE_TYPES.indexOf(p.type) === -1 || !browseIdValid(p.id) || p.id.length > 64) return null;
+    var params = {};
+    params['ids[' + p.type + ']'] = p.id;
+    return { method: method, path: '/v1/me/favorites', params: params };
+  }
+
+  var LIBRARY_TYPES = ['songs', 'albums'];
+  var MAX_WRITE_ITEMS = 100;
+  var MAX_PLAYLIST_NAME = 100;
+  function writeIdsValid(list, min) {
+    return Array.isArray(list) && list.length >= min && list.length <= MAX_WRITE_ITEMS && list.every(function (id) {
+      return browseIdValid(id) && id.length <= 64;
+    });
+  }
+  function onlyKeys(p, names) {
+    return !!p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).length === names.length &&
+      names.every(function (name) { return Object.prototype.hasOwnProperty.call(p, name); });
+  }
+  function trackData(songs) {
+    return songs.map(function (id) { return { id: id, type: 'songs' }; });
+  }
+  // Apple puts the songs at the end of the playlist, in this order.
+  function playlistAddCall(p) {
+    if (!onlyKeys(p, ['id', 'songs']) || !browseIdValid(p.id) || !writeIdsValid(p.songs, 1)) return null;
+    return { method: 'POST', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: {}, body: { data: trackData(p.songs) } };
+  }
+  function playlistCreateCall(p) {
+    if (!onlyKeys(p, ['name', 'songs']) || !writeIdsValid(p.songs, 0)) return null;
+    if (typeof p.name !== 'string' || p.name === '' || p.name.trim() !== p.name || Array.from(p.name).length > MAX_PLAYLIST_NAME) return null;
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(p.name)) return null;
+    var body = { attributes: { name: p.name } };
+    if (p.songs.length) body.relationships = { tracks: { data: trackData(p.songs) } };
+    return { method: 'POST', path: '/v1/me/library/playlists', params: {}, body: body };
+  }
+  // Apple documents none of these three; its own web player sends the same requests. `mode=all` takes out every copy.
+  function playlistRemoveSongCall(p) {
+    if (!onlyKeys(p, ['id', 'song']) || !browseIdValid(p.id) || !browseIdValid(p.song)) return null;
+    return { method: 'DELETE', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: { 'ids[library-songs]': p.song, mode: 'all' } };
+  }
+  function playlistNameValid(name) {
+    return typeof name === 'string' && name !== '' && name.trim() === name && Array.from(name).length <= MAX_PLAYLIST_NAME && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+  }
+  // The description and visibility go along unchanged. One the host does not know is left out, never made up.
+  function playlistRenameCall(p) {
+    var names = ['id', 'name'];
+    if (p && p.description !== undefined) names.push('description');
+    if (p && p.isPublic !== undefined) names.push('isPublic');
+    if (!onlyKeys(p, names) || !browseIdValid(p.id) || !playlistNameValid(p.name)) return null;
+    var attributes = { name: p.name };
+    if (p.description !== undefined) {
+      if (typeof p.description !== 'string' || Array.from(p.description).length > 4000) return null;
+      attributes.description = p.description;
+    }
+    if (p.isPublic !== undefined) {
+      if (typeof p.isPublic !== 'boolean') return null;
+      attributes.isPublic = p.isPublic;
+    }
+    return { method: 'PATCH', path: '/v1/me/library/playlists/' + p.id, params: p.isPublic === true ? { with: 'shared' } : {}, body: { attributes: attributes } };
+  }
+  function playlistDeleteCall(p) {
+    if (!onlyKeys(p, ['id']) || !browseIdValid(p.id)) return null;
+    return { method: 'DELETE', path: '/v1/me/library/playlists/' + p.id, params: {} };
+  }
+  // Apple replaces what the playlist holds with this list. The host has just read all of it and only moved an entry.
+  function playlistReorderCall(p) {
+    if (!onlyKeys(p, ['id', 'entries', 'videos']) || !browseIdValid(p.id)) return null;
+    if (!Array.isArray(p.entries) || p.entries.length < 2 || p.entries.length > 500 || !p.entries.every(browseIdValid)) return null;
+    var inOrder = Array.isArray(p.videos) && p.videos.every(function (at, i) {
+      return Number.isInteger(at) && at >= 0 && at < p.entries.length && (i === 0 || at > p.videos[i - 1]);
+    });
+    if (!inOrder) return null;
+    var data = p.entries.map(function (id, at) {
+      return { id: id, type: p.videos.indexOf(at) === -1 ? 'library-songs' : 'library-music-videos' };
+    });
+    return { method: 'PUT', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: {}, body: { data: data } };
+  }
+  function libraryAddCall(p) {
+    if (!onlyKeys(p, ['type', 'ids']) || LIBRARY_TYPES.indexOf(p.type) === -1 || !writeIdsValid(p.ids, 1)) return null;
+    var params = {};
+    params['ids[' + p.type + ']'] = p.ids.join(',');
+    return { method: 'POST', path: '/v1/me/library', params: params };
+  }
+  var WRITES = {
+    favoriteAdd: function (p) { return favoriteCall('POST', p); },
+    // Apple does not document this DELETE; its own web player sends the same request.
+    favoriteRemove: function (p) { return favoriteCall('DELETE', p); },
+    playlistAdd: playlistAddCall,
+    playlistCreate: playlistCreateCall,
+    playlistRemoveSong: playlistRemoveSongCall,
+    playlistRename: playlistRenameCall,
+    playlistDelete: playlistDeleteCall,
+    playlistReorder: playlistReorderCall,
+    libraryAdd: libraryAddCall,
+  };
+
+  // The HTTP status of a failed call. MusicKit keeps the response in the `data` of its error, not in a `status` of its own.
+  function failedStatus(e) {
+    var found = [e && e.status, e && e.data && e.data.status].filter(function (v) {
+      return Number.isInteger(v) && v >= 100 && v <= 599;
+    });
+    return found.length ? found[0] : undefined;
+  }
+
   function createController(deps) {
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
@@ -371,10 +481,27 @@
 
     // One MusicKit API read, shared by the legacy typed-limit apiRequest and the closed browseRequest list. Only the body
     // comes back; the request path, query and credentials never appear in an event.
-    async function sendApiRead(id, path, params) {
+    // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
+    // and they are not asked for again in this run.
+    var optionalRefused = false;
+    async function sendApiRead(id, path, params, optional) {
       try {
         var options = readOptions(path, params);
-        var res = options ? await music.api.music(path, params, options) : await music.api.music(path, params || {});
+        var read = function (query) {
+          return options ? music.api.music(path, query, options) : music.api.music(path, query || {});
+        };
+        var res;
+        if (optional && !optionalRefused) {
+          try {
+            res = await read(Object.assign({}, params, optional));
+          } catch (e) {
+            if (!e || (e.status !== 400 && e.status !== 403)) throw e;
+            res = await read(params);
+            optionalRefused = true;
+          }
+        } else {
+          res = await read(params);
+        }
         var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
         // The host refuses an event over its size limit without reading which command it answers, so the size is checked
         // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
@@ -387,6 +514,23 @@
         var status = e && typeof e.status === 'number' ? e.status : undefined;
         var out = { ok: false, code: 'api-failed' };
         if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
+        send('apiResult', out, id);
+      }
+    }
+
+    // One write. It is sent once and never again from here. Apple's answer body stays in the helper: the host learns only
+    // that Apple took the write (an empty `data`), or the status it refused it with. A failure without a status means nobody
+    // knows whether Apple took it.
+    async function sendApiWrite(id, call) {
+      try {
+        var fetchOptions = { method: call.method };
+        if (call.body) fetchOptions.body = JSON.stringify(call.body);
+        await music.api.music(call.path, call.params, { fetchOptions: fetchOptions });
+        send('apiResult', { ok: true, data: {} }, id);
+      } catch (e) {
+        var out = { ok: false, code: 'api-failed' };
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
         send('apiResult', out, id);
       }
     }
@@ -530,7 +674,7 @@
               send('authStatus', { configured: false, state: 'signedOut', reason: 'not-configured' }, id);
               return;
             }
-            sendAuth();
+            sendAuth(undefined, undefined, id);
             sendState();
             sendNowPlaying();
             sendQueue();
@@ -548,7 +692,31 @@
               send('error', { code: 'bad-payload', message: 'unsupported browse request' }, id);
               return;
             }
-            await sendApiRead(id, browse.path, browse.params);
+            // Apple's popular-song value (meta.popularity on each track), which its web player asks for on album pages.
+            var extra = p.shape === 'catalogAlbumTracks' ? { 'meta[albums:tracks]': 'popularity' } : undefined;
+            await sendApiRead(id, browse.path, browse.params, extra);
+            return;
+          }
+          case 'favoriteAdd':
+          case 'favoriteRemove':
+          case 'playlistAdd':
+          case 'playlistCreate':
+          case 'playlistRemoveSong':
+          case 'playlistRename':
+          case 'playlistDelete':
+          case 'playlistReorder':
+          case 'libraryAdd': {
+            if (!needMusic(id)) return;
+            var write = WRITES[cmd.op](p);
+            if (!write) {
+              send('error', { code: 'bad-payload', message: 'unsupported write' }, id);
+              return;
+            }
+            if (!music.isAuthorized) {
+              send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
+              return;
+            }
+            await sendApiWrite(id, write);
             return;
           }
           default:

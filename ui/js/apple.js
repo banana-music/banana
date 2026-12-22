@@ -1,10 +1,11 @@
+import {dropFavorites} from './appleFavorites.js';
 import {dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
 import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
 import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
-import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeStatus} from './logic/appleText.js';
+import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, STATE_LINES, describeStatus} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
-import {parseSearchQuery} from './logic/searchDiscovery.js';
+import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {Lib, curSong, inPlayer, isLocal, song, songFromMeta} from './state.js';
@@ -36,6 +37,9 @@ export const AP = {
 };
 export const appleOn = () => AP.status !== null;
 export const appleConnected = () => AP.status !== null && AP.status.state === 'connected';
+/* Connect is only for a player that says nobody is signed in. Until then the line says where the player stands. */
+export const appleStarting = () => !!AP.status && (AP.status.state === 'starting' || AP.status.state === 'recovering');
+export const appleBusyLine = () => !AP.status || AP.status.state === 'signedOut' || AP.status.state === 'connected' ? null : STATE_LINES[AP.status.state];
 export const isApple = id => !!(song(id) && song(id).apple);
 export const appleCurrent = () => { const s = curSong(); return !!(s && s.apple); };
 export const signInReady = () => !!AP.status && AP.status.state === 'signedOut' && u32(AP.status.click) && AP.sent !== AP.status.click;
@@ -59,7 +63,7 @@ export function onAppleStatus(p) {
  const was = AP.status && AP.status.state;
  AP.status = st;
  clearWait();
- if (st.state !== 'connected') { dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
+ if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
  repaintCard();
@@ -132,11 +136,8 @@ function remember(entry) {
   retire(AP.cache.get(oldest)); AP.cache.delete(oldest);
  }
 }
-/* The card and Apple search show only the free-text part of a field-tag query; `lyrics:` stays unavailable. */
-const searchTerm = term => {
- const p = parseSearchQuery(String(term ?? ''));
- return p.lyrics ? '' : p.freeText;
-};
+/* Apple is asked for the text and the name tags of a query (see appleText); `lyrics:` stays unavailable. */
+const searchTerm = term => appleText(String(term ?? ''));
 export const searchOf = q => AP.cache.get(clipQuery(searchTerm(q))) || null;
 
 /* Sends one search for `term` and starts its entry. Asking again for the same text starts it over; other queries are left as
@@ -219,6 +220,7 @@ export function onAppleSearchFailed(p) {
    else what that query's own search has. A query nobody asked yet shows nothing. */
 export function appleSearchHtml(q) {
  if (!appleOn()) return '';
+ if (appleStarting()) return '<section class="sec" aria-label="Apple Music"><p class="scmsg" role="status">' + esc(appleBusyLine()) + '</p></section>';
  if (!appleConnected()) return '<section class="sec" aria-label="Apple Music"><p class="scmsg">' + esc(SEARCH_LINES.notConnected) + ' <button class="textlink" data-act="appleSettings">' + esc(SEARCH_LINES.openSettings) + '</button></p></section>';
  const s = searchOf(q);
  let body = '';

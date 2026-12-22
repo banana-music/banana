@@ -50,11 +50,51 @@ pub struct LibraryPlaylist {
     pub title: PlainText,
     pub curator: Option<PlainText>,
     pub can_edit: Option<bool>,
+    /// Whether the listener may delete it. Apple does not document this flag, so anything but a boolean is `None`.
+    pub can_delete: Option<bool>,
     pub has_catalog: Option<bool>,
     pub is_public: Option<bool>,
     pub date_added: Option<PlainText>,
     pub artwork: Option<ArtworkTemplate>,
     pub track_count: Option<u32>,
+}
+
+/// What a library playlist holds beside its name, read right before a rename so that Apple gets it back unchanged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LibraryPlaylistDetails {
+    pub can_edit: Option<bool>,
+    pub is_public: Option<bool>,
+    /// The whole text as Apple keeps it, with its line breaks.
+    pub description: Option<String>,
+}
+
+/// The description is the listener's own text, so it is left out.
+impl std::fmt::Debug for LibraryPlaylistDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LibraryPlaylistDetails")
+            .field("can_edit", &self.can_edit)
+            .field("is_public", &self.is_public)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One entry of a library playlist as Apple keeps it, for sending the whole list back in another order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistEntry {
+    pub library_id: LibraryId,
+    /// A music video. Everything else a playlist holds here is a song.
+    pub video: bool,
+    /// The catalog song it stands for, when Apple says so.
+    pub catalog: Option<CatalogId>,
+}
+
+/// One page of the entries of a library playlist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistOrderPage {
+    pub entries: Vec<PlaylistEntry>,
+    pub total: Option<u32>,
+    /// Whether another page follows, right behind this one.
+    pub more: bool,
 }
 
 /// One page of the listener's library songs.
@@ -105,7 +145,10 @@ pub(super) fn library_song_from(obj: &Map<String, Value>) -> Option<LibrarySong>
     let library_id = LibraryId::new(id).ok()?;
     let attrs = obj.get("attributes").and_then(Value::as_object)?;
     let title = clean_required(attrs, "name")?;
-    let artist = clean_required(attrs, "artistName")?;
+    // An upload may name no artist. The song is still the listener's, so it is listed with an empty one.
+    let artist = clean_optional(attrs, "artistName")
+        .ok()?
+        .unwrap_or_else(|| clean_text(""));
     let album = clean_optional(attrs, "albumName").ok()?;
     let duration_ms = optional_duration(attrs).ok()?;
     let in_favorites = optional_bool_field(attrs, "inFavorites").ok()?;
@@ -220,6 +263,7 @@ pub(super) fn library_playlist_from(obj: &Map<String, Value>) -> Option<LibraryP
     let title = clean_required(attrs, "name")?;
     let curator = clean_optional(attrs, "curatorName").ok()?;
     let can_edit = optional_bool_field(attrs, "canEdit").ok()?;
+    let can_delete = optional_bool_field(attrs, "canDelete").ok().flatten();
     let has_catalog = optional_bool_field(attrs, "hasCatalog").ok()?;
     let is_public = optional_bool_field(attrs, "isPublic").ok()?;
     let date_added = clean_optional(attrs, "dateAdded").ok()?;
@@ -229,6 +273,7 @@ pub(super) fn library_playlist_from(obj: &Map<String, Value>) -> Option<LibraryP
         title,
         curator,
         can_edit,
+        can_delete,
         has_catalog,
         is_public,
         date_added,
@@ -441,6 +486,120 @@ pub fn parse_library_playlists(
         &filters,
     );
     Ok(page)
+}
+
+/// `GET /v1/me/library/playlists/{id}`. An answer about another playlist, or a field in a form that is not known, is an error:
+/// what cannot be read cannot be sent back unchanged.
+pub fn parse_library_playlist_details(
+    value: &Value,
+    id: &str,
+) -> Result<LibraryPlaylistDetails, AppleJsonError> {
+    let wrong = AppleJsonError::WrongShape;
+    let item = value
+        .get("data")
+        .and_then(Value::as_array)
+        .filter(|data| data.len() == 1)
+        .and_then(|data| data[0].as_object())
+        .filter(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        .ok_or(AppleJsonError::WrongShape)?;
+    let attrs = item
+        .get("attributes")
+        .and_then(Value::as_object)
+        .ok_or(AppleJsonError::WrongShape)?;
+    let flag = |key| optional_bool_field(attrs, key).map_err(|()| AppleJsonError::WrongShape);
+    let description = match attrs.get("description") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(text)) => match text.get("standard") {
+            Some(Value::String(text)) => Some(text.clone()),
+            _ => return Err(wrong),
+        },
+        Some(_) => return Err(wrong),
+    };
+    Ok(LibraryPlaylistDetails {
+        can_edit: flag("canEdit")?,
+        is_public: flag("isPublic")?,
+        description,
+    })
+}
+
+/// `GET /v1/me/library/playlists/{id}/tracks`, for sending the list back in another order. An entry left out would be gone from
+/// the playlist, so nothing is skipped here: an entry that is not known, a next link that does not go on right behind this
+/// page, and a list that may be cut off are all errors.
+pub fn parse_library_playlist_order(
+    value: &Value,
+    playlist_id: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<PlaylistOrderPage, AppleJsonError> {
+    let wrong = || AppleJsonError::WrongShape;
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(wrong)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let entries: Vec<_> = data
+        .iter()
+        .map(|item| {
+            let library_id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| is_apple_resource_id(id))
+                .and_then(|id| LibraryId::new(id).ok())?;
+            let video = match item.get("type").and_then(Value::as_str)? {
+                "library-songs" => false,
+                "library-music-videos" => true,
+                _ => return None,
+            };
+            let catalog = item
+                .pointer("/attributes/playParams/catalogId")
+                .and_then(Value::as_str)
+                .filter(|id| is_catalog_song_id(id))
+                .and_then(|id| CatalogId::new(id).ok());
+            Some(PlaylistEntry {
+                library_id,
+                video,
+                catalog,
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(wrong)?;
+    let end = u32::try_from(entries.len())
+        .ok()
+        .and_then(|count| offset.checked_add(count))
+        .ok_or_else(wrong)?;
+    let total = meta_total(root);
+    let more = match root.get("next") {
+        None | Some(Value::Null) => {
+            let whole = match total {
+                Some(total) => total == end,
+                None => entries.len() < usize::from(limit),
+            };
+            if !whole {
+                return Err(wrong());
+            }
+            false
+        }
+        Some(_) => {
+            let path = format!("/v1/me/library/playlists/{playlist_id}/tracks");
+            let filters = NextFilters {
+                limit: Some(limit),
+                ..NextFilters::default()
+            };
+            let next = page_next(root, &path, &["limit", "l"], offset, &filters);
+            if entries.is_empty() || next != Some(end) {
+                return Err(wrong());
+            }
+            true
+        }
+    };
+    Ok(PlaylistOrderPage {
+        entries,
+        total,
+        more,
+    })
 }
 
 /// `GET /v1/me/library/playlists/{id}/tracks`.

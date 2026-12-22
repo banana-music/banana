@@ -1,0 +1,149 @@
+use super::*;
+use banana_ipc::AppleFavoriteResult as Told;
+
+fn like(request: u32, song: &str) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::Favorite {
+        request,
+        song: CatalogId::new(song).expect("id"),
+    }])
+}
+
+fn told(out: &[WorkerOut]) -> Vec<(u32, Told)> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::Favorite { request, result } => Some((*request, *result)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn signed_in(timeout: Duration) -> Rig {
+    let mut rig = new_rig_with_config(&[], 4, timeout);
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    rig
+}
+
+fn sent(rig: &Rig) -> Vec<String> {
+    rig.link.0.lock().unwrap().favorites_sent.clone()
+}
+
+fn checks(rig: &Rig) -> usize {
+    rig.link.0.lock().unwrap().favorite_checks
+}
+
+#[test]
+fn a_like_is_written_once_and_told() {
+    let mut rig = signed_in(Duration::from_secs(5));
+    let mut out = rig.send(like(7, "101"));
+    out.extend(rig.until(|seen| !told(seen).is_empty()));
+    assert_eq!(told(&out), [(7, Told::Added)]);
+    rig.drain(Duration::from_millis(60));
+    assert_eq!(sent(&rig), ["101"]);
+    assert_eq!(checks(&rig), 0, "a clear answer needs no second look");
+}
+
+#[test]
+fn apples_refusals_are_told_apart_from_a_rate_limit_and_nothing_is_sent_again() {
+    for (status, expected) in [
+        (400, Told::Refused),
+        (401, Told::Refused),
+        (403, Told::Refused),
+        (404, Told::Refused),
+        (429, Told::AppleBusy),
+    ] {
+        let mut rig = signed_in(Duration::from_secs(5));
+        rig.link
+            .0
+            .lock()
+            .unwrap()
+            .favorite_replies
+            .push_back(Some(status));
+        rig.send(like(7, "101"));
+        let out = rig.until(|seen| !told(seen).is_empty());
+        assert_eq!(told(&out), [(7, expected)], "{status}");
+        rig.drain(Duration::from_millis(60));
+        assert_eq!(sent(&rig), ["101"], "{status}");
+        assert_eq!(checks(&rig), 0, "{status}");
+    }
+}
+
+/// After a timeout, a server error or a failure on the way nobody knows whether Apple kept the like: one read, no resend.
+#[test]
+fn an_unclear_answer_is_checked_once_and_never_sent_again() {
+    for reply in [None, Some(408), Some(500), Some(0)] {
+        for (kept, expected) in [
+            (Some(true), Told::Added),
+            (Some(false), Told::Unconfirmed),
+            (None, Told::Unconfirmed),
+        ] {
+            let mut rig = signed_in(Duration::from_millis(150));
+            {
+                let mut a = rig.link.0.lock().unwrap();
+                a.favorite_silent = reply.is_none();
+                a.favorite_replies.push_back(reply);
+                a.in_favorites = kept;
+            }
+            rig.send(like(7, "101"));
+            let out = rig.until(|seen| !told(seen).is_empty());
+            assert_eq!(told(&out), [(7, expected)], "{reply:?} {kept:?}");
+            rig.drain(Duration::from_millis(60));
+            assert_eq!(sent(&rig), ["101"]);
+            assert_eq!(checks(&rig), 1);
+        }
+    }
+}
+
+#[test]
+fn likes_go_one_at_a_time_in_the_order_of_the_clicks() {
+    let mut rig = signed_in(Duration::from_millis(300));
+    rig.link.0.lock().unwrap().favorite_silent = true;
+    rig.link.0.lock().unwrap().in_favorites = Some(true);
+    rig.send(like(7, "101"));
+    rig.send(like(8, "102"));
+    rig.drain(Duration::from_millis(60));
+    assert_eq!(sent(&rig), ["101"], "the second waits for the first");
+    let out = rig.until(|seen| told(seen).len() == 2);
+    assert_eq!(told(&out), [(7, Told::Added), (8, Told::Added)]);
+    assert_eq!(sent(&rig), ["101", "102"]);
+}
+
+#[test]
+fn a_like_waits_for_a_free_slot_and_is_told_busy_when_none_comes() {
+    let mut rig = new_rig_with_config(&[], 1, Duration::from_secs(30));
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    rig.link.0.lock().unwrap().hold_search = true;
+    rig.send(search(3));
+    let out = rig.send(like(7, "101"));
+    assert!(told(&out).is_empty());
+    assert!(sent(&rig).is_empty(), "the only slot is taken");
+    rig.release_search();
+    let out = rig.until(|seen| !told(seen).is_empty());
+    assert_eq!(told(&out), [(7, Told::Added)]);
+}
+
+#[test]
+fn a_like_is_not_sent_without_a_sign_in_or_into_the_next_account() {
+    let mut rig = new_rig(&[]);
+    let out = rig.send(like(7, "101"));
+    assert_eq!(told(&out), [(7, Told::AppleUnavailable)]);
+    assert!(sent(&rig).is_empty());
+
+    let mut rig = signed_in(Duration::from_millis(300));
+    rig.link.0.lock().unwrap().favorite_silent = true;
+    rig.send(like(7, "101"));
+    rig.send(like(8, "102"));
+    rig.send(auth(AuthState::SignedOut));
+    rig.link.0.lock().unwrap().favorite_silent = false;
+    rig.send(auth(AuthState::SignedIn));
+    let out = rig.drain(Duration::from_millis(500));
+    assert!(told(&out).is_empty(), "the host ended both requests itself");
+    assert_eq!(
+        sent(&rig),
+        ["101"],
+        "the waiting like died with its account"
+    );
+    assert_eq!(checks(&rig), 0);
+}

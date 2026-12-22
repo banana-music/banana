@@ -125,6 +125,20 @@ fn a_good_manifest_is_read_with_its_text_cleaned_and_capabilities_sorted() {
     assert_eq!(parse(&noisy).unwrap().name.as_str(), "SoundCloud");
 }
 
+/// A cut disclaimer would hide its end from the user, and most scripts take two or three bytes for a letter.
+#[test]
+fn a_disclaimer_of_600_characters_is_shown_whole_in_every_script() {
+    for letter in ["a", "\u{e9}", "\u{416}", "\u{639}", "\u{905}", "\u{65e5}"] {
+        let full = letter.repeat(600);
+        let mut value = manifest_json();
+        value["disclaimer"] = json!(full);
+        assert_eq!(parse(&value).unwrap().disclaimer, full, "{letter}");
+    }
+    let mut value = manifest_json();
+    value["disclaimer"] = json!("  Use at\u{7} your own risk. ");
+    assert_eq!(parse(&value).unwrap().disclaimer, "Use at your own risk.");
+}
+
 #[test]
 fn every_manifest_field_is_checked() {
     let bad: Vec<(&str, serde_json::Value)> = vec![
@@ -141,6 +155,9 @@ fn every_manifest_field_is_checked() {
         ("/kind", json!("plugin")),
         ("/disclaimer", json!("")),
         ("/disclaimer", json!("x".repeat(601))),
+        ("/disclaimer", json!("\u{65e5}".repeat(601))),
+        // 600 characters, but more bytes than every script in everyday use needs for them.
+        ("/disclaimer", json!("\u{1f34c}".repeat(600))),
         ("/description", json!("x".repeat(301))),
         ("/homepage", json!("http://example.test")),
         ("/homepage", json!("https://exa mple.test")),
@@ -267,6 +284,12 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
     assert!(removed.changed);
     assert_eq!(removed.sandboxes, ["gone", "off-then-gone"]);
     assert_eq!(enabled.pinned("gone"), None);
+    // A sandbox that could not be removed is named again, until it is gone. That alone is nothing to save.
+    enabled.sandbox_removed("off-then-gone");
+    let again = enabled.remove_deleted(|id| id != "soundcloud-web");
+    assert_eq!(again.sandboxes, ["gone"]);
+    assert!(!again.changed);
+    enabled.sandbox_removed("gone");
     assert_eq!(
         enabled.remove_deleted(|id| id != "soundcloud-web"),
         Removed::default()
