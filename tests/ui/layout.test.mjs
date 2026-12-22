@@ -320,6 +320,8 @@ test('the playing indicator is the supplied now-playing mark, bounces only while
   const steps = rawMark.match(/^ +[\d.]+% \{.*\}$/gm);
   assert.equal(steps.length, 12 * 2 * 25);
   for (const step of steps) assert.match(step, /\{ transform: translateY\(-?[\d.]+%\); \}$/);
+  // The bars are spans too: a row rule that hides the number must not reach inside the mark.
+  assert.doesNotMatch(css['search.css'], /\.findNum span/);
   assert.match(css['tracks.css'], /\.bn-np\{overflow:visible\}/);
   assert.match(css['tracks.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
   assert.match(css['tracks.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);

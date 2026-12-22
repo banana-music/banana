@@ -132,7 +132,7 @@
 .findTrack>div{min-width:0}
 .findTrack>div>button{display:block;max-width:100%;color:var(--text);font-size:15px;font-weight:600;margin-bottom:3px}
 .findNum,.findHead>span:first-child{display:grid;place-items:center;height:100%}
-.findNum svg:not(.bn-still),.playing .findNum span,.findRow:hover .findNum span{display:none}
+.findNum svg:not(.bn-still),.playing .findNum>span,.findRow:hover .findNum>span{display:none}
 .findRow:hover .findNum svg:not(.bn-np,.bn-still){display:block;width:16px;color:var(--text)}
 /* The playing song shows the brand mark in place of its number, as the other song lists do. */
 .findNum .bn-np{display:none}
@@ -151,7 +151,7 @@
 /* The song's link is being read: its play button pulses until it starts. */
 [aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){animation:findBusy 1s ease-in-out infinite alternate}
 .findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){display:block;width:16px;color:var(--text)}
-.findRow[aria-busy="true"] .findNum span{display:none}
+.findRow[aria-busy="true"] .findNum>span{display:none}
 @keyframes findBusy{to{opacity:.35}}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
 @container (max-width:600px){.findAlbum{display:none}.full .findRow,.full.noalbum .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
