@@ -1,7 +1,7 @@
 //! Crate-level tests: the host gate and its confinement, the state machine, the protocol, and the supervisor against the fake
 //! helper.
 
-use crate::integrity::{HelperFiles, tests::Folder};
+use crate::integrity::{HelperFiles, PROGRAM, tests::Folder};
 use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
@@ -2170,14 +2170,14 @@ fn stderr_of_a_failing_helper_is_kept_locally_and_scrubbed() {
     handle.shutdown();
 }
 
-/// An installed helper: the fake one as `electron.exe`, with its app folder beside it, and the list packaging would write.
+/// An installed helper: the fake one under the packaged name, with its app folder beside it, and the list packaging would write.
 fn installed() -> (Folder, SupervisorConfig) {
     let exe = std::fs::read(fake_exe()).expect("fake helper");
-    let folder = Folder::new(&[("electron.exe", &exe), ("app/mode", b"normal")]);
-    let list = folder.list(&["electron.exe", "app/mode"]);
+    let folder = Folder::new(&[(PROGRAM, &exe), ("app/mode", b"normal")]);
+    let list = folder.list(&[PROGRAM, "app/mode"]);
     let config = SupervisorConfig {
         spec: SpawnSpec {
-            electron_exe: folder.0.join("electron.exe"),
+            electron_exe: folder.0.join(PROGRAM),
             app_dir: folder.0.join("app"),
             data_dir: folder.0.with_extension("data"),
             files: Some(HelperFiles::parse(&list).expect("list")),
@@ -4431,4 +4431,29 @@ fn a_helper_process_that_answers_is_kept() {
     eventually(|| sb.read("received.log").matches("getState").count() >= 4);
     assert_eq!(handle.processes_started(), 1);
     handle.shutdown();
+}
+
+#[test]
+fn the_output_command_names_the_device_and_its_status_parses() {
+    let device = |nth, of| banana_playback::WebDevice {
+        name: "Speakers \"A\"".into(),
+        nth,
+        of,
+    };
+    let command = |device| Command::Output(banana_playback::WebOutput { seq: 4, device });
+    let line = |command: Command| String::from_utf8(command.encode(9).unwrap().as_bytes().to_vec());
+    assert_eq!(
+        line(command(Some(device(1, 2)))).unwrap(),
+        "{\"v\":1,\"id\":9,\"op\":\"output\",\"payload\":{\"seq\":4,\"device\":{\"name\":\"Speakers \\\"A\\\"\",\"nth\":1,\"of\":2}}}\n"
+    );
+    assert_eq!(
+        line(command(None)).unwrap(),
+        "{\"v\":1,\"id\":9,\"op\":\"output\",\"payload\":{\"seq\":4,\"device\":null}}\n"
+    );
+    assert!(command(Some(device(2, 2))).encode(9).is_err());
+    let status = parse_event(r#"{"v":1,"op":"outputStatus","payload":{"seq":4,"ok":false}}"#);
+    assert!(matches!(
+        status.unwrap().event,
+        Event::OutputStatus(OutputStatus { seq: 4, ok: false })
+    ));
 }

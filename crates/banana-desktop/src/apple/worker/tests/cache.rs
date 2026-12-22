@@ -1,102 +1,53 @@
 use super::*;
+use crate::apple::worker::browse_pages;
 
 #[test]
-fn the_cache_keeps_eight_pages_per_collection_and_evicts_the_oldest_on_page_nine() {
+fn the_library_songs_keep_two_thousand_rows_and_then_drop_the_oldest_page() {
     let mut rig = new_rig(&[]);
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
+    let limit = browse_pages::page_limit(&BrowseCollectionKey::LibrarySongs);
+    assert_eq!(limit * BROWSE_PAGE_ROWS, 2_000);
+    assert_eq!(
+        browse_pages::page_limit(&BrowseCollectionKey::LibraryAlbums),
+        MAX_BROWSE_PAGES_PER_COLLECTION
+    );
+    let songs = |cursor: Option<String>| AppleBrowseRequest {
+        cursor,
+        ..req(AppleBrowseView::LibrarySongs)
+    };
+    let offsets = |rig: &Rig| -> Vec<u32> {
+        rig.worker.browse.collections[&BrowseCollectionKey::LibrarySongs]
+            .pages
+            .iter()
+            .map(|page| page.offset)
+            .collect()
+    };
 
-    // Eight pages of one collection are 200 rows, the page's list cap: all eight records, cursors and scopes stay
-    // live until a ninth page is stored.
-    let mut cursor: Option<String> = None;
-    let mut scopes = Vec::new();
-    let mut retired_scopes = Vec::new();
-    for n in 0..8u32 {
-        let id = 100 + n;
-        let out = rig.browse(
-            id,
-            AppleBrowseRequest {
-                view: AppleBrowseView::LibrarySongs,
-                detail: None,
-                cursor: cursor.take(),
-                refresh: false,
-                query: None,
-            },
-        );
-        retired_scopes.extend(retired(&out));
-        let page = page_for(&out, id).unwrap_or_else(|| panic!("page {n} failed: {out:?}"));
+    let (mut cursor, mut scopes) = (None, Vec::new());
+    for n in 0..limit as u32 {
+        let out = rig.browse(1000 + n, songs(cursor.take()));
+        assert!(retired(&out).is_empty(), "page {n} drops no other page");
+        let page = page_for(&out, 1000 + n).unwrap_or_else(|| panic!("page {n} failed: {out:?}"));
         scopes.push(page.2);
         cursor = page.5;
     }
-    assert_eq!(scopes.len(), 8);
-    assert!(
-        retired_scopes.is_empty(),
-        "eight pages are all usable without scope retirement"
-    );
-    let songs = rig
-        .worker
-        .browse
-        .collections
-        .get(&BrowseCollectionKey::LibrarySongs)
-        .expect("library songs collection");
-    assert_eq!(
-        songs
-            .pages
-            .iter()
-            .map(|page| page.offset)
-            .collect::<Vec<_>>(),
-        [0, 25, 50, 75, 100, 125, 150, 175]
-    );
-    assert_eq!(songs.pages.len(), MAX_BROWSE_PAGES_PER_COLLECTION);
-    assert!(rig.worker.browse.total_bytes <= BROWSE_CACHE_BYTES);
-    let live_cursor = cursor.expect("cursor from the eighth page");
+    assert_eq!(offsets(&rig).len(), limit);
+    let live_cursor = cursor.expect("cursor from the last kept page");
     assert!(rig.worker.browse.cursors.contains_key(&live_cursor));
     // The first page is still cached too: a warm visit serves it without a new upstream read.
     let sent_before = rig.browse_sent().len();
-    let cached = page_for(&rig.browse(198, req(AppleBrowseView::LibrarySongs)), 198)
-        .expect("cached first page");
+    let cached = page_for(&rig.browse(1900, songs(None)), 1900).expect("cached first page");
     assert_eq!(cached.2, scopes[0]);
-    assert_eq!(
-        rig.browse_sent().len(),
-        sent_before,
-        "eight cached pages stay usable"
-    );
+    assert_eq!(rig.browse_sent().len(), sent_before);
 
-    // Page nine fits in the same eight-record cache only by evicting page one and retiring its host scope; the
-    // newest eight pages remain cached.
-    let out = rig.browse(
-        150,
-        AppleBrowseRequest {
-            view: AppleBrowseView::LibrarySongs,
-            detail: None,
-            cursor: Some(live_cursor.clone()),
-            refresh: false,
-            query: None,
-        },
-    );
-    let page = page_for(&out, 150).expect("page nine");
-    assert_eq!(
-        retired(&out),
-        [scopes[0]],
-        "page nine evicts only the oldest page"
-    );
-    assert_eq!(page.4.len(), 1);
-    assert!(page.5.is_none(), "the fixture's ninth page is its last");
-    let songs = rig
-        .worker
-        .browse
-        .collections
-        .get(&BrowseCollectionKey::LibrarySongs)
-        .expect("library songs collection");
-    assert_eq!(
-        songs
-            .pages
-            .iter()
-            .map(|page| page.offset)
-            .collect::<Vec<_>>(),
-        [25, 50, 75, 100, 125, 150, 175, 200]
-    );
-    assert_eq!(songs.pages.len(), MAX_BROWSE_PAGES_PER_COLLECTION);
+    // One page more fits only by dropping page one and retiring its host scope.
+    let out = rig.browse(1901, songs(Some(live_cursor.clone())));
+    let page = page_for(&out, 1901).expect("one page more");
+    assert_eq!(retired(&out), [scopes[0]], "only the oldest page goes");
+    assert!(page.5.is_none(), "the fixture's last page");
+    let kept = offsets(&rig);
+    assert_eq!((kept.len(), kept[0], kept[limit - 1]), (limit, 25, 2_000));
     assert!(!rig.worker.browse.cursors.contains_key(&live_cursor));
 }
 
@@ -233,7 +184,9 @@ fn live_collections_survive_detail_opens_and_evict_only_past_sixteen() {
         },
     );
     assert!(page_for(&out, 143).is_some());
-    assert!(rig.worker.browse.total_bytes <= BROWSE_CACHE_BYTES);
+    // The library songs have a page limit of their own and are not counted.
+    let songs = rig.worker.browse.collections[&BrowseCollectionKey::LibrarySongs].bytes;
+    assert!(rig.worker.browse.total_bytes - songs <= BROWSE_CACHE_BYTES);
     assert!(rig.worker.browse.collections.len() <= MAX_BROWSE_COLLECTIONS);
     assert!(
         !retired(&out).is_empty(),

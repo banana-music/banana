@@ -32,7 +32,18 @@
     send: send,
   });
 
+  // Before MusicKit is loaded, so whatever it makes sound with is seen.
+  var output = window.BananaOutputKit.install(window, function (status) {
+    send('outputStatus', status);
+  });
+  // Other code in this page that makes its own AudioContext hands it in here.
+  window.BananaOutput = output;
+
   bridge.onCommand(function (cmd) {
+    if (cmd && cmd.op === 'output') {
+      output.set(cmd.payload);
+      return;
+    }
     controller.handleCommand(cmd);
   });
 

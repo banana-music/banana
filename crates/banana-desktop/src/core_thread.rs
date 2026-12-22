@@ -179,6 +179,11 @@ pub enum CoreMsg {
         path: Option<String>,
     },
     SoundCloudReport(PlayerReport),
+    /// Whether the SoundCloud player plays on the output it was given as number `seq`.
+    SoundCloudOutput {
+        seq: u32,
+        ok: bool,
+    },
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
     RootAdded(String),
@@ -237,6 +242,8 @@ pub enum CoreMsg {
 pub enum CoreEvent {
     Deliver(Vec<Outbound>),
     SoundCloud(Vec<PlayerCommand>),
+    /// The output device for the SoundCloud player. Sent before that player's commands.
+    SoundCloudOutput(banana_playback::WebOutput),
     /// A SoundCloud playlist for the shell to read in its hidden widget. It answers with
     /// [`CoreMsg::SoundCloudListing`], once.
     SoundCloudList(ListRequest),
@@ -704,6 +711,7 @@ impl PlaybackFile {
         let queue_changed = self.saved.as_ref().is_none_or(|saved| {
             saved.current != state.current
                 || saved.up_next != state.up_next
+                || saved.auto != state.auto
                 || saved.shuffle != state.shuffle
                 || saved.repeat != state.repeat
         });
@@ -1174,6 +1182,12 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::SoundCloudOutput { seq, ok }) => {
+                let player = banana_ipc::settings::WebPlayer::SoundCloud;
+                if !deliver(&mut sink, router.report_web_output(player, seq, ok)) {
+                    break;
+                }
+            }
             Ok(CoreMsg::ReplyError(code)) => {
                 if !sink(CoreEvent::Deliver(vec![Outbound::Error { code }])) {
                     break;
@@ -1483,6 +1497,11 @@ fn run(
         }
         let saved = flush_listener(&mut router, &mut listener, now, false);
         if !deliver(&mut sink, saved) {
+            break;
+        }
+        if let Some(output) = router.take_soundcloud_output()
+            && !sink(CoreEvent::SoundCloudOutput(output))
+        {
             break;
         }
         let commands = router.take_soundcloud_commands();

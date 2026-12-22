@@ -39,7 +39,7 @@ test('Library source and section and Liked filters live in history; Back and For
  assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('apple')), { name: 'library', source: 'apple', section: 'songs' });
  assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('soundcloud')), { name: 'library', source: 'soundcloud', section: 'playlists' });
  assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('elsewhere')), { name: 'library', source: 'pc' });
- assert.match(main, /case 'likedFilter': go\(likedRoute\(b\.dataset\.filter\)\); break;/);
+ assert.match(main, /case 'likedFilter': go\(likedRoute\(b\.dataset\.filter, store\.likedAppleList\)\); break;/);
  // The single Apple Music shortcut is gone: sidebar Apple rows are browse controls handled by browseAct.
  assert.doesNotMatch(main, /appleSidebarPlaylists/);
  assert.doesNotMatch(main, /case 'appleSidebarOpen'|case 'appleSidebarRetry'/, 'they fall through to browseAct');
