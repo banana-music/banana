@@ -1357,6 +1357,91 @@ fn crossfade_overlaps_the_end_of_one_song_with_the_start_of_the_next() {
     );
 }
 
+fn fades(reports: &[PlayerReport]) -> Vec<(u64, u32)> {
+    reports
+        .iter()
+        .filter_map(|report| match report {
+            PlayerReport::Crossfade { entry, duration_ms } => Some((entry.get(), *duration_ms)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The page fades the covers with the sound, so it hears when a mix starts, how long it is and when it is over.
+#[test]
+fn a_crossfade_is_announced_as_it_is_heard_and_once_more_when_it_is_over() {
+    // The second pair: a next song that really has 0.4 s, whatever its stored length says. The mix ends with it.
+    for (next_ms, stored_ms, ended_after_ms) in [(3_000, 3_000, 1_000), (400, 3_000, 400)] {
+        let files = Fixtures::new();
+        let first = files.write("a.wav", &wav(RATE, RATE * 3, |_| 16_384));
+        let second = files.write("b.wav", &wav(RATE, RATE * next_ms / 1000, |_| 8_192));
+        let mut harness = Harness::new([(1, first), (2, second)]);
+        harness.engine.set_sound(&crossfade(1));
+        harness.load(1, timed(1, 3_000), [Some(timed(2, stored_ms)), None], true);
+        harness.primed();
+        harness.advance(1_900);
+        assert_eq!(fades(&harness.reports), [], "queued, but not heard yet");
+        harness.advance(200);
+        harness.until(|reports| {
+            reports.contains(&PlayerReport::Started {
+                entry: slot(2).entry,
+            })
+        });
+        let announced = fades(&harness.reports);
+        assert_eq!(announced.len(), 1);
+        assert_eq!(announced[0].0, 2);
+        // An early end that is already known is said at once; otherwise the length is the one chosen.
+        let ms = announced[0].1;
+        assert!(ms == 1_000 || (next_ms == 400 && (400..=410).contains(&ms)));
+        let at = |wanted: &PlayerReport| harness.reports.iter().position(|r| r == wanted);
+        assert!(
+            at(&PlayerReport::Crossfade {
+                entry: slot(2).entry,
+                duration_ms: ms
+            }) < at(&PlayerReport::Started {
+                entry: slot(2).entry
+            }),
+            "the song that starts is already known to fade in"
+        );
+        harness.advance(ended_after_ms - 200);
+        assert_eq!(fades(&harness.reports).len(), 1, "still fading");
+        harness.advance(200);
+        harness.until(|reports| fades(reports).len() == 2);
+        assert_eq!(fades(&harness.reports), [(2, ms), (2, 0)]);
+    }
+}
+
+#[test]
+fn a_seek_another_song_or_crossfade_off_ends_the_announced_fade() {
+    for end in ["seek", "song", "off", "pause"] {
+        let files = Fixtures::new();
+        let (first, second) = two_levels(&files);
+        let mut harness = Harness::new([(1, first.clone()), (2, second), (3, first)]);
+        harness.engine.set_sound(&crossfade(1));
+        harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+        harness.primed();
+        harness.advance(2_200);
+        harness.until(|reports| fades(reports).len() == 1);
+        match end {
+            "seek" => harness.send(PlayerCommand::Seek { position_ms: 1_500 }),
+            "song" => harness.load(2, timed(3, 3_000), [None, None], true),
+            "off" => harness.engine.set_sound(&SoundSettings::default()),
+            _ => {
+                harness.send(PlayerCommand::Pause);
+                harness.until(|reports| {
+                    reports
+                        .iter()
+                        .any(|r| matches!(r, PlayerReport::Paused { .. }))
+                });
+                assert_eq!(fades(&harness.reports).len(), 1, "a pause holds it");
+                continue;
+            }
+        }
+        harness.until(|reports| fades(reports).len() == 2);
+        assert_eq!(fades(&harness.reports), [(2, 1_000), (2, 0)], "{end}");
+    }
+}
+
 #[test]
 fn with_crossfade_off_or_no_known_length_the_songs_still_follow_each_other_without_a_gap() {
     for (sound, first, second, label) in [

@@ -315,7 +315,7 @@ export function flushSave() {
  clearTimeout(saveTimer); saveTimer = 0; write(true);
 }
 
-export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
+export const S = {cur: null, playing: false, playPending: false, fadeMs: 0, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 /* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
    Repeat one restarting the same entry at its end. Never persisted. */
 export const seekMarker = {count: 0};

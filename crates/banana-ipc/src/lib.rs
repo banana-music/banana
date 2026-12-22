@@ -2241,7 +2241,8 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
     let report = parse(payload)?;
     if matches!(
         report,
-        banana_core::player::PlayerReport::Duration { .. }
+        banana_core::player::PlayerReport::Crossfade { .. }
+            | banana_core::player::PlayerReport::Duration { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {
         return Err(IpcError::NotAllowed);

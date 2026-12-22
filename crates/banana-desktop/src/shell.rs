@@ -260,6 +260,7 @@ pub(crate) mod tests {
             playing,
             play_pending: false,
             position_ms,
+            crossfade_ms: None,
             picks: Vec::new(),
             lane: Vec::new(),
             tail: Vec::new(),

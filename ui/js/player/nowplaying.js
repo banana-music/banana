@@ -13,6 +13,7 @@ import {toast} from '../ui/toast.js';
 import {renderMini} from './mini.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
+import {canBlend, captureBlend, holdBlend, startBlend, syncBlend} from './crossfadeBlend.js';
 import {S, album, albumTitle, artistName, curSong, scTrackLink, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
@@ -277,10 +278,12 @@ export function onPlayerChange(opts = {}) {
  // front of the new queue means Previous; a repeated song under another entry key stays Next.
  const direction = opts.repaintOnly && !changed ? null : takeSongDirection(lastShownEntryKey, S.up && S.up[0] ? S.up[0].key : null);
  const reduced = changed && motionReduced();
+ // A local song that fades in over the one before it: its cover and text change with the sound (crossfadeBlend.js).
+ const blend = changed && !reduced && canBlend();
  let capture = null;
  if (changed) {
   // Snapshot the on-screen covers before any redraw, including a half-finished fast skip, then drop old ghosts.
-  if (!reduced) capture = captureSongTransitionPlaces();
+  if (!reduced) { holdBlend(); capture = blend ? captureBlend() : captureSongTransitionPlaces(); }
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
@@ -294,8 +297,9 @@ export function onPlayerChange(opts = {}) {
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
  renderBar(); renderFullscreen(); renderMini(); markPlaying(); applyAccent(); renderSideCover();
  scheduleDemand();
- if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
- else if (!changed && songId) resumeSongTransitionPlaces(songId);
+ if (blend) startBlend(capture, songId);
+ else if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
+ else if (!changed && songId) { resumeSongTransitionPlaces(songId); syncBlend(songId); }
  lastShownSong = songId;
  lastShownEntryKey = S.cur ? S.cur.key : null;
  document.title = s ? s.title + ' · ' + artistName(s) : 'Banana';

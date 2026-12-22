@@ -98,6 +98,8 @@ struct Span {
     position_ms: u32,
     started: bool,
     output: Option<OutputPath>,
+    /// The frame at which the mix with the song before it ends, until that was heard and reported.
+    mix_end: Option<u64>,
 }
 
 struct Worker {
@@ -406,6 +408,15 @@ impl Worker {
     }
 
     fn flush(&mut self) {
+        if let Some(span) = self.spans.front()
+            && span.started
+            && span.mix_end.is_some()
+        {
+            self.report(PlayerReport::Crossfade {
+                entry: span.entry,
+                duration_ms: 0,
+            });
+        }
         self.retry = None;
         self.continuing = None;
         self.overlap = None;
@@ -914,6 +925,7 @@ impl Worker {
                     },
                     started: false,
                     output: span_output(self.stream.as_ref(), pipe.format, slot),
+                    mix_end: None,
                 });
                 // A song that starts part way in has already used up that much of its length.
                 self.fed = if Some(slot.entry) == self.current {
@@ -1036,6 +1048,7 @@ impl Worker {
             position_ms: 0,
             started: false,
             output,
+            mix_end: Some(self.written + frames),
         });
         self.overlap = Some(Overlap {
             fade: Fade::new(frames),
@@ -1197,6 +1210,11 @@ impl Worker {
             return false;
         }
         // The fade is over: the first song is finished with and the next one plays on from where the mix left it.
+        if let Some(span) = self.spans.back_mut()
+            && span.mix_end.is_some()
+        {
+            span.mix_end = Some(self.written);
+        }
         self.pending.pop_front();
         self.samples = overlap.next;
         self.sample_cursor = overlap.cursor;
@@ -1250,6 +1268,8 @@ impl Worker {
             }
         }
         let rate = u64::from(pipe.format.rate);
+        // Switched off in the middle of a fade, the mix plays out, but nothing on screen follows it any more.
+        let crossfade = self.controls.sound.crossfade_ms() > 0;
         while let Some(span) = self.spans.front_mut() {
             let entry = span.entry;
             let frames = self
@@ -1267,9 +1287,31 @@ impl Worker {
                         settings.lock().unwrap().info.path = span.output;
                     }
                     self.last_position = span.start;
+                    if !crossfade {
+                        span.mix_end = None;
+                    }
+                    if let Some(end) = span.mix_end {
+                        let frames = end.saturating_sub(span.start);
+                        let _ = self.reports.send(PlayerReport::Crossfade {
+                            entry,
+                            duration_ms: (frames.saturating_mul(1000) / rate)
+                                .min(u64::from(u32::MAX))
+                                as u32,
+                        });
+                    }
                     if self.continuing.take() != Some(entry) {
                         let _ = self.reports.send(PlayerReport::Started { entry });
                     }
+                }
+                if span
+                    .mix_end
+                    .is_some_and(|end| !crossfade || self.played >= end)
+                {
+                    span.mix_end = None;
+                    let _ = self.reports.send(PlayerReport::Crossfade {
+                        entry,
+                        duration_ms: 0,
+                    });
                 }
             }
             if span.end.is_some_and(|end| self.played >= end) && (frames > 0 || self.playing) {

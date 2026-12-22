@@ -66,7 +66,7 @@
 - Sort the sidebar by name, last played or song count, or drag playlists into a custom order.
 
 ## Sound for local files
-- Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap.
+- Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap. Between songs from your PC, the album cover fades into the next one along with the sound.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
 - Choose an output device during playback in Settings under Audio quality.
 - Enable exclusive mode under Audio quality to give Banana sole use of a compatible device. It's off by default.

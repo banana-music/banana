@@ -509,9 +509,10 @@ impl Router {
             | PlayerReport::Failed { entry, .. } => self.apple.active == Some(*entry),
             // Only when the supervisor gave up or a restore was dropped; nothing to restart while no Apple item plays.
             PlayerReport::EngineRestarted => self.apple.active.is_some(),
-            PlayerReport::Ready | PlayerReport::Duration { .. } | PlayerReport::Sound { .. } => {
-                false
-            }
+            PlayerReport::Ready
+            | PlayerReport::Crossfade { .. }
+            | PlayerReport::Duration { .. }
+            | PlayerReport::Sound { .. } => false,
         };
         if !accepted {
             return Vec::new();

@@ -59,6 +59,7 @@ export function applySnapshot(p) {
  if (open) onLinkQueued([p.current].concat(p.picks || [], p.lane || [], p.tail || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  S.playPending = open && !!field(p, 'playPending', 'play_pending');
+ S.fadeMs = open && +field(p, 'crossfadeMs', 'crossfade_ms') || 0;
  const now = performance.now();
  if (!seekDrag) {
   const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;

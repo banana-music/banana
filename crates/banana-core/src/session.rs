@@ -220,6 +220,10 @@ pub enum QueueSnapshot {
         #[serde(default)]
         play_pending: bool,
         position_ms: u32,
+        /// The current song fades in over the end of the one before it, for this long from its start. Absent once the mix is
+        /// over, and for every song that starts without one.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        crossfade_ms: Option<u32>,
         picks: Vec<EntryView>,
         lane: Vec<EntryView>,
         /// Add to queue entries, after the picks and the collection lane.
@@ -355,6 +359,8 @@ pub struct Session {
     /// The current Apple item reported Started since it became current and playing was requested.
     apple_started: bool,
     replaying_current: bool,
+    /// The song that fades in now, or is about to start, and for how long.
+    crossfade: Option<(EntryId, u32)>,
     ever_advanced: bool,
     rev: u64,
     window_rev: u64,
@@ -647,6 +653,10 @@ impl Session {
                 .seek_preview
                 .as_ref()
                 .map_or(self.position_ms, |preview| preview.position_ms),
+            crossfade_ms: self
+                .crossfade
+                .filter(|(entry, _)| self.current_is(*entry))
+                .map(|(_, ms)| ms),
             picks: self.queue.picks.iter().map(view).collect(),
             lane: self.queue.lane.iter().map(view).collect(),
             tail: self.queue.tail.iter().map(view).collect(),
@@ -1426,6 +1436,7 @@ impl Session {
         if self.queue.current.is_some() {
             let position_ms = self.clamp_position(position_ms);
             self.position_ms = position_ms;
+            self.crossfade = None;
             self.seek_preview = None;
             self.ended = false;
             self.awaiting_handoff = false;
@@ -1621,6 +1632,16 @@ impl Session {
             PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
                 self.reject(entry, reason, changes)
             }
+            PlayerReport::Crossfade { entry, duration_ms } => {
+                if duration_ms > 0 {
+                    self.crossfade = Some((entry, duration_ms));
+                } else if self.crossfade.is_some_and(|(fading, _)| fading == entry) {
+                    self.crossfade = None;
+                } else {
+                    return;
+                }
+                changes.state = self.current_is(entry);
+            }
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_external() =>
             {
@@ -1693,6 +1714,7 @@ impl Session {
         self.seek_preview = None;
         self.awaiting_handoff = false;
         self.replaying_current = false;
+        self.crossfade = None;
         self.slot_status.clear();
         self.windows.clear();
         match self.account {
