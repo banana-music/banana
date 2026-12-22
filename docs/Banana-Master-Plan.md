@@ -154,7 +154,7 @@ Test the current standalone [MusicKit JS](https://developer.apple.com/musickit/)
 | Failure | What the listener sees and can do |
 |---|---|
 | Runtime missing or playback component unavailable | Preparing playback with progress and Retry. Keep browsing usable. If the WebView2 Runtime is missing, a native message box links to Microsoft's download page. |
-| Authorization expired | Pause and sign in again. Keep the queue isolated until the same account is confirmed. Never autoplay after sign-in. |
+| Authorization expired | Stop Apple Music songs and ask to sign in again. Keep them out of the queue until the same account is confirmed; songs of other sources play on. Never autoplay after sign-in. |
 | Subscription inactive or developer build limited | Say which limitation is known and offer account help or Apple Music. Never silently substitute a preview. |
 | Region, restriction or unsupported upload | Explain what is known, keep the row visible, offer Skip or Retry and refresh the regional catalog when appropriate. |
 | Offline or rate limited | Explain the delay, back off and offer Retry. Do not promise offline listening. |

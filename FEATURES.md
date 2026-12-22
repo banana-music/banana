@@ -20,11 +20,13 @@
 - Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
+- Open a song's link on the original service when available.
 - Open Song info from a song's menu to see its source, duration and available file details.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
+- Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
 - Set the sleep timer to stop after a delay or at the end of the current track.
-- Share a song or open its link on the original service when available.
+- Share copies a song's Apple Music, SoundCloud or Spotify link. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
@@ -82,16 +84,22 @@
 - Use Volume normalization under Playback to even out loudness by track or album. It's off by default.
 
 ## Apple Music
+- Add albums, playlists and artists to your Apple Music favorites, from an album or playlist menu or with Follow on an artist page.
+- Add Apple songs to your Apple Music playlists, make new ones, and save songs and albums to your Apple Music library.
 - Browse recommendations, charts and genres.
+- Change the order of songs in your Apple Music playlists.
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
+- Like an Apple Music song to add it to your Apple Music favorites too.
 - Read Apple's own description under each of your personal mixes on Home.
+- Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
+- Take an Apple Music favorite back with Unlike or Unfollow.
 
 ## SoundCloud
 - Open the original track on SoundCloud.

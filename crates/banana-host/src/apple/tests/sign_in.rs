@@ -168,3 +168,32 @@ fn a_click_value_signs_in_once_and_only_while_signed_out() {
         [Outbound::AppleStatus { click: None, .. }]
     ));
 }
+
+/// The player started for this Sign in, so its first status burned the click. The attempt goes on without a second one.
+#[test]
+fn a_sign_in_that_waited_for_the_player_offers_no_second_one() {
+    let (mut router, _) = router();
+    let status = |state| AppleEvent::Status {
+        state,
+        reason: None,
+    };
+    let click = fresh_click(&router.apple_event(status(AppleState::SignedOut))).expect("a value");
+    router.relay(Inbound::AppleSignIn { click });
+    assert_eq!(router.take_apple_requests(), [AppleRequest::SignIn]);
+    router.apple_event(status(AppleState::Starting));
+    let out = router.apple_event(AppleEvent::SigningIn);
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::AppleStatus {
+            state: AppleState::SignedOut,
+            reason: None,
+            click: None,
+            storefront: None,
+        }]
+    ));
+    let out = router.relay(Inbound::AppleSignIn { click });
+    assert!(fresh_click(&out).is_none());
+    assert!(router.take_apple_requests().is_empty());
+    let out = router.apple_event(status(AppleState::SignedOut));
+    assert!(fresh_click(&out).is_some(), "the attempt ended");
+}

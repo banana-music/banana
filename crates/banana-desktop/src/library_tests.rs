@@ -1213,7 +1213,7 @@ fn start_core_with_apple_prefs(
     let (library, _) = setup(scratch, &[], ScanCache::default(), scanner);
     let (events_tx, events) = mpsc::channel();
     let (requests_tx, requests) = mpsc::channel();
-    let start: crate::core_thread::AppleStart = Box::new(move |core: mpsc::Sender<CoreMsg>| {
+    let start: crate::core_thread::AppleStart = Box::new(move |core: mpsc::Sender<CoreMsg>, _| {
         let _ = core.send(CoreMsg::Apple(banana_host::AppleEvent::Status {
             state: banana_ipc::AppleState::Connected,
             reason: None,
@@ -2159,4 +2159,61 @@ fn the_core_thread_answers_a_lyrics_request_from_the_file_beside_the_song() {
     );
     core.shutdown().unwrap();
     worker.join().unwrap();
+}
+
+#[test]
+fn an_owed_apple_sign_out_is_the_first_thing_the_worker_gets() {
+    let scratch = Scratch::new("apple-owed-sign-out");
+    let prefs = Preferences {
+        apple_sign_out_owed: true,
+        ..Preferences::default()
+    };
+    let (core, worker, _events, requests) = start_core_with_apple_prefs(&scratch, true, prefs);
+    assert_eq!(
+        requests.recv_timeout(WAIT).unwrap(),
+        [banana_host::AppleRequest::SignOut]
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn the_apple_side_is_told_what_the_last_run_left() {
+    use crate::core_thread::AppleLeft;
+    for (owed, signed_in, left) in [
+        (false, None, AppleLeft::MaybeSignedIn),
+        (false, Some(true), AppleLeft::MaybeSignedIn),
+        (false, Some(false), AppleLeft::SignedOut),
+        (true, Some(false), AppleLeft::SignOutOwed),
+    ] {
+        let scratch = Scratch::new("apple-left");
+        let (scanner, _started) = FakeScanner::new(vec![], real_scan(&scratch.art_dir()));
+        let (library, _) = setup(&scratch, &[], ScanCache::default(), scanner);
+        let (left_tx, told) = mpsc::channel();
+        let start: crate::core_thread::AppleStart = Box::new(move |_, left| {
+            left_tx.send(left).unwrap();
+            Box::new(FakeApple {
+                local: true,
+                requests: mpsc::channel().0,
+            }) as Box<dyn crate::core_thread::AppleSide>
+        });
+        let (core, worker) = CoreHandle::spawn_desktop_with_apple(
+            HostMode::Demo,
+            Preferences {
+                apple_sign_out_owed: owed,
+                apple_signed_in: signed_in,
+                ..Preferences::default()
+            },
+            Box::new(MemoryPrefsBackend::default()),
+            Some(library),
+            None,
+            Some(start),
+            |_| true,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(told.recv_timeout(WAIT).unwrap(), left);
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+    }
 }

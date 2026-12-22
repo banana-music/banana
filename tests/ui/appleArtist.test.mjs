@@ -748,27 +748,27 @@ test('Fans also like draws one row, and only what the host named', () => {
   assert.doesNotMatch(view(), /Fans also like/);
 });
 
-test('Follow is a local switch: it says Follow or Following, is a pressed button and is never sent to Apple', () => {
+test('Follow is a switch kept on this PC: it says Follow or Following and is a pressed button', () => {
   openDesigned();
   const key = 'apple.artist.5765';
   const { store, save } = stateModule;
   store.follows.delete(key);
-  assert.match(view(), new RegExp('<button class="btn ghost" data-act="follow" data-id="' + key.replace(/\./g, '\\.') + '" aria-pressed="false">Follow</button>'));
+  assert.match(view(), new RegExp('<button class="btn ghost" data-act="follow" data-id="' + key.replace(/\./g, '\\.') + '" data-name="[^"]+" aria-pressed="false">Follow</button>'));
   store.follows.add(key); save();
   withTimers(() => renderView({ keepFocus: true }));
-  assert.match(view(), /data-act="follow" data-id="apple\.artist\.5765" aria-pressed="true">Following<\/button>/);
+  assert.match(view(), /data-act="follow" data-id="apple\.artist\.5765" data-name="[^"]+" aria-pressed="true">Following<\/button>/);
   // It is kept in the page's own saved state, on this PC.
   stateModule.flushSave();
   assert.ok(JSON.parse(localStorage.getItem(stateModule.KEY)).follows.includes(key));
   // It is another artist's own switch.
   withTimers(() => { setRoute({ name: 'home' }); go({ name: 'appleArtist', id: '6000' }); });
   withTimers(() => designed(nextArtist, { artist: '6000', name: 'Other' }));
-  assert.match(view(), /data-id="apple\.artist\.6000" aria-pressed="false">Follow</);
-  // main.js toggles the local set and saves it; nothing in it talks to the host or the helper.
+  assert.match(view(), /data-id="apple\.artist\.6000" data-name="Other" aria-pressed="false">Follow</);
+  // main.js toggles the local set and saves it first. What Apple Music is asked is in appleLibraryWrites.js.
   const action = /case 'follow': \{[^\n]*\n/.exec(read('ui/js/main.js'))[0];
   assert.match(action, /store\.follows/);
-  assert.match(action, /save\(\)/);
-  assert.doesNotMatch(action, /send\(|window\.banana|apple/i);
+  assert.match(action, /setFollow\(.*followOnApple\(/);
+  assert.doesNotMatch(action, /send\(|window\.banana/);
   store.follows.delete(key); save();
 });
 
@@ -1252,3 +1252,11 @@ test('a motion header that cannot be had gives way to the banner', () => withSta
  assert.match(view(), /<div class="arthead wide"><div class="heromedia"/);
  assert.doesNotMatch(view(), /art avatar|motionslot/);
 }));
+
+test('artists named before the page holds the song, or before it knows Apple is on, still link when it arrives', () => {
+  reset();
+  trackArtists([{ id: '8801', artist: '5765', artists: [{ id: '5765', name: 'The Band' }] }]);
+  snapshot(entry(1, '8801'));
+  assert.equal(firstArtist('8801'), '5765');
+  assert.match(artistLinkHtml(songOf('8801')), /data-act="go"[^>]*>The Band</);
+});

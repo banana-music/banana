@@ -18,6 +18,8 @@ use crate::undo::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod apple;
+
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     pub undo_depth: usize,         // UNDO_DEPTH (5)
@@ -190,6 +192,14 @@ pub enum AccountEvent {
         result: AccountMatch,
     },
     SignedOut,
+    /// The Apple Music sign-in expired. Its songs are set aside; the rest of the queue goes on.
+    AppleExpired,
+    /// The account of the expired sign-in is confirmed: its songs come back, paused.
+    AppleConfirmed,
+    /// Every Apple Music song leaves the session for good. The rest of the queue goes on.
+    AppleRemoved {
+        reason: WipeReason,
+    },
 }
 
 /// Local queue and committed position, independent of the engine and UI.
@@ -403,12 +413,14 @@ struct OpenList {
 /// The songs of the collection that Repeat all plays in its next round, in order: the ones that were played, or jumped over,
 /// since this round began. In front of them stand the `ahead` songs from before the one the collection started on, which this
 /// round leaves out.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Round {
     songs: Vec<Entry>,
     ahead: usize,
     /// Shuffle was on in this round, so the order the songs were played in is not the order of the list.
     shuffled: bool,
+    /// The Apple songs of this very round are set aside. A round that begins later never has it.
+    apple_aside: bool,
 }
 
 impl Round {
@@ -515,6 +527,8 @@ pub struct Session {
     windows: VecDeque<Vec<Entry>>,
     /// The last song of the Play next run in progress (see [`Command::PlayNextRun`]). Only trusted while it is still among the picks.
     run_tail: Option<EntryId>,
+    /// The Apple songs of an expired sign-in. While this is set no Apple song can be added.
+    apple_aside: Option<apple::AppleSongs>,
 }
 
 impl Session {
@@ -691,6 +705,9 @@ impl Session {
     /// The caller can report the redacted error for a rejected command.
     pub fn validate(&self, command: &Command) -> Result<(), CoreError> {
         if self.account != AccountState::Active {
+            return Err(CoreError::AccountLocked);
+        }
+        if self.is_apple_locked(command) {
             return Err(CoreError::AccountLocked);
         }
         use Command::*;
@@ -1218,7 +1235,10 @@ impl Session {
         let previous_source = self.queue.lane_source.replace(pending.source.clone());
         let label = UndoLabel::PlaylistChange {
             new_source_title: pending.source.title.clone(),
-            previous_source_title: previous_source.as_ref().map(|source| source.title.clone()),
+            previous_source_title: previous_source
+                .as_ref()
+                .map(|source| source.title.clone())
+                .filter(|title| !title.as_str().is_empty()),
         };
         let returned = previous_lane
             .iter()
@@ -1602,6 +1622,9 @@ impl Session {
 
     /// Takes the songs Banana added out of Up next, for a new start. `None` when there are none.
     fn take_autoplay(&mut self) -> Option<RemovedRows> {
+        if let Some(songs) = &mut self.apple_aside {
+            songs.drop_autoplay();
+        }
         let autos: BTreeSet<_> = self
             .queue
             .tail
@@ -1653,6 +1676,9 @@ impl Session {
 
     fn clear_queue(&mut self, changes: &mut Changes) {
         self.open_list = None;
+        if let Some(songs) = &mut self.apple_aside {
+            songs.clear_upcoming();
+        }
         let picks = std::mem::take(&mut self.queue.picks);
         let lane = std::mem::take(&mut self.queue.lane);
         let tail = std::mem::take(&mut self.queue.tail);
@@ -1732,11 +1758,33 @@ impl Session {
             .collect();
         let title = title.unwrap_or(first);
         if placement == SoundCloudPlacement::Now {
+            // A new start like any other: the songs Autoplay picked leave, and one Undo step puts everything back.
+            let (previous, playing, position_ms) =
+                (self.queue.current.clone(), self.playing, self.position_ms);
+            let autos = self.take_autoplay();
             let current = entries.remove(0);
+            let started = current.id;
+            let rest = entries.iter().map(|entry| entry.id).collect();
             for (at, entry) in entries.into_iter().enumerate() {
                 self.queue.picks.insert(at, entry);
             }
             self.start(current, true, changes);
+            if let Some(autos) = autos {
+                let count = autos.len() as u32;
+                let undo = self.record(
+                    UndoLabel::AutoplayCleared { count },
+                    UndoAction::RestoreStart {
+                        started,
+                        previous,
+                        playing,
+                        position_ms,
+                        autos,
+                        taken: None,
+                        source: Some(Box::new(UndoAction::RemoveInserted { entries: rest })),
+                    },
+                );
+                changes.say(NoticeKind::AutoplayCleared { count }, undo);
+            }
             return;
         }
         let undo = self.record(
@@ -2468,6 +2516,10 @@ impl Session {
                 }
             }
             AccountEvent::SignedOut => self.wipe(WipeReason::SignOut, changes),
+            _ if self.account != AccountState::Active => {}
+            AccountEvent::AppleExpired => self.set_apple_aside(changes),
+            AccountEvent::AppleConfirmed => self.restore_apple(changes),
+            AccountEvent::AppleRemoved { reason } => self.remove_apple(reason, changes),
         }
     }
 
