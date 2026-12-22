@@ -97,12 +97,12 @@
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
+- Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
-- Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Search the catalog and play songs, albums and playlists.
 - See which songs in your Apple Music library are favorites by their filled heart.
 - See your Top picks as tall cards on Apple Music Home.
