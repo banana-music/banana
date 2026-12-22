@@ -23,6 +23,7 @@ const { localMix, LOCAL_MIX_LIMIT, LOCAL_MIX_PER_ARTIST } = await import('../../
 const { WIRE, cleanMix, cleanMixFailed, MIX_FAILURES } = await import('../../ui/js/logic/appleWire.js');
 const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, AUTOPLAY_UNAVAILABLE_SC } = await import('../../ui/js/radio.js');
 const settings = await import('../../ui/js/views/settings.js');
+const { playLink, SC } = await import('../../ui/js/soundcloud.js');
 
 const toastEl = env.el('#toast'), npEl = env.el('#np');
 const reset = () => {
@@ -327,6 +328,18 @@ test('the batch after a new start leaves out the picks that start removed, unles
  env.take();
  mix(['9803', '9801', '9802']);
  assert.deepEqual(appended(), ['9801', '9802']);
+});
+
+test('Play on a SoundCloud link drops a mix answer still on its way for the song before it', () => {
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ appleSong('9900', 'Playing'); store.settings.autoplay = true; setAppleMix(() => 150); env.take();
+ snapshot({ current: appleEntry(1301, '9900') });
+ assert.equal(RADIO.pending.mode, 'autoplay');
+ env.take();
+ playLink('https://soundcloud.com/forss/flickermood');
+ onBridge({ op: 'appleMix', payload: { request: 150, tracks: [{ identity: { catalog: '9901' }, title: 'Old pick', artist: 'The Band', album: null, durationMs: 1000 }] } });
+ assert.deepEqual(env.take().filter(([op]) => op === 'appendAutoplay'), []);
+ clearTimeout(SC.timer); SC.state = 'idle';
 });
 
 test('Apple autoplay appends after its mix answer only when the queue is still empty, drops the seed, and Clean reset does not leak', () => {
