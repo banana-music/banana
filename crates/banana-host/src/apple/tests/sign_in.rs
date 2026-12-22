@@ -188,7 +188,7 @@ fn a_sign_in_that_waited_for_the_player_offers_no_second_one() {
             state: AppleState::SignedOut,
             reason: None,
             click: None,
-            ..
+            storefront: None,
         }]
     ));
     let out = router.relay(Inbound::AppleSignIn { click });
