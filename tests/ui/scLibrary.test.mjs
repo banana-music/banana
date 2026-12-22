@@ -14,6 +14,7 @@ const {SCL, moreOf, scItems, scLibraryStatus} = await import('../../ui/js/scLibr
 const {playPage} = await import('../../ui/js/scPlay.js');
 const {SC, cancelRun, resetLink} = await import('../../ui/js/soundcloud.js');
 const {Lib, flushSave, save, store} = await import('../../ui/js/state.js');
+const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 const {viewLibrary, viewLiked} = await import('../../ui/js/views/library.js');
 const {renderPlaylists, reorderShown} = await import('../../ui/js/views/sidebar.js');
 
@@ -198,7 +199,10 @@ test('Disconnect clears every row at the click, and an answer still on its way i
  liked();
  assert.ok(Lib.songs.has('sc.browse.https://soundcloud.com/uploader/song-1'));
  requestProviderCollection('soundcloud', set(1).permalink);
- onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: nextId, collection: set(1), tracks: [], failed: false}});
+ onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: nextId, collection: set(1), tracks: [track(9)], failed: false}});
+ setRoute({name: 'scCollection', id: set(1).permalink});
+ viewScCollection(set(1).permalink);
+ assert.ok(Lib.songs.has('sc.browse.https://soundcloud.com/uploader/song-9'));
  assert.equal(providerCollectionState('soundcloud', set(1).permalink).state, 'done');
  setRoute({name: 'home'});
  moreOf('likes');
@@ -207,7 +211,7 @@ test('Disconnect clears every row at the click, and an answer still on its way i
  const gone = () => {
   assert.deepEqual([SCL.lists.size, SCL.queue.length, SCL.busy, scItems('likes').length], [0, 0, null, 0]);
   assert.doesNotMatch(sidebar(), /Mix|SoundCloud/);
-  assert.equal(Lib.songs.has('sc.browse.https://soundcloud.com/uploader/song-1'), false);
+  assert.deepEqual([...Lib.songs.keys()].filter(id => id.startsWith('sc.browse.')), [], 'nor do songs of a private playlist stay');
   assert.equal(providerCollectionState('soundcloud', set(1).permalink), null, 'a private playlist page goes too');
  };
  gone();

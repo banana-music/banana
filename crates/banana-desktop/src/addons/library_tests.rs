@@ -271,3 +271,82 @@ fn a_page_too_big_for_one_message_is_cut_loses_its_cursor_and_says_so() {
             if (1..50).contains(&collections.len())
     ));
 }
+
+/// Holds a playlist and a page of songs back until the sign-out arrives. The playlist `now` is answered at once.
+fn slow_playlists(message: &Value) -> Vec<Value> {
+    let id = &message["id"];
+    let set = |id: &Value| {
+        json!({"type": "collection", "id": id, "tracks": [],
+            "collection": {"id": "soundcloud:playlists:3", "title": "Late", "kind": "playlist", "artist": "Nate",
+                "permalink": "https://soundcloud.com/nate/sets/late"}})
+    };
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1,
+            "capabilities": ["browse", "browseTracks", "account", "library"]})],
+        Some("account") if message["action"] == "signOut" => {
+            let id = id.as_u64().unwrap();
+            vec![
+                set(&json!(id - 2)),
+                json!({"type": "artistTracks", "id": id - 1, "tracks": []}),
+                json!({"type": "account", "id": id, "signedIn": false}),
+            ]
+        }
+        Some("collection") if message["ref"].as_str().unwrap().ends_with("/now") => vec![set(id)],
+        Some("collection" | "artistTracks") => Vec::new(),
+        _ => library(message),
+    }
+}
+
+#[test]
+fn a_playlist_on_its_way_during_a_sign_out_is_answered_as_signed_out() {
+    let mut harness = started("library-playlist", slow_playlists, AccountState::SignedIn);
+    let mut open = |query_id, name: &str| {
+        harness.request(AddonRequest::Collection {
+            query_id,
+            source: "soundcloud".into(),
+            target: format!("https://soundcloud.com/nate/sets/{name}"),
+        })
+    };
+    assert!(open(1, "now").is_empty());
+    assert!(open(2, "late").is_empty());
+    let out = harness.request(AddonRequest::ArtistTracks {
+        query_id: 3,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/nate".into(),
+        cursor: None,
+    });
+    assert!(out.is_empty());
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderCollection { .. }))
+    });
+    assert!(out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderCollection {
+            query_id: 1,
+            failed: false,
+            collection: Some(_),
+            ..
+        }
+    )));
+    ask(&mut harness, false);
+    let out = harness.until(has_account(AccountState::SignedOut));
+    assert!(out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderCollection {
+            query_id: 2,
+            failed: true,
+            collection: None,
+            problem: Some(BrowseProblem::SignedOut),
+            ..
+        }
+    )));
+    assert!(out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtistTracks {
+            query_id: 3,
+            failed: true,
+            ..
+        }
+    )));
+}

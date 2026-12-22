@@ -299,6 +299,8 @@ struct Running {
 struct Pending {
     request: Request,
     until: Instant,
+    /// The epoch of the account whose private playlists the add-on may open, when one was signed in at the time.
+    account: Option<u32>,
 }
 
 /// What a request that is out asked for.
@@ -519,11 +521,17 @@ impl Running {
         if self.writer.send(message(id)).is_err() {
             return false;
         }
+        let account = self
+            .capabilities
+            .contains(&Capability::Library)
+            .then(|| self.library_epoch())
+            .flatten();
         self.pending.insert(
             id,
             Pending {
                 request,
                 until: now + REQUEST_TIMEOUT,
+                account,
             },
         );
         true
@@ -2317,13 +2325,28 @@ impl Addons {
         let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
             return Vec::new();
         };
-        let Some(asked) = running.pending.get(&request).map(|pending| pending.request) else {
+        let Some((asked, account)) = running
+            .pending
+            .get(&request)
+            .map(|pending| (pending.request, pending.account))
+        else {
             // The first answer to a request that timed out is just late. Anything else (a second answer, or an id Banana
             // never sent) breaks the protocol.
             if running.late.remove(&request) {
                 return Vec::new();
             }
             return self.stop_failed(id, STOPPED, now);
+        };
+        // The page may be a private playlist of an account that has signed out since.
+        let stale = account.is_some() && running.library_epoch() != account;
+        let reply = match (asked, reply) {
+            (Request::Collection(_), Reply::Collection { .. })
+            | (Request::ArtistTracks(_), Reply::ArtistTracks { .. })
+                if stale =>
+            {
+                Reply::Error(ErrorCode::SignedOut)
+            }
+            (_, reply) => reply,
         };
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();

@@ -58,7 +58,6 @@ function clearLibrary() {
  if (SCL.busy) clearTimeout(SCL.busy.timer);
  if (SCL.artTimer) clearTimeout(SCL.artTimer);
  SCL.busy = null; SCL.artTimer = 0; SCL.queue = [];
- for (const page of scList('likes').pages) for (const track of page.items) Lib.songs.delete('sc.browse.' + scLink(track?.identity?.soundCloud));
  SCL.lists.clear();
 }
 
@@ -73,7 +72,11 @@ export function syncScLibrary(clicked = false) {
  if (key === SCL.key) { if (status !== SCL.status) { SCL.status = status; redraw(); } return; }
  clearLibrary();
  // A page of the old account's private playlist may be open or kept: SoundCloud's pages are read again.
- if (SCL.key) dropPages('soundcloud');
+ if (SCL.key) {
+  dropPages('soundcloud');
+  // The songs of its likes and private playlists go as well. Only SoundCloud's own pages use these, and an open one is drawn again.
+  for (const id of [...Lib.songs.keys()]) if (id.startsWith('sc.browse.')) Lib.songs.delete(id);
+ }
  SCL.key = key;
  SCL.status = scLibraryStatus();
  if (key) for (const name of PLAYLIST_LISTS) moreOf(name);
