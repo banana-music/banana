@@ -12,7 +12,7 @@ A hidden castLabs Electron (ECS) helper that runs Apple's MusicKit JS for Banana
 
 ```
 npm run setup        # npm ci, fresh download of the pinned ECS build, verify the zip pin and all dist files
-npm run verify-dist  # check a dist/ folder against the pinned manifest (use again at packaging)
+npm run verify-dist  # check a dist/ folder against the pinned manifest (tools/windows/package.ps1 runs it too)
 npm test           # plain node, no Electron needed
 npm start -- --data-dir=C:\path\to\data
 ```
@@ -29,7 +29,7 @@ npm start -- --data-dir=C:\path\to\data
 
 ## Main files
 
-`main.js` (windows, policy, stdio), `preload.js` (the two-function bridge), `web/` (player page), `lib/protocol.js`, `lib/allowlist.js`, `lib/webtoken.js`, `lib/ndjson.js`, `lib/cdm.js` (pure, tested), `scripts/setup.mjs`.
+`main.js` (windows, policy, stdio), `preload.js` (the two-function bridge), `web/` (player page), `lib/protocol.js`, `lib/allowlist.js`, `lib/webtoken.js`, `lib/ndjson.js`, `lib/cdm.js` (pure, tested), `scripts/setup.mjs`, `scripts/stage.mjs` (the packaged layout and its hash list, see `docs/windows-installer.md`).
 
 ## Known limits
 

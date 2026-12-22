@@ -2,7 +2,7 @@
 use std::path::Path;
 
 use banana_store::{FileBackend, PrefsBackend};
-use banana_win32::window_chrome;
+use banana_win32::window_chrome::{self, Frame};
 use serde::{Deserialize, Serialize};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition},
@@ -93,12 +93,12 @@ impl WindowModes {
         &mut self,
         target: &EventLoopWindowTarget<T>,
         main: &Window,
-        light: bool,
+        frame: Frame,
     ) -> Result<(), &'static str> {
         if self.mini.is_some() {
             return Ok(());
         }
-        let theme = window_chrome::for_theme(light);
+        let theme = window_chrome::for_theme(frame);
         let mut builder = WindowBuilder::new()
             .with_title("Banana Mini Player")
             .with_min_inner_size(LogicalSize::new(MINI_MIN.0, MINI_MIN.1))
@@ -115,7 +115,7 @@ impl WindowModes {
             builder = builder.with_position(PhysicalPosition::new(left, top));
         }
         let window = builder.build(target).map_err(|_| "create mini window")?;
-        window_chrome::apply(&window, light);
+        window_chrome::apply(&window, frame);
         app_icon::apply(&window, window.scale_factor());
         if let Some((left, top, right, bottom)) = banana_win32::work_area::of_window(&window) {
             let size = window.outer_size();

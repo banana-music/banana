@@ -57,6 +57,7 @@ fn every_song_of_an_artist_discography_keeps_its_artwork_identity() {
     let page = TrackPage {
         tracks,
         next_offset: None,
+        total: None,
         malformed: 0,
         unsupported: 0,
         unplayable: 0,

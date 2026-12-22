@@ -1,7 +1,47 @@
-//! Window pieces shared by Banana's service sign-in windows: a size that fits the monitor.
+//! Pieces shared by Banana's service sign-in windows: a size that fits the monitor, and whether a left
+//! behind profile is free to delete.
 
+use std::io;
+use std::path::Path;
+use std::time::Duration;
 use tao::dpi::PhysicalSize;
 use tao::window::Window;
+
+/// Deletes at start-up a sign-in profile left behind, trying for about a second. The lock file goes first before every
+/// try, so a profile a web view takes up meanwhile is left alone. A missing folder is already clean.
+pub fn remove_leftover_profile(profile: &Path) -> io::Result<()> {
+    remove_unused(profile, |path| std::fs::remove_dir_all(path))
+}
+
+fn remove_unused(
+    profile: &Path,
+    mut remove: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if !profile.exists() {
+        return Ok(());
+    }
+    let mut last = Ok(());
+    for _ in 0..20 {
+        remove_leftover_lock(profile)?;
+        match remove(profile) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => last = Err(error),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    last
+}
+
+/// Removes `EBWebView\lockfile` from a sign-in profile. The browser process holds that file open while it uses the
+/// profile, so an error means: leave the whole folder alone. That covers a second Banana in another Windows session of
+/// the same account, which the single instance check does not see.
+fn remove_leftover_lock(profile: &Path) -> io::Result<()> {
+    match std::fs::remove_file(profile.join("EBWebView").join("lockfile")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
 
 /// The physical inner size for `logical` at `scale`, shrunk so the outer window (inner plus `chrome`) stays inside a
 /// work area of `work` physical pixels. With no work area the full size is kept.
@@ -41,8 +81,39 @@ pub fn fit_to_work_area(window: &Window, logical: (f64, f64)) {
 
 #[cfg(test)]
 mod tests {
-    use super::fitted_inner_size;
+    use super::{fitted_inner_size, remove_unused};
     use tao::dpi::PhysicalSize;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_profile_taken_into_use_between_two_tries_is_left_alone() {
+        use std::io;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let profile =
+            std::env::temp_dir().join(format!("banana-signin-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(profile.join("EBWebView")).unwrap();
+        let mut held = None;
+        let mut tries = 0;
+        // The first delete fails, and a web view takes the profile up before the next one.
+        let result = remove_unused(&profile, |path| {
+            tries += 1;
+            held = Some(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .share_mode(0)
+                    .open(path.join("EBWebView").join("lockfile"))?,
+            );
+            Err(io::Error::other("busy"))
+        });
+        assert!(result.is_err());
+        assert_eq!(tries, 1, "no second delete of a profile in use");
+        drop(held);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
 
     #[test]
     fn the_size_shrinks_only_to_fit_the_work_area() {

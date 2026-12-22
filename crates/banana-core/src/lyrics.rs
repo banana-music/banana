@@ -15,7 +15,7 @@ pub const MAX_LINE_CHARS: usize = 500;
 const MAX_INPUT_LINE_BYTES: usize = 4_096;
 /// The most times one line of an LRC file can repeat.
 const MAX_STAMPS: usize = 100;
-const MAX_TIME_MS: u32 = 24 * 60 * 60 * 1000;
+pub(crate) const MAX_TIME_MS: u32 = 24 * 60 * 60 * 1000;
 /// The largest `[offset:]` that is believed, either way.
 const MAX_OFFSET_MS: i64 = 10 * 60 * 1000;
 
@@ -37,6 +37,21 @@ pub enum LyricsSource {
 pub struct LyricLine {
     pub at_ms: u32,
     pub text: String,
+    /// When each word is sung, when that is known. Empty otherwise: a time is never guessed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<LyricWord>,
+}
+
+/// One word of a line, or a part of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricWord {
+    /// Where it starts in the line's text, in UTF-16 units, as the page counts. It reaches to the next one.
+    pub from: u32,
+    pub at_ms: u32,
+    /// When it ends, if the source says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<u32>,
 }
 
 /// Lines with start times, or plain text the page only scrolls.
@@ -217,6 +232,7 @@ pub fn synced(lines: impl IntoIterator<Item = (u32, String)>) -> Option<LyricsTe
         .map(|(at, text)| LyricLine {
             at_ms: at.min(MAX_TIME_MS),
             text: clean(&text),
+            words: Vec::new(),
         })
         .collect();
     // Stable: lines that share a time, such as a line and its translation, keep their order.

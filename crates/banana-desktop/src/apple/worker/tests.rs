@@ -99,6 +99,8 @@ struct Answers {
     search_status: Option<u16>,
     /// Catalog ids the storefront has.
     playable: Vec<&'static str>,
+    /// Items a songs lookup answers with besides those.
+    lookup_extra: Vec<Value>,
     /// Library song ids, in API order, and the status of a library read when it fails.
     library: Vec<&'static str>,
     library_status: Option<u16>,
@@ -116,6 +118,9 @@ struct Answers {
     artist_status: Option<u16>,
     artist_songs: Vec<String>,
     artist_albums: Vec<String>,
+    /// The artist's singles, in Apple's order (none: Apple answers 404), and the offset of every read of them.
+    artist_singles: Vec<String>,
+    artist_singles_sent: Vec<usize>,
     artist_art: Art,
     /// The album the `latest-release` view lists, and the artists of the `similar-artists` view.
     artist_latest: Option<String>,

@@ -13,9 +13,12 @@
 //! * stdout is read by one thread with the framing cap and a rate limit; stderr is drained continuously and only a short tail
 //!   is kept. The tail leaves this module only through [`HelperProcess::stderr_tail`]: control and bidirectional characters
 //!   replaced, credential-shaped lines filtered, every line prefixed, for the local diagnostics buffer and nothing else;
+//! * a packaged helper starts only when its folder holds exactly the files Banana was built with ([`crate::integrity`]), and
+//!   those files stay locked against changes while it runs;
 //! * [`HelperProcess::spawn`] is crate-private and refuses while [`crate::APPLE_HOST_ENABLED`] is `false`.
 
 use crate::framing::{Frame, LineReader, RateLimiter};
+use crate::integrity::{HeldFiles, HelperFiles, IntegrityError};
 use crate::protocol::{EncodedCommand, Received, parse_event};
 use banana_win32::{ChildProcess, KillOnCloseJob, SpawnRequest, SpawnedProcess, spawn_in_job};
 use std::ffi::OsString;
@@ -27,7 +30,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Environment variables the helper may inherit. Matching ignores case, as Windows does.
-pub const ENV_ALLOWLIST: [&str; 5] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP", "PATH"];
+/// Without the drive and `ProgramData`, Windows and graphics driver code in the helper makes its cache folders under
+/// Banana's own folder, one of them literally named `%SystemDrive%`, and an uninstall would leave them there.
+pub const ENV_ALLOWLIST: [&str; 7] = [
+    "SystemRoot",
+    "SystemDrive",
+    "ProgramData",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "PATH",
+];
 
 const STDERR_TAIL_BYTES: usize = 2048;
 /// Prefix of every diagnostic line, so a line from the helper cannot pass as a line of Banana's own log.
@@ -48,6 +61,9 @@ pub struct SpawnSpec {
     pub app_dir: PathBuf,
     /// Profile directory of the helper. Never the user's real browser profile.
     pub data_dir: PathBuf,
+    /// The files of the packaged helper, checked before every start. `None` only for the development copy, which a developer
+    /// edits and `npm run setup` verifies.
+    pub files: Option<HelperFiles>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +76,8 @@ pub enum SpawnError {
     MissingExecutable,
     #[error("the helper app directory is missing")]
     MissingAppDir,
+    #[error("the installed helper was not started: {0}")]
+    Untrusted(IntegrityError),
     #[error("could not set up the job object: {0}")]
     Job(io::Error),
     #[error("could not start the helper: {0}")]
@@ -88,6 +106,23 @@ impl SpawnSpec {
             return Err(SpawnError::MissingAppDir);
         }
         Ok(())
+    }
+
+    /// Checks the packaged helper's files and keeps them open, so they cannot change while the helper runs.
+    fn hold_files(&self) -> Result<HeldFiles, IntegrityError> {
+        let Some(files) = &self.files else {
+            return Ok(HeldFiles::default());
+        };
+        // Canonical paths: near the length limit one of the two can carry the `\\?\` prefix and the other not.
+        let folder = self
+            .electron_exe
+            .parent()
+            .and_then(|p| p.canonicalize().ok());
+        let app = self.app_dir.canonicalize().ok();
+        match (folder, app) {
+            (Some(folder), Some(app)) if app.starts_with(&folder) => files.verify(&folder),
+            _ => Err(IntegrityError::AppOutside),
+        }
     }
 }
 
@@ -157,6 +192,8 @@ pub struct HelperProcess {
     job: Option<KillOnCloseJob>,
     writer: Option<SyncSender<EncodedCommand>>,
     stderr_tail: Arc<StderrTail>,
+    /// Kept only to be dropped with the process.
+    _files: HeldFiles,
 }
 
 /// The last bytes of the helper's stderr and whether the reader has seen the end of the stream.
@@ -184,6 +221,7 @@ impl HelperProcess {
 
     fn start_process(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
         spec.validate()?;
+        let files = spec.hold_files().map_err(SpawnError::Untrusted)?;
         let job = KillOnCloseJob::new().map_err(SpawnError::Job)?;
         let args = helper_args(spec);
         let env = helper_env(std::env::vars_os());
@@ -218,6 +256,7 @@ impl HelperProcess {
             job: Some(job),
             writer: Some(tx),
             stderr_tail,
+            _files: files,
         })
     }
 
@@ -611,6 +650,9 @@ mod tests {
             pair("APPDATA", "C:\\Users\\a\\AppData\\Roaming"),
             pair("USERPROFILE", "C:\\Users\\a"),
             pair("SYSTEMROOT", "C:\\Windows"),
+            pair("SystemDrive", "C:"),
+            pair("ALLUSERSPROFILE", "C:\\ProgramData"),
+            pair("ProgramData", "C:\\ProgramData"),
             pair("localappdata", "C:\\Users\\a\\AppData\\Local"),
             pair("Path", "C:\\Windows\\System32"),
             pair("TEMP", "C:\\t"),
@@ -619,7 +661,18 @@ mod tests {
         ];
         let env = helper_env(parent);
         let names: Vec<&str> = env.iter().map(|(n, _)| n.to_str().expect("utf8")).collect();
-        assert_eq!(names, ["SystemRoot", "LOCALAPPDATA", "PATH", "TEMP", "TMP"]);
+        assert_eq!(
+            names,
+            [
+                "SystemRoot",
+                "SystemDrive",
+                "ProgramData",
+                "LOCALAPPDATA",
+                "PATH",
+                "TEMP",
+                "TMP"
+            ]
+        );
     }
 
     #[test]
@@ -628,6 +681,7 @@ mod tests {
             electron_exe: PathBuf::from("C:\\a\\electron.exe"),
             app_dir: PathBuf::from("C:\\a\\app"),
             data_dir: PathBuf::from("C:\\d"),
+            files: None,
         };
         let args: Vec<String> = helper_args(&spec)
             .iter()
@@ -657,6 +711,7 @@ mod tests {
                 electron_exe: exe,
                 app_dir: app,
                 data_dir: data,
+                files: None,
             };
             assert!(
                 matches!(spec.validate(), Err(SpawnError::BadPath)),
@@ -672,6 +727,7 @@ mod tests {
             electron_exe: tmp.join("banana-apple-no-such.exe"),
             app_dir: tmp.clone(),
             data_dir: tmp.clone(),
+            files: None,
         };
         assert!(matches!(
             spec.validate(),
@@ -696,6 +752,7 @@ mod tests {
             electron_exe: tmp.join("banana-apple-no-such.exe"),
             app_dir: tmp.clone(),
             data_dir: tmp,
+            files: None,
         };
         let sink: Sink = Arc::new(|_| {});
         assert!(matches!(

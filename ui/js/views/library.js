@@ -51,10 +51,13 @@ export function viewLibrary(r) {
 /* Liked songs. Gated off it is the one local list as before. With Apple Music available it gains the source filter All /
    On this PC / Apple Music. In All two source headings keep the local likes first and Apple Music Favorites second;
    host Apple rows are read-only (no local heart, no local menu) and Favorites is never invented or collapsed by title.
+   In All, a favorite with the same catalog id as a Banana like is listed once, with the likes.
    A Banana-owned like on an Apple search song lives in the local likes list, clearly labelled in Banana, not as a
    synced Apple favorite. */
 export function viewLiked(r) {
  const local = localLikedIds();
+ const liked = new Set(local.map(id => song(id)).filter(s => s && s.apple && s.identity).map(s => s.identity.catalog));
+ const likedHere = it => { const s = it.sid ? song(it.sid) : null; return !!(s && s.identity && liked.has(s.identity.catalog)); };
  if (!appleLibraryAvailable()) return listPage('Liked songs', local, 'liked', {kind: 'liked', id: 'liked', title: 'Liked songs'}, 'Tap the heart on a song to keep it here.');
  setTint(null);
  const st = likedState(r);
@@ -81,7 +84,7 @@ export function viewLiked(r) {
   const info = favoritesInfo();
   const favActs = appleFavoritesActionButtons(info.entry, true);
   body = '<section class="likesrc" aria-labelledby="like-pc"><div class="sechead"><h2 id="like-pc">' + esc(L.sources.pc) + '</h2>' + (pcActs ? '<span class="groupacts">' + pcActs + '</span>' : '') + '</div>' + (local.length ? ctxTable : '<p class="scmsg">' + esc(L.localEmpty) + '</p>') + '</section>' +
-   '<section class="likesrc" aria-labelledby="like-apple"><div class="sechead"><h2 id="like-apple">' + esc(L.sources.apple) + '<span class="srcsub">' + esc(L.favoritesNote) + '</span></h2>' + (favActs ? '<span class="groupacts">' + favActs + '</span>' : '') + '</div>' + appleFavoritesBody() + '</section>';
+   '<section class="likesrc" aria-labelledby="like-apple"><div class="sechead"><h2 id="like-apple">' + esc(L.sources.apple) + '<span class="srcsub">' + esc(L.favoritesNote) + '</span></h2>' + (favActs ? '<span class="groupacts">' + favActs + '</span>' : '') + '</div>' + appleFavoritesBody(likedHere) + '</section>';
  }
  return '<div class="pagehead"><div><div class="titleline"><h1>Liked songs</h1>' + likedFilterHtml(filter) + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>' + body;
 }
