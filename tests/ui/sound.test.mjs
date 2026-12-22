@@ -275,12 +275,12 @@ test('while SoundCloud plays the controls are locked, say why, show the saved ch
   asSong('sc.1', { sc: { link: 'https://soundcloud.com/a/b' } });
   try {
     const text = html();
-    for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization']) {
+    assert.equal(lockOf('normalization'), null, 'it counts for the next song from the PC');
+    for (const key of ['eq', 'eqPreset', 'eqBands']) {
       assert.ok(lockOf(key), key + ' is locked');
       for (const c of control(text, key)) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
     }
     assert.equal(lockOf('eq').note, '');
-    assert.equal(lockOf('normalization').note, '');
     assert.ok(!text.includes('Uses the SoundCloud player.'));
     // The saved choice is shown as it is. It is not erased and not presented as applying.
     assert.match(control(text, 'eq')[0], /aria-checked="true"/);
@@ -289,7 +289,6 @@ test('while SoundCloud plays the controls are locked, say why, show the saved ch
     // Nothing goes to the host from a locked control.
     env.take();
     settingControl(button('eq'));
-    settingControl(button('normalization', { val: 'track' }));
     setSetting('eqPreset', 'pop');
     bandInput(slider(1, 3));
     bandEnd();
@@ -317,7 +316,7 @@ test('the host lock counts even when the page has not caught up with the song', 
   send({ lock: 'apple', eqOn: true });
   assert.equal(lockOf('eq').note, sound.SOUND_NOTES.apple);
   send({ lock: 'soundCloud' });
-  assert.equal(lockOf('normalization').note, sound.SOUND_NOTES.soundCloud);
+  assert.equal(lockOf('normalization'), null, 'it counts for the next song from the PC');
   send({ lock: null });
   assert.equal(lockOf('eq'), null);
 });
@@ -421,7 +420,7 @@ test('crossfade is the host\'s choice: off until turned on, one to twelve second
   assert.deepEqual(sent(), [{ crossfade: false }]);
 });
 
-test('crossfade stays locked off for a host that does not send it, and for streaming songs and the demo', () => {
+test('crossfade stays locked off for a host that does not send it and for the demo, and stays open for streaming songs', () => {
   onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, sound: (({ crossfade, crossfadeSecs, ...rest }) => rest)(hostSound()) } });
   assert.equal(sound.cleanSound(H.settings.sound).crossfade, null);
   assert.equal(lockOf('crossfade').note, LATER_NOTE);
@@ -433,19 +432,23 @@ test('crossfade stays locked off for a host that does not send it, and for strea
 
   send({ crossfade: true, crossfadeSecs: 6 });
   assert.equal(lockOf('crossfade'), null);
-  asSong('a.9', { apple: { id: '9' } });
-  try {
-    assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.apple);
-    assert.equal(lockOf('crossfade').value, true, 'the saved choice stays visible');
-    assert.ok(lockOf('crossfadeSec'));
-    assert.ok(html().includes(esc(sound.CROSSFADE_NOTES.apple)));
-    env.take();
-    settingControl(button('crossfade'));
-    settings.rangeSetting(range(3));
-    assert.deepEqual(sent(), []);
-  } finally { clearSong(); }
-  asSong('sc.9', { sc: { link: 'https://soundcloud.com/a/b' } });
-  try { assert.equal(lockOf('crossfade').note, ''); } finally { clearSong(); }
+  const rows = ['gapless', 'crossfade', 'crossfadeSec', 'normalization'];
+  const said = key => (html().match(new RegExp('id="dsc-' + key + '">([^<]*)<')) || [])[1] || '';
+  for (const key of rows) assert.doesNotMatch(said(key), /Only for songs/, key);
+  for (const [id, extra] of [['a.9', { apple: { id: '9' } }], ['sc.9', { sc: { link: 'https://soundcloud.com/a/b' } }]]) {
+    asSong(id, extra);
+    try {
+      for (const key of rows) assert.ok(said(key).endsWith(esc(sound.NEXT_SONG_NOTE)), key + ' says which songs it is for');
+      assert.equal(said('crossfade').split('songs from your folders').length, 2, 'said once');
+      assert.equal(lockOf('crossfade'), null);
+      assert.ok(lockOf('eq') && lockOf('eqBands'), 'the equalizer stays locked');
+      env.take();
+      settingControl(button('crossfade'));
+      settings.rangeSetting(range(3));
+      settingControl(button('normalization', { val: 'album' }));
+      assert.deepEqual(sent(), [{ crossfade: false }, { crossfadeSecs: 3 }, { normalization: 'album' }]);
+    } finally { clearSong(); }
+  }
   send({ available: false });
   assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.demo);
   send({});

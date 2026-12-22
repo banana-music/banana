@@ -46,6 +46,8 @@ pub enum OpName {
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
+    StartList,
+    ExtendList,
     ResolveKeepQueue,
     Move,
     MoveTo,
@@ -632,6 +634,12 @@ pub enum Outbound {
     /// not hear).
     AudioLevels(Option<banana_core::sound::AudioLevels>),
     Snapshot(banana_core::session::QueueSnapshot),
+    /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
+    /// while the seek bar is dragged.
+    Position {
+        entry: banana_core::ids::EntryId,
+        position_ms: u32,
+    },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
     SearchResults {
@@ -1329,6 +1337,9 @@ pub struct AppleBrowseCard {
     /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple's description of a personal mix, at most [`MAX_APPLE_CARD_TEXT_BYTES`]. Catalog playlist cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_line: Option<String>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
@@ -1537,6 +1548,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
+                | StartList
+                | ExtendList
                 | ResolveKeepQueue
                 | Move
                 | MoveTo
@@ -2289,9 +2302,11 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
             return Err(IpcError::Schema);
         }
     }
-    if let Some(source) = payload
+    for source in payload
         .get("origin")
         .and_then(|origin| origin.pointer("/source/source"))
+        .into_iter()
+        .chain(payload.get("source"))
     {
         parse::<StrictSource>(source.clone())?;
     }

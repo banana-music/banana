@@ -18,6 +18,7 @@
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Go to an album or artist from the song menu.
+- Loop a whole list with Repeat all, even if you start partway through it.
 - Open Song info from a song's menu to see its source, duration and available file details.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
@@ -35,6 +36,7 @@
 - Focus Up next with Alt+Shift+Q.
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
+- See how many more songs follow when Up next is too long to show them all.
 - Spot songs Banana added automatically by the sparkle beside them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
@@ -67,6 +69,7 @@
 
 ## Sound for local files
 - Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap.
+- Change Crossfade and Volume normalization even while a streaming song plays.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
 - Choose an output device during playback in Settings under Audio quality.
 - Enable exclusive mode under Audio quality to give Banana sole use of a compatible device. It's off by default.
@@ -82,7 +85,9 @@
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
+- Read Apple's own description under each of your personal mixes on Home.
 - Search the catalog and play songs, albums and playlists.
+- See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
 
@@ -95,7 +100,9 @@
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
 - Play or shuffle tracks from an artist page, album or playlist.
+- Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
+- See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify
 

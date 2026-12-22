@@ -61,6 +61,9 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .switch[aria-checked="true"]{background:var(--accent)}
 .switch[aria-checked="true"]::after{transform:translateX(18px);background:var(--knob-on)}
 .switch:disabled{opacity:.6}
+/* On the light surfaces the pale track alone can't be seen: an off switch gets a ring and a knob that can. */
+:root.light .switch[aria-checked="false"]{box-shadow:inset 0 0 0 1.5px var(--faint)}
+:root.light .switch[aria-checked="false"]::after{background:var(--faint)}
 .seg{display:inline-flex;flex:none;flex-wrap:wrap;max-width:100%;padding:3px;gap:2px;border:1px solid var(--b1);border-radius:10px;background:var(--s3)}
 .seg [role=radio]{height:32px;padding:0 12px;border-radius:7px;font-size:14px;font-weight:500;color:var(--text-soft);white-space:nowrap;transition:background var(--t-fast),color var(--t-fast)}
 .seg [role=radio]:hover{background:var(--hover);color:var(--text)}
@@ -105,6 +108,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .plfield small{margin-left:4px;font-weight:500;color:var(--faint)}
 .plfield textarea,.plfield input[type=text],.plfield select{width:100%;min-width:0;padding:10px 12px;border:1px solid var(--field-line);border-radius:10px;background:var(--field);color:var(--text);font:inherit;font-size:14px;outline:none}
 .plfield textarea{min-height:78px;resize:vertical;line-height:1.45}
+:root.light .plfield input::placeholder,:root.light .plfield textarea::placeholder{color:var(--placeholder)}
 .plfield textarea:focus-visible,.plfield input[type=text]:focus-visible,.plfield select:focus-visible{border-color:var(--ring);box-shadow:0 0 0 3px rgba(255,210,63,.14);outline:none}
 .plcoverrow{display:flex;align-items:flex-start;gap:16px}
 .pleditpreview{flex:none;width:104px;height:104px;border-radius:12px;overflow:hidden;box-shadow:0 12px 26px rgba(0,0,0,.3)}

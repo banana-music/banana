@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -315,6 +315,60 @@ fn collection_requests_carry_only_a_source_and_start_position() {
     assert_eq!(run(snake_case).unwrap_err(), IpcError::Schema);
     payload["tracks"] = json!([]);
     assert_eq!(run(payload).unwrap_err(), IpcError::Schema);
+}
+
+#[test]
+fn a_page_list_carries_its_number_source_and_tracks_and_nothing_else() {
+    let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
+    let track = json!({
+        "identity": {"local": "l.00000000000000000000000000000001"},
+        "title": "Song", "artist": "Artist", "album": null, "durationMs": 180000
+    });
+    let source = json!({"id": "p1", "kind": "playlist", "title": "Mine"});
+    let start = json!({"list": 4, "source": source, "tracks": [track, track]});
+    let (_, message) = run("startList", start.clone()).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::StartList { list: 4, source, tracks })
+            if source.title.as_str() == "Mine" && tracks.len() == 2
+    ));
+    let more = json!({"list": 4, "tracks": [track]});
+    let (_, message) = run("extendList", more.clone()).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::ExtendList { list: 4, tracks, earlier: false }) if tracks.len() == 1
+    ));
+    let mut before = more.clone();
+    before["earlier"] = json!(true);
+    assert!(matches!(
+        run("extendList", before.clone()).unwrap().1,
+        Inbound::Command(Command::ExtendList { earlier: true, .. })
+    ));
+    before["earlier"] = json!("yes");
+    assert!(run("extendList", before).is_err());
+
+    let with = |base: &Value, path: &str, key: &str, value: Value| {
+        let mut changed = base.clone();
+        changed.pointer_mut(path).unwrap()[key] = value;
+        changed
+    };
+    for (op, bad) in [
+        ("startList", with(&start, "", "startAt", json!(1))),
+        ("startList", with(&start, "", "list", json!(-1))),
+        ("startList", with(&start, "/source", "extra", json!(1))),
+        (
+            "startList",
+            with(&start, "/tracks/0", "origin", json!("pick")),
+        ),
+        ("extendList", with(&more, "", "source", source)),
+        (
+            "extendList",
+            with(&more, "/tracks/0", "origin", json!("pick")),
+        ),
+        ("extendList", json!({"tracks": [track]})),
+    ] {
+        assert_eq!(run(op, bad).unwrap_err(), IpcError::Schema, "{op}");
+    }
 }
 
 #[test]
@@ -668,6 +722,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppendArtistTrack,
         OpName::PlayNow,
         OpName::StartCollection,
+        OpName::StartList,
+        OpName::ExtendList,
         OpName::ResolveKeepQueue,
         OpName::Move,
         OpName::MoveTo,
@@ -2383,6 +2439,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             catalog_id: Some(catalog.into()),
             art_key: art.and_then(key),
             year,
+            mix_line: None,
         })
     };
     let shelf = |handle: &str, title: &str, items| {
@@ -2812,6 +2869,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
+                mix_line: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
@@ -2821,6 +2879,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
                 year: None,
+                mix_line: None,
             }),
         ],
         next_cursor: Some("k14".into()),
@@ -3771,6 +3830,18 @@ fn addons_and_provider_results_have_stable_wire_names() {
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})
+    );
+}
+
+#[test]
+fn a_position_message_is_small_and_names_its_song() {
+    let position = Outbound::Position {
+        entry: banana_core::ids::EntryId::from_raw(7),
+        position_ms: 61_250,
+    };
+    assert_eq!(
+        serde_json::to_value(&position).unwrap(),
+        json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
     );
 }
 

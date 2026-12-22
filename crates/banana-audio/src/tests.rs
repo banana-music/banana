@@ -2165,6 +2165,117 @@ fn the_engine_reports_the_levels_of_what_was_heard_and_none_while_paused() {
     wait(|| harness.engine.levels().is_none());
 }
 
+// ---- Queue changes behind the song that plays -----------------------------
+
+/// Two seconds that rise all the way, so every frame in the output names its place in the song.
+fn rising() -> Vec<u8> {
+    wav(RATE, RATE * 2, |n| 1 + (n / 3) as i16)
+}
+
+/// What Play next, Remove, a drag, Undo, Shuffle and Repeat send: the same song with other ones behind it. The position is
+/// the last one the queue heard of.
+fn change_next(harness: &mut Harness, rev: u64, next: [Option<WindowSlot>; 2]) {
+    let position_ms = harness
+        .reports
+        .iter()
+        .rev()
+        .find_map(|report| match report {
+            PlayerReport::Position { position_ms, .. } => Some(*position_ms),
+            _ => None,
+        })
+        .unwrap();
+    harness.send(PlayerCommand::LoadWindow(PlayerWindow {
+        rev: WindowRev(rev),
+        current: Some(slot(1)),
+        next,
+        playing: true,
+        position_ms,
+    }));
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Accepted {
+            rev: WindowRev(rev),
+            entry: slot(1).entry,
+        })
+    });
+    harness.primed();
+}
+
+#[test]
+fn a_queue_change_leaves_the_playing_song_alone_and_plays_the_new_next_one() {
+    let files = Fixtures::new();
+    let mut harness = Harness::new([
+        (1, files.write("rising.wav", &rising())),
+        (2, files.write("old.wav", &wav(RATE, RATE, |_| -16_384))),
+        (3, files.write("new.wav", &wav(RATE, RATE, |_| -8_192))),
+    ]);
+    harness.load(1, slot(1), [Some(slot(2)), None], true);
+    harness.primed();
+    harness.advance(690);
+    change_next(&mut harness, 2, [Some(slot(3)), Some(slot(2))]);
+    harness.advance(300);
+    change_next(&mut harness, 3, [Some(slot(3)), None]);
+    harness.advance(2_500);
+
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let song = (RATE * 2) as usize;
+    let (first, rest) = out.split_at(song);
+    let step = first
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold((0.0_f32, 0.0_f32), |(low, high), step| {
+            (low.min(step), high.max(step))
+        });
+    assert!(
+        step.0 >= 0.0 && step.1 <= 1.5 / 32_768.0,
+        "the song jumped back or ahead: {step:?}"
+    );
+    assert!(
+        rest[..RATE as usize - 500]
+            .iter()
+            .all(|sample| (sample + 0.25).abs() < 1e-4),
+        "the new next song follows without a gap"
+    );
+    let started = PlayerReport::Started {
+        entry: slot(1).entry,
+    };
+    assert_eq!(count(&harness.reports, &started), 1);
+}
+
+#[test]
+fn a_queue_change_in_the_last_moment_of_a_song_never_plays_the_old_next_one() {
+    let files = Fixtures::new();
+    let mut harness = Harness::new([
+        (1, files.write("rising.wav", &rising())),
+        (2, files.write("old.wav", &wav(RATE, RATE, |_| -16_384))),
+        (3, files.write("new.wav", &wav(RATE, RATE, |_| -8_192))),
+    ]);
+    harness.load(1, slot(1), [Some(slot(2)), None], true);
+    harness.primed();
+    // The start of the old next song is in the output by now.
+    harness.advance(1_900);
+    let heard = harness.clock.capture.lock().unwrap().0.len();
+    let last = harness.clock.capture.lock().unwrap().0[heard - 1];
+    change_next(&mut harness, 2, [Some(slot(3)), None]);
+    harness.advance(1_500);
+
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    assert!(
+        out.iter().all(|sample| *sample > -0.3),
+        "the removed song was heard"
+    );
+    assert!(out.iter().any(|sample| (sample + 0.25).abs() < 1e-4));
+    // Within two milliseconds: the ramp rises by a step of 1/32768 every three frames.
+    let resumed = out[heard..].iter().find(|sample| **sample > 0.01).unwrap();
+    assert!(
+        (resumed - last).abs() < 0.001,
+        "the song goes on where it was: {last} then {resumed}"
+    );
+    let started = PlayerReport::Started {
+        entry: slot(1).entry,
+    };
+    assert_eq!(count(&harness.reports, &started), 1);
+}
+
 /// Decodes a whole file: its samples up to the end, and why it stopped before it, if it did.
 fn decode_all(path: &Path) -> (Vec<f32>, Option<UnavailableReason>) {
     let format = output::Format {

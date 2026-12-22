@@ -58,7 +58,7 @@ export function noteDuration(id, tr) {
  if (addonSong(s) && ms > 0) s.durationMs = ms;
 }
 export function metaOf(id) {
- // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
+ // The host refuses a SoundCloud song that no add-on listed, so a row's song goes by its link and a page's songs as a list (soundcloud.js).
  const s = song(id); if (!s || s.sc) return null;
  // Provider songs play by their own service id; the qualified library id never becomes the playback identity.
  let identity = s.identity;
@@ -72,8 +72,11 @@ export function metaOf(id) {
 }
 export function artistSongs(aid) { return [...Lib.songs.values()].filter(s => s.artistId === aid); }
 export function artistAlbums(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).sort((a, b) => String(b.released).localeCompare(String(a.released))); }
-// The demo library gets made-up counts. The listener's own songs start at zero, because their counts are kept.
-export function songPlays(id) { return store.songPlays[id] ?? (Lib.data && Lib.data.local ? 0 : hashHue(id) % 50); }
+/* Only the demo keeps sample play counts. Other libraries start at zero, so a first play saves 1. */
+export function songPlays(id) {
+ const demo = Lib.data && Lib.data.demo === true && Lib.data.local !== true;
+ return store.songPlays[id] ?? (demo ? hashHue(id) % 50 : 0);
+}
 
 /* ---------- Persistent state ---------- */
 /* The desktop window runs in private mode, so its localStorage is empty after every quit. There the host keeps this state in
@@ -315,11 +318,14 @@ export function flushSave() {
  clearTimeout(saveTimer); saveTimer = 0; write(true);
 }
 
-export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
+export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], upMore: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 /* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
    Repeat one restarting the same entry at its end. Never persisted. */
 export const seekMarker = {count: 0};
 export const curSong = () => S.cur ? song(S.cur.song) : null;
+/* How many songs wait in Up next. `S.up` holds the first of them, as many as fit one message from the host, and `S.upMore` counts
+   the others. */
+export const upTotal = () => S.up.length + S.upMore;
 /* Whether the player shows this song: the current song or one in Up next. */
 export const inPlayer = id => !!(S.cur && S.cur.song === id) || S.up.some(e => e.song === id);
 export function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }

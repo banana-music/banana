@@ -40,7 +40,7 @@ import {playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
-import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
+import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -72,7 +72,7 @@ function providerAccountAction(service, action, trusted) {
 }
 /* Clearing Up next is one host command with its own Undo notice; the dialog keeps a stray click from wiping the list. */
 function askClearQ() {
- const d = $('#clearQ'), n = S.up.length;
+ const d = $('#clearQ'), n = upTotal();
  if (!d || !n) return;
  d.innerHTML = '<div class="prompt"><h2 id="clearQTitle">Clear Up next?</h2><p>' + (n === 1 ? 'This removes the 1 song waiting in Up next.' : 'This removes all ' + n + ' songs waiting in Up next.') + ' Your current song keeps playing. You can undo this right after.</p><div class="acts"><button class="btn primary" data-clear="cancel">Cancel</button><button class="btn ghost" data-clear="confirm">Clear Up next</button></div></div>';
  if (!d.open) d.showModal();

@@ -28,11 +28,11 @@ import {onAppleHiResArt} from './appleHiRes.js';
 import {onArtBindings, onArtPage, onArtState} from './ui/artRegistry.js';
 import {WIRE} from './logic/appleWire.js';
 import {Sim, persistResume, played} from './host/preview.js';
-import {L, entryOf, applySnapshot} from './host/snapshot.js';
+import {L, entryOf, applyPosition, applySnapshot} from './host/snapshot.js';
 import {QUEUE_CAP, Q, quiet, addingArtistSongs, onArtistPlay, PLAY, isBoundedSource, A, NOTICE, onNotice} from './host/commands.js';
 
 export {Sim, persistResume, played};
-export {L, entryOf, applySnapshot};
+export {L, entryOf, applyPosition, applySnapshot};
 export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE, onNotice};
 
 // Only this module talks to the desktop bridge. It also handles library transfers and settings.
@@ -43,9 +43,9 @@ export const servesLibrary = live && typeof window.banana.requestLibrary === 'fu
 /* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
    commands that start a song count, the same ones the host counts. */
-const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
+const SONG_STARTS = new Set(['playNow', 'startCollection', 'startList', 'jump', 'next', 'previous']);
 // `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
-const NEW_CHOICES = new Set(['playNow', 'startCollection']);
+const NEW_CHOICES = new Set(['playNow', 'startCollection', 'startList']);
 export const songStarts = {n: 0, chosen: 0};
 /* The host pauses at the sleep timer's time. False when this host cannot, so the page does it. */
 export function holdSleepPause(at) {
@@ -177,6 +177,7 @@ export function onBridge(m) {
  try {
   switch (m.op) {
    case 'snapshot': applySnapshot(m.payload); break;
+   case 'position': applyPosition(m.payload); break;
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
