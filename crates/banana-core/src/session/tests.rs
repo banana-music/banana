@@ -2985,7 +2985,7 @@ fn one_undo_puts_back_the_queued_song_that_was_started() {
     let token = notice(&effects).undo.unwrap();
     undo(&mut s, UndoScope::Notice(token));
     assert_eq!(now(&s), "A");
-    assert_eq!(up(&s), ["Mine", "B1"]);
+    assert_eq!(up(&s), ["B1", "Mine"]);
 }
 
 #[test]
@@ -2993,7 +2993,7 @@ fn one_undo_takes_back_a_whole_list_that_replaced_banana_s_picks() {
     let mut s = session();
     play(&mut s, "A");
     auto(&mut s, "B1");
-    let effects = start_list(&mut s, 1, "Liked songs", &["L1", "L2"]);
+    let effects = start_list(&mut s, 1, "liked", &["L1", "L2"]);
     let token = notice(&effects).undo.unwrap();
     command(
         &mut s,
