@@ -3496,6 +3496,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         source: "soundcloud".into(),
         query_id: 4,
         tracks: Vec::new(),
+        credits: vec![Vec::new()],
         failed: true,
     };
     assert_eq!(
@@ -3518,6 +3519,69 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .unwrap(),
     )
     .unwrap();
+    // What a page answer carries beside its tracks: who is credited, why it failed, and later its pictures.
+    let credited = Outbound::ProviderArtist {
+        source: "spotify".into(),
+        query_id: 6,
+        artist: None,
+        tracks: Vec::new(),
+        credits: banana_addon::to_credits(
+            "spotify",
+            &serde_json::from_value::<Vec<banana_addon::AddonCredit>>(
+                json!([{"id": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF", "name": "Band"}]),
+            )
+            .unwrap(),
+        )
+        .into_iter()
+        .map(|credit| vec![credit])
+        .collect(),
+        collections: Vec::new(),
+        failed: true,
+        problem: Some(BrowseProblem::RateLimited),
+    };
+    assert_eq!(
+        serde_json::to_value(&credited).unwrap(),
+        json!({"op": "providerArtist", "payload": {"source": "spotify", "query_id": 6, "tracks": [],
+            "credits": [[{"id": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF", "name": "Band"}]],
+            "collections": [], "failed": true, "problem": "rateLimited"}})
+    );
+    for (problem, word) in [
+        (BrowseProblem::Offline, "offline"),
+        (BrowseProblem::NotFound, "notFound"),
+        (BrowseProblem::SignedOut, "signedOut"),
+        (BrowseProblem::TimedOut, "timedOut"),
+        (BrowseProblem::Off, "off"),
+    ] {
+        assert_eq!(serde_json::to_value(problem).unwrap(), json!(word));
+    }
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderCollection {
+            source: "soundcloud".into(),
+            query_id: 7,
+            collection: None,
+            tracks: Vec::new(),
+            credits: Vec::new(),
+            failed: true,
+            problem: None,
+        })
+        .unwrap(),
+        json!({"op": "providerCollection",
+            "payload": {"source": "soundcloud", "query_id": 7, "tracks": [], "failed": true}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderBrowseArt {
+            source: "spotify".into(),
+            query_id: 6,
+            covers: vec![crate::ProviderCover {
+                index: 0,
+                art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+                of: None,
+            }],
+        })
+        .unwrap(),
+        json!({"op": "providerBrowseArt", "payload": {"source": "spotify", "query_id": 6,
+            "covers": [{"index": 0, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
+    );
     let catalog = Outbound::ProviderSearchCatalog {
         source: "soundcloud".into(),
         query_id: 5,
