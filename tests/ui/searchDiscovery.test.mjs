@@ -263,3 +263,17 @@ for (const expanded of [false, true]) {
   onBridge({op: 'appleStatus', payload: {state: 'signedOut'}});
  });
 }
+
+test('a lyrics answer is taken only for the newest request, and kept by its text', async () => {
+ const {L, onBridge} = await import('../../ui/js/host.js');
+ const reply = (queryId, id) => onBridge({op: 'lyricsMatches', payload: {queryId, done: true, songs: [{id, line: 'made up words'}]}});
+ L.lyricsAnswers = undefined;
+ L.lyricsAsked = {id: 71, text: 'made up words'};
+ reply(70, 'late');
+ assert.equal(L.lyricsAnswers, undefined);
+ reply(71, 'a');
+ L.lyricsAsked = {id: 72, text: 'other made up'};
+ reply(72, 'b');
+ assert.deepEqual([...L.lyricsAnswers.get('made up words').hits.keys()], ['a'], 'going Back finds the earlier songs');
+ assert.deepEqual([...L.lyrics.hits.keys()], ['b']);
+});

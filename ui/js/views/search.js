@@ -149,15 +149,18 @@ export function evictLeftSongs() {
 }
 /* The lines found for what is typed. An answer to the start of the text stays on screen until the next one arrives. */
 function lyricHits(q) {
- const want = lyricText(q);
- return want && L.lyrics && want.startsWith(L.lyrics.text) ? L.lyrics.hits : null;
+ const want = clipBytes(lyricText(q));
+ if (!want) return null;
+ // Answers are kept by their text, so going Back to a search shows its songs again.
+ const own = L.lyricsAnswers?.get(want);
+ return own ? own.hits : L.lyrics && want.startsWith(L.lyrics.text) ? L.lyrics.hits : null;
 }
 /* Shown while lyrics are still being read for this text, and for a lyrics: search until its first answer. */
 function lyricStatus(q) {
  const want = lyricText(q);
  if (!want || !live || !allowsLocal()) return '';
- const answered = L.lyrics?.text === clipBytes(want);
- const waiting = answered ? !L.lyrics.done : parseSearchQuery(q).lyrics;
+ const answer = L.lyricsAnswers?.get(clipBytes(want));
+ const waiting = answer ? !answer.done : parseSearchQuery(q).lyrics;
  return waiting ? '<p class="scmsg" role="status">Searching lyrics on this PC…</p>' : '';
 }
 function catalog(q) {
