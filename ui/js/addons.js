@@ -16,7 +16,7 @@ import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
- 'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
+ 'manifest', 'executable', 'tooMany', 'newerSchema', 'tooOld', 'didNotStart', 'stopped', 'sourceTaken',
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
@@ -51,6 +51,7 @@ const PROBLEM_TEXT = {
  executable: 'This add-on is missing a valid executable.',
  tooMany: 'Banana already loaded the maximum number of add-ons.',
  newerSchema: 'This add-on needs a newer version of Banana.',
+ tooOld: 'This add-on release is too old to install. Nothing was installed.',
  didNotStart: 'This add-on did not start.',
  stopped: 'This add-on stopped unexpectedly. Turn it off and on again to restart it.',
  sourceTaken: 'Another add-on already serves this source.',
@@ -461,6 +462,7 @@ const ROW_PROBLEM = {
  badSignature: 'Couldn\'t verify the download. Nothing was installed.',
  badPackage: 'The download was incomplete. Nothing was installed.',
  newerSchema: 'Needs a newer version of Banana.',
+ tooOld: 'This release is too old to install. Nothing was installed.',
  sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.'
 };
 const FAILED_TEXT = {
