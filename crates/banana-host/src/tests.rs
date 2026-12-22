@@ -1275,6 +1275,7 @@ mod wave5_local {
             position_ms,
             up_next: up_next.iter().copied().map(song_id).collect(),
             auto: Vec::new(),
+            related: Vec::new(),
             shuffle: true,
             repeat: banana_core::queue::RepeatMode::All,
         }

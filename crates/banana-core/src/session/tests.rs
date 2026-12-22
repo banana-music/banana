@@ -2215,6 +2215,7 @@ fn restore(s: &mut Session, current: Option<u8>, position_ms: u32, up_next: &[u8
         position_ms,
         up_next: up_next.iter().copied().map(local_track).collect(),
         auto: Vec::new(),
+        related: Vec::new(),
         shuffle: true,
         repeat: RepeatMode::All,
     })
@@ -2286,6 +2287,7 @@ fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
         position_ms: 4_000,
         up_next: vec![local_track(2), local_track(3)],
         auto: Vec::new(),
+        related: Vec::new(),
         shuffle: false,
         repeat: RepeatMode::All,
     });
@@ -2327,6 +2329,7 @@ fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
         position_ms: 0,
         up_next: vec![local_track(2)],
         auto: Vec::new(),
+        related: Vec::new(),
         shuffle: false,
         repeat: RepeatMode::Off,
     });
@@ -2903,7 +2906,13 @@ fn undo_of_a_new_list_brings_back_the_round_before_it() {
 // ---------- songs Banana added itself ----------
 
 fn auto(session: &mut Session, name: &str) -> Vec<Effect> {
-    command(session, Command::AppendAutoplay { track: track(name) })
+    command(
+        session,
+        Command::AppendAutoplay {
+            track: track(name),
+            related: false,
+        },
+    )
 }
 
 fn play(session: &mut Session, name: &str) -> Vec<Effect> {
@@ -3056,6 +3065,7 @@ fn after_a_restart_banana_s_picks_are_still_known_and_leave_on_a_new_start() {
         &mut s,
         Command::AppendAutoplay {
             track: local_track(3),
+            related: false,
         },
     );
     let (_, _, saved) = s.resume_state(10).unwrap();
@@ -3067,6 +3077,7 @@ fn after_a_restart_banana_s_picks_are_still_known_and_leave_on_a_new_start() {
         position_ms: 0,
         up_next: vec![local_track(2), local_track(3)],
         auto: saved.auto,
+        related: saved.related,
         shuffle: false,
         repeat: RepeatMode::Off,
     });
@@ -3078,6 +3089,40 @@ fn after_a_restart_banana_s_picks_are_still_known_and_leave_on_a_new_start() {
         },
     );
     assert_eq!(up(&s), ["L2"]);
+}
+
+#[test]
+fn a_restart_keeps_related_songs_apart_from_autoplay_ones() {
+    let mut s = session();
+    restore(&mut s, Some(1), 0, &[]);
+    for (n, related) in [(2, true), (3, false)] {
+        command(
+            &mut s,
+            Command::AppendAutoplay {
+                track: local_track(n),
+                related,
+            },
+        );
+    }
+    let (_, _, saved) = s.resume_state(10).unwrap();
+    assert_eq!(saved.auto, [0, 1]);
+    assert_eq!(saved.related, [0]);
+
+    let mut s = session();
+    s.handle(Input::RestorePaused {
+        current: saved.current.map(|_| local_track(1)),
+        position_ms: saved.position_ms,
+        up_next: vec![local_track(2), local_track(3)],
+        auto: saved.auto,
+        related: saved.related,
+        shuffle: saved.shuffle,
+        repeat: saved.repeat,
+    });
+    let origins: Vec<_> = s.queue.upcoming().map(|e| e.origin.clone()).collect();
+    assert_eq!(origins, [Origin::Related, Origin::Auto]);
+    // Both are still Banana's: a new start takes them out.
+    play(&mut s, "New");
+    assert!(up(&s).is_empty());
 }
 
 #[test]

@@ -704,7 +704,13 @@ fn undo_of_a_new_start_brings_no_apple_song_back() {
             let mut s = session();
             play(&mut s, "a1");
             command(&mut s, Command::AddToEnd { track: song(name) });
-            command(&mut s, Command::AppendAutoplay { track: song("a3") });
+            command(
+                &mut s,
+                Command::AppendAutoplay {
+                    track: song("a3"),
+                    related: false,
+                },
+            );
             command(
                 &mut s,
                 Command::PlayNow {
@@ -735,10 +741,17 @@ fn autoplay_songs_set_aside_do_not_come_back_after_a_new_start() {
             },
         );
         add(&mut s, "a1");
-        command(&mut s, Command::AppendAutoplay { track: song("a2") });
+        command(
+            &mut s,
+            Command::AppendAutoplay {
+                track: song("a2"),
+                related: false,
+            },
+        );
         event(&mut s, AccountEvent::AppleExpired);
         let refused = s.handle(Input::Command(Command::AppendAutoplay {
             track: song("a3"),
+            related: false,
         }));
         assert_eq!(shown(&s), "l1* | ", "{refused:?}");
         if start {

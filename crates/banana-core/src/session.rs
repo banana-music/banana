@@ -78,6 +78,9 @@ pub enum Command {
     /// Append one song Banana chose itself, without a notice or an undo step.
     AppendAutoplay {
         track: TrackMeta,
+        /// A related song after a search pick rather than an Autoplay one.
+        #[serde(default)]
+        related: bool,
     },
     /// Append one artist catalog result without a notice or an undo step.
     AppendArtistTrack {
@@ -212,6 +215,9 @@ pub struct ResumeState {
     /// Places in `up_next` of the songs Banana added itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto: Vec<u32>,
+    /// The places in `auto` that hold related songs rather than Autoplay ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<u32>,
     pub shuffle: bool,
     pub repeat: RepeatMode,
 }
@@ -229,6 +235,7 @@ pub enum Input {
         position_ms: u32,
         up_next: Vec<TrackMeta>,
         auto: Vec<u32>,
+        related: Vec<u32>,
         shuffle: bool,
         repeat: RepeatMode,
     },
@@ -564,6 +571,7 @@ impl Session {
                 position_ms,
                 up_next,
                 auto,
+                related,
                 shuffle,
                 repeat,
             } => {
@@ -597,7 +605,12 @@ impl Session {
                     let (mut lane, mut tail) = (Vec::new(), Vec::new());
                     for (index, track) in up_next.into_iter().enumerate() {
                         if auto.contains(&(index as u32)) {
-                            tail.push(self.new_entry(track, Origin::Auto));
+                            let origin = if related.contains(&(index as u32)) {
+                                Origin::Related
+                            } else {
+                                Origin::Auto
+                            };
+                            tail.push(self.new_entry(track, origin));
                         } else {
                             lane.push(entry_of(self, track));
                         }
@@ -671,15 +684,18 @@ impl Session {
         }
         let entry = self.queue.current.as_ref();
         let current = entry.and_then(local);
-        let (mut up_next, mut auto) = (Vec::new(), Vec::new());
+        let (mut up_next, mut auto, mut related) = (Vec::new(), Vec::new(), Vec::new());
         if current.is_some() {
             let locals = self
                 .queue
                 .upcoming()
                 .filter_map(|entry| local(entry).map(|id| (entry, id)));
             for (entry, id) in locals.take(limit) {
-                if entry.origin == Origin::Auto {
+                if entry.origin.is_banana() {
                     auto.push(up_next.len() as u32);
+                }
+                if entry.origin == Origin::Related {
+                    related.push(up_next.len() as u32);
                 }
                 up_next.push(id);
             }
@@ -695,6 +711,7 @@ impl Session {
                 },
                 up_next,
                 auto,
+                related,
                 current,
                 shuffle: self.shuffle,
                 repeat: self.repeat,
@@ -913,9 +930,11 @@ impl Session {
                     lane_seq: self.lane_seq,
                 }
             }
-            origin @ (Origin::Pick | Origin::Queued | Origin::Auto | Origin::SoundCloud { .. }) => {
-                origin
-            }
+            origin @ (Origin::Pick
+            | Origin::Queued
+            | Origin::Auto
+            | Origin::Related
+            | Origin::SoundCloud { .. }) => origin,
         };
         Entry {
             id: EntryId::from_raw(self.last_id),
@@ -945,8 +964,13 @@ impl Session {
             Command::AppendArtistTrack { track } => {
                 self.queue_add_to_end(track, Origin::Queued, false, changes);
             }
-            Command::AppendAutoplay { track } => {
-                self.queue_add_to_end(track, Origin::Auto, false, changes);
+            Command::AppendAutoplay { track, related } => {
+                let origin = if related {
+                    Origin::Related
+                } else {
+                    Origin::Auto
+                };
+                self.queue_add_to_end(track, origin, false, changes);
             }
             Command::ClearQueue => self.clear_queue(changes),
             Command::QueueSoundCloud {
@@ -1642,7 +1666,7 @@ impl Session {
             .queue
             .tail
             .iter()
-            .filter(|entry| entry.origin == Origin::Auto)
+            .filter(|entry| entry.origin.is_banana())
             .map(|entry| entry.id)
             .collect();
         (!autos.is_empty())
@@ -1655,7 +1679,7 @@ impl Session {
             .queue
             .tail
             .iter_mut()
-            .find(|entry| entry.id == id && entry.origin == Origin::Auto)
+            .find(|entry| entry.id == id && entry.origin.is_banana())
         {
             entry.origin = Origin::Queued;
         }
@@ -2170,7 +2194,7 @@ impl Session {
                     source.apply(&mut self.queue);
                 }
                 // The songs added for the song being left go too.
-                self.queue.tail.retain(|entry| entry.origin != Origin::Auto);
+                self.queue.tail.retain(|entry| !entry.origin.is_banana());
                 // Without a song to go back to, the taken one stays current.
                 if previous.is_some()
                     && let Some(taken) = taken

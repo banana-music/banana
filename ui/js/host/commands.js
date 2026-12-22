@@ -315,9 +315,9 @@ export const A = {
  },
  /* Songs Banana chose itself (radio.js). The host marks them, and takes them out again when the listener starts something
     else; they come without a toast and without Undo steps of their own. */
- appendAutoplay(ids) {
+ appendAutoplay(ids, related = false) {
   if (!live) return A.addToQueue(ids);
-  for (const track of ids.map(metaOf).filter(Boolean)) send('appendAutoplay', {track});
+  for (const track of ids.map(metaOf).filter(Boolean)) send('appendAutoplay', related ? {track, related: true} : {track});
  },
  toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
