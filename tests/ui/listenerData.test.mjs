@@ -93,7 +93,7 @@ test('rows of a connected account stay out of the document', async () => {
   const { store } = state;
   store.plOrder = ['spotify:pl.1', 'local.pl.a', 'soundcloud:pl.2', 'apple:p.3'];
   store.plPlayed = { 'spotify:pl.1': 1, 'local.pl.a': 2 };
-  store.recent = ['spotify:abc', localId(1)];
+  store.recent = ['spotify:abc', 'scl:42', localId(1)];
   store.appleSaved = [{ id: 'appleSaved:1', title: 'Private' }];
   state.save(); state.flushSave();
   const sent = host.sent();
@@ -199,6 +199,40 @@ test('a long document goes out every five seconds at most, and at once when the 
   saver.answer({ save: 2, state: 'saved' });
   saver.push(long(4), { urgent: true });
   assert.equal(saves(), 3);
+});
+
+test('a long document that waits for its turn goes out when the page is hidden or closed', async () => {
+  const { saver, sent, pass } = clocked();
+  const long = n => 'x'.repeat(600 * 1024) + n;
+  const saves = () => new Set(sent.map(p => p.save)).size;
+  saver.push(long(1)); saver.push(long(2));
+  saver.flush();
+  assert.equal(saves(), 2);
+  assert.ok(sent.at(-1).text.endsWith('2'));
+  saver.answer({ save: 2, state: 'saved' });
+  saver.flush(); pass(5000);
+  assert.equal(saves(), 2, 'the same document does not go out again');
+
+  // The same through the page: the batch timer has already run, so only the saver still holds the change.
+  const state = await start(null, 'fresh');
+  const host = connect(state);
+  for (let i = 0; i < 16000; i++) state.store.likes.add(localId(i));
+  state.save(); state.flushSave();
+  state.store.likes.add(localId(99999)); state.save();
+  await new Promise(r => setTimeout(r, 200));
+  assert.ok(!host.sent().likes.includes(localId(99999)), 'the change waits');
+  state.flushSave();
+  assert.ok(host.sent().likes.includes(localId(99999)));
+});
+
+test('nothing from the demo is saved as the listener\'s own', async () => {
+  for (const how of ['fresh', 'lost']) {
+    const state = await start(null, how);
+    const host = connect(state);
+    state.save(); state.flushSave();
+    const { library, likes, recent, plays, songPlays, plPlayed } = host.sent();
+    assert.deepEqual({ library, likes, recent, plays, songPlays, plPlayed }, { library: [], likes: [], recent: [], plays: {}, songPlays: {}, plPlayed: {} });
+  }
 });
 
 test('every problem has its words, and the browser preview has no saved module', () => {

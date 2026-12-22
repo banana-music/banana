@@ -228,7 +228,8 @@ export const store = (() => {
  let s = null;
  if (SAVED) s = SAVED.data;
  else try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { s = null; }
- const seed = DEMO.seed;
+ // The demo's likes and history are for the preview only. In the app they would be saved as the listener's own.
+ const seed = SAVED ? {library: [], likes: [], recent: [], plays: {}, plPlayed: {}} : DEMO.seed;
  s = s && typeof s === 'object' ? s : {};
  const ids = v => v.filter(id => typeof id === 'string' && !madeUpId(id));
  const counts = v => keepKeys(v, id => !madeUpId(id));
@@ -308,7 +309,11 @@ export function save() {
  // A page in the tray has slow timers, and Banana can quit from there: write as soon as the current code is done.
  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') queueMicrotask(flushSave);
 }
-export function flushSave() { if (!saveTimer) return; clearTimeout(saveTimer); saveTimer = 0; write(true); }
+export function flushSave() {
+ // With nothing new to write, a long document can still be waiting for its turn.
+ if (!saveTimer) { saver?.flush(); return; }
+ clearTimeout(saveTimer); saveTimer = 0; write(true);
+}
 
 export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 /* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
