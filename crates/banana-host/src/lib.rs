@@ -1449,10 +1449,12 @@ impl Router {
                 list,
                 source,
                 tracks,
+                picked,
             } => Command::StartList {
                 list,
                 source,
                 tracks: self.prepare_list(tracks)?,
+                picked,
             },
             Command::ExtendList {
                 list,
@@ -1464,7 +1466,10 @@ impl Router {
                 earlier,
             },
             Command::StartCollection {
-                source, start_at, ..
+                source,
+                start_at,
+                picked,
+                ..
             } if self.mode == HostMode::Local => {
                 let (tracks, start_at) = self
                     .local
@@ -1477,10 +1482,14 @@ impl Router {
                     source,
                     tracks,
                     start_at,
+                    picked,
                 }
             }
             Command::StartCollection {
-                source, start_at, ..
+                source,
+                start_at,
+                picked,
+                ..
             } if self.mode == HostMode::Demo => {
                 let tracks = self.collection(&source).map_err(|error| {
                     self.log
@@ -1491,6 +1500,7 @@ impl Router {
                     source,
                     tracks,
                     start_at,
+                    picked,
                 }
             }
             command => command,

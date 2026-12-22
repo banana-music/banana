@@ -31,7 +31,7 @@ test('multi-word queries match across title, artist and album in any word order 
   ],
   artists:[{id:'kanye',name:'Kanye West',srcs:['apple'],pop:30},{id:'nikita',name:'Nikita Kondrashev',srcs:['apple'],pop:20}],
   albums:[{id:'mbdtf',title:'My Beautiful Dark Twisted Fantasy',artist:'Kanye West',src:'apple',pop:30},{id:'coverAlbum',title:'Kanye West (Runaway) - Single',artist:'Nikita Kondrashev',src:'apple',pop:20}],
-  playlists:[{id:'kw',name:'Kanye West Essentials',owner:'Apple Music',songs:[],total:null,src:'apple',pop:24}],
+  playlists:[{id:'kw',name:'Kanye West Essentials',owner:'Apple Music',songs:['runaway'],total:null,src:'apple',pop:24}],
  };
  for(const query of ['Runaway Kanye','kanye runaway','Runaway Kanye clean']){
   const r=search(fixture,query,'all');
@@ -51,6 +51,22 @@ test('multi-word queries match across title, artist and album in any word order 
   assert.equal(result.songs.length,3);
   assert.equal(search(both,query,'apple').songs[0].id,'runaway');
  }
+});
+test('one weak word of a longer search brings in nothing, and a playlist is named only when every word is in its name',()=>{
+ const playlists=['Alternate Electronic','Eletrônica','eletro','JoJo’s Bizarre Adventure: Essenciais'].map(name=>({id:name,name,src:'library',songs:[],pop:0}));
+ const catalog=CAT(
+  [S('sheik','Ele é 157','LC SHEIK',''),S('hrb','Ele É 157 ELETROFUNK','DJ HRB',''),S('electric','Electric Feel','MGMT',''),S('style','Style','Taylor Swift','1989'),S('one','One','U2',''),S('lights','Blinding Lights','The Weeknd','After Hours')],
+  [{id:'elena',name:'Elena Rose',srcs:['apple'],pop:0}],
+  [{id:'elements',title:'Elements',artist:'Ludovico',src:'apple',pop:0}],
+  playlists);
+ const found=query=>{const r=search(catalog,query,'all');return {songs:r.songs.map(s=>s.id),artists:r.artists.map(a=>a.id),albums:r.albums.map(a=>a.id),playlists:r.yours.map(p=>p.id)};};
+ for(const query of ['ele é 157','ele e 157','ele 157']) assert.deepEqual(found(query),{songs:['sheik','hrb'],artists:[],albums:[],playlists:[]},query);
+ assert.deepEqual(found('ele').playlists.sort(),['Alternate Electronic','Eletrônica','eletro'],'one word still finds what starts with it');
+ assert.deepEqual(found('alternate ele').playlists,['Alternate Electronic'],'an unfinished word counts while every word is in the name');
+ assert.deepEqual(found('alternate rock').playlists,[],'a name holding only some of the words is not a name match');
+ for(const [query,id] of [['taylor s','style'],['u2 one','one'],['blinding weeknd','lights'],['blinding weeknd official','lights'],['weekn blinding','lights'],['blinding ligh','lights']]) assert.equal(found(query).songs[0],id,query);
+ const held=search(CAT(catalog.songs,[],[],[{id:'mix',name:'Electronic',src:'library',songs:['sheik'],pop:0}]),'ele é 157','all').yours;
+ assert.deepEqual(held.map(p=>[p.id,p.hits]),[['mix',1]],'a playlist holding a match is still listed, by its songs');
 });
 test('His World ranks the Apple-first Sonic original above exact-title covers',()=>{
  const r=search(data,'His World','all');

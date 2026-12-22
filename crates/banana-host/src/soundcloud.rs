@@ -610,6 +610,7 @@ mod tests {
                         title: "Mine".to_owned().into(),
                     },
                     tracks: vec![track.clone()],
+                    picked: false,
                 },
             ] {
                 assert!(
@@ -672,6 +673,7 @@ mod tests {
                 title: "Artist".to_owned().into(),
             },
             tracks,
+            picked: false,
         })
     }
 

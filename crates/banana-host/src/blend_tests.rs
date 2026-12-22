@@ -103,6 +103,7 @@ impl Test {
             },
             tracks: songs.iter().map(|name| song(name)).collect(),
             start_at: 0,
+            picked: false,
         });
         t.clear();
         t
@@ -344,6 +345,32 @@ fn an_apple_song_plays_on_behind_the_next_one_and_is_stopped_after_its_fade() {
         assert_eq!(Test::apple_loads(&end), [""]);
         assert_eq!(end.last(), Some(&AppleRequest::Gain(FULL_GAIN)));
     }
+}
+
+#[test]
+fn a_song_that_was_passed_over_does_not_stop_the_next_blend() {
+    let mut t = Test::new(&["pc1", "sc2", "sc3", "am4"]);
+    t.blend();
+    assert_eq!(t.current().1, "sc2");
+    // It can't play. The next one takes its turn, and its row stays in front of Up next.
+    t.says(|entry| PlayerReport::Failed {
+        entry,
+        reason: banana_core::player::UnavailableReason::SoundCloudUnavailable,
+    });
+    t.step();
+    assert_eq!(t.current().1, "sc3");
+    t.wait(8_000);
+    let shown = t.blend();
+    assert_eq!(t.current().1, "am4", "{shown:?}");
+    // Only the row of the song that failed is left: nothing follows, so the last song plays to its end at full volume.
+    t.wait(8_000);
+    t.plays_at(LENGTH - 6_400);
+    t.clear();
+    t.wait(5_000);
+    assert_eq!(t.current().1, "am4");
+    let requests = t.router.take_apple_requests();
+    let quieter = |request: &AppleRequest| matches!(request, AppleRequest::Gain(0..FULL_GAIN));
+    assert!(!requests.iter().any(quieter), "{requests:?}");
 }
 
 #[test]
