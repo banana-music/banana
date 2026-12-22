@@ -6,7 +6,8 @@
    Apple tracks, and starts the seed first. Autoplay only fires when a new last queue entry starts with Repeat off and the
    setting on: it checks the queue is still empty before appending through Add to queue (addToEnd), cancels on manual
    pause, Clear, Repeat or entry change, marks the appended rows as Autoplay picks, and reports honestly that SoundCloud
-   links have no autoplay source. */
+   links have no autoplay source. A batch that follows a new start leaves out the picks that start just removed, unless
+   there is nothing else. */
 
 import {appleConnected, appleTrackId} from './apple.js';
 import {A, PLAY, live, send} from './host.js';
@@ -32,6 +33,10 @@ export const RADIO = {
  seenSnapshot: false,
  expect: new Map(),
  marks: new Set(),
+ // autos: the marked rows of the last snapshot, entry key to song id. removed: the songs of those rows that left with the
+ // last change of the current song.
+ autos: new Map(),
+ removed: new Set(),
  // The song a search click started and the moment its wait for the first snapshot runs out.
  related: null,
  repaint: null
@@ -99,6 +104,12 @@ export function onRadioConnection() {
  RADIO.connected = connected;
 }
 
+/* Picks a new start removed would look as if they had never left, so others go first. With no others they are used. */
+function preferNew(ids, avoid) {
+ const other = ids.filter(id => !avoid.has(id));
+ return other.length ? other : ids;
+}
+
 function startAppleRequest(seedId, mode) {
  const s = song(seedId);
  const catalog = catalogOf(s);
@@ -123,7 +134,7 @@ function startAppleRequest(seedId, mode) {
   return false;
  }
  const pending = {
-  id: rid, mode, seedId, seedCatalog: catalog, artistId: credit.id,
+  id: rid, mode, seedId, avoid: RADIO.removed, seedCatalog: catalog, artistId: credit.id,
   entryKey: S.cur ? S.cur.key : null, timer: 0
  };
  pending.timer = setTimeout(() => {
@@ -199,7 +210,7 @@ export function onAppleMix(p) {
  const related = pending.mode === 'related';
  if (!canAutoplayNow(pending.entryKey, related)) return;
  const ids = mixTrackIds(m.tracks, 'autoplay', pending.seedCatalog);
- if (ids.length) appendAutoplay(ids, related);
+ if (ids.length) appendAutoplay(preferNew(ids, pending.avoid), related);
 }
 export function onAppleMixFailed(p) {
  const pending = RADIO.pending;
@@ -263,11 +274,14 @@ export function startRadio(seedId) {
  return startLocalRadio(seedId);
 }
 
-function localAutoplayBatch(seedId) {
- return localMix(seedId, {
+// The removed songs are left out before the mix is cut to length, so other songs can take their places.
+function localAutoplayBatch(seedId, avoid) {
+ const opts = {
   songs: Lib.songs, albums: Lib.albums, artists: Lib.artists, likes: store.likes, plays: store.songPlays,
   recent: store.recent, includeSeed: false
- });
+ };
+ const other = avoid.size ? localMix(seedId, {...opts, songs: new Map([...Lib.songs].filter(([id]) => !avoid.has(id)))}) : [];
+ return other.length ? other : localMix(seedId, opts);
 }
 
 /* Called by host.applySnapshot after S holds the new snapshot and before its player redraw. Detects a new current
@@ -287,6 +301,8 @@ export function onQueueSnapshot(prev = {}) {
  markExpected(S.up, prevKeys);
  // The host knows which songs are Banana's, also after a restart and after the listener moves one.
  if (live) for (const e of S.up) if (e.auto) RADIO.marks.add(e.key); else RADIO.marks.delete(e.key);
+ if (newEntry) RADIO.removed = new Set([...RADIO.autos].filter(([key, id]) => !upKeys.has(key) && id !== S.cur.song).map(([, id]) => id));
+ RADIO.autos = new Map(S.up.filter(e => RADIO.marks.has(e.key)).map(e => [e.key, e.song]));
 
  if (RADIO.pending) {
   const p = RADIO.pending;
@@ -308,7 +324,7 @@ export function onQueueSnapshot(prev = {}) {
   } else if (cur && cur.apple) {
    startAppleRequest(S.cur.song, related ? 'related' : 'autoplay');
   } else if (cur) {
-   const ids = localAutoplayBatch(S.cur.song);
+   const ids = localAutoplayBatch(S.cur.song, RADIO.removed);
    if (ids.length) appendAutoplay(ids, related);
   }
  }
@@ -324,5 +340,7 @@ export function resetRadioState() {
  RADIO.seenSnapshot = false;
  RADIO.expect.clear();
  RADIO.marks.clear();
+ RADIO.autos = new Map();
+ RADIO.removed = new Set();
  RADIO.related = null;
 }
