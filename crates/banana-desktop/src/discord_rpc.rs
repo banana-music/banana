@@ -1,6 +1,8 @@
 //! Local Discord Rich Presence over Discord's named pipe (`\\?\pipe\discord-ipc-0`..`9`).
 //!
 //! Runs on its own thread with a single coalescing state slot, so the core thread and playback never block on pipe I/O.
+//! Discord takes at most five activity updates in twenty seconds ([`SendWindow`]); only the newest waiting state is kept,
+//! and a clear that does not fit closes the pipe instead of sending a sixth update.
 //! Banana itself makes no network calls here and uses no tokens, bot accounts or secrets. When Discord is not running or
 //! closes the pipe, the worker stays quiet and tries again lazily on a slow timer while the setting is on.
 //!
@@ -9,6 +11,7 @@
 //! has no public address, so the logo stands in for it. The card's buttons open Banana's page and the song's public page
 //! ([`song_link`]). What the card shows is the user's choice in Settings ([`DiscordCard`]).
 
+use crate::send_window::SendWindow;
 use banana_core::{
     discord::{CardLine, CardTime, DiscordCard, MemberName, OpenSongIn, SmallImage, WhenPaused},
     ids::{EntryId, TrackIdentity},
@@ -62,6 +65,9 @@ const SONG_BUTTON: &str = "Open Song";
 const MAX_BUTTON_URL_BYTES: usize = 512;
 /// Slow lazy retry interval while Discord is not running and the switch is on.
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(15);
+/// Discord's limit for Rich Presence activity updates: at most this many in any `ACTIVITY_WINDOW`.
+const ACTIVITY_UPDATES: usize = 5;
+const ACTIVITY_WINDOW: Duration = Duration::from_secs(20);
 /// Pipe indices Discord probes (`discord-ipc-0` through `discord-ipc-9`).
 const PIPE_SLOTS: u8 = 10;
 
@@ -751,6 +757,8 @@ fn send_activity(
 struct SharedState {
     enabled: bool,
     track: Option<PresenceTrack>,
+    /// Unix milliseconds when `track` was last taken, so a held-back update keeps the same start time and a right clock.
+    track_at_ms: u64,
     stop: bool,
     version: u64,
 }
@@ -779,11 +787,25 @@ impl DiscordPresence {
         opener: Box<dyn FnMut() -> Option<P> + Send>,
         reconnect_interval: Duration,
     ) -> Self {
+        Self::start_with_window(
+            client_id,
+            opener,
+            reconnect_interval,
+            SendWindow::new(ACTIVITY_UPDATES, ACTIVITY_WINDOW),
+        )
+    }
+
+    fn start_with_window<P: Read + Write + Send + 'static>(
+        client_id: Option<String>,
+        opener: Box<dyn FnMut() -> Option<P> + Send>,
+        reconnect_interval: Duration,
+        window: SendWindow,
+    ) -> Self {
         let shared = Arc::new((Mutex::new(SharedState::default()), Condvar::new()));
         let worker_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("banana-discord-rpc".into())
-            .spawn(move || run_worker(worker_shared, client_id, opener, reconnect_interval))
+            .spawn(move || run_worker(worker_shared, client_id, opener, reconnect_interval, window))
             .ok();
         Self { shared, thread }
     }
@@ -811,6 +833,11 @@ impl DiscordPresence {
         }
         state.enabled = enabled;
         state.track = if enabled { track } else { None };
+        state.track_at_ms = if state.track.is_some() {
+            unix_now_ms()
+        } else {
+            0
+        };
         state.version = state.version.wrapping_add(1);
         cv.notify_one();
     }
@@ -827,6 +854,7 @@ impl Drop for DiscordPresence {
             state.stop = true;
             state.enabled = false;
             state.track = None;
+            state.track_at_ms = 0;
             state.version = state.version.wrapping_add(1);
             cv.notify_one();
         }
@@ -841,6 +869,21 @@ impl Drop for DiscordPresence {
             }
         }
     }
+}
+
+/// The same track as it stands at `now_unix_ms`: a playing song's elapsed time moves on from when the snapshot was taken,
+/// so a state held back by the send window still gives Discord the original start and the right time left.
+fn advance_track(track: &PresenceTrack, captured_unix_ms: u64, now_unix_ms: u64) -> PresenceTrack {
+    let mut out = track.clone();
+    if out.playing
+        && let Some(elapsed) = out.elapsed_ms.as_mut()
+    {
+        let waited = now_unix_ms
+            .saturating_sub(captured_unix_ms)
+            .min(u64::from(u32::MAX)) as u32;
+        *elapsed = elapsed.saturating_add(waited);
+    }
+    out
 }
 
 /// When a playing track started, in Unix milliseconds, if its elapsed time is known and the card shows a time.
@@ -883,6 +926,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
     client_id: Option<String>,
     mut opener: Box<dyn FnMut() -> Option<P> + Send>,
     reconnect_interval: Duration,
+    mut window: SendWindow,
 ) {
     let mut pipe: Option<P> = None;
     let mut last_sent: Option<PresenceTrack> = None;
@@ -893,8 +937,9 @@ fn run_worker<P: Read + Write + Send + 'static>(
     let mut next_connect = Instant::now();
 
     loop {
+        let now = Instant::now();
         let now_unix = unix_now_ms();
-        let (enabled, track, stop) = {
+        let (enabled, track, track_at_ms, stop) = {
             let (lock, cv) = &*shared;
             let mut state = match lock.lock() {
                 Ok(guard) => guard,
@@ -906,9 +951,20 @@ fn run_worker<P: Read + Write + Send + 'static>(
                 state = cv
                     .wait_while(state, |s| !s.stop && s.version == seen)
                     .unwrap_or_else(|e| e.into_inner());
-            } else if !state.stop && pipe.is_none() && state.enabled {
-                let now = Instant::now();
-                if now < next_connect {
+            } else if !state.stop && !state.enabled && pipe.is_none() {
+                // Switched off with nothing to clear: wait until it is switched on or stopped.
+                let seen = state.version;
+                state = cv
+                    .wait_while(state, |s| !s.stop && s.version == seen)
+                    .unwrap_or_else(|e| e.into_inner());
+            } else if !state.stop && pipe.is_none() {
+                if state.track.is_none() {
+                    // Switched on with nothing to show yet: wait for a song, a switch-off or stop.
+                    let seen = state.version;
+                    state = cv
+                        .wait_while(state, |s| !s.stop && s.version == seen)
+                        .unwrap_or_else(|e| e.into_inner());
+                } else if now < next_connect {
                     let wait = next_connect.saturating_duration_since(now);
                     let seen = state.version;
                     let (guard, _) = cv
@@ -916,28 +972,50 @@ fn run_worker<P: Read + Write + Send + 'static>(
                         .unwrap_or_else(|e| e.into_inner());
                     state = guard;
                 }
-            } else if !state.stop
-                && (state.enabled == pipe.is_some())
-                && (!state.enabled
-                    || !needs_update(
-                        sent_once,
-                        &last_sent,
-                        last_sent_start,
-                        &state.track,
-                        now_unix,
-                    ))
-            {
-                let seen = state.version;
-                state = cv
-                    .wait_while(state, |s| !s.stop && s.version == seen)
-                    .unwrap_or_else(|e| e.into_inner());
+            } else if !state.stop && state.enabled {
+                // Switched on with the pipe open: send only what differs from what Discord was last told, and only when
+                // the send window has room. The shared state keeps only the newest track while a send waits.
+                let current = state
+                    .track
+                    .as_ref()
+                    .map(|track| advance_track(track, state.track_at_ms, now_unix));
+                if !needs_update(sent_once, &last_sent, last_sent_start, &current, now_unix) {
+                    let seen = state.version;
+                    state = cv
+                        .wait_while(state, |s| !s.stop && s.version == seen)
+                        .unwrap_or_else(|e| e.into_inner());
+                } else {
+                    let ready = window.ready_at(now);
+                    if ready > now {
+                        let wait = ready.saturating_duration_since(now);
+                        // A clear, switch-off or stop wakes at once; an ordinary newer song waits for the slot, and
+                        // only the newest state is sent when it opens.
+                        let (guard, _) = cv
+                            .wait_timeout_while(state, wait, |s| {
+                                !s.stop && s.enabled && s.track.is_some()
+                            })
+                            .unwrap_or_else(|e| e.into_inner());
+                        state = guard;
+                    }
+                }
             }
-            (state.enabled, state.track.clone(), state.stop)
+            (
+                state.enabled,
+                state.track.clone(),
+                state.track_at_ms,
+                state.stop,
+            )
         };
 
         if !enabled || stop {
             if let Some(mut handle) = pipe.take() {
-                let _ = send_activity(&mut handle, None, &mut request, unix_now_ms());
+                let now = Instant::now();
+                if window.ready_at(now) <= now {
+                    window.record(now);
+                    let _ = send_activity(&mut handle, None, &mut request, unix_now_ms());
+                }
+                // With no room in the window the connection is simply closed: Discord clears an activity when its pipe
+                // closes, so the status goes without waiting for a slot or sending a sixth update.
             }
             last_sent = None;
             last_sent_start = None;
@@ -945,6 +1023,10 @@ fn run_worker<P: Read + Write + Send + 'static>(
             if stop {
                 break;
             }
+            continue;
+        }
+
+        if pipe.is_none() && track.is_none() {
             continue;
         }
 
@@ -961,28 +1043,62 @@ fn run_worker<P: Read + Write + Send + 'static>(
                     if send_handshake(&mut handle, id).is_ok() {
                         pipe = Some(handle);
                         sent_once = false;
+                        last_sent = None;
                         last_sent_start = None;
                     } else {
                         next_connect = Instant::now() + reconnect_interval;
-                        continue;
                     }
                 }
                 None => {
                     next_connect = Instant::now() + reconnect_interval;
-                    continue;
                 }
             }
-        }
-
-        let send_unix = unix_now_ms();
-        if !needs_update(sent_once, &last_sent, last_sent_start, &track, send_unix) {
+            // The send itself goes through the top of the loop, so a reconnect also respects the send window.
             continue;
         }
 
+        if track.is_none() {
+            // Nothing to show while Discord stays on. Send the clear now if the window has room; otherwise close the
+            // connection, which clears the status without waiting or sending a sixth update.
+            if let Some(mut handle) = pipe.take() {
+                let now = Instant::now();
+                if window.ready_at(now) <= now {
+                    window.record(now);
+                    if send_activity(&mut handle, None, &mut request, unix_now_ms()).is_ok() {
+                        pipe = Some(handle);
+                    }
+                }
+            }
+            last_sent = None;
+            last_sent_start = None;
+            sent_once = pipe.is_some();
+            continue;
+        }
+
+        let send_unix = unix_now_ms();
+        let send_track = track
+            .as_ref()
+            .map(|track| advance_track(track, track_at_ms, send_unix));
+        if !needs_update(
+            sent_once,
+            &last_sent,
+            last_sent_start,
+            &send_track,
+            send_unix,
+        ) {
+            continue;
+        }
+        let now = Instant::now();
+        if window.ready_at(now) > now {
+            continue;
+        }
         if let Some(handle) = pipe.as_mut() {
-            if send_activity(handle, track.as_ref(), &mut request, send_unix).is_ok() {
-                last_sent_start = track.as_ref().and_then(|track| start_ms(track, send_unix));
-                last_sent = track;
+            window.record(now);
+            if send_activity(handle, send_track.as_ref(), &mut request, send_unix).is_ok() {
+                last_sent_start = send_track
+                    .as_ref()
+                    .and_then(|track| start_ms(track, send_unix));
+                last_sent = send_track;
                 sent_once = true;
             } else {
                 // Pipe closed or errored, or every form refused: drop quietly and reconnect lazily later.
@@ -1987,6 +2103,444 @@ mod tests {
 
         drop(presence);
         server.join().expect("server thread");
+    }
+
+    #[derive(Debug)]
+    enum Received {
+        Activity(Instant, Value),
+        Closed(usize),
+    }
+
+    /// A fake Discord server that accepts `connections` pipes, answers the handshake and every activity, and reports
+    /// when each activity arrives and when a pipe closes.
+    fn fake_discord(
+        connections: usize,
+    ) -> (
+        u16,
+        std::sync::mpsc::Receiver<Received>,
+        thread::JoinHandle<()>,
+    ) {
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+        let port = listener.local_addr().expect("local addr").port();
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            for connection in 0..connections {
+                let (mut pipe, _) = listener.accept().expect("accept client");
+                let (op, _) = read_frame(&mut pipe).expect("read handshake");
+                assert_eq!(op, OP_HANDSHAKE);
+                let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
+                    .expect("encode ready");
+                pipe.write_all(&ready).expect("write ready");
+                pipe.flush().expect("flush ready");
+                loop {
+                    match read_frame(&mut pipe) {
+                        Ok((op, msg)) => {
+                            assert_eq!(op, OP_FRAME);
+                            let reply =
+                                json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": msg["nonce"]});
+                            let frame = encode_frame(OP_FRAME, &reply).expect("encode ack");
+                            pipe.write_all(&frame).expect("write ack");
+                            pipe.flush().expect("flush ack");
+                            if tx.send(Received::Activity(Instant::now(), msg)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            let _ = tx.send(Received::Closed(connection));
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        (port, rx, server)
+    }
+
+    fn numbered_track(n: u64, playing: bool, elapsed_ms: Option<u32>) -> PresenceTrack {
+        PresenceTrack {
+            entry: EntryId::from_raw(n),
+            title: format!("Song {n}"),
+            artist: "Artist".into(),
+            album: Some("Album".into()),
+            playing,
+            elapsed_ms,
+            duration_ms: Some(180_000),
+            cover: None,
+            link: None,
+            artist_picture: None,
+            card: DiscordCard::default(),
+        }
+    }
+
+    fn activity_name(msg: &Value) -> &str {
+        msg["args"]["activity"]["details"]
+            .as_str()
+            .unwrap_or("clear")
+    }
+
+    fn recv_activity(rx: &std::sync::mpsc::Receiver<Received>) -> (Instant, Value) {
+        match rx.recv_timeout(Duration::from_secs(3)).expect("activity") {
+            Received::Activity(at, msg) => (at, msg),
+            other => panic!("expected an activity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fast_skips_are_paced_and_only_the_newest_waiting_state_is_sent() {
+        use std::net::TcpStream;
+
+        let window = Duration::from_millis(700);
+        let slack = Duration::from_millis(80);
+        let (port, rx, server) = fake_discord(1);
+        let presence = DiscordPresence::start_with_window(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(("127.0.0.1", port)).ok()),
+            Duration::from_millis(50),
+            SendWindow::new(5, window),
+        );
+
+        // Five updates with room go straight out, one at a time.
+        let mut arrivals = Vec::new();
+        for n in 1..=5u64 {
+            presence.update(true, Some(numbered_track(n, true, Some(1_000))));
+            let (at, msg) = recv_activity(&rx);
+            assert_eq!(activity_name(&msg), format!("Song {n}"));
+            arrivals.push((at, activity_name(&msg).to_owned()));
+        }
+        assert!(
+            arrivals[4].0.duration_since(arrivals[0].0) < window,
+            "the first five updates fit in one window"
+        );
+
+        // Skipping fast while the window is full keeps only the newest state. The skipped middle songs are never sent;
+        // when a slot opens, only the newest one goes out.
+        for n in 6..=20u64 {
+            presence.update(true, Some(numbered_track(n, true, Some(1_000))));
+        }
+        let (at, msg) = recv_activity(&rx);
+        assert_eq!(activity_name(&msg), "Song 20");
+        arrivals.push((at, activity_name(&msg).to_owned()));
+        assert_eq!(
+            arrivals.len(),
+            6,
+            "the skipped songs were replaced, not queued"
+        );
+        assert!(
+            at.duration_since(arrivals[0].0) >= window - slack,
+            "the sixth update waited for the window to open"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(120)).is_err(),
+            "no old skipped song follows the newest one"
+        );
+        for i in 5..arrivals.len() {
+            assert!(
+                arrivals[i].0.duration_since(arrivals[i - 5].0) >= window - slack,
+                "never more than five updates in any window"
+            );
+        }
+        drop(presence);
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn a_burst_of_twenty_skips_sends_five_then_the_newest() {
+        use std::net::TcpStream;
+
+        let window = Duration::from_millis(2_000);
+        let (port, rx, server) = fake_discord(1);
+        let presence = DiscordPresence::start_with_window(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(("127.0.0.1", port)).ok()),
+            Duration::from_millis(50),
+            SendWindow::new(5, window),
+        );
+        let started = Instant::now();
+        for n in 1..=20u64 {
+            presence.update(true, Some(numbered_track(n, true, Some(1_500))));
+            thread::sleep(Duration::from_millis(15));
+        }
+        let mut seen = Vec::new();
+        let deadline = started + window + Duration::from_millis(1_200);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Received::Activity(at, msg)) => {
+                    seen.push((at.duration_since(started), activity_name(&msg).to_owned()));
+                }
+                Ok(other) => panic!("unexpected {other:?}"),
+                Err(_) => {
+                    if seen.last().is_some_and(|(_, title)| title == "Song 20")
+                        && Instant::now() >= started + window + Duration::from_millis(400)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        let titles: Vec<&str> = seen.iter().map(|(_, title)| title.as_str()).collect();
+        assert!(
+            seen.len() <= 6 && seen.len() >= 2,
+            "a 20-song burst sends at most five in the window and then the newest: {titles:?}"
+        );
+        assert_eq!(
+            titles.last().copied(),
+            Some("Song 20"),
+            "the newest state ends the burst"
+        );
+        for i in 5..seen.len() {
+            assert!(
+                seen[i].0.saturating_sub(seen[i - 5].0) >= window - Duration::from_millis(80),
+                "never more than five updates in any window: {titles:?}"
+            );
+        }
+        drop(presence);
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn a_clear_when_the_window_is_full_closes_the_pipe_without_a_sixth_update() {
+        use std::net::TcpStream;
+
+        let window = Duration::from_millis(700);
+        let (port, rx, server) = fake_discord(1);
+        let presence = DiscordPresence::start_with_window(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(("127.0.0.1", port)).ok()),
+            Duration::from_millis(50),
+            SendWindow::new(5, window),
+        );
+        for n in 1..=5u64 {
+            presence.update(true, Some(numbered_track(n, true, Some(1_000))));
+            let (_, msg) = recv_activity(&rx);
+            assert_eq!(activity_name(&msg), format!("Song {n}"));
+        }
+
+        // Nothing is playing: the clear cannot fit in the window, so the pipe closes at once instead of sending a sixth
+        // update or holding the status behind the limit.
+        let started = Instant::now();
+        presence.update(true, None);
+        match rx.recv_timeout(Duration::from_secs(2)).expect("close") {
+            Received::Closed(0) => {}
+            Received::Activity(_, msg) => panic!("sent an update while the window was full: {msg}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "the clear did not wait for the window"
+        );
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(120)),
+            Err(_) | Ok(Received::Closed(_))
+        ));
+        drop(presence);
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn quitting_with_a_full_window_closes_the_pipe_without_waiting() {
+        use std::net::TcpStream;
+
+        let window = Duration::from_millis(700);
+        let (port, rx, server) = fake_discord(1);
+        let presence = DiscordPresence::start_with_window(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(("127.0.0.1", port)).ok()),
+            Duration::from_millis(50),
+            SendWindow::new(5, window),
+        );
+        for n in 1..=5u64 {
+            presence.update(true, Some(numbered_track(n, true, Some(1_000))));
+            let (_, msg) = recv_activity(&rx);
+            assert_eq!(activity_name(&msg), format!("Song {n}"));
+        }
+
+        // Quit must not wait for the window: closing the pipe clears the activity on Discord's side.
+        let started = Instant::now();
+        drop(presence);
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "Drop must not wait for a rate limit slot"
+        );
+        let mut closed = false;
+        if let Ok(event) = rx.recv_timeout(Duration::from_secs(2)) {
+            match event {
+                Received::Closed(0) => closed = true,
+                Received::Activity(_, msg) => panic!("sent an update while quitting: {msg}"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(
+            closed
+                && matches!(
+                    rx.recv_timeout(Duration::from_millis(120)),
+                    Err(_) | Ok(Received::Closed(_))
+                ),
+            "the pipe closed on quit and nothing else was sent"
+        );
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn after_a_reconnect_the_newest_state_is_sent_within_the_window() {
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::mpsc;
+
+        let window = Duration::from_millis(600);
+        let slack = Duration::from_millis(80);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+        let port = listener.local_addr().expect("local addr").port();
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            // First connection: handshake, then answer exactly five activities and close the pipe.
+            let (mut first, _) = listener.accept().expect("accept first");
+            let (op, _) = read_frame(&mut first).expect("read handshake");
+            assert_eq!(op, OP_HANDSHAKE);
+            first
+                .write_all(
+                    &encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"})).unwrap(),
+                )
+                .unwrap();
+            first.flush().unwrap();
+            for _ in 0..5 {
+                let (_, msg) = read_frame(&mut first).expect("read activity");
+                let reply = json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": msg["nonce"]});
+                first
+                    .write_all(&encode_frame(OP_FRAME, &reply).unwrap())
+                    .unwrap();
+                first.flush().unwrap();
+                let _ = tx.send(Received::Activity(Instant::now(), msg));
+            }
+            drop(first);
+            let _ = tx.send(Received::Closed(0));
+            // The worker finds the closed pipe on its next send, waits out its reconnect interval and connects again.
+            let (mut second, _) = listener.accept().expect("accept reconnect");
+            let (op, _) = read_frame(&mut second).expect("read second handshake");
+            assert_eq!(op, OP_HANDSHAKE);
+            second
+                .write_all(
+                    &encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"})).unwrap(),
+                )
+                .unwrap();
+            second.flush().unwrap();
+            loop {
+                match read_frame(&mut second) {
+                    Ok((OP_FRAME, msg)) => {
+                        let reply =
+                            json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": msg["nonce"]});
+                        second
+                            .write_all(&encode_frame(OP_FRAME, &reply).unwrap())
+                            .unwrap();
+                        second.flush().unwrap();
+                        if tx.send(Received::Activity(Instant::now(), msg)).is_err() {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = tx.send(Received::Closed(1));
+                        break;
+                    }
+                }
+            }
+        });
+        let presence = DiscordPresence::start_with_window(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(("127.0.0.1", port)).ok()),
+            Duration::from_millis(80),
+            SendWindow::new(5, window),
+        );
+        let mut arrivals = Vec::new();
+        for n in 1..=5u64 {
+            presence.update(true, Some(numbered_track(n, true, Some(1_000))));
+            let (at, msg) = recv_activity(&rx);
+            assert_eq!(activity_name(&msg), format!("Song {n}"));
+            arrivals.push((at, activity_name(&msg).to_owned()));
+        }
+        // Updates made while the window is full and the first pipe is closed: Song 6 is tried on the dead pipe when the
+        // window opens, fails, and only Song 9 is sent on the new connection.
+        presence.update(true, Some(numbered_track(6, true, Some(1_000))));
+        presence.update(true, Some(numbered_track(9, true, Some(1_000))));
+        let mut reconnected = false;
+        let (at, msg) = loop {
+            match rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("reconnect activity")
+            {
+                Received::Closed(0) => reconnected = true,
+                Received::Activity(at, msg) => break (at, msg),
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert!(reconnected, "the first pipe closed before the reconnect");
+        assert_eq!(
+            activity_name(&msg),
+            "Song 9",
+            "the newest state is sent after reconnect"
+        );
+        assert!(
+            at.duration_since(arrivals[4].0) >= window - slack,
+            "the reconnect send still respects the window"
+        );
+        arrivals.push((at, activity_name(&msg).to_owned()));
+        drop(presence);
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn a_held_update_keeps_its_start_time_and_end() {
+        use std::net::TcpStream;
+
+        // While an update waits, the song's elapsed time moves on, but its start stays where it was.
+        let captured = numbered_track(1, true, Some(60_000));
+        let captured_at = 1_700_000_000_000;
+        let start = start_ms(&captured, captured_at).expect("a playing song has a start");
+        let sent_at = captured_at + 7_000;
+        let held = advance_track(&captured, captured_at, sent_at);
+        assert_eq!(held.elapsed_ms, Some(67_000));
+        assert_eq!(start_ms(&held, sent_at), Some(start));
+        let payload = activity_payload(Some(&held), 1, 1, sent_at);
+        assert_eq!(
+            payload["args"]["activity"]["timestamps"]["start"].as_u64(),
+            Some(start)
+        );
+        assert_eq!(
+            payload["args"]["activity"]["timestamps"]["end"].as_u64(),
+            Some(start + 180_000)
+        );
+
+        // The worker sends the held song with that same start and end, not the elapsed time it had when queued.
+        let window = Duration::from_millis(500);
+        let (port, rx, server) = fake_discord(1);
+        let presence = DiscordPresence::start_with_window(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(("127.0.0.1", port)).ok()),
+            Duration::from_millis(50),
+            SendWindow::new(5, window),
+        );
+        for n in 1..=5u64 {
+            presence.update(true, Some(numbered_track(n, true, Some(1_000))));
+            let (_, msg) = recv_activity(&rx);
+            assert_eq!(activity_name(&msg), format!("Song {n}"));
+        }
+        let before = unix_now_ms();
+        presence.update(true, Some(numbered_track(6, true, Some(60_000))));
+        let after = unix_now_ms();
+        let (_, msg) = recv_activity(&rx);
+        assert_eq!(activity_name(&msg), "Song 6");
+        let timestamps = &msg["args"]["activity"]["timestamps"];
+        let start = timestamps["start"].as_u64().expect("start");
+        let end = timestamps["end"].as_u64().expect("end");
+        let low = before as i128 - 60_000 - 150;
+        let high = after as i128 - 60_000 + 150;
+        assert!(
+            (low..=high).contains(&(start as i128)),
+            "held start should stay at capture time minus 60s; capture between {before} and {after}, got {start}"
+        );
+        assert_eq!(end - start, 180_000, "the end stays 180s after the start");
+        drop(presence);
+        server.join().expect("server");
     }
 
     #[test]

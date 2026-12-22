@@ -23,6 +23,7 @@ pub mod library_worker;
 #[cfg(windows)]
 pub mod media;
 pub mod roots;
+mod send_window;
 pub mod shell;
 #[cfg(windows)]
 pub mod signin_window;
