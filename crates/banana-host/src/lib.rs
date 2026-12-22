@@ -1318,6 +1318,7 @@ impl Router {
             // Never the page's metadata: only what Apple search or lookup results gave the router.
             return self
                 .allowed_apple_track(&track.identity)
+                .filter(|_| !self.session.apple_set_aside())
                 .cloned()
                 .ok_or(IpcError::NotAllowed);
         }
