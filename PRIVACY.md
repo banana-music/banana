@@ -131,6 +131,8 @@ When you search, browse, sign in to Apple Music, like an Apple Music song or pla
 
 While Apple Music is connected, liking an Apple Music song in Banana also adds it to the favorites of your Apple Music account. Banana sends the song's catalogue ID, only when you like it and only for that song. If Apple's answer does not come, Banana asks Apple once whether the song is in your favorites. Likes you made before are not sent. Unliking a song in Banana, or losing Banana's data, changes nothing in your Apple Music account; remove the favorite in Apple Music itself.
 
+Banana can also add Apple Music songs to a playlist in your Apple Music library, make a new playlist there, and save songs or albums to that library. It does so only when you choose it, and sends Apple the catalogue IDs, the playlist's ID and the name you typed for a new playlist. Banana cannot remove, rename or reorder anything in your Apple Music library; do that in Apple Music.
+
 A separate command-line tool, `banana-musickit-token`, lets a developer store an Apple developer token in Windows Credential Manager. Running it with `--remove` deletes the token. The Apple helper uses a stored token only as a fallback for Apple's web player token.
 
 ### Links you open

@@ -238,6 +238,47 @@
     return { method: 'POST', path: '/v1/me/favorites', params: params };
   }
 
+  var LIBRARY_TYPES = ['songs', 'albums'];
+  var MAX_WRITE_ITEMS = 100;
+  var MAX_PLAYLIST_NAME = 100;
+  function writeIdsValid(list, min) {
+    return Array.isArray(list) && list.length >= min && list.length <= MAX_WRITE_ITEMS && list.every(function (id) {
+      return browseIdValid(id) && id.length <= 64;
+    });
+  }
+  function onlyKeys(p, names) {
+    return !!p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).length === names.length &&
+      names.every(function (name) { return Object.prototype.hasOwnProperty.call(p, name); });
+  }
+  function trackData(songs) {
+    return songs.map(function (id) { return { id: id, type: 'songs' }; });
+  }
+  // Apple puts the songs at the end of the playlist, in this order.
+  function playlistAddCall(p) {
+    if (!onlyKeys(p, ['id', 'songs']) || !browseIdValid(p.id) || !writeIdsValid(p.songs, 1)) return null;
+    return { method: 'POST', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: {}, body: { data: trackData(p.songs) } };
+  }
+  function playlistCreateCall(p) {
+    if (!onlyKeys(p, ['name', 'songs']) || !writeIdsValid(p.songs, 0)) return null;
+    if (typeof p.name !== 'string' || p.name === '' || p.name.trim() !== p.name || Array.from(p.name).length > MAX_PLAYLIST_NAME) return null;
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(p.name)) return null;
+    var body = { attributes: { name: p.name } };
+    if (p.songs.length) body.relationships = { tracks: { data: trackData(p.songs) } };
+    return { method: 'POST', path: '/v1/me/library/playlists', params: {}, body: body };
+  }
+  function libraryAddCall(p) {
+    if (!onlyKeys(p, ['type', 'ids']) || LIBRARY_TYPES.indexOf(p.type) === -1 || !writeIdsValid(p.ids, 1)) return null;
+    var params = {};
+    params['ids[' + p.type + ']'] = p.ids.join(',');
+    return { method: 'POST', path: '/v1/me/library', params: params };
+  }
+  var WRITES = {
+    favoriteAdd: favoriteCall,
+    playlistAdd: playlistAddCall,
+    playlistCreate: playlistCreateCall,
+    libraryAdd: libraryAddCall,
+  };
+
   // The HTTP status of a failed call. MusicKit keeps the response in the `data` of its error, not in a `status` of its own.
   function failedStatus(e) {
     var found = [e && e.status, e && e.data && e.data.status].filter(function (v) {
@@ -417,7 +458,9 @@
     // knows whether Apple took it.
     async function sendApiWrite(id, call) {
       try {
-        await music.api.music(call.path, call.params, { fetchOptions: { method: call.method } });
+        var fetchOptions = { method: call.method };
+        if (call.body) fetchOptions.body = JSON.stringify(call.body);
+        await music.api.music(call.path, call.params, { fetchOptions: fetchOptions });
         send('apiResult', { ok: true, data: {} }, id);
       } catch (e) {
         var out = { ok: false, code: 'api-failed' };
@@ -587,18 +630,21 @@
             await sendApiRead(id, browse.path, browse.params);
             return;
           }
-          case 'favoriteAdd': {
+          case 'favoriteAdd':
+          case 'playlistAdd':
+          case 'playlistCreate':
+          case 'libraryAdd': {
             if (!needMusic(id)) return;
-            var favorite = favoriteCall(p);
-            if (!favorite) {
-              send('error', { code: 'bad-payload', message: 'unsupported favorite' }, id);
+            var write = WRITES[cmd.op](p);
+            if (!write) {
+              send('error', { code: 'bad-payload', message: 'unsupported write' }, id);
               return;
             }
             if (!music.isAuthorized) {
               send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
               return;
             }
-            await sendApiWrite(id, favorite);
+            await sendApiWrite(id, write);
             return;
           }
           default:

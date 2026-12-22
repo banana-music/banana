@@ -33,6 +33,52 @@ test('favoriteAdd is one POST for one song, and Apple\'s body stays in the helpe
   assert.deepEqual(empty.sent[0].payload, { ok: true, data: {} });
 });
 
+const POST = { method: 'POST' };
+const track = (id) => ({ id, type: 'songs' });
+
+test('each library write is one POST that the helper builds itself', async () => {
+  for (const [op, payload, path, params, body] of [
+    ['playlistAdd', { id: 'p.abc123', songs: ['2', '1', '2'] }, '/v1/me/library/playlists/p.abc123/tracks', {}, { data: [track('2'), track('1'), track('2')] }],
+    ['playlistCreate', { name: 'Früh "wach" & müde', songs: ['7'] }, '/v1/me/library/playlists', {}, { attributes: { name: 'Früh "wach" & müde' }, relationships: { tracks: { data: [track('7')] } } }],
+    ['playlistCreate', { name: 'Empty', songs: [] }, '/v1/me/library/playlists', {}, { attributes: { name: 'Empty' } }],
+    ['libraryAdd', { type: 'songs', ids: ['1', '2'] }, '/v1/me/library', { 'ids[songs]': '1,2' }, null],
+    ['libraryAdd', { type: 'albums', ids: ['9'] }, '/v1/me/library', { 'ids[albums]': '9' }, null],
+  ]) {
+    const t = await writer(() => ({ data: { data: [{ id: 'p.new', attributes: { name: 'private' } }] } }));
+    await t.ctl.handleCommand({ id: 9, op, payload });
+    assert.equal(t.api.length, 1, op);
+    const [sentPath, sentParams, options] = t.api[0];
+    assert.equal(sentPath, path);
+    assert.deepEqual(sentParams, params);
+    assert.deepEqual(Object.keys(options), ['fetchOptions']);
+    const { body: sentBody, ...rest } = options.fetchOptions;
+    assert.deepEqual(rest, POST);
+    assert.deepEqual(sentBody === undefined ? null : JSON.parse(sentBody), body);
+    assert.deepEqual(t.sent, [{ op: 'apiResult', payload: { ok: true, data: {} }, replyTo: 9 }], 'Apple\'s body stays in the helper');
+  }
+});
+
+test('a library write needs a sign-in and a valid payload, and is sent once', async () => {
+  const good = { playlistAdd: { id: 'p.a', songs: ['1'] }, playlistCreate: { name: 'Mine', songs: [] }, libraryAdd: { type: 'songs', ids: ['1'] } };
+  for (const [op, payload] of Object.entries(good)) {
+    const out = await writer(() => ({}));
+    out.music.isAuthorized = false;
+    await out.ctl.handleCommand({ id: 9, op, payload });
+    assert.deepEqual(out.sent[0].payload, { ok: false, code: 'api-failed', status: 401 });
+    assert.equal(out.api.length, 0);
+    const failing = await writer(() => { throw new TypeError('Failed to fetch'); });
+    await failing.ctl.handleCommand({ id: 9, op, payload });
+    assert.equal(failing.api.length, 1);
+    assert.deepEqual(failing.sent[0].payload, { ok: false, code: 'api-failed' });
+    for (const bad of [{ ...payload, method: 'DELETE' }, { ...payload, path: '/v1/me' }, {}, [], null]) {
+      const t = await writer(() => ({}));
+      await t.ctl.handleCommand({ id: 9, op, payload: bad });
+      assert.equal(t.sent.at(-1).payload.code, 'bad-payload', op + JSON.stringify(bad));
+      assert.equal(t.api.length, 0);
+    }
+  }
+});
+
 test('a refused write carries its status wherever MusicKit put it, and is never sent again', async () => {
   for (const [error, status] of [
     [Object.assign(new Error('x'), { data: { status: 400 } }), 400],

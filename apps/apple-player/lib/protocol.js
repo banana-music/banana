@@ -168,6 +168,23 @@ function browseId(value) {
 
 // The closed list of what `favoriteAdd` can add to the listener's Apple Music favorites. One item per command.
 const FAVORITE_TYPES = ['songs'];
+// What `libraryAdd` can save, and the most items any write names.
+const LIBRARY_TYPES = ['songs', 'albums'];
+const MAX_WRITE_ITEMS = 100;
+const MAX_PLAYLIST_NAME = 100;
+
+function writeIds(value, min) {
+  if (!Array.isArray(value) || value.length < min || value.length > MAX_WRITE_ITEMS) bad();
+  return value.map((id) => {
+    if (browseId(id).length > 64) bad();
+    return id;
+  });
+}
+function playlistName(value) {
+  if (typeof value !== 'string' || value.trim() !== value || value === '' || /[\u0000-\u001f\u007f-\u009f]/.test(value)) bad();
+  if (Array.from(value).length > MAX_PLAYLIST_NAME) bad();
+  return value;
+}
 
 // ---------- commands (host -> helper) ----------
 
@@ -257,6 +274,18 @@ const COMMAND_VALIDATORS = {
     const id = browseId(p.id);
     if (id.length > 64) bad();
     return { type, id };
+  },
+  playlistAdd(p) {
+    exactKeys(p, ['id', 'songs']);
+    return { id: browseId(p.id), songs: writeIds(p.songs, 1) };
+  },
+  playlistCreate(p) {
+    exactKeys(p, ['name', 'songs']);
+    return { name: playlistName(p.name), songs: writeIds(p.songs, 0) };
+  },
+  libraryAdd(p) {
+    exactKeys(p, ['type', 'ids']);
+    return { type: oneOf(p.type, LIBRARY_TYPES), ids: writeIds(p.ids, 1) };
   },
 };
 for (const op of EMPTY_OPS) {
@@ -490,6 +519,6 @@ function parsePageEvent(raw) {
 
 module.exports = {
   V, MAX_COMMAND_BYTES, MAX_EVENT_BYTES, MAX_IDS, MAX_QUEUE_ITEMS,
-  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES, FAVORITE_TYPES,
+  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES, FAVORITE_TYPES, LIBRARY_TYPES, MAX_WRITE_ITEMS, MAX_PLAYLIST_NAME,
   MAX_BROWSE_OFFSET, parseCommand, peekCommandId, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
 };

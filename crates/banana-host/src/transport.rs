@@ -83,6 +83,7 @@ pub(super) fn write_message(
         | Outbound::AppleMix { .. }
         | Outbound::AppleMixFailed { .. }
         | Outbound::AppleFavorite { .. }
+        | Outbound::AppleLibraryWrite { .. }
         | Outbound::AppleTrackArtists { .. }
         | Outbound::AppleBrowseState { .. }
         | Outbound::AppleBrowsePage { .. }

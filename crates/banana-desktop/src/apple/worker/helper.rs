@@ -48,8 +48,8 @@ impl<P: HelperPort> Worker<P> {
                     | Waiting::Artist(..)
                     | Waiting::ArtistExtras(..)
                     | Waiting::Mix(..)
-                    | Waiting::Favorite(..)
-                    | Waiting::FavoriteCheck(..)
+                    | Waiting::Write(..)
+                    | Waiting::WriteCheck(..)
                     | Waiting::Artists(..)
                     | Waiting::Storefront(_, _, AfterStorefront::Search(..))
                     | Waiting::Storefront(_, _, AfterStorefront::Artist(..))
@@ -59,8 +59,8 @@ impl<P: HelperPort> Worker<P> {
         });
         self.queued_artist_extras.clear();
         self.mix = None;
-        // A like clicked in the old account must not reach the next one. The host ends the requests itself.
-        self.favorites.clear();
+        // What was clicked in the old account must not reach the next one. The host ends the requests itself.
+        self.writes.clear();
         self.artist_of.clear();
         self.artist_asked.clear();
         self.artist_pictures.clear();

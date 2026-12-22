@@ -22,11 +22,11 @@ use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled,
     AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleFavoriteResult,
-    AppleMixFailure, AppleReason, AppleRowAvailability, AppleSearchFailure, AppleSimilarArtist,
-    AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind, CollectionScope, IpcError,
-    MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR, MAX_APPLE_ARTIST_SONGS,
-    MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound,
-    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    AppleLibraryWrite, AppleMixFailure, AppleReason, AppleRowAvailability, AppleSearchFailure,
+    AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind,
+    CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
+    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES,
+    MAX_QUERY_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -55,7 +55,8 @@ pub const APPLE_ARTIST_REQUESTS: usize = 16;
 /// Similar-artists mix requests that may wait for an answer at once. The oldest is forgotten first.
 pub const APPLE_MIX_REQUESTS: usize = 4;
 
-/// Likes that may wait for Apple's answer at once. One more is refused as busy, so none is dropped without an answer.
+/// Likes and library changes that may wait for Apple's answer at once, together. One more is refused as busy, so none is
+/// dropped without an answer.
 pub const APPLE_FAVORITE_REQUESTS: usize = 4;
 
 /// Searches that may wait for an answer at once. The oldest is forgotten first, and its answer is then dropped.
@@ -117,6 +118,11 @@ pub enum AppleRequest {
     Favorite {
         request: u32,
         song: CatalogId,
+    },
+    /// Make one change in the listener's Apple Music library, for the `appleLibraryWrite` message with this id.
+    LibraryWrite {
+        request: u32,
+        write: AppleLibraryWrite,
     },
     /// One read-only Apple Music Home or Library page. `id` is the inbound message id the answer carries.
     Browse {
@@ -214,6 +220,11 @@ pub enum AppleEvent {
     },
     /// What became of a `Favorite` request.
     Favorite {
+        request: u32,
+        result: AppleFavoriteResult,
+    },
+    /// What became of a `LibraryWrite` request.
+    LibraryWrite {
         request: u32,
         result: AppleFavoriteResult,
     },
@@ -352,6 +363,8 @@ pub(super) struct Apple {
     mix_requests: VecDeque<(u32, CatalogId, CatalogId)>,
     /// Likes waiting for Apple's answer, by request id, oldest first.
     favorite_requests: VecDeque<u32>,
+    /// Library changes waiting for Apple's answer, by request id, oldest first.
+    library_requests: VecDeque<u32>,
     /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
     /// first. An answer is passed on only for a request in here, once, and only for the path that was asked for.
     hires_requests: VecDeque<(u32, String)>,

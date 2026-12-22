@@ -22,7 +22,7 @@
 //!
 //! This file keeps the messages, the limits and policies, the [`Worker`] state and its request and poll loop. The rest
 //! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
-//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes (`favorites`), browse (`browse`, `browse_jobs`, `browse_pages`,
+//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), browse (`browse`, `browse_jobs`, `browse_pages`,
 //! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
 //! (`settle`).
 
@@ -38,8 +38,8 @@ use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, MemoryArt, SMALL_COVER_SUFFIX};
 use banana_api::apple_json::{
     self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack, GenresPage,
-    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
-    RecommendationsPage, SearchPage, SongList, TrackPage,
+    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylist, LibraryPlaylistsPage, LibrarySong,
+    LibrarySongsPage, RecommendationsPage, SearchPage, SongList, TrackPage,
 };
 
 use banana_apple::art::{
@@ -75,7 +75,6 @@ mod browse;
 mod browse_jobs;
 mod browse_pages;
 mod browse_state;
-mod favorites;
 mod helper;
 mod hires;
 mod mix;
@@ -85,11 +84,12 @@ mod playlist_counts;
 mod queue_art;
 mod settle;
 mod storefront;
+mod writes;
 
 pub(crate) use self::art::ArtPipe;
 use self::{
-    art::*, artist::*, artist_play::*, browse_state::*, favorites::*, mix::*, page_art::*,
-    playlist_counts::*, queue_art::*, settle::*, storefront::*,
+    art::*, artist::*, artist_play::*, browse_state::*, mix::*, page_art::*, playlist_counts::*,
+    queue_art::*, settle::*, storefront::*, writes::*,
 };
 
 /// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
@@ -280,8 +280,8 @@ pub(crate) struct Worker<P: HelperPort> {
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// The one Similar artists mix being built, cleared with the account.
     mix: Option<MixJob>,
-    /// Likes waiting for their turn, oldest first; cleared with the account.
-    favorites: VecDeque<QueuedFavorite>,
+    /// Likes and library changes waiting for their turn, oldest first; cleared with the account.
+    writes: VecDeque<QueuedWrite>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
     deferred_lookups: VecDeque<DeferredLookup>,
     /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
@@ -392,7 +392,7 @@ impl<P: HelperPort> Worker<P> {
             waiting: Vec::new(),
             queued_artist_extras: VecDeque::new(),
             mix: None,
-            favorites: VecDeque::new(),
+            writes: VecDeque::new(),
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
@@ -524,7 +524,7 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
-        self.drive_favorites(out);
+        self.drive_writes(out);
         self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);
@@ -628,7 +628,12 @@ impl<P: HelperPort> Worker<P> {
                     );
                 }
             }
-            AppleRequest::Favorite { request, song } => self.favorite(request, song, out),
+            AppleRequest::Favorite { request, song } => {
+                self.queue_write(request, Write::Favorite(song), out);
+            }
+            AppleRequest::LibraryWrite { request, write } => {
+                self.library_write(request, write, out);
+            }
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();

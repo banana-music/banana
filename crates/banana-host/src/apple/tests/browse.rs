@@ -146,6 +146,7 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Playlist, "d5"),
@@ -155,6 +156,7 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
             catalog_id: Some("pl.5".into()),
             art_key: None,
             year: None,
+            can_add: false,
         }),
     ];
     let out = router.apple_event(AppleEvent::BrowsePage {
@@ -200,6 +202,7 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
             catalog_id: Some(catalog.into()),
             art_key: None,
             year,
+            can_add: false,
         })
     };
     let shelf = |handle: &str, title: &str, items| {

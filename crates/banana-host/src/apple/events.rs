@@ -324,6 +324,18 @@ impl Router {
                 self.apple.favorite_requests.remove(at);
                 vec![Outbound::AppleFavorite { request, result }]
             }
+            AppleEvent::LibraryWrite { request, result } => {
+                let Some(at) = self
+                    .apple
+                    .library_requests
+                    .iter()
+                    .position(|waiting| *waiting == request)
+                else {
+                    return Vec::new();
+                };
+                self.apple.library_requests.remove(at);
+                vec![Outbound::AppleLibraryWrite { request, result }]
+            }
             AppleEvent::HiResArt {
                 request,
                 path,

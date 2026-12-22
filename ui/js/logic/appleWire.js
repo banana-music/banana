@@ -15,8 +15,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', favorite: 'appleFavorite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', favorite: 'appleFavorite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -206,7 +206,13 @@ export function cleanMixFailed(p) {
      appleFavorite {song}                        the catalog id of the Apple song whose heart the listener clicked; the host takes
                                                  only a song it gave the page
      appleFavorite {request, result}             the answer: request is the id of that message, result one of FAVORITE_RESULTS;
-                                                 an unknown result counts as unconfirmed, since the like may have been sent */
+                                                 an unknown result counts as unconfirmed, since the like may have been sent
+   Changes in the Apple Music library, answered in the same way with appleLibraryWrite {request, result}:
+     appleLibraryWrite {action: 'addToPlaylist', playlist, songs}   playlist is the reference of a card with canAdd, songs are
+                                                                    1 to 100 catalog ids the host gave the page
+     appleLibraryWrite {action: 'newPlaylist', name, songs}         songs may be empty
+     appleLibraryWrite {action: 'saveSongs', songs}
+     appleLibraryWrite {action: 'saveAlbum', album}                 album is the reference of a catalog album card */
 export const FAVORITE_RESULTS = ['added', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed'];
 export function cleanFavorite(p) {
  if (!record(p) || !u32(p.request)) return null;
@@ -228,6 +234,8 @@ export function cleanFavorite(p) {
                                                                 A catalog playlist card may carry catalogId, Apple's stable
                                                                 catalog playlist id as non-reference metadata (safe id text,
                                                                 never a host handle or address).
+                                                                A library playlist card has canAdd: true when Apple says the
+                                                                listener may add songs to it.
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
    Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names the item in appleArtPage,
    which tells its cover; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
@@ -334,6 +342,8 @@ function cleanCard(c) {
  const genre = genreFromSubtitle(sub);
  if (genre) card.genre = genre;
  if (ref.namespace === 'catalog' && ref.kind === 'playlist' && isCatalogId(c.catalogId)) card.catalogId = c.catalogId;
+ // Apple says the listener may add songs to this library playlist.
+ if (ref.namespace === 'library' && ref.kind === 'playlist' && c.canAdd === true) card.canAdd = true;
  if (handle(c.artKey)) card.artKey = c.artKey;
  return card;
 }

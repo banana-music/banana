@@ -93,11 +93,22 @@ impl Router {
                     request,
                     code: AppleMixFailure::AppleUnavailable,
                 });
-        // A like clicked in this account that is still waiting is not passed to the next one. The request is also taken back
+        // A like or a library change clicked in this account that is still waiting is not passed to the next one. The request is also taken back
         // from the worker when it has not left the router yet.
-        self.apple
-            .requests
-            .retain(|request| !matches!(request, AppleRequest::Favorite { .. }));
+        self.apple.requests.retain(|request| {
+            !matches!(
+                request,
+                AppleRequest::Favorite { .. } | AppleRequest::LibraryWrite { .. }
+            )
+        });
+        let library =
+            self.apple
+                .library_requests
+                .drain(..)
+                .map(|request| Outbound::AppleLibraryWrite {
+                    request,
+                    result: AppleFavoriteResult::AppleUnavailable,
+                });
         let favorites =
             self.apple
                 .favorite_requests
@@ -112,6 +123,7 @@ impl Router {
             .chain(artists)
             .chain(mixes)
             .chain(favorites)
+            .chain(library)
             .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
                 request,
                 tracks: Vec::new(),

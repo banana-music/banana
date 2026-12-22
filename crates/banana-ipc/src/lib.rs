@@ -90,6 +90,7 @@ pub enum OpName {
     AppleArtistMotion,
     AppleMix,
     AppleFavorite,
+    AppleLibraryWrite,
     AppleBrowse,
     AppleHiResArt,
     AppleArtDemand,
@@ -227,6 +228,8 @@ pub enum Inbound {
     AppleFavorite {
         song: banana_core::ids::CatalogId,
     },
+    /// The listener asked for a change in their Apple Music library: songs into a playlist, a new playlist, or something saved.
+    AppleLibraryWrite(AppleLibraryWrite),
     /// A read-only Home or Library browse request. `detail` and `cursor` are opaque host-issued handles; no upstream
     /// path, URL, ID or account credential crosses this boundary.
     AppleBrowse(AppleBrowseRequest),
@@ -369,6 +372,7 @@ impl fmt::Debug for Inbound {
             Self::AppleFavorite { song } => {
                 f.debug_struct("AppleFavorite").field("song", song).finish()
             }
+            Self::AppleLibraryWrite(write) => write.fmt(f),
             Self::AppleBrowse(request) => f
                 .debug_struct("AppleBrowse")
                 .field("view", &request.view)
@@ -751,6 +755,11 @@ pub enum Outbound {
         request: u32,
         result: AppleFavoriteResult,
     },
+    /// What became of an `appleLibraryWrite`: `request` is always the id of that message, and it is told once.
+    AppleLibraryWrite {
+        request: u32,
+        result: AppleFavoriteResult,
+    },
     /// An `appleArtist` that gave no page: `request` is always the id of that message.
     AppleArtistFailed {
         request: u32,
@@ -1059,6 +1068,98 @@ impl From<AppleBrowseArtKey> for String {
     }
 }
 
+/// The most songs one [`AppleLibraryWrite`] names. The helper takes no more in one command.
+pub const MAX_APPLE_WRITE_SONGS: usize = 100;
+/// The longest name of a new Apple Music playlist, in characters.
+pub const MAX_APPLE_PLAYLIST_NAME_CHARS: usize = 100;
+
+/// The changes the page may ask for in the listener's Apple Music library. A closed list: songs go by their catalog id,
+/// and a playlist or an album by the reference of its card, never by an Apple path.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AppleLibraryWrite {
+    /// Songs go to the end of the playlist, in this order.
+    AddToPlaylist {
+        playlist: ResourceRef,
+        songs: Vec<String>,
+    },
+    NewPlaylist {
+        name: String,
+        songs: Vec<String>,
+    },
+    SaveSongs {
+        songs: Vec<String>,
+    },
+    SaveAlbum {
+        album: ResourceRef,
+    },
+}
+
+/// The name of a playlist is the listener's own text, so it is left out.
+impl fmt::Debug for AppleLibraryWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (action, songs) = match self {
+            Self::AddToPlaylist { songs, .. } => ("AddToPlaylist", songs.len()),
+            Self::NewPlaylist { songs, .. } => ("NewPlaylist", songs.len()),
+            Self::SaveSongs { songs } => ("SaveSongs", songs.len()),
+            Self::SaveAlbum { .. } => ("SaveAlbum", 0),
+        };
+        f.debug_struct("AppleLibraryWrite")
+            .field("action", &action)
+            .field("songs", &songs)
+            .finish()
+    }
+}
+
+impl AppleLibraryWrite {
+    pub fn songs(&self) -> &[String] {
+        match self {
+            Self::AddToPlaylist { songs, .. }
+            | Self::NewPlaylist { songs, .. }
+            | Self::SaveSongs { songs } => songs,
+            Self::SaveAlbum { .. } => &[],
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), IpcError> {
+        let (reference, fewest) = match self {
+            Self::AddToPlaylist { playlist, .. } => (
+                Some((playlist, ResourceNamespace::Library, ResourceKind::Playlist)),
+                1,
+            ),
+            Self::NewPlaylist { name, .. } => {
+                if name.trim() != name || name.is_empty() || name.chars().any(char::is_control) {
+                    return Err(IpcError::Schema);
+                }
+                if name.chars().count() > MAX_APPLE_PLAYLIST_NAME_CHARS {
+                    return Err(IpcError::Bounds);
+                }
+                (None, 0)
+            }
+            Self::SaveSongs { .. } => (None, 1),
+            Self::SaveAlbum { album } => (
+                Some((album, ResourceNamespace::Catalog, ResourceKind::Album)),
+                0,
+            ),
+        };
+        if let Some((reference, namespace, kind)) = reference
+            && (reference.provider != ResourceProvider::AppleMusic
+                || reference.namespace != namespace
+                || reference.kind != kind
+                || !is_handle_text(&reference.id))
+        {
+            return Err(IpcError::Schema);
+        }
+        let songs = self.songs();
+        if !(fewest..=MAX_APPLE_WRITE_SONGS).contains(&songs.len())
+            || !songs.iter().all(|song| is_apple_path_id(song))
+        {
+            return Err(IpcError::Bounds);
+        }
+        Ok(())
+    }
+}
+
 impl AppleBrowseRequest {
     /// Checks view/detail rules and handle bounds. Shape mistakes are `Schema`; an over-long handle is `Bounds`.
     /// Provider support is checked by the adapter that owns the view (the Apple route accepts `AppleMusic` only).
@@ -1281,6 +1382,10 @@ pub struct AppleBrowseCard {
     /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple says that the listener may add songs to this library playlist. Left out for everything else, and for a playlist
+    /// Apple does not say it about.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_add: bool,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
@@ -1389,7 +1494,7 @@ pub enum AppleMixFailure {
     Empty,
 }
 
-/// What became of a like the page asked Apple Music to keep.
+/// What became of a like, or of another change the page asked Apple Music to make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AppleFavoriteResult {
@@ -1397,11 +1502,11 @@ pub enum AppleFavoriteResult {
     Added,
     /// Apple answered that it did not do it.
     Refused,
-    /// Not done: Apple is limiting requests, or too many likes are waiting. The listener may try again.
+    /// Not done: Apple is limiting requests, or too many changes are waiting. The listener may try again.
     AppleBusy,
     /// Not sent: Apple Music is not connected, or its account changed.
     AppleUnavailable,
-    /// Not sent: the host does not hold this song any more. Finding it again names it.
+    /// Not sent: the host does not hold this song, album or playlist any more. Finding it again names it.
     NotListed,
     /// It was sent and nobody knows whether Apple kept it. Banana does not send it again by itself.
     Unconfirmed,
@@ -1550,6 +1655,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtistMotion
                 | AppleMix
                 | AppleFavorite
+                | AppleLibraryWrite
                 | AppleBrowse
                 | AppleHiResArt
                 | AppleArtDemand
@@ -1874,6 +1980,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             let song = banana_core::ids::CatalogId::new(song).map_err(|_| IpcError::Bounds)?;
             Inbound::AppleFavorite { song }
+        }
+        AppleLibraryWrite => {
+            let write: self::AppleLibraryWrite = parse(payload)?;
+            write.validate()?;
+            Inbound::AppleLibraryWrite(write)
         }
         AppleBrowse => {
             let request: AppleBrowseRequest = parse(payload)?;

@@ -12,6 +12,7 @@ import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
 import {likesGoToApple, sendLikes} from './appleFavorites.js';
+import {appleWritable, openApplePlaylistMenu, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
@@ -68,6 +69,8 @@ export function songMenuItems(id, opts = {}) {
    const inLib = store.library.has(id);
    items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
   }
+  // Both change the listener's Apple Music account, so they show only while it is connected.
+  if (appleWritable(id)) addBlock(items, [{id: 'applePl', label: 'Add to Apple Music playlist', icon: icon('playlist')}, {id: 'appleSave', label: 'Save to Apple Music library', icon: icon('plus')}]);
   const mine = apple || addon ? [] : localPlaylists();
   if (mine.length) {
    items.push('-');
@@ -124,6 +127,8 @@ export function runSongPick(id, pick, opts = {}) {
   return movePlaylistTrack(e.id, e.index, e.index + (pick === 'plmoveup' ? -1 : 1)).ok;
  }
  if (pick === 'like') { toggleLike(id); return true; }
+ if (pick === 'applePl') return appleWritable(id) && openApplePlaylistMenu([id], opts);
+ if (pick === 'appleSave') return saveToAppleLibrary([id]);
  if (pick === 'lib' && !s.apple && !isLocal()) {
   if (store.library.has(id)) store.library.delete(id); else store.library.add(id);
   save();
@@ -154,7 +159,8 @@ export function runSongPick(id, pick, opts = {}) {
 export function openSongContextMenu(id, at, opts = {}) {
  const items = songMenuItems(id, opts);
  if (!items.length) return false;
- const choose = pick => runSongPick(id, pick, opts);
+ // The playlist list opens where this menu was.
+ const choose = pick => runSongPick(id, pick, {...opts, at});
  if (opts.btn) openMenu(opts.btn, items, {align: 'right', returnTo: opts.returnTo || opts.btn, onPick: choose});
  else openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: choose});
  return true;

@@ -1,3 +1,4 @@
+import {closeNewApplePlaylist, createApplePlaylist} from './appleLibraryWrites.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
@@ -85,7 +86,7 @@ document.addEventListener('focusin', e => {
 document.addEventListener('click', e => {
  searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -166,6 +167,8 @@ document.addEventListener('click', e => {
   case 'plEditOpen': if (id) openPlaylistEditor(id); break;
   case 'plEditSave': savePlaylistEditor(); break;
   case 'plEditCancel': cancelPlaylistEditor(); break;
+  case 'applePlCreate': createApplePlaylist(); break;
+  case 'applePlCancel': closeNewApplePlaylist(); break;
   case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
   case 'plCoverAuto': autoPlaylistCoverInEditor(); break;
   case 'plToggleFolder': togglePlaylistFolder(b.dataset.folderId); break;
@@ -400,7 +403,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open) return;
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.

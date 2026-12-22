@@ -9,6 +9,7 @@ import {appleItemFields, appleItemText, arrangeList} from '../logic/listTools.js
 import {go, route} from '../router.js';
 import {save, store} from '../state.js';
 import {openSongContextMenu} from '../actions.js';
+import {appleLibraryOn, saveAppleAlbum} from '../appleLibraryWrites.js';
 import {icon} from '../ui/icons.js';
 import {openMenu} from '../ui/menu.js';
 import {toast} from '../ui/toast.js';
@@ -350,12 +351,14 @@ export function openAppleAlbumContextMenu(target, at, opts = {}) {
   items.push({id: 'play', label: 'Play', icon: icon('play')}, {id: 'shuffle', label: 'Shuffle', icon: icon('shuffle')}, {id: 'queue', label: BROWSE_LINES.addToQueue, icon: icon('queue')});
   if (!isDetail && !isCurrent) items.push({id: 'open', label: 'Open', icon: icon('right')});
  }
+ if (ref && ref.namespace === 'catalog' && appleLibraryOn()) { if (items.length) items.push('-'); items.push({id: 'appleSave', label: 'Save to Apple Music library', icon: icon('plus')}); }
  if (!items.length) return false;
  const btn = opts.btn || null;
  openAppleMenu(btn, at, items, pick => {
   if (pick === 'play') { if (canBrowse) actCollection(ref, title, {}, origin); }
   else if (pick === 'shuffle') { if (canBrowse) actCollection(ref, title, {shuffle: true}, origin); }
   else if (pick === 'queue') { if (canBrowse) actCollection(ref, title, {queue: true}, origin); }
+  else if (pick === 'appleSave') saveAppleAlbum(ref, title);
   else if (pick === 'open' && canBrowse) openList('albumTracks', ref, title, subtitle, origin, genre);
  }, opts.returnTo || btn || target.anchor || null);
  return true;

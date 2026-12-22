@@ -53,6 +53,7 @@ mod refresh;
 mod scheduling;
 mod shared_art;
 mod thumbnails;
+mod writes;
 
 #[derive(Clone, Default)]
 struct Port(Arc<Mutex<Vec<String>>>);
@@ -180,6 +181,13 @@ struct Answers {
     /// What a read says about `inFavorites`; nothing leaves the attribute out. Counts those reads.
     in_favorites: Option<bool>,
     favorite_checks: usize,
+    /// The library changes sent, as (command, playlist id or name or kind, ids), and the scripted answer for each.
+    writes_sent: Vec<(&'static str, String, Vec<String>)>,
+    write_replies: VecDeque<Option<u16>>,
+    /// No library change is answered.
+    write_silent: bool,
+    /// The catalog ids a read of the `p.mine` playlist returns, in order.
+    mine: Vec<String>,
 }
 
 /// Artwork of the songs a search returns.

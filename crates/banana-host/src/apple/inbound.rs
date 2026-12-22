@@ -180,22 +180,7 @@ impl Router {
                 Vec::new()
             }
             Inbound::AppleFavorite { song } => {
-                // The one message that changes something in the listener's Apple account: only a song this router gave the
-                // page, only while connected, and never more than a few waiting.
-                let refused = if !matches!(self.apple.state, Some((AppleState::Connected, _))) {
-                    Some(AppleFavoriteResult::AppleUnavailable)
-                } else if !self
-                    .apple
-                    .allowed
-                    .contains_key(&TrackIdentity::Catalog(song.clone()))
-                {
-                    Some(AppleFavoriteResult::NotListed)
-                } else if self.apple.favorite_requests.len() >= APPLE_FAVORITE_REQUESTS {
-                    Some(AppleFavoriteResult::AppleBusy)
-                } else {
-                    None
-                };
-                if let Some(result) = refused {
+                if let Some(result) = self.write_refused([song.as_str()]) {
                     return Some(vec![Outbound::AppleFavorite {
                         request: id,
                         result,
@@ -205,6 +190,24 @@ impl Router {
                 self.apple.requests.push(AppleRequest::Favorite {
                     request: id,
                     song: song.clone(),
+                });
+                Vec::new()
+            }
+            Inbound::AppleLibraryWrite(write) => {
+                if let Err(code) = write.validate() {
+                    return Some(vec![Outbound::Error { code }]);
+                }
+                // The worker checks the playlist or album: it issued the reference and knows what the account may edit.
+                if let Some(result) = self.write_refused(write.songs().iter().map(String::as_str)) {
+                    return Some(vec![Outbound::AppleLibraryWrite {
+                        request: id,
+                        result,
+                    }]);
+                }
+                self.apple.library_requests.push_back(id);
+                self.apple.requests.push(AppleRequest::LibraryWrite {
+                    request: id,
+                    write: write.clone(),
                 });
                 Vec::new()
             }
@@ -276,5 +279,28 @@ impl Router {
             }
             _ => return None,
         })
+    }
+
+    /// Why a message that changes something in the listener's Apple account is not passed on: only songs this router gave the
+    /// page, only while connected, and never more than a few waiting.
+    fn write_refused<'a>(
+        &self,
+        songs: impl IntoIterator<Item = &'a str>,
+    ) -> Option<AppleFavoriteResult> {
+        let listed = |song: &str| {
+            CatalogId::new(song)
+                .is_ok_and(|id| self.apple.allowed.contains_key(&TrackIdentity::Catalog(id)))
+        };
+        if !matches!(self.apple.state, Some((AppleState::Connected, _))) {
+            Some(AppleFavoriteResult::AppleUnavailable)
+        } else if !songs.into_iter().all(listed) {
+            Some(AppleFavoriteResult::NotListed)
+        } else if self.apple.favorite_requests.len() + self.apple.library_requests.len()
+            >= APPLE_FAVORITE_REQUESTS
+        {
+            Some(AppleFavoriteResult::AppleBusy)
+        } else {
+            None
+        }
     }
 }

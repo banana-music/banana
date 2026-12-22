@@ -711,6 +711,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtistMotion,
         OpName::AppleMix,
         OpName::AppleFavorite,
+        OpName::AppleLibraryWrite,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
         OpName::AppleArtDemand,
@@ -1697,8 +1698,50 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             "{payload}"
         );
     }
+    let playlist =
+        json!({"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d4"});
+    let album =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d5"});
+    let write = |payload: Value| decode(&request("ui", "appleLibraryWrite", payload), Sender::Ui);
+    for payload in [
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["9002", "9001"]}),
+        json!({"action": "newPlaylist", "name": "Früh", "songs": []}),
+        json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS]}),
+        json!({"action": "saveAlbum", "album": album}),
+    ] {
+        assert!(
+            matches!(
+                write(payload.clone()),
+                Ok((7, Inbound::AppleLibraryWrite(_)))
+            ),
+            "{payload}"
+        );
+    }
+    for payload in [
+        json!({}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": []}),
+        json!({"action": "addToPlaylist", "playlist": album, "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": "p.abc", "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["../1"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["9001"], "path": "/v1/me"}),
+        json!({"action": "newPlaylist", "name": " ", "songs": []}),
+        json!({"action": "newPlaylist", "name": "a\nb", "songs": []}),
+        json!({"action": "newPlaylist", "name": "a".repeat(101), "songs": []}),
+        json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS + 1]}),
+        json!({"action": "saveAlbum", "album": playlist}),
+        json!({"action": "saveAlbum", "album": album, "songs": ["9001"]}),
+    ] {
+        assert!(write(payload.clone()).is_err(), "{payload}");
+    }
+    let named = write(json!({"action": "newPlaylist", "name": "Private name", "songs": []}));
+    assert!(!format!("{named:?}").contains("Private"));
     for (op, payload) in [
         ("appleFavorite", json!({"song": "9001"})),
+        (
+            "appleLibraryWrite",
+            json!({"action": "saveSongs", "songs": ["9001"]}),
+        ),
         ("appleSignIn", json!({"click": 1})),
         ("appleSignOut", json!({})),
         ("appleRetry", json!({})),
@@ -1960,6 +2003,10 @@ fn apple_outbound_messages_have_exact_json() {
         assert_eq!(
             serde_json::to_value(Outbound::AppleFavorite { request: 4, result }).unwrap(),
             json!({"op": "appleFavorite", "payload": {"request": 4, "result": wire}})
+        );
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleLibraryWrite { request: 4, result }).unwrap(),
+            json!({"op": "appleLibraryWrite", "payload": {"request": 4, "result": wire}})
         );
     }
     // The artist page, its failure and the artist references.
@@ -2371,6 +2418,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             catalog_id: Some(catalog.into()),
             art_key: art.and_then(key),
             year,
+            can_add: false,
         })
     };
     let shelf = |handle: &str, title: &str, items| {
@@ -2796,6 +2844,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
+                can_add: false,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
@@ -2805,6 +2854,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
                 year: None,
+                can_add: false,
             }),
         ],
         next_cursor: Some("k14".into()),

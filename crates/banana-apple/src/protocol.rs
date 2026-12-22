@@ -295,6 +295,42 @@ impl FavoriteKind {
     }
 }
 
+/// What [`Command::LibraryAdd`] can save. A closed list, as in the helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryKind {
+    Songs,
+    Albums,
+}
+
+impl LibraryKind {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Songs => "songs",
+            Self::Albums => "albums",
+        }
+    }
+}
+
+/// The most songs or albums one write names.
+pub const MAX_WRITE_ITEMS: usize = 100;
+/// The longest name of a new playlist, in characters.
+pub const MAX_PLAYLIST_NAME: usize = 100;
+
+fn write_ids(ids: &[String], min: usize) -> bool {
+    (min..=MAX_WRITE_ITEMS).contains(&ids.len()) && ids.iter().all(|id| is_catalog_song_id(id))
+}
+
+/// A playlist name the helper takes: 1 to [`MAX_PLAYLIST_NAME`] characters, no control characters, no outer spaces.
+/// U+FEFF counts as a space, because it does in the helper.
+pub fn is_playlist_name(name: &str) -> bool {
+    let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+    !name.is_empty()
+        && !name.starts_with(space)
+        && !name.ends_with(space)
+        && name.chars().count() <= MAX_PLAYLIST_NAME
+        && !name.chars().any(char::is_control)
+}
+
 /// Host to helper commands, with the exact names of `PROTOCOL.md`.
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -336,6 +372,21 @@ pub enum Command {
     FavoriteAdd {
         kind: FavoriteKind,
         id: String,
+    },
+    /// Add catalog songs to the end of one library playlist, in order.
+    PlaylistAdd {
+        id: String,
+        songs: Vec<String>,
+    },
+    /// Make a library playlist, with catalog songs in it or empty.
+    PlaylistCreate {
+        name: String,
+        songs: Vec<String>,
+    },
+    /// Save catalog songs or albums to the listener's library.
+    LibraryAdd {
+        kind: LibraryKind,
+        ids: Vec<String>,
     },
     RetryCdm,
 }
@@ -493,6 +544,9 @@ impl Command {
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
             Self::FavoriteAdd { .. } => "favoriteAdd",
+            Self::PlaylistAdd { .. } => "playlistAdd",
+            Self::PlaylistCreate { .. } => "playlistCreate",
+            Self::LibraryAdd { .. } => "libraryAdd",
             Self::RetryCdm => "retryCdm",
         }
     }
@@ -539,6 +593,9 @@ impl Command {
             }
             Self::BrowseRequest { request } => request.validate(),
             Self::FavoriteAdd { id, .. } => is_catalog_song_id(id),
+            Self::PlaylistAdd { id, songs } => is_apple_resource_id(id) && write_ids(songs, 1),
+            Self::PlaylistCreate { name, songs } => is_playlist_name(name) && write_ids(songs, 0),
+            Self::LibraryAdd { ids, .. } => write_ids(ids, 1),
             Self::Authorize
             | Self::SignOut
             | Self::Play
@@ -635,6 +692,27 @@ impl Command {
             Self::FavoriteAdd { kind, id } => {
                 out.extend_from_slice(format!("{{\"type\":\"{}\",\"id\":", kind.wire()).as_bytes());
                 serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistAdd { id, songs } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"songs\":");
+                serde_json::to_writer(&mut *out, songs).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistCreate { name, songs } => {
+                out.extend_from_slice(b"{\"name\":");
+                serde_json::to_writer(&mut *out, name).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"songs\":");
+                serde_json::to_writer(&mut *out, songs).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::LibraryAdd { kind, ids } => {
+                out.extend_from_slice(
+                    format!("{{\"type\":\"{}\",\"ids\":", kind.wire()).as_bytes(),
+                );
+                serde_json::to_writer(&mut *out, ids).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::Authorize
@@ -1249,7 +1327,85 @@ mod browse_protocol_tests {
         }
     }
 
-    /// The only write so far: one song, and no way to name a method, a path or a body.
+    #[test]
+    fn library_writes_encode_exactly_and_refuse_anything_out_of_bounds() {
+        let text = |command: &Command| {
+            String::from_utf8(command.encode(7).expect("valid").as_bytes().to_vec()).expect("utf8")
+        };
+        let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let add = |id: &str, songs: Vec<String>| Command::PlaylistAdd {
+            id: id.into(),
+            songs,
+        };
+        let create = |name: &str, songs: Vec<String>| Command::PlaylistCreate {
+            name: name.into(),
+            songs,
+        };
+        let save = |kind, ids| Command::LibraryAdd { kind, ids };
+        for (command, op, payload) in [
+            (
+                add("p.abc", ids(&["2", "1"])),
+                "playlistAdd",
+                r#"{"id":"p.abc","songs":["2","1"]}"#,
+            ),
+            (
+                create("Früh \"wach\"", Vec::new()),
+                "playlistCreate",
+                r#"{"name":"Früh \"wach\"","songs":[]}"#,
+            ),
+            (
+                save(LibraryKind::Songs, ids(&["1", "2"])),
+                "libraryAdd",
+                r#"{"type":"songs","ids":["1","2"]}"#,
+            ),
+            (
+                save(LibraryKind::Albums, ids(&["9"])),
+                "libraryAdd",
+                r#"{"type":"albums","ids":["9"]}"#,
+            ),
+        ] {
+            assert_eq!(command.op(), op);
+            assert!(!command.needs_cdm() && !command.is_serial() && !command.is_user_transport());
+            assert_eq!(
+                text(&command),
+                format!("{{\"v\":1,\"id\":7,\"op\":\"{op}\",\"payload\":{payload}}}\n")
+            );
+        }
+        // The longest list still fits one line.
+        let full = vec!["1".repeat(64); MAX_WRITE_ITEMS];
+        assert!(add("p.a", full.clone()).encode(u32::MAX).is_ok());
+        assert!(
+            create(&"é".repeat(MAX_PLAYLIST_NAME), full.clone())
+                .encode(1)
+                .is_ok()
+        );
+        let mut over = full;
+        over.push("1".into());
+        for bad in [
+            add("p.a", Vec::new()),
+            add("p.a", over.clone()),
+            add("p.a", ids(&["1,2"])),
+            add("", ids(&["1"])),
+            add("p.a/tracks", ids(&["1"])),
+            add("..", ids(&["1"])),
+            create("", Vec::new()),
+            create(" a", Vec::new()),
+            create("a\u{feff}", Vec::new()),
+            create("a\nb", Vec::new()),
+            create(&"a".repeat(MAX_PLAYLIST_NAME + 1), Vec::new()),
+            create("a", over.clone()),
+            save(LibraryKind::Songs, Vec::new()),
+            save(LibraryKind::Songs, over),
+            save(LibraryKind::Albums, ids(&["../1"])),
+        ] {
+            assert!(
+                matches!(bad.encode(1), Err(ProtocolError::InvalidCommand)),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// One song, and no way to name a method, a path or a body.
     #[test]
     fn favorite_add_names_one_catalog_song_and_refuses_anything_else() {
         let favorite = |id: &str| Command::FavoriteAdd {

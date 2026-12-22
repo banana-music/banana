@@ -17,8 +17,8 @@
 //! * **Only approved reads exist.** The legacy builders make `/v1/me/storefront`, the library fingerprint and
 //!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
-//! * **The one write is [`Catalog::favorite_song`].** It is a command of its own, sent for a click on a heart, and nothing here
-//!   sends it a second time.
+//! * **The writes are [`Catalog::favorite_song`], [`Catalog::add_to_playlist`], [`Catalog::new_playlist`] and
+//!   [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second time.
 //!
 //! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
 //! [`CatalogError::Stopped`] and drops the link.
@@ -29,7 +29,8 @@ use banana_api::apple_json::{
     SongList, TrackPage, is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::protocol::{
-    ApiResult, BrowseRequest, Command, ErrorCode, Event, FavoriteKind, PageRequest, ParamValue,
+    ApiResult, BrowseRequest, Command, ErrorCode, Event, FavoriteKind, LibraryKind, PageRequest,
+    ParamValue,
 };
 use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
 use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId};
@@ -423,6 +424,52 @@ impl Catalog {
             Command::FavoriteAdd {
                 kind: FavoriteKind::Song,
                 id: song.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Adds songs to the end of a library playlist. After a [`CatalogError::Timeout`] the playlist's own songs tell whether
+    /// Apple did it.
+    pub fn add_to_playlist(
+        &self,
+        playlist: &LibraryId,
+        songs: &[CatalogId],
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistAdd {
+                id: playlist.as_str().to_owned(),
+                songs: ids_text(songs),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Makes a library playlist with these songs, or an empty one.
+    pub fn new_playlist(
+        &self,
+        name: &str,
+        songs: &[CatalogId],
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::PlaylistCreate {
+                name: name.to_owned(),
+                songs: ids_text(songs),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Saves catalog songs or albums to the listener's library. Apple keeps one that is there already as it is.
+    pub fn save_to_library(
+        &self,
+        kind: LibraryKind,
+        ids: &[CatalogId],
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::LibraryAdd {
+                kind,
+                ids: ids_text(ids),
             },
             |_| Ok(()),
         )
@@ -1218,6 +1265,10 @@ fn drop_error(reason: DropReason) -> CatalogError {
         DropReason::Unwritable => CatalogError::Unwritable,
         DropReason::Busy => CatalogError::Busy,
     }
+}
+
+fn ids_text(ids: &[CatalogId]) -> Vec<String> {
+    ids.iter().map(|id| id.as_str().to_owned()).collect()
 }
 
 /// The data of a successful answer, or why there is none.

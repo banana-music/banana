@@ -17,6 +17,9 @@ test('every START-HERE command parses with a valid payload', () => {
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
+    playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
+    playlistCreate: { name: 'Road trip', songs: [] },
+    libraryAdd: { type: 'albums', ids: ['1440857780'] },
   };
   assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
   for (const [op, payload] of Object.entries(valid)) {
@@ -110,6 +113,20 @@ test('favoriteAdd takes one catalog song id and nothing else', () => {
     { type: 'songs', id: 'a'.repeat(65) }, { type: 'songs', id: '1', method: 'DELETE' }, { type: 'songs', id: '1', path: '/v1/me/library' },
     { type: 'songs', id: '1', body: {} }, null, [],
   ]) assert.equal(ok(payload), false, JSON.stringify(payload));
+});
+
+test('the library writes take checked ids, a bounded list and a plain name', () => {
+  const ok = (op, payload) => P.parseCommand(cmd(op, payload)).ok;
+  const ids = (n) => Array.from({ length: n }, (_, i) => String(1440857000 + i));
+  assert.equal(ok('playlistAdd', { id: 'p.a', songs: ids(P.MAX_WRITE_ITEMS) }), true);
+  assert.equal(ok('playlistAdd', { id: 'p.a', songs: ids(P.MAX_WRITE_ITEMS).map((id) => id.padEnd(64, '0')) }), true, 'the longest list fits one line');
+  assert.equal(ok('playlistCreate', { name: 'é'.repeat(P.MAX_PLAYLIST_NAME), songs: ids(P.MAX_WRITE_ITEMS) }), true);
+  for (const id of ['', '..', 'p/a', 'p.a/tracks', 'p.a?x=1', 'a'.repeat(129), 1, null]) assert.equal(ok('playlistAdd', { id, songs: ['1'] }), false, String(id));
+  for (const songs of [[], ids(P.MAX_WRITE_ITEMS + 1), ['1,2'], ['../1'], [1], ['1'.repeat(65)], '1', { 0: '1' }]) assert.equal(ok('playlistAdd', { id: 'p.a', songs }), false, JSON.stringify(songs).slice(0, 40));
+  for (const name of ['', ' ', ' a', 'a ', 'a\nb', 'a\u0000', 'a\u0085', 'a'.repeat(P.MAX_PLAYLIST_NAME + 1), 5, null]) assert.equal(ok('playlistCreate', { name, songs: [] }), false, JSON.stringify(name));
+  assert.deepEqual(P.LIBRARY_TYPES, ['songs', 'albums']);
+  for (const type of ['playlists', 'artists', 'toString', ['songs']]) assert.equal(ok('libraryAdd', { type, ids: ['1'] }), false);
+  for (const list of [[], ids(P.MAX_WRITE_ITEMS + 1), ['1&ids[albums]=2']]) assert.equal(ok('libraryAdd', { type: 'songs', ids: list }), false);
 });
 
 test('no read command takes a method, a body or fetch options', () => {

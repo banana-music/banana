@@ -1,0 +1,200 @@
+use super::*;
+use banana_ipc::{AppleFavoriteResult as Told, AppleLibraryWrite as Ask};
+
+fn told(out: &[WorkerOut]) -> Vec<(u32, Told)> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::LibraryWrite { request, result } => Some((*request, *result)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn names(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+fn sent(rig: &Rig) -> Vec<(&'static str, String, Vec<String>)> {
+    rig.link.0.lock().unwrap().writes_sent.clone()
+}
+
+/// The page asks for the library playlists and gets the card with this title.
+fn card(rig: &mut Rig, id: u32, title: &str) -> AppleBrowseCard {
+    rig.send(browse_msg(id, req(AppleBrowseView::LibraryPlaylists)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+    let page = page_for(&out, id).expect("library playlists");
+    page.4
+        .iter()
+        .find_map(|item| match item {
+            AppleBrowseItem::Card(card) if card.title == title => Some(card.clone()),
+            _ => None,
+        })
+        .expect("the playlist is listed")
+}
+
+fn signed_in(timeout: Duration, mine: &[&str]) -> Rig {
+    let mut rig = new_rig_with_config(&[], 4, timeout);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().mine = names(mine);
+    rig
+}
+
+fn ask(rig: &mut Rig, request: u32, write: Ask) -> Vec<WorkerOut> {
+    let mut out = rig.send(WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+        request,
+        write,
+    }]));
+    if told(&out).is_empty() {
+        out.extend(rig.until(|seen| !told(seen).is_empty()));
+    }
+    out
+}
+
+fn add(card: &AppleBrowseCard, songs: &[&str]) -> Ask {
+    Ask::AddToPlaylist {
+        playlist: card.reference.clone(),
+        songs: names(songs),
+    }
+}
+
+#[test]
+fn songs_go_into_an_editable_playlist_once_and_in_order() {
+    let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+    let mine = card(&mut rig, 201, "Mine");
+    assert!(mine.can_add);
+    let out = ask(&mut rig, 7, add(&mine, &["102", "101"]));
+    assert_eq!(told(&out), [(7, Told::Added)]);
+    rig.drain(Duration::from_millis(60));
+    assert_eq!(
+        sent(&rig),
+        [("add", "p.mine".to_owned(), names(&["102", "101"]))]
+    );
+}
+
+/// `canEdit` false and a missing `canEdit` are the same: the card does not offer it and the worker does not send it.
+#[test]
+fn a_playlist_apple_does_not_call_editable_is_never_written() {
+    let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+    for (at, title) in ["Shared", "Road trip"].into_iter().enumerate() {
+        let locked = card(&mut rig, 201 + at as u32, title);
+        assert!(!locked.can_add, "{title}");
+        let out = ask(&mut rig, 7, add(&locked, &["101"]));
+        assert_eq!(told(&out), [(7, Told::Refused)], "{title}");
+    }
+    let mine = card(&mut rig, 210, "Mine");
+    let mut unknown = mine.clone();
+    unknown.reference.id = "d99999".into();
+    let out = ask(&mut rig, 8, add(&unknown, &["101"]));
+    assert_eq!(told(&out), [(8, Told::NotListed)]);
+    let mut crossed = mine;
+    crossed.reference.namespace = ResourceNamespace::Catalog;
+    let out = ask(&mut rig, 9, add(&crossed, &["101"]));
+    assert_eq!(told(&out), [(9, Told::NotListed)]);
+    assert!(sent(&rig).is_empty());
+}
+
+/// No answer: the playlist is read to its end, over more than one page, and the songs are never sent again.
+#[test]
+fn an_unanswered_addition_is_looked_up_at_the_end_of_the_playlist() {
+    let long: Vec<String> = (0..150).map(|n| format!("{}", 5000 + n)).collect();
+    let with = |end: &[&str]| -> Vec<String> { long.iter().cloned().chain(names(end)).collect() };
+    for (after, expected) in [
+        (with(&["102", "101"]), Told::Added),
+        (with(&[]), Told::Unconfirmed),
+        (with(&["101", "102"]), Told::Unconfirmed),
+        (with(&["102", "101", ""]), Told::Unconfirmed),
+        (names(&["102", "101"]), Told::Added),
+        (names(&["101"]), Told::Unconfirmed),
+    ] {
+        let mut rig = signed_in(Duration::from_millis(200), &["1"]);
+        let mine = card(&mut rig, 201, "Mine");
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.write_silent = true;
+            a.mine = after.clone();
+        }
+        let out = ask(&mut rig, 7, add(&mine, &["102", "101"]));
+        assert_eq!(told(&out), [(7, expected)], "{} songs", after.len());
+        rig.drain(Duration::from_millis(60));
+        assert_eq!(sent(&rig).len(), 1);
+    }
+}
+
+#[test]
+fn a_new_playlist_and_saves_are_sent_once_and_stay_unknown_without_an_answer() {
+    let writes = [
+        (
+            Ask::NewPlaylist {
+                name: "Früh".into(),
+                songs: names(&["101"]),
+            },
+            ("create", "Früh".to_owned(), names(&["101"])),
+        ),
+        (
+            Ask::SaveSongs {
+                songs: names(&["101", "102"]),
+            },
+            ("save", "Songs".to_owned(), names(&["101", "102"])),
+        ),
+    ];
+    for (write, expected) in writes {
+        for (reply, result) in [
+            (None, Told::Added),
+            (Some(403), Told::Refused),
+            (Some(429), Told::AppleBusy),
+            (Some(500), Told::Unconfirmed),
+            (Some(0), Told::Unconfirmed),
+        ] {
+            let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+            rig.link.0.lock().unwrap().write_replies.push_back(reply);
+            let out = ask(&mut rig, 7, write.clone());
+            assert_eq!(told(&out), [(7, result)], "{reply:?}");
+            rig.drain(Duration::from_millis(60));
+            assert_eq!(sent(&rig), [expected.clone()], "{reply:?}");
+        }
+    }
+}
+
+#[test]
+fn a_playlist_that_changed_is_read_again_when_the_page_opens_it() {
+    let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+    let mine = card(&mut rig, 201, "Mine");
+    let open = |rig: &mut Rig, id: u32| {
+        let request = AppleBrowseRequest {
+            detail: Some(mine.reference.clone()),
+            ..req(AppleBrowseView::PlaylistTracks)
+        };
+        rig.send(browse_msg(id, request));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+        page_for(&out, id).expect("tracks").4.len()
+    };
+    assert_eq!(open(&mut rig, 202), 1);
+    rig.link.0.lock().unwrap().mine = names(&["1", "101"]);
+    assert_eq!(open(&mut rig, 203), 1, "the cached page");
+    ask(&mut rig, 7, add(&mine, &["101"]));
+    assert_eq!(open(&mut rig, 204), 2);
+}
+
+#[test]
+fn a_library_change_dies_with_its_account() {
+    let mut rig = signed_in(Duration::from_millis(300), &["1"]);
+    rig.link.0.lock().unwrap().write_silent = true;
+    let save = |songs: &[&str]| Ask::SaveSongs {
+        songs: names(songs),
+    };
+    for (request, songs) in [(7, ["101"]), (8, ["102"])] {
+        rig.send(WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+            request,
+            write: save(&songs),
+        }]));
+    }
+    rig.send(auth(AuthState::SignedOut));
+    let out = ask(&mut rig, 9, save(&["103"]));
+    assert_eq!(told(&out), [(9, Told::AppleUnavailable)]);
+    rig.send(auth(AuthState::SignedIn));
+    let out = rig.drain(Duration::from_millis(500));
+    assert!(told(&out).is_empty(), "the host ended both requests itself");
+    assert_eq!(sent(&rig).len(), 1);
+}

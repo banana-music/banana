@@ -1,0 +1,393 @@
+//! The changes in the listener's Apple Music account: likes, songs into a playlist, new playlists and saved songs and albums.
+//!
+//! One is sent at a time, in the order of the clicks, and each once. Nothing else in the worker sends any. When Apple's answer
+//! does not come, or says nothing certain, a like and an addition to a playlist are looked up once; the page is told that nobody
+//! knows when that does not settle it either.
+
+use super::*;
+use banana_apple::protocol::LibraryKind;
+use banana_ipc::AppleLibraryWrite;
+
+/// How long a change may wait for its turn before the page is told that Apple Music is busy.
+const WRITE_WAIT: Duration = Duration::from_secs(15);
+/// How long the pages of a playlist may be read to find its end. No further page starts after this.
+const CHECK_TIME: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug)]
+pub(super) enum Write {
+    Favorite(CatalogId),
+    AddToPlaylist {
+        playlist: LibraryId,
+        songs: Vec<CatalogId>,
+    },
+    NewPlaylist {
+        name: String,
+        songs: Vec<CatalogId>,
+    },
+    Save(LibraryKind, Vec<CatalogId>),
+}
+
+/// A change that has not been sent: its request id and when it was clicked.
+pub(super) struct QueuedWrite {
+    request: u32,
+    write: Write,
+    asked: Instant,
+}
+
+pub(super) enum WriteCheck {
+    Favorite(Pending<Option<bool>>),
+    PlaylistEnd(PlaylistEnd),
+}
+
+/// Reads a playlist to its end, to see whether the songs sent stand there.
+pub(super) struct PlaylistEnd {
+    playlist: LibraryId,
+    songs: Vec<CatalogId>,
+    began: Instant,
+    offset: u32,
+    pages: u8,
+    /// The last rows read so far, as many as songs were sent. A row without a catalog id is `None`.
+    last: VecDeque<Option<CatalogId>>,
+    pending: Pending<TrackPage>,
+}
+
+impl<P: HelperPort> Worker<P> {
+    /// Resolves the reference of a library change and queues it. Only a playlist Apple says the listener may edit is taken.
+    pub(super) fn library_write(
+        &mut self,
+        request: u32,
+        write: AppleLibraryWrite,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let songs: Vec<_> = write
+            .songs()
+            .iter()
+            .filter_map(|song| CatalogId::new(song.as_str()).ok())
+            .collect();
+        let resolved = match write {
+            AppleLibraryWrite::AddToPlaylist { playlist, .. } => match self.write_target(&playlist)
+            {
+                Some(DetailTarget::LibraryPlaylist(id)) if self.browse.editable.contains(id) => {
+                    LibraryId::new(id.clone())
+                        .map(|playlist| Write::AddToPlaylist { playlist, songs })
+                        .map_err(|_| AppleFavoriteResult::Refused)
+                }
+                Some(_) => Err(AppleFavoriteResult::Refused),
+                None => Err(AppleFavoriteResult::NotListed),
+            },
+            AppleLibraryWrite::NewPlaylist { name, .. } => Ok(Write::NewPlaylist { name, songs }),
+            AppleLibraryWrite::SaveSongs { .. } => Ok(Write::Save(LibraryKind::Songs, songs)),
+            AppleLibraryWrite::SaveAlbum { album } => match self.write_target(&album) {
+                Some(DetailTarget::CatalogAlbum(id)) => CatalogId::new(id.clone())
+                    .map(|id| Write::Save(LibraryKind::Albums, vec![id]))
+                    .map_err(|_| AppleFavoriteResult::Refused),
+                Some(_) => Err(AppleFavoriteResult::Refused),
+                None => Err(AppleFavoriteResult::NotListed),
+            },
+        };
+        match resolved {
+            Ok(write) => self.queue_write(request, write, out),
+            Err(result) => out.push(WorkerOut::Event(AppleEvent::LibraryWrite {
+                request,
+                result,
+            })),
+        }
+    }
+
+    /// What a reference of this account points at, when the worker issued exactly that reference and still holds it.
+    fn write_target(&self, reference: &ResourceRef) -> Option<&DetailTarget> {
+        let record = self.browse.detail_refs.get(&reference.id)?;
+        (record.generation == self.browse.generation
+            && record.target.reference(&reference.id) == *reference)
+            .then_some(&record.target)
+    }
+
+    pub(super) fn queue_write(&mut self, request: u32, write: Write, out: &mut Vec<WorkerOut>) {
+        if !self.signed_in {
+            out.push(told(request, &write, AppleFavoriteResult::AppleUnavailable));
+            return;
+        }
+        // The router keeps the number of waiting changes small.
+        self.writes.push_back(QueuedWrite {
+            request,
+            write,
+            asked: Instant::now(),
+        });
+        self.drive_writes(out);
+    }
+
+    /// Sends the next change once the one before it has settled and the catalog has room.
+    pub(super) fn drive_writes(&mut self, out: &mut Vec<WorkerOut>) {
+        while let Some(next) = self.writes.front() {
+            if next.asked.elapsed() >= WRITE_WAIT {
+                out.push(told(
+                    next.request,
+                    &next.write,
+                    AppleFavoriteResult::AppleBusy,
+                ));
+                self.writes.pop_front();
+                continue;
+            }
+            let busy = self
+                .waiting
+                .iter()
+                .any(|waiting| matches!(waiting, Waiting::Write(..) | Waiting::WriteCheck(..)));
+            if busy {
+                return;
+            }
+            let sent = match &next.write {
+                Write::Favorite(song) => self.catalog.favorite_song(song),
+                Write::AddToPlaylist { playlist, songs } => {
+                    self.catalog.add_to_playlist(playlist, songs)
+                }
+                Write::NewPlaylist { name, songs } => self.catalog.new_playlist(name, songs),
+                Write::Save(kind, ids) => self.catalog.save_to_library(*kind, ids),
+            };
+            match sent {
+                Ok(pending) => {
+                    self.waiting
+                        .push(Waiting::Write(next.request, next.write.clone(), pending));
+                }
+                // Background reads fill the catalog for a moment. Nothing was sent, so it waits for a slot.
+                Err(CatalogError::TooManyInFlight) => return,
+                Err(error) => out.extend(failed(next.request, &next.write, &error)),
+            }
+            self.writes.pop_front();
+        }
+    }
+
+    pub(super) fn settle_write(
+        &mut self,
+        request: u32,
+        write: Write,
+        pending: Pending<()>,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        match pending.try_result() {
+            None => self.waiting.push(Waiting::Write(request, write, pending)),
+            Some(Ok(())) => {
+                self.mark_changed(&write);
+                out.push(told(request, &write, AppleFavoriteResult::Added));
+            }
+            Some(Err(error)) if outcome(&error) == AppleFavoriteResult::Unconfirmed => {
+                out.push(WorkerOut::Log(format!(
+                    "apple {} not answered: {}",
+                    write.name(),
+                    error_name(&error)
+                )));
+                self.mark_changed(&write);
+                match self.check(&write) {
+                    Some(check) => self.waiting.push(Waiting::WriteCheck(request, check)),
+                    None => out.push(told(request, &write, AppleFavoriteResult::Unconfirmed)),
+                }
+            }
+            Some(Err(error)) => out.extend(failed(request, &write, &error)),
+        }
+    }
+
+    /// Starts the look at whether Apple made a change. A new playlist has none, because two playlists can share a name, and a
+    /// saved song needs none, because saving it again changes nothing.
+    fn check(&self, write: &Write) -> Option<WriteCheck> {
+        match write {
+            Write::Favorite(song) => {
+                let storefront = self.storefront.as_ref()?;
+                let pending = self.catalog.song_in_favorites(storefront, song).ok()?;
+                Some(WriteCheck::Favorite(pending))
+            }
+            Write::AddToPlaylist { playlist, songs } => {
+                Some(WriteCheck::PlaylistEnd(PlaylistEnd {
+                    pending: self.playlist_page(playlist, 0)?,
+                    playlist: playlist.clone(),
+                    songs: songs.clone(),
+                    began: Instant::now(),
+                    offset: 0,
+                    pages: 1,
+                    last: VecDeque::new(),
+                }))
+            }
+            Write::NewPlaylist { .. } | Write::Save(..) => None,
+        }
+    }
+
+    fn playlist_page(&self, playlist: &LibraryId, offset: u32) -> Option<Pending<TrackPage>> {
+        self.catalog
+            .library_playlist_tracks(playlist, PLAYLIST_COUNT_PAGE_LIMIT, offset, None)
+            .ok()
+    }
+
+    pub(super) fn settle_write_check(
+        &mut self,
+        request: u32,
+        check: WriteCheck,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        match check {
+            WriteCheck::Favorite(pending) => {
+                let result = match pending.try_result() {
+                    None => {
+                        let check = WriteCheck::Favorite(pending);
+                        self.waiting.push(Waiting::WriteCheck(request, check));
+                        return;
+                    }
+                    Some(Ok(Some(true))) => AppleFavoriteResult::Added,
+                    // "Not a favorite" can also mean that Apple is still working on it, so it stays unknown.
+                    Some(_) => AppleFavoriteResult::Unconfirmed,
+                };
+                out.push(WorkerOut::Event(AppleEvent::Favorite { request, result }));
+            }
+            WriteCheck::PlaylistEnd(mut end) => {
+                let result = match end.pending.try_result() {
+                    None => {
+                        let check = WriteCheck::PlaylistEnd(end);
+                        self.waiting.push(Waiting::WriteCheck(request, check));
+                        return;
+                    }
+                    Some(Ok(page)) => {
+                        let next = page.next_offset.filter(|next| *next > end.offset);
+                        end.read(page);
+                        let more = next.filter(|_| {
+                            end.pages < PLAYLIST_COUNT_MAX_PAGES && end.began.elapsed() < CHECK_TIME
+                        });
+                        if let Some(offset) = more
+                            && let Some(pending) = self.playlist_page(&end.playlist, offset)
+                        {
+                            end.pending = pending;
+                            end.offset = offset;
+                            end.pages += 1;
+                            let check = WriteCheck::PlaylistEnd(end);
+                            self.waiting.push(Waiting::WriteCheck(request, check));
+                            return;
+                        }
+                        // Not at the end can also mean that Apple is still working on it.
+                        if next.is_none() && end.holds_the_songs() {
+                            AppleFavoriteResult::Added
+                        } else {
+                            AppleFavoriteResult::Unconfirmed
+                        }
+                    }
+                    Some(Err(_)) => AppleFavoriteResult::Unconfirmed,
+                };
+                out.push(WorkerOut::Event(AppleEvent::LibraryWrite {
+                    request,
+                    result,
+                }));
+            }
+        }
+    }
+
+    /// The lists this change shows up in are read from Apple again the next time the page asks for them.
+    fn mark_changed(&mut self, write: &Write) {
+        let keys = match write {
+            Write::Favorite(_) => Vec::new(),
+            Write::AddToPlaylist { playlist, .. } => {
+                let id = playlist.as_str();
+                let count = playlist_count_key(self.browse.generation, id);
+                self.browse.count_values.remove(&count);
+                self.browse.count_seen.remove(&count);
+                vec![
+                    BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(id.to_owned())),
+                    BrowseCollectionKey::LibraryPlaylists,
+                ]
+            }
+            Write::NewPlaylist { .. } => vec![BrowseCollectionKey::LibraryPlaylists],
+            Write::Save(..) => vec![
+                BrowseCollectionKey::LibrarySongs,
+                BrowseCollectionKey::LibraryAlbums,
+                BrowseCollectionKey::LibraryArtists,
+            ],
+        };
+        for key in keys {
+            if let Some(collection) = self.browse.collections.get_mut(&key) {
+                collection.stale = true;
+            }
+        }
+    }
+}
+
+impl PlaylistEnd {
+    fn read(&mut self, page: TrackPage) {
+        let skipped = page.unplayable + page.unsupported + page.malformed;
+        for track in page.tracks {
+            let identity = match track {
+                BrowseTrack::Catalog(song) => song.track.identity,
+                BrowseTrack::Library(song) => song.track.identity,
+            };
+            self.last.push_back(match identity {
+                TrackIdentity::Catalog(id) => Some(id),
+                _ => None,
+            });
+        }
+        // The parser does not say where a row it left out stood, so this page cannot prove anything about the end.
+        if skipped > 0 {
+            self.last.push_back(None);
+        }
+        while self.last.len() > self.songs.len() {
+            self.last.pop_front();
+        }
+    }
+
+    /// The same songs may have stood at the end before. Then the listener added them a second time, and the message is right
+    /// about what the playlist holds.
+    fn holds_the_songs(&self) -> bool {
+        self.last.len() == self.songs.len()
+            && self
+                .last
+                .iter()
+                .zip(&self.songs)
+                .all(|(row, song)| row.as_ref() == Some(song))
+    }
+}
+
+impl Write {
+    /// For the log. No name, id or count of the listener's.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Favorite(_) => "favorite",
+            Self::AddToPlaylist { .. } => "playlist add",
+            Self::NewPlaylist { .. } => "new playlist",
+            Self::Save(..) => "library save",
+        }
+    }
+}
+
+fn told(request: u32, write: &Write, result: AppleFavoriteResult) -> WorkerOut {
+    WorkerOut::Event(match write {
+        Write::Favorite(_) => AppleEvent::Favorite { request, result },
+        _ => AppleEvent::LibraryWrite { request, result },
+    })
+}
+
+fn failed(request: u32, write: &Write, error: &CatalogError) -> [WorkerOut; 2] {
+    [
+        WorkerOut::Log(format!(
+            "apple {} failed: {}",
+            write.name(),
+            error_name(error)
+        )),
+        told(request, write, outcome(error)),
+    ]
+}
+
+/// What a failed change means for the listener. Only an answer that shows Apple did not do it counts as a refusal.
+fn outcome(error: &CatalogError) -> AppleFavoriteResult {
+    match error {
+        CatalogError::Unauthorized
+        | CatalogError::Forbidden
+        | CatalogError::NotFound
+        | CatalogError::Refused
+        | CatalogError::InvalidRequest => AppleFavoriteResult::Refused,
+        CatalogError::TooManyInFlight | CatalogError::Busy | CatalogError::RateLimited => {
+            AppleFavoriteResult::AppleBusy
+        }
+        CatalogError::NotReady | CatalogError::Unwritable => AppleFavoriteResult::AppleUnavailable,
+        CatalogError::Timeout
+        | CatalogError::Stopped
+        | CatalogError::ResponseFiltered
+        | CatalogError::ResponseTooLarge
+        | CatalogError::RequestBlocked
+        | CatalogError::Server
+        | CatalogError::Failed
+        | CatalogError::Helper(_)
+        | CatalogError::Decode => AppleFavoriteResult::Unconfirmed,
+    }
+}

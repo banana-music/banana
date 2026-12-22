@@ -406,7 +406,7 @@ test('batch playback ignores unavailable entries and keeps queue-only ids out of
  ];
  try {
   selection.selectEvery(true);
-  assert.deepEqual(batch.selectionInfo(), {ids: [a, a, 'temp', a], play: [a, 'temp', a], like: [a], pl: [a]});
+  assert.deepEqual(batch.selectionInfo(), {ids: [a, a, 'temp', a], play: [a, 'temp', a], like: [a], pl: [a], apple: []});
   batch.queueSelected();
   assert.deepEqual(env.take(), [a, b, a].map(id => ['addToEnd', {track: metaOf(id)}]));
  } finally { selection.clearSel(); Lib.songs.delete('temp'); reset(); }

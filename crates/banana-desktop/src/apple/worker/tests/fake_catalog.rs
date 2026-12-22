@@ -61,6 +61,28 @@ fn lib_song(id: &str, name: &str, catalog_id: Option<&str>) -> Value {
     })
 }
 
+/// One page of the `p.mine` playlist. An empty id stands for a song that is only in the library.
+fn mine_page(ids: &[String], limit: u8, offset: u32) -> Value {
+    let end = offset as usize + usize::from(limit);
+    let data: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .skip(offset as usize)
+        .take(usize::from(limit))
+        .map(|(at, id)| {
+            let catalog = (!id.is_empty()).then_some(id.as_str());
+            lib_song(&format!("i.m{at}"), "Mine", catalog)
+        })
+        .collect();
+    let mut page = json!({"data": data});
+    if end < ids.len() {
+        page["next"] = json!(format!(
+            "/v1/me/library/playlists/p.mine/tracks?offset={end}&limit={limit}"
+        ));
+    }
+    page
+}
+
 /// The kind label, page limit and offset of a fake browse command.
 fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
     let page = match request {
@@ -383,6 +405,22 @@ impl HelperLink for Link {
                             a.browse_artist_art,
                             a.browse_shelves,
                         );
+                        if let BrowseRequest::LibraryPlaylistTracks { id, page } = request
+                            && id == "p.mine"
+                        {
+                            data = mine_page(&a.mine, page.limit, page.offset);
+                        }
+                        if !a.mine.is_empty()
+                            && matches!(request, BrowseRequest::LibraryPlaylists(page) if page.offset == 0)
+                            && let Some(items) = data.get_mut("data").and_then(Value::as_array_mut)
+                        {
+                            for (id, name, edit) in [
+                                ("p.mine", "Mine", json!(true)),
+                                ("p.shared", "Shared", json!(false)),
+                            ] {
+                                items.push(json!({"id": id, "type": "library-playlists", "attributes": {"name": name, "trackCount": 5, "canEdit": edit}}));
+                            }
+                        }
                         if let Some(total) = a.browse_total {
                             data["meta"] = json!({"total": total});
                         }
@@ -417,6 +455,23 @@ impl HelperLink for Link {
                 a.favorites_sent.push(song.clone());
                 let status = a.favorite_replies.pop_front().flatten();
                 if !a.favorite_silent {
+                    a.inbox.push_back(answer(id, status, json!({})));
+                }
+                return Ok(id);
+            }
+            Command::PlaylistAdd { .. }
+            | Command::PlaylistCreate { .. }
+            | Command::LibraryAdd { .. } => {
+                a.writes_sent.push(match command {
+                    Command::PlaylistAdd { id, songs } => ("add", id.clone(), songs.clone()),
+                    Command::PlaylistCreate { name, songs } => {
+                        ("create", name.clone(), songs.clone())
+                    }
+                    Command::LibraryAdd { kind, ids } => ("save", format!("{kind:?}"), ids.clone()),
+                    _ => unreachable!(),
+                });
+                let status = a.write_replies.pop_front().flatten();
+                if !a.write_silent {
                     a.inbox.push_back(answer(id, status, json!({})));
                 }
                 return Ok(id);
