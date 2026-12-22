@@ -364,3 +364,11 @@ test('verify-dist is an exposed command', () => {
   assert.equal(pkg.scripts['verify-dist'], 'node scripts/verify-dist.mjs');
   assert.ok(fs.existsSync(path.join(root, 'scripts', 'verify-dist.mjs')));
 });
+
+test('every sign-in window is reported before it opens and after it closed', () => {
+  const main = read('main.js').replace(/\/\/.*$/gm, '');
+  assert.match(main, /signInWindows \+= 1;\s*reportSignInWindow\(\);\s*return openAuthPopup\(\);/);
+  assert.equal((main.match(/return openAuthPopup\(\)/g) || []).length, 1, 'no other way to a window');
+  assert.match(main, /child\.on\('closed', \(\) => \{[^}]*signInWindows -= 1;\s*reportSignInWindow\(\);\s*\}\)/);
+  assert.match(main, /emit\('ready', p\);\s*reportSignInWindow\(\);/);
+});
