@@ -274,6 +274,7 @@ pub(super) fn is_count_transient(error: &CatalogError) -> bool {
         CatalogError::RateLimited
             | CatalogError::Server
             | CatalogError::Timeout
+            | CatalogError::Refused
             | CatalogError::Failed
             | CatalogError::Busy
             | CatalogError::NotReady

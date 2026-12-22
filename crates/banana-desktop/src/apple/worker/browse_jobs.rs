@@ -510,6 +510,7 @@ pub(super) fn browse_retryable(error: &CatalogError) -> bool {
         CatalogError::RateLimited
             | CatalogError::Timeout
             | CatalogError::Server
+            | CatalogError::Refused
             | CatalogError::Failed
             | CatalogError::NotReady
             | CatalogError::Unwritable
@@ -528,6 +529,7 @@ pub(super) fn map_browse_error(error: &CatalogError) -> AppleBrowseFailure {
         CatalogError::NotReady
         | CatalogError::Unwritable
         | CatalogError::Stopped
+        | CatalogError::Refused
         | CatalogError::Server
         | CatalogError::Failed
         | CatalogError::Helper(_) => AppleBrowseFailure::Offline,
