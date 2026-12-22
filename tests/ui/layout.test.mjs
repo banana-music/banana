@@ -350,7 +350,8 @@ test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () 
   assert.equal(find('.upside>.tm', 'grid-area'), '1/1');
   assert.equal(find('.upside>.tm', 'pointer-events'), 'none', 'duration text cannot intercept Remove');
   assert.equal(find('.upside>.upact', 'grid-area'), '1/1');
-  assert.equal(find('.uprow .autotag', 'opacity'), '0', 'queue labels stay hidden at rest');
+  assert.equal(find('.autospark', 'opacity'), null, 'the autoplay sparkle always shows');
+  assert.equal(find('.autospark', 'flex'), 'none', 'the artist is cut before the sparkle is');
   assert.equal(find('.uprow .upside>.upact:not(:disabled)', 'pointer-events', '@media (hover:none)'), 'auto');
   assert.equal(find('.upacts', 'flex'), null, 'the old own-line arrow strip is gone');
   assert.equal(find('.uplist', 'gap'), '8px');
