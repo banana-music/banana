@@ -6,7 +6,7 @@ import {libState, likedState} from './logic/appleLibrary.js';
 import {setSidebarSoundCloud} from './providers.js';
 import {route} from './router.js';
 import {runBus} from './scRunBus.js';
-import {scSetLink, scUserLink} from './soundcloud.js';
+import {cancelAdds, cancelRun, scSetLink, scUserLink} from './soundcloud.js';
 import {Lib} from './state.js';
 import {artArrived} from './ui/art.js';
 import {$$, esc} from './ui/dom.js';
@@ -73,6 +73,8 @@ export function syncScLibrary(clicked = false) {
  clearLibrary();
  // A page of the old account's private playlist may be open or kept: SoundCloud's pages are read again.
  if (SCL.key) {
+  // A Play or Add to queue still taking songs from the old account's lists stops. What it already queued stays.
+  cancelRun(); cancelAdds();
   dropPages('soundcloud');
   // The songs of its likes and private playlists go as well. Only SoundCloud's own pages use these, and an open one is drawn again.
   for (const id of [...Lib.songs.keys()]) if (id.startsWith('sc.browse.')) Lib.songs.delete(id);

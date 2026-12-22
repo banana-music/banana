@@ -67,9 +67,15 @@ pub struct LibSong {
     pub id: String,
     pub title: PlainText,
     pub artist_id: String,
+    /// Who performs the song, when that is not the album's artist (`artist_id`), as on a compilation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performer: Option<PlainText>,
     pub album_id: String,
     pub duration_ms: u32,
     pub identity: TrackIdentity,
+    /// Why Banana cannot play this local file yet, when the format is known: `opus` today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unplayable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

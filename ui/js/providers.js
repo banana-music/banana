@@ -191,7 +191,7 @@ export function songServiceFor(playlist, song) {
  return playlist && SERVICES.includes(source) ? source : null;
 }
 export function isSongPlayable(playlist, song) {
- if (!song) return false;
+ if (!song || song.unplayable) return false;
  if (!P.active || song.identity?.addon) return true;
  const service = songServiceFor(playlist, song);
  return !service || isServiceConnected(service);

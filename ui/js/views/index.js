@@ -5,8 +5,9 @@ import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
-import {sampleImage} from '../ui/art.js';
+import {paleCovers, sampleImage} from '../ui/art.js';
 import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
+import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
 import {afterPlaylistGenreRender, beginPlaylistGenreRender} from '../ui/playlistGenre.js';
@@ -36,6 +37,26 @@ function fkOf(v) {
 }
 let composing = null, deferredView = null;
 
+/* A playlist name being typed lives only in its heading until the field is left. A redraw of the same page keeps what was
+   typed and where the cursor is. Taking the old heading away blurs it, which must not count as leaving the field. */
+let keepingName = false;
+export const keepingPlaylistName = () => keepingName;
+function typedName(v) {
+ const t = document.activeElement;
+ if (!t || t.id !== 'plTitle' || !v.contains?.(t)) return null;
+ const sel = getSelection();
+ const offset = (node, at) => { if (!node || !t.contains(node)) return null; const r = document.createRange(); r.setStart(t, 0); r.setEnd(node, at); return r.toString().length; };
+ return {id: t.dataset.id, text: t.textContent, anchor: offset(sel.anchorNode, sel.anchorOffset), focus: offset(sel.focusNode, sel.focusOffset)};
+}
+function restoreName(name) {
+ const t = $('#plTitle');
+ if (!t || t.dataset.id !== name.id) return;
+ t.focus({preventScroll: true});
+ t.textContent = name.text;
+ const node = t.firstChild || t, at = n => Math.min(n ?? name.text.length, node.textContent.length);
+ getSelection().setBaseAndExtent(node, at(name.anchor), node, at(name.focus));
+}
+
 export function beginViewComposition(el) {
  if ($('#view').contains?.(el) && textSelection(el)) composing = el;
 }
@@ -64,7 +85,10 @@ export function renderView(opts = {}) {
  const fk = fkOf(v);
  const text = opts.keepFocus && !opts.resetText && v.contains?.(active) ? textSelection(active) : null;
  let html;
- switch (route.name) {
+ // Until the host's library is here, the pages made from it say so instead of looking empty.
+ const loading = Lib.data?.loading && ['home', 'library', 'liked'].includes(route.name);
+ switch (loading ? 'loading' : route.name) {
+  case 'loading': html = '<p class="libloading" role="status">' + (Lib.data.failed ? 'Banana could not load your library. Restart Banana to try again.' : 'Loading your library…') + '</p>'; break;
   case 'appleList': html = viewAppleList(route); break;
   case 'appleGenres': html = viewGenreGrid(); break;
   case 'library': html = viewLibrary(route); break;
@@ -89,7 +113,11 @@ export function renderView(opts = {}) {
  // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  saveShelves(v);
+ const name = opts.keepFocus ? typedName(v) : null;
+ keepingName = !!name;
  v.innerHTML = html;
+ keepingName = false;
+ if (name) restoreName(name);
  if (route.name === 'search') { applySearchTopGlow(v); syncPillRow(); }
  syncSuggest();
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
@@ -112,6 +140,8 @@ export function renderView(opts = {}) {
    anything listened is reported like any other (ui/artRegistry.js). */
 function sampled(img) {
  sampleImage(img);
+ const cover = img.closest?.('.pickart > .art');
+ if (cover) cover.closest('.card').classList.toggle('pale', paleCovers.has(img.getAttribute('src')));
  if (route.name === 'appleArtist') tintAppleArtist(route.id);
  else if (route.name === 'appleList') tintAppleList(route);
  else if (route.name === 'scArtist') tintScArtist(route.id);
@@ -133,4 +163,4 @@ export function artFailed() {
 }
 
 export let resizeRaf = 0, lastCols = '';
-export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }
+export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card:not(.pick) .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }

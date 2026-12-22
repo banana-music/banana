@@ -8,8 +8,9 @@ import {albumCard, artistCircle, circleCols, ctxs, notFound, overflowBtn, setTin
 export let uid = 0;
 export function viewArtist(id) {
  const a = artist(id); if (!a) return notFound();
- const albums = artistAlbums(id), top = artistSongs(id).sort((x, y) => songPlays(y.id) - songPlays(x.id)).slice(0, 6).map(s => s.id);
- const ctx = {key: 'artist:' + id, ids: top.length ? top : artistSongs(id).map(s => s.id), src: {kind: 'artist', id, title: a.name}};
+ const byTitle = (x, y) => String(x.title).localeCompare(String(y.title), undefined, {sensitivity: 'base', numeric: true});
+ const albums = artistAlbums(id), top = artistSongs(id).filter(x => !x.unplayable).sort((x, y) => songPlays(y.id) - songPlays(x.id) || byTitle(x, y)).slice(0, 6).map(s => s.id);
+ const ctx = {key: 'artist:' + id, ids: top.length ? top : artistSongs(id).filter(x => !x.unplayable).map(s => s.id), src: {kind: 'artist', id, title: a.name}};
  ctxs.set(ctx.key, ctx);
  const following = store.follows.has(id);
  const follow = '<button class="btn ghost" data-act="follow" data-id="' + esc(id) + '" aria-pressed="' + following + '">' + (following ? 'Following' : 'Follow') + '</button>';
@@ -27,7 +28,7 @@ export function viewArtist(id) {
  const latest = albums[0];
  html += '<div class="artgrid">' + (latest ? '<section class="latest"><div class="sechead"><h2>Latest release</h2></div><button class="open" data-act="go" data-route="album" data-id="' + esc(latest.id) + '" aria-label="Open ' + esc(latest.title) + '">' + artHtml(latest) + '</button><div class="d">' + esc(longDate(latest.released)) + '</div><button class="t" data-act="go" data-route="album" data-id="' + esc(latest.id) + '" tabindex="-1">' + esc(latest.title) + '</button><div class="s">' + plural(latest.songIds.length, 'song', 'songs') + '</div></section>' : '<div></div>') +
   '<section><div class="sechead"><h2>Top songs</h2></div><div class="topsongs" role="list">' + top.map(sid => { const s = song(sid), al = album(s.albumId); return '<div class="toprow" role="listitem"><button class="bigrow' + (S.cur && S.cur.song === sid ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' + artHtml(songCover(sid)) + '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc([al && al.title, al && yearOf(al)].filter(Boolean).join(' · ')) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button><span class="topacts">' + overflowBtn(s.title, 'topmore', ' data-song="' + esc(sid) + '"') + '</span></div>'; }).join('') + '</div></section></div>';
- if (albums.length) html += '<section class="sec"><div class="sechead"><h2>Albums</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + albums.slice(0, shelfCols).map(al => albumCard(al, a.name + ' · ' + yearOf(al))).join('') + '</div></section>';
+ if (albums.length) html += '<section class="sec"><div class="sechead"><h2>Albums</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + albums.slice(0, shelfCols).map(al => albumCard(al, [a.name, yearOf(al)].filter(Boolean).join(' · '))).join('') + '</div></section>';
  const rel = (Lib.data.related && Lib.data.related[id] || []).map(artist).filter(Boolean).slice(0, circleCols);
  if (rel.length) html += '<section class="sec"><div class="sechead"><h2>Fans also like</h2></div><div class="shelf" data-cols="' + circleCols + '">' + rel.map(artistCircle).join('') + '</div></section>';
  return html;

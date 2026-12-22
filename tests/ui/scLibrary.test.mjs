@@ -7,7 +7,7 @@ import {installEnv} from './env.mjs';
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
 const {addonSignOut, onAddons, requestProviderCollection, providerCollectionState, resetAddons} = await import('../../ui/js/addons.js');
-const {onBridge} = await import('../../ui/js/host.js');
+const {PLAY, onBridge} = await import('../../ui/js/host.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
 const {SCL, moreOf, scItems, scLibraryStatus} = await import('../../ui/js/scLibrary.js');
@@ -279,16 +279,20 @@ test('covers fill in the rows they belong to', () => {
  assert.equal(Lib.songs.get('sc.browse.https://soundcloud.com/uploader/song-2').art, path);
 });
 
-test('Play starts the liked songs and asks for the next page while it needs more', () => {
+test('Play puts the liked songs in Up next in one step, and Disconnect stops the pages still coming', () => {
  setup();
  playlistsArrive();
  liked(); answer({tracks: [track(1), track(2)], next: 'n1'});
  assert.match(liked(), /data-act="scRun" data-kind="liked" data-id="likes"/);
  env.take();
  assert.equal(playPage('liked', 'likes', false), true);
- assert.deepEqual(env.take().find(([op]) => op === 'addSoundCloudLink')[1], {permalink: track(1).identity.soundCloud, placement: 'now'});
- assert.equal(asked.at(-1).cursor, 'n1');
- answer({tracks: [track(3)]});
- assert.ok(SC.run.all.has(track(3).identity.soundCloud));
+ const sent = env.take(), start = sent.find(([op]) => op === 'startList')[1];
+ assert.deepEqual(sent.filter(([op]) => op === 'addSoundCloudLink'), [], 'no link is looked up');
+ assert.deepEqual(start.source, {kind: 'liked', id: 'soundcloud-likes', title: 'Liked songs'});
+ assert.deepEqual(start.tracks.map(t => t.identity.soundCloud), [1, 2].map(n => track(n).identity.soundCloud));
+ assert.equal(PLAY.bounded, true, 'nothing unrelated follows the likes');
+ assert.ok(SC.run, 'the next page belongs to it too');
+ addonSignOut(ID);
+ assert.equal(SC.run, null);
  cancelRun(); resetLink();
 });

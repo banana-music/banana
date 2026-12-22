@@ -10,8 +10,11 @@ import {SC_LIKES_KEY} from './views/scLibrary.js';
 /* What Play and Shuffle on a SoundCloud artist or release page queue. The page is read when the button is pressed and
    again whenever the run asks for more, so songs that were still loading when it started are queued too. */
 
-const linkOf = track => scLink(track && track.identity && track.identity.soundCloud);
-const linksOf = tracks => (Array.isArray(tracks) ? tracks : []).map(linkOf).filter(Boolean);
+/* A song as the host takes it. The host keeps its own copy of the rest of what the add-on said. */
+const songsOf = tracks => (Array.isArray(tracks) ? tracks : []).flatMap(track => {
+ const link = scLink(track && track.identity && track.identity.soundCloud);
+ return link ? [{identity: {soundCloud: link}, title: String(track.title ?? ''), artist: String(track.artist ?? ''), album: null, durationMs: null}] : [];
+});
 
 /* With words in the page's filter box, only the songs that box lists: the same words are matched the same way (title, an uploader
    that is not the page's artist, album), so what plays is what the list shows. Without words every song is wanted. */
@@ -55,25 +58,25 @@ function pagedRunSource({ref, query, entryOf, ownerOf, pagedOf, headOf}) {
  // `wantMore` is whether the run is short of songs: the next page is asked for only then, so a long list is paged in as it plays.
  return (wantMore = true) => {
   const entry = entryOf('soundcloud', ref);
-  if (!entry || entry.state !== 'done') return {links: [], state: 'end'};
+  if (!entry || entry.state !== 'done') return {tracks: [], state: 'end'};
   const keep = keeping(query, ownerOf(entry));
-  const own = linksOf(keep(entry.tracks));
-  if (!canBrowseTracks('soundcloud') || !pagedOf(entry)) return {links: own, state: 'end'};
+  const own = songsOf(keep(entry.tracks));
+  if (!canBrowseTracks('soundcloud') || !pagedOf(entry)) return {tracks: own, state: 'end'};
   let feed = providerFeedState('soundcloud', ref);
   if (!feed || feed.state === 'idle') feed = requestProviderArtistTracks('soundcloud', ref) || feed;
-  if (!feed) return {links: own, state: 'failed'};
-  const listed = feed.pages.flatMap(page => linksOf(keep(page.tracks)));
+  if (!feed) return {tracks: own, state: 'failed'};
+  const listed = feed.pages.flatMap(page => songsOf(keep(page.tracks)));
   const first = headOf(own, filtered);
   // A first page that never came leaves the answer's own tracks as the whole list.
-  if (feed.state === 'failed') return {links: listed.length ? first.concat(listed) : own, state: 'failed'};
-  const links = first.concat(listed);
-  if (feed.state === 'loading') return {links, state: 'wait'};
+  if (feed.state === 'failed') return {tracks: listed.length ? first.concat(listed) : own, state: 'failed'};
+  const tracks = first.concat(listed);
+  if (feed.state === 'loading') return {tracks, state: 'wait'};
   if (feedHasMore(feed)) {
-   if (!wantMore) return {links, state: 'more'};
+   if (!wantMore) return {tracks, state: 'more'};
    const asked = requestProviderArtistTracks('soundcloud', ref);
-   return {links, state: asked && asked.state === 'loading' ? 'wait' : 'failed'};
+   return {tracks, state: asked && asked.state === 'loading' ? 'wait' : 'failed'};
   }
-  return {links, state: 'end'};
+  return {tracks, state: 'end'};
  };
 }
 
@@ -85,13 +88,13 @@ export function queuePage(ref) {
 /* The signed-in account's liked songs, newest first, a page at a time while the run needs more. */
 export function likedRunSource(query = '') {
  return (wantMore = true) => {
-  const links = linksOf(keeping(query, null)(scItems('likes').map(({item}) => item)));
+  const tracks = songsOf(keeping(query, null)(scItems('likes').map(({item}) => item)));
   const {state} = scList('likes');
-  if (state === 'loading') return {links, state: 'wait'};
-  if (state === 'failed') return {links, state: 'failed'};
-  if (!scListMore('likes')) return {links, state: 'end'};
-  if (!wantMore) return {links, state: 'more'};
-  return {links, state: moreOf('likes') && scList('likes').state === 'loading' ? 'wait' : 'failed'};
+  if (state === 'loading') return {tracks, state: 'wait'};
+  if (state === 'failed') return {tracks, state: 'failed'};
+  if (!scListMore('likes')) return {tracks, state: 'end'};
+  if (!wantMore) return {tracks, state: 'more'};
+  return {tracks, state: moreOf('likes') && scList('likes').state === 'loading' ? 'wait' : 'failed'};
  };
 }
 
@@ -99,8 +102,11 @@ export function likedRunSource(query = '') {
    the button was pressed. */
 export function playPage(kind, ref, shuffle) {
  if (!ref) return false;
- if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {shuffle: !!shuffle});
+ if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {kind: 'scLiked', id: 'soundcloud-likes', title: 'Liked songs'}, {shuffle: !!shuffle});
  const artist = kind === 'artist';
  const query = listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
- return playRun(artist ? artistRunSource(ref, SC_ARTIST_TOP_ROWS, query) : collectionRunSource(ref, query), {shuffle: !!shuffle});
+ const entry = artist ? providerArtistState('soundcloud', ref) : providerCollectionState('soundcloud', ref);
+ const page = (artist ? entry?.artist : entry?.collection) || {};
+ const src = {kind: artist ? 'scArtist' : page.kind === 'playlist' ? 'scPlaylist' : 'scAlbum', id: ref, title: String((artist ? page.name : page.title) || '')};
+ return playRun(artist ? artistRunSource(ref, SC_ARTIST_TOP_ROWS, query) : collectionRunSource(ref, query), src, {shuffle: !!shuffle});
 }
