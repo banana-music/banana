@@ -81,7 +81,6 @@ export function createPanelMotion({element, visible}) {
    for (const e of entries) if (e.isIntersecting) away.delete(e.target); else away.add(e.target);
    if (first >= 0) { if (!motionReduced()) draw(); run(); }
   }, {root: element()}) : null;
-  if (watcher) for (const {node} of rows) watcher.observe(node);
  }
  const unseen = () => { for (let k = first; k >= 0 && k <= last; k++) if (!away.has(rows[k].node)) return false; return true; };
 
@@ -201,7 +200,11 @@ export function createPanelMotion({element, visible}) {
   const el = element(), still = motionReduced();
   const move = animate && placed && !still;
   const tops = move ? rows.map((row, k) => row.node.offsetTop - el.scrollTop + gapOf(k)) : null;
+  // Only the lines being sung are watched: the browser checks every watched line on every frame.
+  if (watcher) for (let k = first; k >= 0 && k <= last; k++) watcher.unobserve(rows[k].node);
+  away.clear();
   first = from; last = to;
+  if (watcher) for (let k = first; k >= 0 && k <= last; k++) watcher.observe(rows[k].node);
   rows.forEach((row, k) => {
    const offset = first < 0 ? k + 1 : k < first ? k - first : k > last ? k - last : 0;
    const look = lineStyle(offset), now = offset === 0;
@@ -257,7 +260,8 @@ export function createPanelMotion({element, visible}) {
   change,
   /* The same line, a new position or a pause: redraw once and keep the loop in step. */
   // With reduced motion nothing changes until the line does.
-  update() { if (first >= 0 && !motionReduced()) draw(); run(); },
+  // While the loop runs it draws the next frame itself.
+  update() { run(); if (first >= 0 && !request && !motionReduced()) draw(); },
   stop,
   clear() { stop(); if (watcher) watcher.disconnect(); watcher = null; away.clear(); rows = []; lines = []; first = last = -1; placed = false; },
   get running() { return !!request; }

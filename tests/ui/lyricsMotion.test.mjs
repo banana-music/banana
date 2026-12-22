@@ -86,7 +86,7 @@ test('only the sung line is split, and the frame loop runs only while it moves',
 
 test('a sung line scrolled out of view is not redrawn', () => {
   let seen;
-  globalThis.IntersectionObserver = class { constructor(f) { seen = f; } observe() {} disconnect() {} };
+  globalThis.IntersectionObserver = class { constructor(f) { seen = f; } observe() {} unobserve() {} disconnect() {} };
   const rows = [node()];
   const motion = createPanelMotion({ element: () => ({ scrollTop: 0, clientHeight: 500 }), visible: () => true });
   Object.assign(S, { playing: true, posMs: 1000, at: performance.now() });
