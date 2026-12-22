@@ -213,9 +213,16 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
                 Some(Err(error)) => {
-                    // Not answered: the next time these rows show they are asked again.
+                    // Not answered: each song is tried once more after a pause, so a song that is playing does not keep
+                    // dead names for one busy moment. After that, the next time these rows show they are asked again.
                     for id in &asked {
                         self.artist_asked.remove(id);
+                        if self.artist_retried.len() < MAX_ARTIST_LINKS
+                            && self.artist_retried.insert(id.clone())
+                        {
+                            self.artist_backlog.push(id.clone());
+                            self.artist_retry_at = Some(Instant::now() + ARTIST_RETRY_PAUSE);
+                        }
                     }
                     out.push(WorkerOut::Log(format!(
                         "apple artist references failed: {}",

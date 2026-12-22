@@ -19,6 +19,8 @@ pub(super) struct QueuedArtistExtras {
 /// The most song-to-artist links the worker remembers (and song ids it has asked about). Past this the memory starts over;
 /// a song asked about again only costs one more lookup.
 pub(super) const MAX_ARTIST_LINKS: usize = 4096;
+/// The pause before the one retry of a failed artist lookup.
+pub(super) const ARTIST_RETRY_PAUSE: Duration = Duration::from_secs(3);
 
 /// The credited artists of each song that names any, as `(song, artists)` in Apple's order, each with its name when the
 /// answer carried one.
@@ -315,10 +317,15 @@ impl<P: HelperPort> Worker<P> {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        for chunk in ids.chunks(MAX_LOOKUP_IDS) {
+        for (n, chunk) in ids.chunks(MAX_LOOKUP_IDS).enumerate() {
             // The links are a convenience: they leave two of the catalog's slots free for a search, a queue lookup or an
-            // artist page, which the user is waiting for. Songs not asked now are asked when their page shows again.
+            // artist page, which the user is waiting for. The rest of a long list waits for room.
             if self.catalog.in_flight() + ARTIST_REF_RESERVE >= MAX_IN_FLIGHT {
+                self.artist_backlog
+                    .extend_from_slice(&ids[n * MAX_LOOKUP_IDS..]);
+                self.artist_backlog.sort_unstable();
+                self.artist_backlog.dedup();
+                self.artist_backlog.truncate(MAX_ARTIST_LINKS);
                 break;
             }
             match self.catalog.songs_with_artists(&storefront, chunk) {
