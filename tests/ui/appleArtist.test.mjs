@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv, localLibrary, eachSong } from './env.mjs';
+import { installEnv, localLibrary, eachSong, earlierSongs } from './env.mjs';
 
 globalThis.innerHeight = 1080;
 const env = installEnv();
@@ -696,8 +696,9 @@ test('a big row plays its own song and keeps the order after it', () => {
   const third = rows[2][2];
   A.playSong(third, ctxs.get(rows[2][1]));
   const calls = env.take();
-  assert.deepEqual(calls.map(c => c[0]), ['startList']);
+  assert.deepEqual(calls.map(c => c[0]), ['startList', 'extendList']);
   assert.deepEqual(calls[0][1].tracks.map(t => t.identity.catalog), ['m3', 'm4', 'm5', 'm6', 'm7'], 'the song and the ones after it');
+  assert.deepEqual(earlierSongs(calls).map(t => t.identity.catalog), ['m1', 'm2'], 'the ones before it wait for Repeat all');
   // The song that plays is marked in its row.
   snapshot(entry(1, 'm2'), []);
   withTimers(() => renderView({ keepFocus: true }));

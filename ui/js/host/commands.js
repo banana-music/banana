@@ -62,7 +62,8 @@ export function onArtistPlay(payload) {
 /* A list the host has no collection for (a playlist made in Banana, Liked songs, a filtered or sorted table, an Apple or
    Spotify list) goes to it as one list, so Repeat all, Shuffle and Undo treat it like an album. startList carries its first
    songs and starts it; extendList adds the rest in order, under the same number, so the host can drop the songs of a list
-   that was cleared, undone or replaced meanwhile. */
+   that was cleared, undone or replaced meanwhile. The songs before a clicked one go last, marked `earlier`: they do not play
+   in the first round, and Repeat all takes them in from the second on. */
 const LIST_PART_SONGS = 200;
 // Leaves room for the envelope, the source and the number in a 64 KiB frame.
 const LIST_PART_BYTES = 60000;
@@ -83,18 +84,19 @@ function listSource(src) {
  const id = String(src?.id ?? '');
  return {kind: LIST_KINDS[src?.kind] || 'search', id: /^[\x21-\x7e]{1,128}$/.test(id) ? id : 'list', title: src?.title || ''};
 }
-function startList(tracks, src) {
+function startList(tracks, src, earlier = []) {
  const list = listNumber = listNumber % 0xffffffff + 1;
  const [first, ...rest] = listParts(tracks);
  // A mix or a selection has no name to put in "Started ...".
  if (!src?.title) quiet(1, 'started', '');
  send('startList', {list, source: listSource(src), tracks: first});
  queueListParts(list, rest);
+ queueListParts(list, listParts(earlier), true);
  return list;
 }
-function queueListParts(list, parts) {
+function queueListParts(list, parts, earlier = false) {
  if (!parts.length) return;
- queueJobs.push({op: 'extendList', tracks: parts, list, group: null, sent: 0, reverse: false, atomic: false});
+ queueJobs.push({op: 'extendList', tracks: parts, list, earlier, group: null, sent: 0, reverse: false, atomic: false});
  pumpQueueJobs();
 }
 function queueTracks(op, tracks, group = null) {
@@ -116,7 +118,7 @@ function pumpQueueJobs() {
   for (let n = 0; n < take; n++) {
    const track = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
    // Of a list, one message carries many songs.
-   if (job.op === 'extendList') send(job.op, {list: job.list, tracks: track});
+   if (job.op === 'extendList') send(job.op, job.earlier ? {list: job.list, tracks: track, earlier: true} : {list: job.list, tracks: track});
    else send(job.op, job.op === 'playNextRun' ? {track, join: job.sent > 0} : {track});
    job.sent++;
   }
@@ -226,11 +228,12 @@ export const A = {
    }
   }
   // Every other list goes to the host from its start to its end. With Shuffle on, the host mixes what follows the first
-  // song, so the songs before it go along too.
-  const order = shuffle || S.shuffle ? ids.slice(at).concat(ids.slice(0, at)) : ids.slice(at);
-  const tracks = order.map(metaOf).filter(Boolean);
+  // song with the songs before it. Otherwise those wait for the second round of Repeat all.
+  const mixed = shuffle || S.shuffle;
+  const metas = list => list.map(metaOf).filter(Boolean);
+  const before = metas(ids.slice(0, at)), tracks = metas(ids.slice(at)).concat(mixed ? before : []);
   if (!tracks.length) return;
-  const list = startList(tracks, src);
+  const list = startList(tracks, src, mixed ? [] : before);
   if (src?.kind === 'appleArtist' && !shuffle && !pick) {
    const request = send(WIRE.in.artistPlay, {artist: src.id});
    if (Number.isSafeInteger(request)) {

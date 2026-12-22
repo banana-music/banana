@@ -1,7 +1,7 @@
 // What the page sends to the desktop host: host.js against a recording window.banana.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installEnv, localLibrary, localId, eachSong } from './env.mjs';
+import { installEnv, localLibrary, localId, eachSong, earlierSongs } from './env.mjs';
 
 const env = installEnv();
 const host = await import('../../ui/js/host.js');
@@ -45,6 +45,7 @@ test('a picked song past the 5,000-song cap starts a list of its own with what f
   assert.deepEqual(sent[0][1].source, LIBRARY);
   assert.deepEqual(eachSong(sent).map(([, p]) => p.track.identity.local), ids.slice(pick));
   assert.ok(!sent.some(([op]) => op === 'startCollection'));
+  assert.deepEqual(earlierSongs(sent).map(t => t.identity.local), ids.slice(0, pick));
 });
 
 test('a long list goes in numbered messages that fit a frame, and a new start gets a new number', () => {
@@ -53,7 +54,9 @@ test('a long list goes in numbered messages that fit a frame, and a new start ge
   S.shuffle = false;
   A.playList(ids, 10, mine, false, true);
   const sent = env.take();
-  assert.deepEqual(sent.map(([op]) => op), ['startList', 'extendList', 'extendList', 'extendList']);
+  assert.deepEqual(sent.map(([op]) => op), ['startList', 'extendList', 'extendList', 'extendList', 'extendList']);
+  assert.deepEqual(sent.map(([, p]) => p.earlier), [undefined, undefined, undefined, undefined, true], 'the songs before the clicked one go last');
+  assert.deepEqual(earlierSongs(sent).map(t => t.identity.local), ids.slice(0, 10), 'in order, for the next rounds of Repeat all');
   assert.ok(sent.every(([, p]) => p.tracks.length <= 200 && Buffer.byteLength(JSON.stringify(p)) < 65000));
   assert.deepEqual(eachSong(sent).map(([, p]) => p.track.identity.local), ids.slice(10));
   assert.equal(new Set(sent.map(([, p]) => p.list)).size, 1);

@@ -336,8 +336,16 @@ fn a_page_list_carries_its_number_source_and_tracks_and_nothing_else() {
     let (_, message) = run("extendList", more.clone()).unwrap();
     assert!(matches!(
         message,
-        Inbound::Command(Command::ExtendList { list: 4, tracks }) if tracks.len() == 1
+        Inbound::Command(Command::ExtendList { list: 4, tracks, earlier: false }) if tracks.len() == 1
     ));
+    let mut before = more.clone();
+    before["earlier"] = json!(true);
+    assert!(matches!(
+        run("extendList", before.clone()).unwrap().1,
+        Inbound::Command(Command::ExtendList { earlier: true, .. })
+    ));
+    before["earlier"] = json!("yes");
+    assert!(run("extendList", before).is_err());
 
     let with = |base: &Value, path: &str, key: &str, value: Value| {
         let mut changed = base.clone();

@@ -278,7 +278,7 @@ const hostQueue = () => {
   for (const [op, p] of calls) {
    const id = p.track && p.track.identity.local;
    if (op === 'startList') { const [now, ...lane] = p.tracks.map(t => t.identity.local); Object.assign(q, { now, lane, list: p.list }); }
-   else if (op === 'extendList') { if (p.list === q.list) q.lane.push(...p.tracks.map(t => t.identity.local)); }
+   else if (op === 'extendList') { if (p.list === q.list && !p.earlier) q.lane.push(...p.tracks.map(t => t.identity.local)); }
    else if (op === 'playNow') q.now = id;
    else if (op === 'playNext') q.picks.unshift(id);
    else if (op === 'playNextRun') {
