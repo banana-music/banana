@@ -5,6 +5,7 @@
 //! the size and SHA-256 it names. This module is data and parsing only; fetching and writing is the desktop's job.
 
 use crate::manifest::{MANIFEST_FILE, is_version};
+use crate::protocol::version_at_least;
 use serde::Deserialize;
 use std::{collections::BTreeSet, path::PathBuf};
 use webpki::aws_lc_rs::ED25519;
@@ -19,6 +20,17 @@ pub struct Official {
     pub name: &'static str,
     pub source: &'static str,
     pub disclaimer: &'static str,
+    /// The oldest release Banana may freshly install, as dotted numbers. A signed release below this, even one served
+    /// as the newest, is refused. An add-on already on disk keeps working, and can update to an allowed release.
+    pub min_version: &'static str,
+}
+
+impl Official {
+    /// True when `version` is at or above this add-on's lowest allowed version. A suffix after `-` or `+` is ignored;
+    /// a version that is not dotted numbers is not allowed.
+    pub fn allows_install(&self, version: &str) -> bool {
+        version_at_least(version, self.min_version)
+    }
 }
 
 pub const CATALOG: &[Official] = &[
@@ -28,6 +40,8 @@ pub const CATALOG: &[Official] = &[
         name: "SoundCloud (unofficial)",
         source: "soundcloud",
         disclaimer: "Unofficial. Use at your own risk.",
+        // 0.2.0 is the newest public release (2026-12-21). Older releases such as 0.1.1 are not installed again.
+        min_version: "0.2.0",
     },
     Official {
         id: "spotify-librespot",
@@ -35,6 +49,8 @@ pub const CATALOG: &[Official] = &[
         name: "Spotify (unofficial)",
         source: "spotify",
         disclaimer: "Unofficial. Needs Premium.",
+        // No release yet. 0.0.0 lets its first release through; raise this once that release exists.
+        min_version: "0.0.0",
     },
 ];
 
