@@ -7,7 +7,7 @@ import {installEnv} from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const {onBridge, send, songStarts} = await import('../../ui/js/host.js');
+const {A, onBridge, send, songStarts} = await import('../../ui/js/host.js');
 const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
@@ -519,4 +519,20 @@ test('Add to queue on a release with a filter active adds the matching songs of 
  settleHost();
  assert.deepEqual(tailLinks(), linksOf(range(1, 74).filter(t => /6/.test(t.title.slice(6)))));
  clearListQuery('scCollection:' + SET);
+});
+
+test('Clear ends a long Add to queue or Play, so Up next stays empty', () => {
+ for (const [start, name] of [[() => queuePage(SET), 'Add to queue'], [() => playPage('collection', SET, false), 'Play']]) {
+  const {answerPage} = setupRelease();
+  start();
+  settleHost();
+  A.clear();
+  assert.deepEqual(env.take().map(([op]) => op), ['clearQueue'], name);
+  tail = [];
+  publish();
+  answerPage({tracks: range(1, 50), next: 'set~50'});
+  answerPage({tracks: range(51, 74)});
+  settleHost();
+  assert.deepEqual(tailLinks(), [], name);
+ }
 });
