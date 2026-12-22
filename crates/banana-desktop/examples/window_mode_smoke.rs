@@ -13,6 +13,7 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     use banana_desktop::window_mode::WindowModes;
+    use banana_win32::window_chrome::Frame;
     use std::time::{Duration, Instant};
     use tao::{
         dpi::{LogicalSize, PhysicalPosition},
@@ -57,7 +58,7 @@ fn main() {
         match step {
             0 => {
                 assert!(main.is_maximized());
-                modes.ensure_mini(target, &main, false).expect("mini");
+                modes.ensure_mini(target, &main, Frame::Dark).expect("mini");
                 modes
                     .apply(&main, &webview, true, true, true)
                     .expect("enter mini");
@@ -95,7 +96,9 @@ fn main() {
                 assert!(main.is_visible() && main.is_maximized());
                 assert!(!modes.mini().expect("mini").is_visible());
                 modes = WindowModes::new(&app_dir);
-                modes.ensure_mini(target, &main, true).expect("reopen mini");
+                modes
+                    .ensure_mini(target, &main, Frame::Light)
+                    .expect("reopen mini");
                 modes
                     .apply(&main, &webview, true, true, true)
                     .expect("enter mini again");

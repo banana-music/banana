@@ -762,6 +762,39 @@ fn a_restricted_current_failure_stays_paused_on_the_same_entry_without_advancing
     );
 }
 
+/// The catalog check of an upcoming song can be wrong: at its turn the player decides.
+#[test]
+fn a_song_the_catalog_missed_loses_its_warning_when_it_plays_and_keeps_it_when_it_fails() {
+    let known = UnavailableReason::NotInStorefront;
+    for (failure, shown) in [
+        (None, None),
+        (Some(UnavailableReason::Unknown), Some(known)),
+        (
+            Some(UnavailableReason::Restricted),
+            Some(UnavailableReason::Restricted),
+        ),
+    ] {
+        let mut s = session();
+        let rev = window(&start(&mut s, "list", &["A", "B", "C"], 0)).rev;
+        let b = s.queue.lane[0].id;
+        s.handle(Input::Player(PlayerReport::Rejected {
+            rev,
+            entry: b,
+            reason: known,
+        }));
+        command(&mut s, Command::Next);
+        assert_eq!(s.queue.current.as_ref().unwrap().id, b, "it gets its turn");
+        s.handle(Input::Player(match failure {
+            None => PlayerReport::Started { entry: b },
+            Some(reason) => PlayerReport::Failed { entry: b, reason },
+        }));
+        let current = s.queue.current.as_ref().unwrap();
+        assert_eq!(current.id, b);
+        assert_eq!(s.known_reason(b), shown, "{failure:?}");
+        assert_eq!(s.playing, failure.is_none());
+    }
+}
+
 #[test]
 fn a_buffered_song_removed_by_listener_is_reconstructed_from_previous_window() {
     let mut s = session();
