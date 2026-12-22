@@ -4,6 +4,7 @@ import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
+import {lyricsSettingChanged, onLyrics} from './player/lyrics.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
 import {SAVED} from './saved.js';
@@ -16,7 +17,7 @@ import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
-import {onLinkError} from './soundcloud.js';
+import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
@@ -28,11 +29,11 @@ import {onAppleHiResArt} from './appleHiRes.js';
 import {onArtBindings, onArtPage, onArtState} from './ui/artRegistry.js';
 import {WIRE} from './logic/appleWire.js';
 import {Sim, persistResume, played} from './host/preview.js';
-import {L, entryOf, applySnapshot} from './host/snapshot.js';
+import {L, entryOf, applyPosition, applySnapshot} from './host/snapshot.js';
 import {QUEUE_CAP, Q, quiet, addingArtistSongs, onArtistPlay, PLAY, isBoundedSource, A, NOTICE, onNotice} from './host/commands.js';
 
 export {Sim, persistResume, played};
-export {L, entryOf, applySnapshot};
+export {L, entryOf, applyPosition, applySnapshot};
 export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE, onNotice};
 
 // Only this module talks to the desktop bridge. It also handles library transfers and settings.
@@ -43,9 +44,9 @@ export const servesLibrary = live && typeof window.banana.requestLibrary === 'fu
 /* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
    commands that start a song count, the same ones the host counts. */
-const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
+const SONG_STARTS = new Set(['playNow', 'startCollection', 'startList', 'jump', 'next', 'previous']);
 // `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
-const NEW_CHOICES = new Set(['playNow', 'startCollection']);
+const NEW_CHOICES = new Set(['playNow', 'startCollection', 'startList']);
 export const songStarts = {n: 0, chosen: 0};
 /* The host pauses at the sleep timer's time. False when this host cannot, so the page does it. */
 export function holdSleepPause(at) {
@@ -151,6 +152,7 @@ export function onLibraryPage(p) {
 export function onSettings(p) {
  const s = cleanSettings(p); if (!s) return;
  const prev = H.settings; H.settings = s; SET.got = true;
+ if (prev && prev.onlineLyrics !== s.onlineLyrics) lyricsSettingChanged();
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
@@ -177,6 +179,7 @@ export function onBridge(m) {
  try {
   switch (m.op) {
    case 'snapshot': applySnapshot(m.payload); break;
+   case 'position': applyPosition(m.payload); break;
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
@@ -188,6 +191,7 @@ export function onBridge(m) {
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
+   case 'lyrics': onLyrics(m.payload); break;
    case 'addons': onAddons(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
@@ -242,6 +246,7 @@ export function onBridge(m) {
    case WIRE.out.artBindings: onArtBindings(m.payload); break;
    case WIRE.out.artPage: onArtPage(m.payload); break;
    case WIRE.out.artState: onArtState(m.payload); break;
+   case 'soundCloudPlaylist': onPlaylistResult(m.payload); break;
    case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); else if (recentPull()) libraryFailed(); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }

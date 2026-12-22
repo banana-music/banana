@@ -324,6 +324,8 @@ function cleanCard(c) {
  const genre = genreFromSubtitle(sub);
  if (genre) card.genre = genre;
  if (ref.namespace === 'catalog' && ref.kind === 'playlist' && isCatalogId(c.catalogId)) card.catalogId = c.catalogId;
+ const mixLine = ref.namespace === 'catalog' && ref.kind === 'playlist' ? clip(c.mixLine, MAX_CARD_TEXT).trim() : '';
+ if (mixLine) card.mixLine = mixLine;
  if (handle(c.artKey)) card.artKey = c.artKey;
  return card;
 }

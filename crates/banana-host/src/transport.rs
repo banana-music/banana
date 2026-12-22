@@ -62,6 +62,7 @@ pub(super) fn write_message(
     let tag = match message {
         Outbound::Player(_) => PLAYER,
         Outbound::Snapshot(_)
+        | Outbound::Position { .. }
         | Outbound::Notice(_)
         | Outbound::Prompt(_)
         | Outbound::SearchResults { .. }
@@ -74,6 +75,7 @@ pub(super) fn write_message(
         | Outbound::ListenerSaved { .. }
         | Outbound::DiscordPreview(_)
         | Outbound::AudioLevels(_)
+        | Outbound::Lyrics { .. }
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
         | Outbound::AppleSearchFailed { .. }
@@ -93,6 +95,7 @@ pub(super) fn write_message(
         | Outbound::AppleArtBindings { .. }
         | Outbound::AppleArtPage { .. }
         | Outbound::AppleArtState { .. }
+        | Outbound::SoundCloudPlaylist { .. }
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }

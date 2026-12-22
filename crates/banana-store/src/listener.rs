@@ -45,6 +45,7 @@ pub const LISTENER_KEYS: &[&str] = &[
     "listSort",
     "plCollapsed",
     "coverInSidebar",
+    "npLyrics",
     "miniOnTop",
     "sidebarWidth",
     "panelWidth",

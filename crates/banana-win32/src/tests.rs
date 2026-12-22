@@ -163,9 +163,14 @@ fn activation_hook_installs_on_tao_builder_without_running_event_loop() {
     let activations = Rc::new(Cell::new(0_u32));
     let hook_activations = Rc::clone(&activations);
     let mut builder = EventLoopBuilder::<()>::with_user_event();
-    install_activation_hook(&mut builder, id, move || {
-        hook_activations.set(hook_activations.get() + 1);
-    });
+    install_activation_hook(
+        &mut builder,
+        id,
+        move || {
+            hook_activations.set(hook_activations.get() + 1);
+        },
+        |_| {},
+    );
 
     assert_eq!(
         activations.get(),

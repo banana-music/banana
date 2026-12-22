@@ -46,6 +46,8 @@ pub enum OpName {
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
+    StartList,
+    ExtendList,
     ResolveKeepQueue,
     Move,
     MoveTo,
@@ -80,6 +82,8 @@ pub enum OpName {
     WindowMode,
     /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
     WatchLevels,
+    /// The lyrics of the queue entry that is playing. The answer is a `lyrics` message.
+    RequestLyrics,
     /// When the host pauses for the sleep timer, or that it no longer should.
     SleepAt,
     AddFolder,
@@ -222,6 +226,9 @@ pub enum Inbound {
     /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
     WatchLevels {
         on: bool,
+    },
+    RequestLyrics {
+        entry: banana_core::ids::EntryId,
     },
     /// Pause at this time, in milliseconds since 1970. `None` drops the sleep timer. The page draws the countdown; the
     /// host keeps the time, because a hidden page's timers can run a minute late.
@@ -380,6 +387,10 @@ impl fmt::Debug for Inbound {
                 .field("on_top", on_top)
                 .finish(),
             Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
+            Self::RequestLyrics { entry } => f
+                .debug_struct("RequestLyrics")
+                .field("entry", entry)
+                .finish(),
             Self::SleepAt { at } => f.debug_struct("SleepAt").field("at", at).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
@@ -594,6 +605,14 @@ pub enum IpcError {
     AppleBusy,
 }
 
+/// Where an online lyrics lookup stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricsOnline {
+    Searching,
+    Unreachable,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
@@ -633,7 +652,21 @@ pub enum Outbound {
     /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
     /// not hear).
     AudioLevels(Option<banana_core::sound::AudioLevels>),
+    /// The answer to `requestLyrics`: the lyrics of that queue entry, or null when Banana has none for it. `online` says
+    /// that a lookup is still running (a second answer follows) or that LRCLIB could not be reached.
+    Lyrics {
+        entry: banana_core::ids::EntryId,
+        lyrics: Option<banana_core::lyrics::Lyrics>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        online: Option<LyricsOnline>,
+    },
     Snapshot(banana_core::session::QueueSnapshot),
+    /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
+    /// while the seek bar is dragged.
+    Position {
+        entry: banana_core::ids::EntryId,
+        position_ms: u32,
+    },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
     SearchResults {
@@ -729,6 +762,17 @@ pub enum Outbound {
     Error {
         code: IpcError,
     }, // serialize the variant name only
+    /// How a SoundCloud playlist link ended: `queued` songs joined Up next, in playlist order, each credited to its own
+    /// uploader. `total` is the playlist's song count as SoundCloud gave it. `skipped` names at most
+    /// [`MAX_SOUNDCLOUD_SKIPPED`] songs that were left out, with the reason; `omitted` counts the others left out.
+    /// `capped` is true when the playlist had more songs than the host takes from one link.
+    SoundCloudPlaylist {
+        queued: u32,
+        total: u32,
+        skipped: Vec<SoundCloudSkipped>,
+        omitted: u32,
+        capped: bool,
+    },
     /// Apple Music's state for the Settings card. `click` is present only while a Sign in button may render: the page sends
     /// it back with `appleSignIn`, once, as a render proof.
     AppleStatus {
@@ -1331,6 +1375,9 @@ pub struct AppleBrowseCard {
     /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple's description of a personal mix, at most [`MAX_APPLE_CARD_TEXT_BYTES`]. Catalog playlist cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_line: Option<String>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
@@ -1421,6 +1468,30 @@ pub enum AppleArtistFailure {
     /// The host no longer holds this artist: it was forgotten after the cap or with a sign out. Searching for a song of the
     /// artist names it again.
     NotListed,
+}
+
+/// The most skipped playlist songs one `soundCloudPlaylist` message names. The rest are only counted.
+pub const MAX_SOUNDCLOUD_SKIPPED: usize = 8;
+
+/// A playlist song that was left out: its place in the playlist (from 1), its title when SoundCloud gave one, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SoundCloudSkipped {
+    pub position: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<banana_core::track::PlainText>,
+    pub reason: SoundCloudSkipReason,
+}
+
+/// Why a playlist song was left out. A song is never queued with a missing or borrowed uploader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudSkipReason {
+    /// Private, removed, blocked in this region or otherwise not public.
+    Unavailable,
+    /// SoundCloud offers only a preview of it.
+    Preview,
+    /// Its uploader could not be confirmed.
+    Credit,
 }
 
 /// Why a Banana-built Similar artists mix could not be given. Wire names as in [`IpcError`], plus `empty`.
@@ -1539,6 +1610,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
+                | StartList
+                | ExtendList
                 | ResolveKeepQueue
                 | Move
                 | MoveTo
@@ -1570,6 +1643,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WindowTheme
                 | WindowMode
                 | WatchLevels
+                | RequestLyrics
                 | SleepAt
                 | AddFolder
                 | RemoveFolder
@@ -1718,6 +1792,12 @@ struct WindowModePayload {
 #[serde(deny_unknown_fields)]
 struct WatchLevelsPayload {
     on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestLyricsPayload {
+    entry: banana_core::ids::EntryId,
 }
 
 #[derive(Deserialize)]
@@ -2192,6 +2272,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let WatchLevelsPayload { on } = parse(payload)?;
             Inbound::WatchLevels { on }
         }
+        RequestLyrics => {
+            let RequestLyricsPayload { entry } = parse(payload)?;
+            Inbound::RequestLyrics { entry }
+        }
         SleepAt => {
             let SleepAtPayload { at } = parse(payload)?;
             Inbound::SleepAt { at }
@@ -2243,7 +2327,8 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
     let report = parse(payload)?;
     if matches!(
         report,
-        banana_core::player::PlayerReport::Duration { .. }
+        banana_core::player::PlayerReport::Crossfade { .. }
+            | banana_core::player::PlayerReport::Duration { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {
         return Err(IpcError::NotAllowed);
@@ -2291,9 +2376,11 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
             return Err(IpcError::Schema);
         }
     }
-    if let Some(source) = payload
+    for source in payload
         .get("origin")
         .and_then(|origin| origin.pointer("/source/source"))
+        .into_iter()
+        .chain(payload.get("source"))
     {
         parse::<StrictSource>(source.clone())?;
     }

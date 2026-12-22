@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -315,6 +315,60 @@ fn collection_requests_carry_only_a_source_and_start_position() {
     assert_eq!(run(snake_case).unwrap_err(), IpcError::Schema);
     payload["tracks"] = json!([]);
     assert_eq!(run(payload).unwrap_err(), IpcError::Schema);
+}
+
+#[test]
+fn a_page_list_carries_its_number_source_and_tracks_and_nothing_else() {
+    let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
+    let track = json!({
+        "identity": {"local": "l.00000000000000000000000000000001"},
+        "title": "Song", "artist": "Artist", "album": null, "durationMs": 180000
+    });
+    let source = json!({"id": "p1", "kind": "playlist", "title": "Mine"});
+    let start = json!({"list": 4, "source": source, "tracks": [track, track]});
+    let (_, message) = run("startList", start.clone()).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::StartList { list: 4, source, tracks })
+            if source.title.as_str() == "Mine" && tracks.len() == 2
+    ));
+    let more = json!({"list": 4, "tracks": [track]});
+    let (_, message) = run("extendList", more.clone()).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::ExtendList { list: 4, tracks, earlier: false }) if tracks.len() == 1
+    ));
+    let mut before = more.clone();
+    before["earlier"] = json!(true);
+    assert!(matches!(
+        run("extendList", before.clone()).unwrap().1,
+        Inbound::Command(Command::ExtendList { earlier: true, .. })
+    ));
+    before["earlier"] = json!("yes");
+    assert!(run("extendList", before).is_err());
+
+    let with = |base: &Value, path: &str, key: &str, value: Value| {
+        let mut changed = base.clone();
+        changed.pointer_mut(path).unwrap()[key] = value;
+        changed
+    };
+    for (op, bad) in [
+        ("startList", with(&start, "", "startAt", json!(1))),
+        ("startList", with(&start, "", "list", json!(-1))),
+        ("startList", with(&start, "/source", "extra", json!(1))),
+        (
+            "startList",
+            with(&start, "/tracks/0", "origin", json!("pick")),
+        ),
+        ("extendList", with(&more, "", "source", source)),
+        (
+            "extendList",
+            with(&more, "/tracks/0", "origin", json!("pick")),
+        ),
+        ("extendList", json!({"tracks": [track]})),
+    ] {
+        assert_eq!(run(op, bad).unwrap_err(), IpcError::Schema, "{op}");
+    }
 }
 
 #[test]
@@ -668,6 +722,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppendArtistTrack,
         OpName::PlayNow,
         OpName::StartCollection,
+        OpName::StartList,
+        OpName::ExtendList,
         OpName::ResolveKeepQueue,
         OpName::Move,
         OpName::MoveTo,
@@ -700,6 +756,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::WindowMode,
         OpName::WatchLevels,
         OpName::SleepAt,
+        OpName::RequestLyrics,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -1151,6 +1208,7 @@ fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
         (SettingKey::OpenAtStartup, "openAtStartup"),
         (SettingKey::PreferEmbedded, "preferEmbedded"),
         (SettingKey::WatchFolders, "watchFolders"),
+        (SettingKey::OnlineLyrics, "onlineLyrics"),
     ] {
         for value in [true, false] {
             match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
@@ -1237,6 +1295,73 @@ fn watch_levels_accepts_only_one_boolean_from_the_ui() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn request_lyrics_accepts_one_entry_id_from_the_ui() {
+    use banana_core::ids::EntryId;
+    let set = |sender, payload| input(&envelope(sender, "requestLyrics", payload));
+    assert!(matches!(
+        decode(&set("ui", json!({"entry": 7})), Sender::Ui),
+        Ok((7, Inbound::RequestLyrics { entry })) if entry == EntryId::from_raw(7)
+    ));
+    for payload in [
+        json!({}),
+        json!({"entry": "7"}),
+        json!({"entry": -1}),
+        json!({"entry": 7, "extra": 1}),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert!(
+            decode(&set(name, json!({"entry": 7})), sender).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn lyrics_reach_the_page_escaped() {
+    use banana_core::ids::EntryId;
+    use banana_core::lyrics::{Lyrics, LyricsSource, parse};
+    let lyrics = Lyrics {
+        source: LyricsSource::File,
+        text: parse("[00:01.00]<b>one</b> & two").unwrap(),
+    };
+    let message = Outbound::Lyrics {
+        entry: EntryId::from_raw(7),
+        lyrics: Some(lyrics),
+        online: None,
+    };
+    let script = to_ui_script(&message).unwrap().unwrap();
+    assert_eq!(
+        script,
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":7,"lyrics":{"source":"file","synced":[{"atMs":1000,"text":"\u003cb\u003eone\u003c/b\u003e \u0026 two"}]}}});"#
+    );
+    let none = Outbound::Lyrics {
+        entry: EntryId::from_raw(8),
+        lyrics: None,
+        online: None,
+    };
+    assert_eq!(
+        to_ui_script(&none).unwrap().unwrap(),
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":8,"lyrics":null}});"#
+    );
+    let searching = Outbound::Lyrics {
+        entry: EntryId::from_raw(9),
+        lyrics: None,
+        online: Some(crate::LyricsOnline::Searching),
+    };
+    assert_eq!(
+        to_ui_script(&searching).unwrap().unwrap(),
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":9,"lyrics":null,"online":"searching"}});"#
+    );
 }
 
 #[test]
@@ -1497,6 +1622,7 @@ fn settings_serialize_to_the_agreed_json() {
         watch_folders: false,
         discord: false,
         discord_card: banana_core::discord::DiscordCard::default(),
+        online_lyrics: false,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1512,7 +1638,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -1570,6 +1696,7 @@ fn settings_serialize_to_the_agreed_json() {
 fn page_player_reports_cannot_claim_widget_duration_or_credit() {
     for payload in [
         // Well-formed reports (fields keep their Rust names), refused by kind.
+        json!({"type": "crossfade", "entry": 1, "duration_ms": 1000}),
         json!({"type": "duration", "entry": 1, "duration_ms": 1000}),
         json!({
             "type": "sound", "entry": 1, "title": "Spoofed", "uploader": "Someone else",
@@ -2384,6 +2511,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             catalog_id: Some(catalog.into()),
             art_key: art.and_then(key),
             year,
+            mix_line: None,
         })
     };
     let shelf = |handle: &str, title: &str, items| {
@@ -2813,6 +2941,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
+                mix_line: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
@@ -2822,6 +2951,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
                 year: None,
+                mix_line: None,
             }),
         ],
         next_cursor: Some("k14".into()),
@@ -3372,6 +3502,45 @@ fn a_full_cover_message_has_the_agreed_shape_and_fits_one_frame() {
 }
 
 #[test]
+fn a_soundcloud_playlist_answer_names_what_was_queued_and_what_was_left_out() {
+    let answer = Outbound::SoundCloudPlaylist {
+        queued: 2,
+        total: 4,
+        skipped: vec![
+            SoundCloudSkipped {
+                position: 3,
+                title: Some(banana_core::track::PlainText::sanitize("Song")),
+                reason: SoundCloudSkipReason::Preview,
+            },
+            SoundCloudSkipped {
+                position: 4,
+                title: None,
+                reason: SoundCloudSkipReason::Credit,
+            },
+        ],
+        omitted: 0,
+        capped: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap(),
+        json!({"op": "soundCloudPlaylist", "payload": {
+            "queued": 2,
+            "total": 4,
+            "skipped": [
+                {"position": 3, "title": "Song", "reason": "preview"},
+                {"position": 4, "reason": "credit"},
+            ],
+            "omitted": 0,
+            "capped": false,
+        }})
+    );
+    assert_eq!(
+        serde_json::to_value(SoundCloudSkipReason::Unavailable).unwrap(),
+        json!("unavailable")
+    );
+}
+
+#[test]
 fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
     let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
 
@@ -3772,6 +3941,18 @@ fn addons_and_provider_results_have_stable_wire_names() {
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})
+    );
+}
+
+#[test]
+fn a_position_message_is_small_and_names_its_song() {
+    let position = Outbound::Position {
+        entry: banana_core::ids::EntryId::from_raw(7),
+        position_ms: 61_250,
+    };
+    assert_eq!(
+        serde_json::to_value(&position).unwrap(),
+        json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
     );
 }
 

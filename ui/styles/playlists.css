@@ -81,3 +81,6 @@
 .tt tbody tr.off .tl,.tt tbody tr.off .ar,.tt tbody tr.off .al,.tt tbody tr.off .tm,.tt tbody tr.off .n{color:var(--faint)}
 .tt tbody tr.off .ti .art{opacity:.55;filter:grayscale(1)}
 .tt tbody tr.off .tr-svc .svc-logo{color:var(--faint)}
+/* The greys above are the dark theme's. On the light sidebar they are too faint to read. */
+:root.light .svc-logo,:root.light .tr-svc .svc-logo{color:var(--faint)}
+:root.light .svc-logo.lg,:root.light .svc-stack.lg .svc-dot .svc-logo,:root.light .plfilterpill .svc-logo.lg,:root.light .plgroup-head,:root.light .plgroup-count,:root.light .plgroup-ic,:root.light .plgroup-head>svg:last-child{color:var(--text2)}

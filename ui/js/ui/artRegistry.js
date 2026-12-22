@@ -3,7 +3,7 @@ import {send} from '../host.js';
 import {WIRE, cleanArtBindings, cleanArtPage, cleanArtState} from '../logic/appleWire.js';
 import {artPath} from '../logic/clean.js';
 import {fsOpen, fsQueueOpen} from '../player/fullscreen.js';
-import {UP_NEXT_CAP, npShown, onPlayerChange, upRowHtml, upShown} from '../player/nowplaying.js';
+import {UP_NEXT_CAP, npShown, onPlayerChange, upMoreHtml, upRowHtml, upShown} from '../player/nowplaying.js';
 import {AP, setThumb} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
@@ -209,13 +209,13 @@ export function onArtPage(p) {
 function lay(tokens, named = false) {
  const changed = new Set(tokens);
  let redraw = named;
- for (const el of $$('#view .art[data-art], #pllist .art[data-art]')) {
-  const token = el.getAttribute('data-art');
+ for (const el of $$('#view .art[data-art], #view .art[data-art-copy], #pllist .art[data-art]')) {
+  const copy = el.getAttribute('data-art-copy'), token = copy || el.getAttribute('data-art');
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
   if (!path || artBroken(path) || now === path) continue;
-  // A genre tile cover is a small picture that takes no tint, so it is not sampled.
-  const plain = el.classList.contains('gcart');
+  // A genre tile cover is a small picture that takes no tint, so it is not sampled, and neither is a Top picks copy.
+  const plain = !!copy || el.classList.contains('gcart');
   if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}, '', {tint: !plain}))) { redraw = true; continue; }
   if (!plain) watchCover(base(el));
  }
@@ -305,7 +305,7 @@ function grow(list) {
  if (count >= S.up.length || count < UP_NEXT_CAP || list.classList.contains('drag-on')) return;
  if (list.scrollTop + 2 * list.clientHeight < list.scrollHeight) return;
  const more = S.up.slice(count, count + UP_NEXT_CAP);
- list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join(''));
+ list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join('') + upMoreHtml(count + more.length));
  upShown[which] = count + more.length;
  paintQueue();
 }

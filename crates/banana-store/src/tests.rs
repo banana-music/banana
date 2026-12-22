@@ -95,6 +95,7 @@ fn save_then_load_round_trips() {
             song_button: false,
             ..DiscordCard::default()
         },
+        online_lyrics: true,
         playlist_genres: Vec::new(),
         apple_sign_out_owed: false,
         apple_signed_in: None,

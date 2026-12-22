@@ -136,6 +136,10 @@ pub(super) fn bounded_browse_items(
                 card.year = card.year.filter(|year| {
                     search && catalog && kind == ResourceKind::Album && (1000..=2999).contains(year)
                 });
+                card.mix_line = card
+                    .mix_line
+                    .filter(|_| catalog && kind == ResourceKind::Playlist)
+                    .map(|text| clip_text(&text, MAX_APPLE_CARD_TEXT_BYTES));
                 card.art_key = valid_browse_art_key(card.art_key);
                 AppleBrowseItem::Card(card)
             }

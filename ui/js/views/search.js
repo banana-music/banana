@@ -20,7 +20,7 @@ import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} fr
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
-import {appleConnected, appleSearch, appleSearchHtml, appleStarting} from '../apple.js';
+import {appleConnected, appleSearch, appleSearchHtml, appleStarting, searchOf} from '../apple.js';
 import {appleGenreBrowseHtml} from './appleBrowse.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
@@ -183,7 +183,10 @@ function catalog(q) {
  }
  evictProviderSearchSongs(null, keepProviderIds);
  const appleTerm = clipQuery(appleText(q));
- if (!allowsApple() || !viewOn('search')) return withProviderCards(data, providerTerm, q);
+ if (!allowsApple() || !viewOn('search')) {
+  loadedAppleArtists(data, q);
+  return withProviderCards(data, providerTerm, q);
+ }
  const localArtists = new Map(artists.map(x=>[normalize(x.name),x]));
  const seen = new Set();
  function add(it,index,mine=false) {
@@ -218,6 +221,54 @@ function catalog(q) {
  return withProviderCards(data, providerTerm, q);
 }
 
+/* The uploaders of the SoundCloud songs found, for add-ons without `catalogSearch` and for names its answer did not have.
+   A song's link gives its uploader's profile. A name joins an Apple Music or local artist only when it is exactly the
+   same, and makes a card of its own only when it is exactly the text searched. Of several profiles with one name, the one
+   whose song the add-on ranks first is taken. */
+function addUploaders(data, providerTerm, q) {
+ const byName = new Map();
+ for (const a of data.artists) {
+  const key = normalize(a.name);
+  if (key && !byName.has(key)) byName.set(key, a);
+ }
+ const wanted = normalize(providerTerm);
+ providerSearchTracks('soundcloud', providerTerm).forEach((track, i) => {
+  if (track.stale && !stillMatches(q, track.title, track.artist, track.album)) return;
+  const key = normalize(track.artist), ref = key && scArtistFromTrack(track.link);
+  if (!ref) return;
+  let artist = byName.get(key);
+  if (artist) {
+   if (artist.srcs.includes('soundcloud')) return;
+   artist.srcs = [...artist.srcs, 'soundcloud'];
+   artist.scRef = ref;
+  } else {
+   if (key !== wanted) return;
+   artist = {id: 'sc:artist:' + ref, name: track.artist, srcs: ['soundcloud'], src: 'soundcloud', pop: Math.max(0, 30 - 2 * i),
+    scOnly: true, scRef: ref, art: null, genres: []};
+   data.artists.push(artist);
+   byName.set(key, artist);
+  }
+  // The artist comes with its songs, so keep the top song in the list when the artist takes over as the top result.
+  data.songsStay = true;
+ });
+}
+
+/* With SoundCloud picked as the source, Apple Music is not asked. An artist it already answered with for this text still
+   joins the same SoundCloud name, so the card keeps its other service when the source is narrowed. */
+function loadedAppleArtists(data, q) {
+ const answer = colOf('search');
+ if (source !== 'soundcloud' || !viewOn('search') || answer?.query !== clipQuery(appleText(q))) return;
+ const names = new Set(data.artists.map(a => normalize(a.name)));
+ const uploaders = new Set(providerSearchTracks('soundcloud', providerText(q)).map(t => normalize(t.artist)));
+ for (const shelf of answer?.items || []) for (const it of shelf.items) {
+  const key = it.ref?.kind === 'artist' && normalize(it.title);
+  if (!key || names.has(key) || !uploaders.has(key)) continue;
+  names.add(key);
+  data.artists.push({id: 'apple:artist:' + it.catalogId, name: it.title, ref: it.ref, art: it.art, artToken: it.artToken,
+   src: 'apple', srcs: ['apple'], catalogId: it.catalogId, pop: 20});
+ }
+}
+
 /* SoundCloud artists, albums and playlists from an add-on with `catalogSearch`. They are scored by the same rules as every
    other card. The first SoundCloud profile whose name is exactly that of an Apple Music or local artist in the results
    joins it: the card names both services and opens the Apple Music or local page. Every other profile is its own card,
@@ -245,6 +296,7 @@ function withProviderCards(data, providerTerm, q) {
   const pop = Math.max(0, 30 - 2 * i), joined = byName.get(normalize(a.name));
   if (joined && !joined.srcs.includes('soundcloud')) {
    joined.srcs = [...joined.srcs, 'soundcloud'];
+   joined.scRef = a.permalink;
    return;
   }
   if (!pages) return;
@@ -252,6 +304,7 @@ function withProviderCards(data, providerTerm, q) {
    scRef: a.permalink, art: a.art || null, genres: []});
  });
  if (!pages) return data;
+ addUploaders(data, providerTerm, q);
  found.collections.forEach((c, i) => {
   if (!keep(c.title, c.artist)) return;
   const pop = Math.max(0, 30 - 2 * i);
@@ -262,7 +315,6 @@ function withProviderCards(data, providerTerm, q) {
  return data;
 }
 
-let catalogFor = '';
 /* Apple Music follows the typing at the pace of logic/pace.js. */
 const catalogPace = pacer(term => {
  if (allowsApple() && viewOn('search') && route.name==='search' && clipQuery(appleText(route.q))===term) requestCatalog(term);
@@ -412,13 +464,15 @@ function card(x, top = false) {
  const credit = topSong || (top && x.kind === 'album' && x.artistId ? x : null);
  const byline = credit && x.kind === 'album' ? artistLinkHtml(credit) : '';
  const meta = '<span class="ellipsis">' + (byline ? byline + (x.year ? ' · ' + esc(x.year) : '') : esc(subtitle(x,top))) + '</span>';
- const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (topSong ? songByline(x, topSong, true) : !top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
+ // An artist on SoundCloud and elsewhere gets a button per service, beside the card button like a song's artist.
+ const services = x.kind === 'artist' && x.scRef && x.srcs.length > 1;
+ const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (services ? artistServices(x, meta, top ? 13 : 12) : topSong ? songByline(x, topSong, true) : !top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong>${credit ? '' : line}
- ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>${credit ? line : ''}
+ <strong class="ellipsis">${name}</strong>${credit || services ? '' : line}
+ ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>${credit || services ? line : ''}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${(top || x.kind !== 'artist') && !x.scOnly ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
@@ -484,6 +538,15 @@ function songByline(x, s, top = false) {
  }).join('');
  return `<span class="artistChip"><span class="ellipsis">${names}</span>${logos(x,size,icons)}</span>` +
   (year ? '<span class="artistYear">' + year + '</span>' : '');
+}
+/* The logo buttons of an artist card, each opening that service's page of the artist. */
+function artistServices(x, label, size) {
+ const ids = {local: x.localId || (x.src === 'local' || x.srcs[0] === 'local' ? x.id : null), apple: x.catalogId, soundcloud: x.scRef};
+ const routes = {local: 'artist', apple: 'appleArtist', soundcloud: 'scArtist'};
+ const icons = x.srcs.map(src => ids[src] && (src === 'local' || canProviderBrowse(src) || src === 'apple')
+  ? artistButton(src, {name: x.name, route: routes[src], id: ids[src]}, logo(src, size), 'artistSource')
+  : `<span role="img" aria-label="${esc(sourceName(src))}">${logo(src, size)}</span>`).join('');
+ return `<span class="artistChip">${label}${logos(x, size, icons)}</span>`;
 }
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).
 const versionsAttr = x => x.versions && x.versions.length > 1 ? ` data-versions="${esc(x.versions.map(v => v.id).join(' '))}"` : '';
@@ -759,10 +822,28 @@ export function searchKeys(e) {
    syncSuggest();
    return true;
   }
-  if (key === 'Enter' && shown) {
-   if (sug.active < 0) { closeSuggest(); return false; }
+  if (key === 'Enter') {
+   const q = t.value.trim();
+   if (e.isComposing || e.keyCode === 229 || !q) return false;
    e.preventDefault();
-   searchAction('findSuggest', {dataset: {id: sug.rows[sug.active].query}});
+   if (route.name === 'search' && shown && sug.active >= 0) {
+    searchAction('findSuggest', {dataset: {id: sug.rows[sug.active].query}});
+    return true;
+   }
+   closeSuggest();
+   if (route.name !== 'search' || route.q !== q) {
+    onSearchInput(t.value);
+    closeSuggest();
+    return true;
+   }
+   // Typing already started this search. Retry only sources that failed for this text.
+   const term = clipQuery(appleText(q)), entry = colOf('search');
+   if (allowsApple() && term) {
+    if (viewOn('search')) {
+     if (entry?.query === term && entry.state === 'failed') searchAction('findRetry');
+    } else if (searchOf(q)?.state === 'failed') appleSearch(q);
+   }
+   retryProviderSearch('', providerText(q), activeProviderSourcesFor(source));
    return true;
   }
  }
