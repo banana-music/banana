@@ -104,10 +104,9 @@ pub fn clear_profile_dir(app_data: &Path) -> io::Result<()> {
 }
 
 /// Deletes at start-up a profile that a crash or a failed cleanup left, unless a web view is using it
-/// ([`signin_window::remove_leftover_lock`]).
+/// ([`signin_window::remove_leftover_profile`]).
 pub fn clear_leftover_at_start(app_data: &Path) -> io::Result<()> {
-    signin_window::remove_leftover_lock(&profile_dir(app_data))?;
-    clear_profile_dir(app_data)
+    signin_window::remove_leftover_profile(&profile_dir(app_data))
 }
 
 /// Makes room for a fresh sign-in profile. A missing folder needs nothing. A leftover folder must be removed, and a
