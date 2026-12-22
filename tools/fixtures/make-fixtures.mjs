@@ -831,7 +831,7 @@ function writeReadme(out, { versionLine, commands, total }) {
     '- `good/tone_aac.m4a`: AAC 32 kbps mono, tags + cover',
     '- `good/tone_alac.m4a`: ALAC, tags + cover',
     '- `good/tone.ogg`: Vorbis quality -1, tags + cover',
-    '- `good/tone.opus`: Opus 24 kbps mono; expected unsupported',
+    '- `good/tone.opus`: Opus 24 kbps mono',
     '- `good/untagged.flac`: FLAC without tags or cover',
     '- `good/tone_48k_stereo.wav`: 16-bit stereo 48 kHz PCM, no tags',
     '- `hostile/truncated.flac`: valid FLAC header cut at 1024 bytes',
