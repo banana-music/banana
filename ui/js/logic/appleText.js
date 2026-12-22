@@ -27,7 +27,7 @@ export const REASON_LINES = {
  tokenInvalid: 'The Apple Music developer token isn\'t valid',
  tokenExpired: 'The Apple Music developer token has expired',
  tokenExpiring: 'The Apple Music setup expires soon and needs a new developer token',
- backupSignIn: 'Apple Music is on its backup key, so sign in once to use it. Your usual sign-in is kept',
+ backupSignIn: 'Apple Music is on its backup key, so sign in once to use it. An earlier sign-in is kept',
  helperFailing: 'The Apple Music player keeps stopping',
  noComponents: 'This Apple Music player can\'t load protected playback',
  cdmTimeout: 'Protected playback took too long to get ready',

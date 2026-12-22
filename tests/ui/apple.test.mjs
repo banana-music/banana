@@ -208,7 +208,7 @@ test('a developer token that expires soon is a calm note under Connected and und
 test('on the backup token the card says why Sign in is offered, and Sign in works as usual', () => {
   status('signedOut', { reason: 'backupSignIn', click: 22 });
   assert.deepEqual(lines(card()), ['Sign in to play Apple Music',
-    'Apple Music is on its backup key, so sign in once to use it. Your usual sign-in is kept.']);
+    'Apple Music is on its backup key, so sign in once to use it. An earlier sign-in is kept.']);
   assert.deepEqual(acts(card()), ['appleSignIn']);
 });
 

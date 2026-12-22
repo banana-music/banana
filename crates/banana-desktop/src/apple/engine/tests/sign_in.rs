@@ -662,8 +662,15 @@ fn a_sign_out_on_the_backup_token_is_still_a_sign_out() {
     );
     engine.notice(ms(1), auth_status(AuthState::SignedIn), &mut helper);
     engine.sign_out(&mut helper);
-    let out = engine.notice(ms(2), auth_status(AuthState::SignedOut), &mut helper);
+    let answer = auth_reply(AuthState::SignedOut, None, helper.last_id);
+    let out = engine.notice(ms(2), answer, &mut helper);
     assert!(out.contains(&EngineOut::Event(AppleEvent::Account(
         AppleAccount::SignedOut
     ))));
+    // It is remembered, so the next start does not open the player for nobody.
+    assert_eq!(engine.signed_in(), Some(false));
+    // Until the next sign-in: an unasked "signed out" after that one says nothing about the usual sign-in again.
+    engine.notice(ms(3), auth_status(AuthState::SignedIn), &mut helper);
+    engine.notice(ms(4), auth_status(AuthState::SignedOut), &mut helper);
+    assert_eq!(engine.signed_in(), None);
 }
