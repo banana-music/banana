@@ -66,6 +66,7 @@ Banana passes the current track's title, artist, album, duration and playback st
    - Check `%LOCALAPPDATA%\Banana\addons` and `%LOCALAPPDATA%\Packages` for an add-on folder or `Banana.Addon.<id>` package data that Uninstall could not remove.
    - If Spotify sign-in failed or Banana crashed during it, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin` can remain. Delete it after Banana has quit.
    - If SoundCloud sign-in cleanup failed or Banana crashed, delete `%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin` after Banana quits. To remove a saved SoundCloud sign-in that Banana could not delete, remove `Banana.Addon.soundcloud-web.Session` in Windows Credential Manager.
+   - If you opened an Apple Music library playlist, Banana stored a random key for playlist genres in Windows Credential Manager. Remove `Banana.PlaylistGenre.v1` there.
    - If anyone ran `banana-musickit-token`, remove the Apple developer token it stored in Windows Credential Manager with `banana-musickit-token --remove` or through Windows Credential Manager.
    - If Apple Music kept a sign-in you want removed, sign out in Banana or delete `%LOCALAPPDATA%\Banana\apple-player` after quitting.
    - If a failed Spotify sign-in window opened in your default browser instead, its cookies and site data are in your browser's profile, which Banana does not control or clean. Clear them through your browser.
