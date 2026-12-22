@@ -694,6 +694,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestPlaylistGenre,
         OpName::SetPlaylistGenre,
         OpName::SetSetting,
+        OpName::SaveListenerData,
         OpName::SetSound,
         OpName::WindowTheme,
         OpName::WindowMode,
@@ -1267,6 +1268,47 @@ fn window_mode_accepts_only_the_two_booleans_from_the_ui() {
     for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
         assert_eq!(
             decode(&set(name, json!({"mini": true, "onTop": true})), sender).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn listener_data_parts_are_bounded_and_come_from_the_ui_only() {
+    let send = |sender, payload| input(&envelope(sender, "saveListenerData", payload));
+    let good = json!({"save": 3, "part": 1, "parts": 2, "text": "{}"});
+    let (_, message) = decode(&send("ui", good.clone()), Sender::Ui).unwrap();
+    // The text is the listener's own, so it never reaches a log line.
+    assert_eq!(
+        format!("{message:?}"),
+        "SaveListenerData { part: 1, text_len: 2 }"
+    );
+    assert!(matches!(
+        message,
+        Inbound::SaveListenerData(part) if (part.save, part.part, part.parts) == (3, 1, 2)
+    ));
+    for (key, value, error) in [
+        ("save", json!(0), IpcError::Bounds),
+        ("part", json!(2), IpcError::Bounds),
+        (
+            "parts",
+            json!(crate::MAX_LISTENER_PARTS + 1),
+            IpcError::Bounds,
+        ),
+        ("text", json!({}), IpcError::Schema),
+        ("extra", json!(1), IpcError::Schema),
+    ] {
+        let mut payload = good.clone();
+        payload[key] = value;
+        assert_eq!(
+            decode(&send("ui", payload), Sender::Ui).unwrap_err(),
+            error,
+            "{key}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(&send(name, good.clone()), sender).unwrap_err(),
             IpcError::NotAllowed
         );
     }
