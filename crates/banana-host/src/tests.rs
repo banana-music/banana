@@ -39,6 +39,7 @@ mod wave5_local {
                     id: id.as_str().into(),
                     title: PlainText::sanitize(title),
                     artist_id: ARTIST.into(),
+                    performer: None,
                     album_id: if i % 2 == 0 { A } else { B }.into(),
                     duration_ms: 120_000,
                     identity: TrackIdentity::Local(id),
