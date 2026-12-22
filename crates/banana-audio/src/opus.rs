@@ -166,10 +166,10 @@ mod tests {
         ] {
             let (to, heard) = song.seek(position_ms, 7);
             assert_eq!(heard, Timestamp::new(target));
-            assert!(
-                matches!(to, SeekTo::Timestamp { ts, track_id: 7 } if ts == Timestamp::new(early)),
-                "{to:?}"
-            );
+            let SeekTo::Timestamp { ts, track_id: 7 } = to else {
+                panic!("{position_ms} ms: not a timestamp in track 7");
+            };
+            assert_eq!(ts, Timestamp::new(early));
         }
     }
 }
