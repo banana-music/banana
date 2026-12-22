@@ -55,7 +55,7 @@ const PROBLEM_TEXT = {
  tooMany: 'Banana already loaded the maximum number of add-ons.',
  newerSchema: 'This add-on needs a newer version of Banana.',
  didNotStart: 'This add-on did not start.',
- stopped: 'This add-on stopped unexpectedly. Turn it off and on again to restart it.',
+ stopped: 'This add-on stopped unexpectedly.',
  sourceTaken: 'Another add-on already serves this source.',
  notPublished: 'Not published yet.',
  downloadFailed: 'Download failed. Check your connection and try again.',
