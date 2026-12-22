@@ -25,7 +25,8 @@
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
 - Set the sleep timer to stop after a delay or at the end of the current track.
-- Share a song or open its link on the original service when available.
+- Share copies a song's Apple Music, SoundCloud or Spotify link. For a song on this PC it copies the title and artist and says that it is not a link.
+- Open a song's link on the original service when available.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.

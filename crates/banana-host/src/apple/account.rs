@@ -12,7 +12,8 @@ impl Router {
                 if first {
                     // The first sign-in of this run has nothing to compare with.
                     self.apple.evidence = evidence;
-                    return Vec::new();
+                    // The status before this had no store country yet.
+                    return self.apple_status().into_iter().collect();
                 }
                 let result = match (&self.apple.evidence, &evidence) {
                     (Some(known), Some(newer)) => known.compare(newer),
@@ -29,6 +30,7 @@ impl Router {
                         .0,
                 );
                 outbound.push(self.snapshot_message(self.session.snapshot()));
+                outbound.extend(self.apple_status());
                 outbound
             }
             AppleAccount::SignedOut => {
