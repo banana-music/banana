@@ -2164,3 +2164,153 @@ fn the_engine_reports_the_levels_of_what_was_heard_and_none_while_paused() {
     harness.advance(100);
     wait(|| harness.engine.levels().is_none());
 }
+
+/// Decodes a whole file: its samples up to the end, and why it stopped before it, if it did.
+fn decode_all(path: &Path) -> (Vec<f32>, Option<UnavailableReason>) {
+    let format = output::Format {
+        rate: 44_100,
+        channels: 2,
+    };
+    let mut decoder = decode::Decoder::open(path).unwrap();
+    let (mut all, mut block) = (Vec::new(), Vec::new());
+    loop {
+        match decoder.read(format, &mut block) {
+            Ok(done) => {
+                all.extend_from_slice(&block);
+                if done {
+                    return (all, None);
+                }
+            }
+            Err(reason) => return (all, Some(reason)),
+        }
+    }
+}
+
+/// The length of the longest run of silent frames.
+fn longest_silence(samples: &[f32]) -> usize {
+    samples
+        .chunks_exact(2)
+        .collect::<Vec<_>>()
+        .split(|frame| frame.iter().any(|sample| *sample != 0.0))
+        .map(<[_]>::len)
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_damaged_spot_in_an_m4a_is_a_short_silence_and_the_song_plays_on() {
+    let files = Fixtures::new();
+    let bytes = fs::read(shared_fixtures().join("good/tone_aac.m4a")).unwrap();
+    let whole = files.write("whole.m4a", &bytes);
+    let (whole, stopped) = decode_all(&whole);
+    assert_eq!(stopped, None);
+
+    let mut hurt = bytes.clone();
+    let middle = hurt.len() / 2;
+    for byte in &mut hurt[middle..middle + 48] {
+        *byte ^= 0xA5;
+    }
+    let (played, stopped) = decode_all(&files.write("hurt.m4a", &hurt));
+    assert_eq!(stopped, None);
+    assert_eq!(played.len(), whole.len(), "the song keeps its length");
+    let silence = longest_silence(&played);
+    assert!((512..=4096).contains(&silence), "{silence} silent frames");
+    // The song before the spot is untouched, and it is heard again after it.
+    assert_eq!(played[..20_000], whole[..20_000]);
+    assert!(
+        played[played.len() - 20_000..]
+            .iter()
+            .any(|s| s.abs() > 0.01)
+    );
+}
+
+/// One second of music as MP3 frames.
+fn mp3_frames() -> Vec<Vec<u8>> {
+    let bytes = fs::read(shared_fixtures().join("good/tone.mp3")).unwrap();
+    let is_header = |at: usize| bytes[at] == 0xFF && bytes[at + 1] & 0xFE == 0xFA;
+    // The tags before the first frame name their own length, seven bits to a byte.
+    assert_eq!(&bytes[..3], b"ID3");
+    let tags = bytes[6..10]
+        .iter()
+        .fold(0, |len, byte| len << 7 | usize::from(*byte));
+    let mut frames = Vec::new();
+    let mut at = 10 + tags;
+    while at + 4 <= bytes.len() && is_header(at) {
+        let kbps = [
+            0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+        ][usize::from(bytes[at + 2] >> 4)];
+        let len = 144_000 * kbps / 44_100 + usize::from(bytes[at + 2] >> 1 & 1);
+        let end = (at + len).min(bytes.len());
+        frames.push(bytes[at..end].to_vec());
+        at = end;
+    }
+    // The first frame holds the encoder's own table with the song's length, which would be wrong here.
+    frames.remove(0);
+    frames
+}
+
+#[test]
+fn a_long_damaged_stretch_still_fails_and_a_file_without_a_good_packet_does_too() {
+    let files = Fixtures::new();
+    let good = mp3_frames();
+    let bad: Vec<Vec<u8>> = good
+        .iter()
+        .map(|frame| {
+            let mut frame = frame.clone();
+            frame[4..].fill(0xFE);
+            frame
+        })
+        .collect();
+    let second = good.len();
+    let song = |parts: &[(&Vec<Vec<u8>>, usize)]| -> Vec<u8> {
+        parts
+            .iter()
+            .flat_map(|(frames, times)| std::iter::repeat_n(*frames, *times))
+            .flatten()
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let seconds = |samples: &[f32]| samples.len() as f64 / 2.0 / (second as f64 * 1152.0);
+
+    let (played, stopped) =
+        decode_all(&files.write("three.mp3", &song(&[(&good, 1), (&bad, 3), (&good, 1)])));
+    assert_eq!(stopped, None);
+    assert!(
+        (4.8..=5.2).contains(&seconds(&played)),
+        "{}",
+        seconds(&played)
+    );
+
+    let (played, stopped) =
+        decode_all(&files.write("eight.mp3", &song(&[(&good, 1), (&bad, 8), (&good, 1)])));
+    assert_eq!(stopped, Some(UnavailableReason::DecodeFailed));
+    assert!(seconds(&played) < 7.0, "{}", seconds(&played));
+
+    let (played, stopped) = decode_all(&files.write("none.mp3", &song(&[(&bad, 1)])));
+    assert_eq!(stopped, Some(UnavailableReason::DecodeFailed));
+    assert!(played.is_empty());
+}
+
+#[test]
+fn a_next_song_whose_start_is_damaged_is_still_faded_in() {
+    let files = Fixtures::new();
+    let frames = mp3_frames();
+    let mut song: Vec<Vec<u8>> = (0..3).flat_map(|_| frames.clone()).collect();
+    for frame in &mut song[..3] {
+        frame[4..].fill(0xFE);
+    }
+    let first = files.write("first.wav", &wav(RATE, RATE * 3, |_| 16_384));
+    let second = files.write("hurt.mp3", &song.concat());
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(1));
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+    harness.primed();
+    // The fade begins at two seconds. Without one the next song would start at three.
+    harness.advance(2_500);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Started {
+            entry: slot(2).entry,
+        })
+    });
+}

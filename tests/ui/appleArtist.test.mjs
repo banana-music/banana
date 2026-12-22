@@ -358,7 +358,7 @@ test('the editorial banner and wordmark fill the wide header, keep the heading t
   fire(t);
  });
  html = view();
- assert.match(html, /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><span class="art heroart"(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg"/);
+ assert.match(html, /<div class="arthead wide"><div class="heromedia" aria-hidden="true"><span class="art heroart"(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg"/);
  assert.doesNotMatch(html, /art avatar/, 'the round picture gives way to the banner');
  assert.match(html, /<div class="heroline"><h1>[^]*<\/h1><div class="artacts">/, 'the buttons sit beside the wordmark');
  assert.match(html, /<h1><span class="sr">The Band<\/span><span class="wordmark" aria-hidden="true"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/b{32}\.png"/);
@@ -407,12 +407,12 @@ test('a broken wordmark or banner falls back to the visible artist name and the 
  let html = view();
  assert.match(html, /<div class="arthead"><span class="art avatar">/);
  assert.match(html, /<h1>The Band<\/h1>/, 'the visible heading is the artist name, not a placeholder image');
- assert.doesNotMatch(html, /heroart|wordmark|hero/);
+ assert.doesNotMatch(html, /heroart|wordmark|wide/);
  // Only the wordmark is broken: the banner stays and the name is visible text again.
  artArrived(ART_A);
  renderView({keepFocus: true});
  html = view();
- assert.match(html, /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><span class="art heroart"/);
+ assert.match(html, /<div class="arthead wide"><div class="heromedia" aria-hidden="true"><span class="art heroart"/);
  assert.match(html, /<h1>The Band<\/h1>/);
  assert.doesNotMatch(html, /wordmark|class="sr">The Band/);
  // Only the banner is broken: the wordmark keeps its screen-reader name and the header is the centred one again.
@@ -1142,7 +1142,7 @@ function withStage(width, fn) {
   const realQuery = view$.querySelector, realCreate = document.createElement;
   const videos = [];
   const slot = { children: [], appendChild(el) { this.children.push(el); } };
-  view$.querySelector = sel => (sel === '.arthead.motion' && view$.innerHTML.includes('class="arthead hero motion"')
+  view$.querySelector = sel => (sel === '.arthead.motion' && view$.innerHTML.includes('class="arthead wide motion"')
     ? { clientWidth: width, querySelector: inner => (inner === '.motionslot' ? slot : null) } : null);
   document.createElement = tag => {
     const el = { tag, log: [], src: '', play() { this.log.push('play'); }, pause() { this.log.push('pause'); }, load() { this.log.push('load'); }, remove() { this.log.push('remove'); }, removeAttribute(name) { this.log.push('unset ' + name); } };
@@ -1169,7 +1169,7 @@ test('a page without a motion header asks for none and keeps its layout', () => 
 test('the motion header shows the still, then one looping video that survives redraws, and is let go on leaving', () => withStage(1100, ({ videos, slot }) => {
   openPage({ motion: true });
   assert.deepEqual(motionCalls(), [{ artist: '5765', wide: false, still: false }]);
-  assert.match(view(), /class="arthead hero motion"><div class="heromedia" aria-hidden="true"><div class="motionslot"><\/div>/);
+  assert.match(view(), /class="arthead wide motion"><div class="heromedia" aria-hidden="true"><div class="motionslot"><\/div>/);
   assert.doesNotMatch(view(), /class="art avatar/, 'the round picture gives way to the video');
   assert.match(view(), /data-act="playCtx"[^]*data-act="follow"/);
   assert.equal(videos.length, 0);
@@ -1234,14 +1234,14 @@ test('a page told that a banner is coming draws the wide header at once, and giv
  reset();
  const { request } = open('5765');
  withTimers(() => page(request, { banner: true }));
- assert.match(view(), /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><\/div><div class="heroline"><h1>The Band<\/h1>/);
+ assert.match(view(), /<div class="arthead wide"><div class="heromedia" aria-hidden="true"><\/div><div class="heroline"><h1>The Band<\/h1>/);
  assert.doesNotMatch(view(), /art avatar/, 'no round picture first');
  const token = tokenOf([request, 'banner', '5765'].join(' '));
  withTimers(t => {
   onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'artist', request }, items: [{ slot: { kind: 'picture', role: 'banner', id: '5765' }, art: { token, revision: 1, state: 'registered' } }] } });
   fire(t);
  });
- assert.match(view(), /class="arthead hero"/);
+ assert.match(view(), /class="arthead wide"/);
  withTimers(t => {
   onBridge({ op: 'appleArtState', payload: { generation: 7, items: [{ token, revision: 2, state: 'failed' }] } });
   fire(t);
@@ -1251,8 +1251,8 @@ test('a page told that a banner is coming draws the wide header at once, and giv
 
 test('a motion header that cannot be had gives way to the banner', () => withStage(1100, () => {
  openPage({ motion: true, banner: true });
- assert.match(view(), /class="arthead hero motion"/);
+ assert.match(view(), /class="arthead wide motion"/);
  motion(nextMotion);
- assert.match(view(), /<div class="arthead hero"><div class="heromedia"/);
+ assert.match(view(), /<div class="arthead wide"><div class="heromedia"/);
  assert.doesNotMatch(view(), /art avatar|motionslot/);
 }));

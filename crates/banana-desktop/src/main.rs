@@ -29,7 +29,7 @@ use desktop::run;
 #[cfg(windows)]
 mod desktop {
     use banana_core::player::PlayerCommand;
-    use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
+    use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
     use banana_desktop::{
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
@@ -77,7 +77,7 @@ mod desktop {
     use tao::{
         dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
         event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+        event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
         platform::{
             run_return::EventLoopExtRunReturn,
             windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
@@ -97,7 +97,8 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
-        SoundCloudEvent(WidgetEvent),
+        /// From the SoundCloud player view with this number.
+        SoundCloudSignal(u32, WidgetSignal),
         Quit,
         PageLoad {
             generation: u64,
@@ -494,6 +495,7 @@ mod desktop {
 
         /// Shows, restores and focuses the window, then resyncs the page.
         fn show_window(&self) {
+            self.set_page_visible(true);
             self.window.set_visible(true);
             self.window.set_minimized(false);
             self.window.set_focus();
@@ -501,6 +503,14 @@ mod desktop {
                 let _ = webview.focus();
             }
             let _ = self.core.activate();
+        }
+
+        /// Tells the web view that its window is in the tray, or back. Hiding the window alone leaves the page
+        /// believing it is on screen, and it goes on drawing its animations.
+        fn set_page_visible(&self, visible: bool) {
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_visible(visible);
+            }
         }
 
         fn run_action(&self, action: TrayAction, ready: bool, hidden: &mut bool) {
@@ -524,6 +534,20 @@ mod desktop {
                 }
             }
         }
+    }
+
+    /// The hidden SoundCloud player with number `id`; what it says comes back as `SoundCloudSignal`.
+    fn open_soundcloud(
+        id: u32,
+        target: &EventLoopWindowTarget<UserEvent>,
+        app_dir: &Path,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> Option<WidgetView> {
+        let proxy = proxy.clone();
+        WidgetView::new(target, app_dir, move |signal| {
+            let _ = proxy.send_event(UserEvent::SoundCloudSignal(id, signal));
+        })
+        .ok()
     }
 
     fn is_ui_page(url: &str) -> bool {
@@ -690,17 +714,21 @@ mod desktop {
             }
         };
 
-        // SoundCloud artwork lives in memory only and shares the one art route
-        // with the library's cached files.
-        let soundcloud_art = Arc::new(MemoryArt::default());
-        let addon_art = Arc::clone(&soundcloud_art);
+        // The Apple artwork shares the one in-memory art route with SoundCloud and the add-ons.
+        let memory_art = Arc::new(MemoryArt::default());
+        let addon_art = Arc::clone(&memory_art);
         let core_proxy = proxy.clone();
-        let (core, worker) = CoreHandle::spawn_desktop(
+        let apple = banana_desktop::core_thread::apple_side(
+            Path::new(&local_app_data),
+            Arc::clone(&memory_art),
+        );
+        let (core, worker) = CoreHandle::spawn_desktop_with_apple(
             MODE,
             prefs,
             Box::new(prefs_store),
             Some(library),
-            Some(Arc::clone(&soundcloud_art)),
+            Some(Arc::clone(&memory_art)),
+            apple,
             move |event| {
                 core_proxy
                     .send_event(match event {
@@ -771,7 +799,7 @@ mod desktop {
 
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
-        let art = ArtReader::spawn(Arc::new(ArtSources::new(indexes, soundcloud_art)))
+        let art = ArtReader::spawn(Arc::new(ArtSources::new(indexes, memory_art)))
             .map_err(|_| StartupError::Setup("art reader"))?;
 
         let mut view = DesktopView {
@@ -821,7 +849,8 @@ mod desktop {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
                     let now = Instant::now();
                     let now_ms = elapsed_ms(clock);
-                    if let Some(report) = soundcloud.tick(now) {
+                    let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                    if let Some(report) = soundcloud.tick(now, open) {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
                     // The sign-in window is read on this beat. A new session goes to the core thread, which hands it
@@ -909,18 +938,27 @@ mod desktop {
                 }
                 Event::UserEvent(UserEvent::SoundCloud(commands)) => {
                     for command in commands {
-                        let proxy = view.proxy.clone();
-                        if let Some(report) =
-                            soundcloud.command(command, target, &app_dir, move |event| {
-                                let _ = proxy.send_event(UserEvent::SoundCloudEvent(event));
-                            })
-                        {
+                        let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                        if let Some(report) = soundcloud.command(command, open) {
                             let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                         }
                     }
                 }
-                Event::UserEvent(UserEvent::SoundCloudEvent(event)) => {
-                    if let Some(report) = soundcloud.event(event) {
+                Event::UserEvent(UserEvent::SoundCloudSignal(id, signal)) => {
+                    let report = match signal {
+                        WidgetSignal::Event(event) => soundcloud.event(id, event),
+                        WidgetSignal::Lost(kind) => {
+                            note(
+                                &diag,
+                                &view.window,
+                                hidden,
+                                &format!("soundcloud player process failed kind={kind}"),
+                            );
+                            soundcloud
+                                .lost(id, |id| open_soundcloud(id, target, &app_dir, &view.proxy))
+                        }
+                    };
+                    if let Some(report) = report {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
                 }
@@ -982,6 +1020,8 @@ mod desktop {
                         // A rebuild while the window sits in the tray must not pop it open.
                         if !hidden {
                             view.window.set_visible(true);
+                        } else {
+                            view.set_page_visible(false);
                         }
                         let _ = view.core.activate();
                         if let Some(supervisor) = addons.take() {
@@ -1181,6 +1221,7 @@ mod desktop {
                             hidden = true;
                             view.taskbar_controls.hidden();
                             view.window.set_visible(false);
+                            view.set_page_visible(false);
                         }
                         CloseOutcome::EndSession => {
                             let _ = view.core.quit();

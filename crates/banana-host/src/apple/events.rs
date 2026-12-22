@@ -6,7 +6,15 @@ impl Router {
     /// Feeds one report from the Apple worker.
     pub fn apple_event(&mut self, event: AppleEvent) -> Vec<Outbound> {
         if !self.apple.enabled {
-            return Vec::new();
+            // Status only: the card's state, never a Sign in value; everything else stays off.
+            return match event {
+                AppleEvent::Status { state, reason } if self.apple.status_only => {
+                    self.apple.state = Some((state, reason));
+                    self.apple.click = None;
+                    self.apple_status().into_iter().collect()
+                }
+                _ => Vec::new(),
+            };
         }
         match event {
             AppleEvent::Report(report) => self.report_apple(report),
@@ -435,6 +443,7 @@ impl Router {
             }
             AppleEvent::BrowsePage {
                 id,
+                playlist_genre_key,
                 generation,
                 scope,
                 collection,
@@ -470,7 +479,26 @@ impl Router {
                 self.remember_browse_art(scope, generation, &collection, &items);
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
-                vec![Outbound::AppleBrowsePage {
+                let mut out = Vec::new();
+                if request.view == AppleBrowseView::PlaylistTracks
+                    && request.detail.as_ref().is_some_and(|detail| {
+                        detail.namespace == ResourceNamespace::Library
+                            && detail.kind == ResourceKind::Playlist
+                    })
+                    && let Some(key) = playlist_genre_key.filter(|key| {
+                        key.len() == 64
+                            && key
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                {
+                    out.push(Outbound::ApplePlaylistGenreKey {
+                        id,
+                        generation,
+                        key: key.into_string(),
+                    });
+                }
+                out.push(Outbound::AppleBrowsePage {
                     id,
                     provider: ResourceProvider::AppleMusic,
                     generation,
@@ -480,7 +508,8 @@ impl Router {
                     items,
                     next_cursor,
                     total,
-                }]
+                });
+                out
             }
             AppleEvent::BrowseScopeRetired { generation, scope } => {
                 if generation == self.apple.browse_generation {

@@ -1,11 +1,12 @@
-//! Crate-level tests: the dormant gate, the state machine, the protocol, and the supervisor against the fake helper.
+//! Crate-level tests: the host gate and its confinement, the state machine, the protocol, and the supervisor against the fake
+//! helper.
 
 use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
 use crate::supervisor::{
-    CommandError, DropReason, IssuedToken, Notice, StartError, SupervisorConfig, TokenError,
-    TokenSource, start, start_unchecked,
+    CommandError, DropReason, IssuedToken, Notice, SupervisorConfig, TokenError, TokenSource,
+    start_unchecked,
 };
 use banana_core::secret::Secret;
 use banana_core::track::PlainText;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-// ---------- dormant gate ----------
+// ---------- host gate ----------
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(read) = std::fs::read_dir(dir) else {
@@ -34,11 +35,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Keep the host gate off and constrain desktop references to its Apple module.
+/// Keep the host gate on and constrain every reference to this crate to the desktop's Apple module.
 #[test]
-fn dormant() {
+fn apple_host_is_on_and_references_stay_confined() {
     let enabled = std::hint::black_box(crate::APPLE_HOST_ENABLED);
-    assert!(!enabled, "flip this test together with the gate");
+    assert!(enabled, "the Apple host gate is on for every build");
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates dir");
@@ -77,17 +78,19 @@ fn dormant() {
     desktop_reaches_its_apple_module_only_through_the_allowlist(&crates.join("banana-desktop"));
 }
 
-/// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), and only the
-/// token importer names it, as `apple::token`. The router or core thread file is added here by full path in the change that
-/// flips the gates.
+/// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), only the
+/// token importer names it as `apple::token`, and the core thread names it once as `apple::wiring::starter(`, the builder
+/// of the Apple side (it returns nothing while a gate is off).
 fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     let mut files = Vec::new();
     walk(desktop, &mut files);
     let module = desktop.join("src").join("apple");
     let lib = desktop.join("src").join("lib.rs");
     let importer = desktop.join("src").join("bin").join("musickit_token.rs");
+    let core_thread = desktop.join("src").join("core_thread.rs");
     let mut declared = 0;
     let mut named = 0;
+    let mut wired = 0;
     for file in files
         .iter()
         .filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.starts_with(&module))
@@ -104,6 +107,10 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
             declared += 1;
         }
         for (at, _) in text.match_indices("apple::") {
+            if file == &core_thread && text[at..].starts_with("apple::wiring::starter(") {
+                wired += 1;
+                continue;
+            }
             assert!(
                 file == &importer && text[at..].starts_with("apple::token::"),
                 "{} names the apple module",
@@ -114,24 +121,9 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     }
     assert_eq!(declared, 1, "lib.rs declares the module once");
     assert_eq!(named, 1, "only the importer names apple::token");
-}
-
-#[test]
-fn start_refuses_while_disabled() {
-    let config = SupervisorConfig {
-        spec: SpawnSpec {
-            electron_exe: std::env::temp_dir(),
-            app_dir: std::env::temp_dir(),
-            data_dir: std::env::temp_dir(),
-        },
-        policy: Policy::default(),
-        app_name: "Banana".into(),
-        app_build: "0".into(),
-        in_flight_expiry: Duration::from_secs(15),
-    };
     assert_eq!(
-        start(config, Tokens::ok()).unwrap_err(),
-        StartError::Disabled
+        wired, 1,
+        "only the core thread names apple::wiring::starter, once"
     );
 }
 
@@ -877,13 +869,13 @@ fn backoff_doubles_and_gives_up_after_the_restart_limit() {
         x,
         Action::Status(Status::Unavailable(UnavailableReason::HelperFailing))
     )));
-    assert_eq!(m.next_deadline(now), None);
+    assert_eq!(m.next_deadline(now), Some(now + secs(30)));
     assert!(
-        !spawns(&m.step(now + secs(100), Input::Tick)),
-        "no respawn without a retry"
+        !spawns(&m.step(now + secs(29), Input::Tick)),
+        "no quick respawn without a retry"
     );
     // The user retries: counters reset.
-    assert!(spawns(&m.step(now + secs(101), Input::Retry)));
+    assert!(spawns(&m.step(now + secs(29), Input::Retry)));
     assert_eq!(m.restarts(), 0);
 }
 
@@ -1073,7 +1065,7 @@ fn after_three_page_recreations_the_process_is_restarted() {
 }
 
 #[test]
-fn token_and_configure_failures_are_final_until_retry() {
+fn a_token_failure_is_tried_again_and_a_configure_failure_is_final_until_retry() {
     let mut m = Machine::new(Policy::default());
     m.step(T0, Input::Start);
     m.step(T0, Input::Spawned);
@@ -1086,7 +1078,8 @@ fn token_and_configure_failures_are_final_until_retry() {
                 Action::Status(Status::Unavailable(UnavailableReason::TokenFailed))
             ))
     );
-    assert!(!spawns(&m.step(secs(100), Input::Tick)));
+    assert!(!spawns(&m.step(secs(30), Input::Tick)));
+    assert!(spawns(&m.step(secs(31), Input::Tick)));
 
     let mut m = Machine::new(Policy::default());
     m.step(T0, Input::Start);
@@ -1112,7 +1105,9 @@ fn token_and_configure_failures_are_final_until_retry() {
                 Action::Status(Status::Unavailable(UnavailableReason::ConfigureFailed))
             ))
     );
-    assert!(spawns(&m.step(secs(3), Input::Retry)));
+    assert_eq!(m.next_deadline(secs(2)), None);
+    assert!(!spawns(&m.step(secs(10_000), Input::Tick)));
+    assert!(spawns(&m.step(secs(10_001), Input::Retry)));
 }
 
 #[test]
@@ -3919,4 +3914,112 @@ fn a_helper_that_ends_by_itself_with_code_zero_is_still_recorded() {
         ]
     );
     handle.shutdown();
+}
+
+/// Fails every start of the helper from `now` until the machine gives up. Returns when that was.
+fn fail_until_unavailable(m: &mut Machine, mut now: Duration) -> Duration {
+    loop {
+        m.step(now, Input::Spawned);
+        let a = m.step(now, Input::Exited(Some(1)));
+        if has(&a, |x| matches!(x, Action::Status(Status::Unavailable(_)))) {
+            return now;
+        }
+        now = m.next_deadline(now).expect("backoff");
+        assert!(spawns(&m.step(now, Input::Tick)));
+    }
+}
+
+/// No network when Banana starts: MusicKit's script does not load and the helper fails every time. Apple Music comes back
+/// without the user once the network does, with one try at a time and longer waits between them.
+#[test]
+fn a_helper_that_kept_failing_is_tried_again_by_itself() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    let mut now = fail_until_unavailable(&mut m, T0);
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        let at = m.next_deadline(now).expect("a next try");
+        assert!(!spawns(&m.step(at - secs(1), Input::Tick)));
+        waits.push((at - now).as_secs());
+        now = at;
+        assert!(spawns(&m.step(now, Input::Tick)));
+        assert_eq!(fail_until_unavailable(&mut m, now), now, "one try only");
+    }
+    assert_eq!(waits, [30, 60, 120, 300, 600, 1800, 1800]);
+    now = m.next_deadline(now).expect("a next try");
+    m.step(now, Input::Tick);
+    m.step(now, Input::Spawned);
+    reconfigure(&mut m, now + secs(5));
+    assert_eq!(m.status(), Status::Ready);
+}
+
+/// The song from before the failure is back in the player, but silent: the user has long moved on.
+#[test]
+fn a_try_by_itself_never_starts_music() {
+    let mut m = ready_machine(secs(864_000));
+    set_target(&mut m, secs(9), Some(target("b", 30.5, true)));
+    m.step(secs(10), Input::Event(track("b")));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    let mut now = fail_until_unavailable(&mut m, secs(12));
+    // The first try fails as well, the second works.
+    for works in [false, true] {
+        now = m.next_deadline(now).expect("a next try");
+        m.step(now, Input::Tick);
+        m.step(now, Input::Spawned);
+        if !works {
+            m.step(now, Input::Exited(Some(1)));
+        }
+    }
+    let a = reconfigure(&mut m, now + secs(5));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(now + secs(6), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5"]);
+}
+
+/// Crashes days apart are not a helper that keeps failing: after a while of running well all restarts are there again.
+#[test]
+fn a_helper_that_ran_well_gets_its_restarts_back() {
+    let mut m = ready_machine(secs(864_000));
+    let mut now = secs(10);
+    for _ in 0..6 {
+        now += secs(3_600);
+        m.step(now, Input::Exited(Some(1)));
+        assert_eq!(m.restarts(), 1);
+        now = m.next_deadline(now).expect("backoff");
+        assert!(spawns(&m.step(now, Input::Tick)));
+        m.step(now, Input::Spawned);
+        reconfigure(&mut m, now + secs(5));
+        assert_eq!(m.status(), Status::Ready);
+    }
+}
+
+/// One crash after a try that worked is an ordinary crash. A helper that keeps crashing after it is ready still ends up
+/// waiting, and longer each time.
+#[test]
+fn a_try_that_works_gives_the_restarts_back_once() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    let mut now = fail_until_unavailable(&mut m, T0);
+    for wait in [30, 60, 120] {
+        let at = m.next_deadline(now).expect("a next try");
+        assert_eq!(at - now, secs(wait));
+        now = at;
+        // The try and three quick restarts all become ready and crash a moment later.
+        for quick in [1, 2, 4, 0] {
+            assert!(spawns(&m.step(now, Input::Tick)));
+            m.step(now, Input::Spawned);
+            reconfigure(&mut m, now + secs(1));
+            now += secs(5);
+            m.step(now, Input::Exited(Some(1)));
+            if quick == 0 {
+                assert_eq!(
+                    m.status(),
+                    Status::Unavailable(UnavailableReason::HelperFailing)
+                );
+            } else {
+                assert_eq!(m.next_deadline(now), Some(now + secs(quick)));
+                now += secs(quick);
+            }
+        }
+    }
 }

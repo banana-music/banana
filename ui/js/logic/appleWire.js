@@ -16,7 +16,7 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
  in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -307,6 +307,10 @@ function cleanRow(t) {
  const ms = Number.isFinite(tr.durationMs) ? Math.round(tr.durationMs) : 0;
  const row = {kind: 'song', key: t.occurrenceKey, position: t.position, availability, track: {identity, title, artist: clip(tr.artist, MAX_ROW_TEXT), album: clip(tr.album, MAX_ROW_TEXT) || null, durationMs: ms > 0 ? Math.min(ms, 86400000) : null, libraryId: null}};
  if (handle(t.artKey)) row.artKey = t.artKey;
+ if (Array.isArray(t.genreNames)) {
+  const genreNames = t.genreNames.slice(0, 8).map(cleanGenre).filter(Boolean);
+  if (genreNames.length) row.genreNames = genreNames;
+ }
  return row;
 }
 function cleanCard(c) {

@@ -1,5 +1,5 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
-import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, providerCollectionState, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop, transferRow} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -9,9 +9,10 @@ import {AB, browseAct, browseRowPlay, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
 import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
+import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send} from './host.js';
 import {initHover} from './hover.js';
 import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -34,20 +35,20 @@ import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openSc
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
-import {playPage} from './scPlay.js';
+import {playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
-import {addLink, cancelRun, looksLikeSoundCloud, playLink, queueLinks, scLink, scUserLink} from './soundcloud.js';
+import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
-import {toast} from './ui/toast.js';
+import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
-import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
+import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
-import {setDiscordPreviewMode} from './views/integrations.js';
+import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
@@ -110,6 +111,8 @@ document.addEventListener('click', e => {
   case 'closeSettings': closeSettings(); break;
   // Playing or Paused only switches the Discord preview in Settings; it changes nothing else.
   case 'discordPreview': setDiscordPreviewMode(b.dataset.val); refreshSettings(); break;
+  // Line order opens the app's menu under its button, with the current choice checked.
+  case 'lineOrderMenu': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(true); break; } lineOrderMenu(b); break;
   case 'shortcutHelp': openShortcutSheet(); break;
   case 'closeShortcuts': closeShortcutSheet(); break;
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
@@ -168,6 +171,7 @@ document.addEventListener('click', e => {
   case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
   case 'plCoverAuto': autoPlaylistCoverInEditor(); break;
   case 'plToggleFolder': togglePlaylistFolder(b.dataset.folderId); break;
+  case 'playlistGenre': openPlaylistGenre(b); break;
   case 'plSearch': PLS.open = !PLS.open; if (!PLS.open) PLS.filter = ''; renderPlSearch(); renderPlaylists(); if (PLS.open) $('#plq').focus(); break;
   case 'plSearchClose': PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); break;
   case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, playlistMenuItems(), {align: 'side', onPick: v => { if (applyPlaylistMenuChoice(v) && route.name === 'home') renderView({keepFocus: true}); }}); break;
@@ -238,12 +242,7 @@ document.addEventListener('click', e => {
   case 'spotifyAlbumMore': openSpotifyAlbumMenu(b, id); break;
   case 'scBrowsePlay': if (b.dataset.link) { cancelRun(); playLink(b.dataset.link); } break;
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
-  case 'scBrowseQueue': {
-   const col = providerCollectionState('soundcloud', id);
-   const links = (col?.tracks || []).map(t => scLink(t?.identity?.soundCloud)).filter(Boolean);
-   if (links.length) queueLinks(links);
-   break;
-  }
+  case 'scBrowseQueue': queuePage(id); break;
   case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
   case 'librarySettings': openSettingsAt('library'); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
@@ -296,7 +295,7 @@ document.addEventListener('change', e => {
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => bandEnd(), true);
 document.addEventListener('focusout', e => {
  const t = e.target;
- if (t.id === 'plTitle') {
+ if (t.id === 'plTitle' && !keepingPlaylistName()) {
   const p = store.playlists.find(x => x.id === t.dataset.id);
   if (plRename && plRename.id === t.dataset.id && plRename.cancelled) {
    // Escape cancelled the rename: restore the old title and never save the edited text.
@@ -446,6 +445,7 @@ document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefau
 bindSettingsDialog();
 bindShortcutSheet();
 initSliders();
+watchDialogs();
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
@@ -498,14 +498,14 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
  S.cur = Sim.entry(store.resume.song); S.posMs = Math.min(+store.resume.posMs || 0, song(store.resume.song).durationMs || 0); S.up = (store.resume.up || []).filter(id => song(id)).map(id => Sim.entry(id)); S.canNext = S.up.length > 0;
 }
 applySettings();
+if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
-initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, change: updateSleepButton, tick: updateSleepButton});
+initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, hold: holdSleepPause, change: updateSleepButton, tick: updateSleepButton});
 onPlayerChange();
 if (live) {
- connectHost();
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();

@@ -53,6 +53,20 @@ Lists sent to the page are capped as well. Library data arrives in pages, and th
 
 The add-on operations (`providerSearch`, `providerSearchCatalog`, `providerArtist`, `providerCollection`, `providerArtistTracks`, `setAddonEnabled`, `installAddon`, `uninstallAddon`, `addonAccount`, `openAddonSignIn`, `checkAddonUpdates`) and messages (`addons`, `providerSearchResults`, `providerSearchCatalog`, `providerSearchArt`, `providerArtist`, `providerCollection`, `providerArtistTracks`, `providerBrowseArt`) take their limits from `crates/banana-addon`: a 120-byte query, a 500-byte page reference, a checked source name and add-on id, at most 50 tracks and 50 releases per answer, and at most 10 artists and 10 albums or playlists per `providerSearchCatalog`. Each entry of `addons` carries `enabled`, and may carry `update: true`, a `problem` or a `notice` code from a fixed list. The `addons` message carries `can_check_updates: true` only in a debug build, which alone answers `checkAddonUpdates`. An account waiting in Banana's SoundCloud sign-in window has `window: true`; the session that window captures goes only to the add-on's standard input, never to the page. Banana offers that window to the add-on in its own `hello` (`signInWindow: true`), not over this IPC. After a failed SoundCloud session restore the account can be signed out with `problem: sessionRestoreFailed`. Settings then offers to forget the saved session through `addonAccount`. When an uninstall stops because the kept SoundCloud session could not be deleted, the entry's `problem` is `sessionNotRemoved`. The router only queues the operations for the add-on supervisor. See [addons.md](addons.md).
 
+## Sleep timer
+
+`sleepAt { at }` gives the host the time, in milliseconds since 1970, at which to pause, or `null` to drop it. The host checks it on its own clock and pauses only music that is playing, because the timers of a minimised page can run a minute late. The page keeps the countdown, and hands the time over again after a restart. There is no reply. End of track stays in the page, which checks it as each snapshot arrives.
+
+## Playlist genres
+
+A library playlist track row in `appleBrowsePage` may include `genreNames` with up to eight Apple genre names, each at most 96 bytes. A local library song may carry the same field with its one file tag, and `performer`, the track artist, when it differs from the album artist that `artistId` names. Lists, search and playback show `performer` in that case. Empty lists are omitted. Pages without these fields still load normally.
+
+For a successful Apple library playlist read, the host may send `applePlaylistGenreKey {id, generation, key}` just before `appleBrowsePage`. The page accepts it only for the pending playlist request in the current Apple generation. The key is 64 lowercase hex characters. Windows Credential Manager holds the per-install HMAC secret. The key message contains no Apple playlist ID, name, or browse reference.
+
+The desktop host keeps up to 512 playlist genre choices in local preferences. The page reads one label with `requestPlaylistGenre { key }`, and changes or removes it with `setPlaylistGenre { key, genre }` (a null genre removes the choice). Both operations reply with `playlistGenre { key, genre }`. The browser preview uses its own local store. Each Apple choice stores only its opaque key and genre. Sign-out clears the browse data and leaves the choices on disk. Apple gives a playlist a new library ID if it is removed and added again. That new library entry has no saved genre.
+
+An older page ignores the key message. With an older host, the Apple playlist page still opens and omits the editable chip.
+
 ## Adding a command
 
 A command from the page touches these places, in this order:

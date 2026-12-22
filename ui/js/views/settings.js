@@ -1,5 +1,5 @@
 import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
-import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
+import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
@@ -120,6 +120,8 @@ export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + 
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => keysHtml([ks]);
 const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
+// A row with nothing to press yet: the line is all there is to say.
+const waitingRow = (id, line) => '<div class="srow acctrow"><div class="l" role="status"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div></div>';
 function accountRowsHtml() {
  if (P.active) {
   return SERVICES.map(id => {
@@ -137,6 +139,8 @@ function accountRowsHtml() {
   if (appleConnected()) {
    const count = servicePlaylistCount('apple');
    rows.push(accountRow('apple', 'Connected' + (count ? ' ' + MIDDLE_DOT + ' ' + plural(count, 'playlist', 'playlists') : ''), 'accountDisconnect', 'Disconnect'));
+  } else if (appleBusyLine()) {
+   rows.push(waitingRow('apple', appleBusyLine()));
   } else {
    rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
   }
@@ -345,10 +349,13 @@ export function refreshSettings() {
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
  const panelFocused = inside && a === inside;
  const tabFocused = !!a && a === $('#tab-' + settingsTab);
+ const closeFocused = a?.dataset?.act === 'closeSettings';
  const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') : null;
  renderSettings();
- const target = tabFocused ? $('#tab-' + settingsTab) : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
+ const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});
+ // A control that is gone hands focus to the panel, so it never drops out to the page.
+ else if (inside) $('#setPanel')?.focus({preventScroll: true});
 }
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {

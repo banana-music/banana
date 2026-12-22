@@ -5,7 +5,10 @@ import { readFileSync } from 'node:fs';
 import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
-const { onBridge } = await import('../../ui/js/host.js');
+const { LIB, SET, onBridge } = await import('../../ui/js/host.js');
+// The fake host never answers the first library and settings requests, so mark both as already received;
+// host messages must not add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { Lib, S, H, store, loadLibrary } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { viewHome } = await import('../../ui/js/views/home.js');
@@ -22,7 +25,8 @@ const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
-const { cleanDiscordPreview, discordPreviewState, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
+const { LINE_ORDERS, cleanDiscordPreview, discordPreviewState, lineOrderMenu, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
+const { closeMenu } = await import('../../ui/js/ui/menu.js');
 const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
@@ -159,7 +163,8 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  settings();
  assert.doesNotMatch(sectionHtml('system'), /Discord/, 'the switch moved here from System');
  for (const key of keys) {
-  assert.ok(controls(key).length, key);
+  if (key === 'discordOrder') assert.match(page(), /data-act="lineOrderMenu"[^>]*aria-label="Line order: Song, artist, album"/);
+  else assert.ok(controls(key).length, key);
   for (const c of controls(key)) assert.doesNotMatch(c, / disabled/, key);
  }
  // Short labels and no descriptions; the old long names stay the controls' accessible names.
@@ -172,12 +177,14 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  // Every value a control offers is one the host takes, and the default is the one shown.
  for (const [key, [, values]] of Object.entries(DISCORD_CHOICES)) {
   assert.equal(valueOf(key), values[0], key);
-  const offered = key === 'discordOrder' || key === 'discordOpenIn' ? options(key) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
+  const offered = key === 'discordOrder' ? LINE_ORDERS.map(([id]) => id) : key === 'discordOpenIn' ? options(key) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
   // Apple Music is offered only where Banana has it, as everywhere else.
   if (typeof values[0] === 'string') assert.deepEqual(offered, key === 'discordOpenIn' ? values.filter(v => v !== 'apple') : values, key);
  }
- // The line orders keep their wording.
- assert.match(page(), /<option value="songAlbumArtist">Song, album, artist<\/option>/);
+ // The line orders keep their wording, and the current one names and shows on its button.
+ assert.doesNotMatch(page(), /<select data-set="discordOrder"/);
+ for (const [, label] of LINE_ORDERS) assert.ok(label);
+ assert.match(page(), /<button type="button" class="igselect" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album"><span class="igselect-value">Song, artist, album<\/span><svg[^>]*>/);
  // A saved Apple Music choice still shows as chosen.
  settings({ discordCard: { ...card, openSongIn: 'apple' } });
  assert.match(page(), /<option value="apple" selected>Apple Music<\/option>/);
@@ -222,6 +229,61 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  assert.match(page(), /Last\.fm[\s\S]*Not available yet/);
 });
 
+test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
+ const page = () => sectionHtml('integrations');
+ settings();
+ assert.match(page(), /<button type="button" class="igselect" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album"><span class="igselect-value">Song, artist, album<\/span><svg/);
+ // The app's own menu: radio items in today's order and wording, the current one checked.
+ const btn = { disabled: false, attrs: {}, getBoundingClientRect: () => ({ left: 900, right: 1000, top: 300, bottom: 336 }), setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused = true; } };
+ env.el('#menu').offsetWidth = 220; env.el('#menu').offsetHeight = 250;
+ globalThis.innerWidth = 1280; globalThis.innerHeight = 820;
+ lineOrderMenu(btn);
+ const menu = env.el('#menu');
+ assert.equal(menu.hidden, false);
+ assert.equal(menu.dataset.kind, 'line-order');
+ assert.equal(menu.style.left, '780px', 'the menu right edge sits on the button right edge');
+ assert.equal(menu.style.top, '342px', 'the menu sits 6px under the button');
+ assert.equal(btn.attrs['aria-expanded'], 'true');
+ assert.equal(btn.focused, undefined, 'the menu item, not the button, takes focus while open');
+ const html = menu.innerHTML;
+ assert.deepEqual([...html.matchAll(/data-mi="([^"]+)"/g)].map(m => m[1]), LINE_ORDERS.map(([id]) => id));
+ assert.deepEqual([...html.matchAll(/<span class="mi-t">([^<]+)<\/span>/g)].map(m => m[1]), LINE_ORDERS.map(([, label]) => label));
+ assert.equal((html.match(/role="menuitemradio"/g) || []).length, 6);
+ assert.match(html, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="songArtistAlbum"><span class="mi-t">Song, artist, album<\/span><svg[^>]*class="tick"/);
+ assert.equal((html.match(/aria-checked="true"/g) || []).length, 1);
+ // Picking an option sends the same Discord card value as the old select, and only for a real order.
+ env.take();
+ menu._onPick('albumArtistSong');
+ assert.deepEqual(env.take(), [['setSetting', { key: 'discordCard', value: { order: 'albumArtistSong' } }]]);
+ env.take();
+ menu._onPick('notAnOrder');
+ assert.deepEqual(env.take(), []);
+ closeMenu();
+ assert.equal(btn.attrs['aria-expanded'], 'false');
+ // The host answers with the new card: the button names and shows the choice, and the menu checks it.
+ settings({ discordCard: { ...card, order: 'albumArtistSong' } });
+ assert.match(page(), /aria-label="Line order: Album, artist, song"><span class="igselect-value">Album, artist, song<\/span>/);
+ lineOrderMenu(btn);
+ assert.match(menu.innerHTML, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="albumArtistSong">/);
+ closeMenu();
+ // Locked (Discord choices locked with the switch): nothing opens.
+ settings({ discord: false, locked: ['discord', 'autoUpdate'] });
+ menu.hidden = true;
+ lineOrderMenu({ ...btn, disabled: false });
+ assert.equal(menu.hidden, true, 'a locked key opens nothing');
+ lineOrderMenu({ ...btn, disabled: true });
+ assert.equal(menu.hidden, true, 'a disabled button opens nothing');
+ // The button and menu carry the design sizes shipped in the settings stylesheet.
+ const css = readFileSync(new URL('../../ui/styles/settings.css', import.meta.url), 'utf8');
+ assert.match(css, /\.igselect\{display:inline-flex;align-items:center;gap:8px;flex:none;height:36px;padding:0 10px 0 14px;border:1px solid var\(--ctl-line\);border-radius:12px/);
+ assert.match(css, /\.menu\[data-kind="line-order"\]\{width:220px;min-width:0;padding:6px;border:1px solid var\(--ctl-line\);border-radius:14px;background:var\(--s5\)/);
+ assert.match(css, /\.menu\[data-kind="line-order"\] \[role\^="menuitem"\]\{height:38px;padding:0 10px;border-radius:9px;font-weight:600;color:var\(--text\)\}/);
+ assert.match(css, /@keyframes lineOrderIn\{from\{opacity:0;transform:translateY\(-6px\) scale\(\.98\)\}\}/);
+ assert.doesNotMatch(sectionHtml('integrations'), /data-set="discordOrder"/);
+});
+
 test('the Discord preview draws what the desktop would send, playing or paused, and only switches the preview', () => {
  const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'] } });
@@ -241,7 +303,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  assert.match(p, /<div class="dcline first">Lovers Rock<\/div><div class="dcline">TV Girl<\/div><div class="dcline">Who Really Cares<\/div>/);
  assert.match(p, new RegExp('<img alt="" src="' + art + '">'), 'the cover Banana holds, not the web address');
  assert.doesNotMatch(p, /mzstatic|x\.test/, 'no web address reaches the page');
- assert.match(p, /class="dcsmall dcwave"><svg class="bn-np bn-np--s"/, 'the still mark, not the playing one');
+ assert.match(p, /class="dcsmall dcwave"><span class="bn-np bn-np--s"/, 'the still mark, not the playing one');
  assert.match(p, /<span class="dcnow">1:24<\/span>[\s\S]*<span>3:33<\/span>/);
  assert.match(p, /<span class="dcbutton">Listen on Banana<\/span><span class="dcbutton">Open Song<\/span>/);
  assert.match(p, /Listening to Lovers Rock/);
@@ -253,7 +315,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  assert.deepEqual(env.take(), []);
  assert.match(p, /TV Girl \u00b7 Paused/);
  assert.doesNotMatch(p, /dcbar|elapsed/);
- assert.match(p, /class="dcsmall dcwave"><svg class="bn-np bn-np--s"/, 'the same picture while paused');
+ assert.match(p, /class="dcsmall dcwave"><span class="bn-np bn-np--s"/, 'the same picture while paused');
  assert.equal(discordPreviewState().mode, 'paused');
  // Hidden while paused: Discord shows nothing, and the member list says Online.
  send({ playing, paused: null, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
@@ -484,14 +546,14 @@ test('reduced motion follows the app setting or the OS preference, live', () => 
 });
 
 test('the supplied small and medium playing marks and Shuffle glyph are inline SVG with nothing to inject', () => {
-  assert.match(MARK_SMALL, /^<svg class="bn-np bn-np--s" width="24" height="17\.5" viewBox="8 14 104 76" aria-hidden="true"><g fill="#FFD23F">/);
+  assert.match(MARK_SMALL, /^<span class="bn-np bn-np--s" aria-hidden="true"><svg class="bn-still" width="24" height="17\.5" viewBox="8 14 104 76"><g fill="#FFD23F">/);
   assert.equal((MARK_SMALL.match(/<rect /g) || []).length, 5, 'five small-cut bars');
   for (let i = 0; i < 5; i++) assert.match(MARK_SMALL, new RegExp('<rect class="b' + i + '" '));
-  assert.match(MARK_MEDIUM, /^<svg class="bn-np bn-np--m brand-mark" width="170" height="136\.0" viewBox="10 12 100 80" aria-hidden="true"><g fill="#FFD23F">/);
+  assert.match(MARK_MEDIUM, /^<span class="bn-np bn-np--m brand-mark" aria-hidden="true"><svg class="bn-still" width="170" height="136\.0" viewBox="10 12 100 80"><g fill="#FFD23F">/);
   assert.equal((MARK_MEDIUM.match(/<rect /g) || []).length, 7, 'seven medium-cut bars');
   for (let i = 0; i < 7; i++) assert.match(MARK_MEDIUM, new RegExp('<rect class="b' + i + '" '));
   assert.equal((MARK.match(/<rect /g) || []).length, 7, 'blank placeholder keeps the static wave');
-  assert.doesNotMatch(MARK_SMALL + MARK_MEDIUM + icon('shuffle'), /style|<i>|<span/);
+  assert.doesNotMatch(MARK_SMALL + MARK_MEDIUM + icon('shuffle'), /style|<script| on\w+=/);
   const shuffle = icon('shuffle');
   assert.equal((shuffle.match(/<path /g) || []).length, 2);
   assert.match(shuffle, /M4 4\.5 19\.5 20M4 19\.5 9\.6 14M14\.4 10 19\.5 4\.5/, 'two crossing arrows with a gap where they meet');
@@ -836,7 +898,9 @@ test('folder watching needs a host that sends the saved choice', () => {
 });
 
 test('resume needs a local host that sends the saved choice', () => {
-  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
+  // Each reply is the host's fresh state here. Starting from no previous reply keeps mode switches from asking
+  // the host for another library, which this test does not exercise.
+  const settings = extra => { H.settings = null; onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } }); };
   const press = () => settingControl({ dataset: { set: 'resume' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   settings({});
   assert.equal(isLocked('resume'), true, 'an older host does not send it');
@@ -849,6 +913,8 @@ test('resume needs a local host that sends the saved choice', () => {
   assert.equal(isLocked('resume'), false);
   assert.equal(valueOf('resume'), true);
   assert.match(sectionHtml('playback'), /data-set="resume" aria-checked="true"/);
+  // Coming back from demo mode asks for the library, at once or a moment later depending on timing.
+  env.take();
   press();
   assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: false }]]);
   assert.equal(valueOf('resume'), true, 'the page shows what the host says');
@@ -858,4 +924,20 @@ test('resume needs a local host that sends the saved choice', () => {
   assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: true }]]);
   settings({ resume: 'yes' });
   assert.equal(isLocked('resume'), true);
+});
+
+test('album cards without a year end at the artist name, with no loose dot', () => {
+  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} } } });
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.undated', size: 1, title: 'The Test Kettles' }, { id: 'al.dated', size: 1, title: 'Dated Album' }]) });
+  Lib.albums.get('al.undated').released = '';
+  const home = viewHome();
+  const artist = viewArtist('ar.one');
+  for (const [name, html] of [['home', home], ['artist', artist]]) {
+    assert.ok(html.includes('<span class="s">Artist One</span>'), name + ': a yearless album card shows the artist alone');
+    assert.ok(!html.includes('Artist One ·</span>'), name + ': no dot trails the artist name');
+    assert.ok(html.includes('<span class="s">Artist One · 2020</span>'), name + ': a card with a year still shows the dot before it');
+  }
+  Lib.albums.get('al.undated').released = null;
+  Lib.albums.get('al.dated').released = '2021-05-02';
+  assert.ok(viewHome().includes('<span class="s">Artist One · 2021</span>'));
 });

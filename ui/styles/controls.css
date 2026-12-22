@@ -57,3 +57,14 @@
 .roundbtn.play svg{width:20px;height:20px}
 .roundbtn.play:hover,.roundbtn.play.hv{filter:brightness(1.06);background:var(--accent)}
 .chip{display:inline-flex;align-items:center;height:28px;padding:0 11px;border:1px solid var(--chip-line);border-radius:14px;background:var(--chip-bg);font-size:13px;font-weight:500}
+
+.plgenrechip{gap:5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plgenrechip:hover,.plgenrechip.hv,.plgenrechip[aria-expanded="true"]{background:var(--hover2);border-color:var(--text2)}
+.plgenrechip svg{width:13px;height:13px;flex:none}
+.plgenremenu{display:flex;flex-direction:column;width:min(272px,calc(100vw - 16px));min-width:0;overflow:hidden;animation:none}
+.plgenremenu input{width:100%;min-width:0;padding:7px 9px;color:var(--text);background:var(--chip-bg);border:1px solid var(--b2);border-radius:7px}
+.plgenreoptions{min-height:0;overflow-y:auto;scrollbar-gutter:stable;margin-top:5px;overscroll-behavior:contain}
+.plgenreoptions [role="option"]{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:33px;padding:5px 8px;border-radius:7px;cursor:pointer;overflow-wrap:anywhere;font-size:13px}
+.plgenreoptions [role="option"]:hover,.plgenreoptions [role="option"].hv,.plgenreoptions .active{background:var(--hover2)}
+.plgenreoptions [role="option"] svg{flex:none;width:14px;height:14px;color:var(--accent-text)}
+.plgenrestat:not(:empty){padding:8px;color:var(--text2);font-size:13px}

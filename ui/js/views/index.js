@@ -9,6 +9,7 @@ import {sampleImage} from '../ui/art.js';
 import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
+import {afterPlaylistGenreRender, beginPlaylistGenreRender} from '../ui/playlistGenre.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {tintAppleList, viewAppleList} from './appleBrowse.js';
@@ -35,6 +36,26 @@ function fkOf(v) {
 }
 let composing = null, deferredView = null;
 
+/* A playlist name being typed lives only in its heading until the field is left. A redraw of the same page keeps what was
+   typed and where the cursor is. Taking the old heading away blurs it, which must not count as leaving the field. */
+let keepingName = false;
+export const keepingPlaylistName = () => keepingName;
+function typedName(v) {
+ const t = document.activeElement;
+ if (!t || t.id !== 'plTitle' || !v.contains?.(t)) return null;
+ const sel = getSelection();
+ const offset = (node, at) => { if (!node || !t.contains(node)) return null; const r = document.createRange(); r.setStart(t, 0); r.setEnd(node, at); return r.toString().length; };
+ return {id: t.dataset.id, text: t.textContent, anchor: offset(sel.anchorNode, sel.anchorOffset), focus: offset(sel.focusNode, sel.focusOffset)};
+}
+function restoreName(name) {
+ const t = $('#plTitle');
+ if (!t || t.dataset.id !== name.id) return;
+ t.focus({preventScroll: true});
+ t.textContent = name.text;
+ const node = t.firstChild || t, at = n => Math.min(n ?? name.text.length, node.textContent.length);
+ getSelection().setBaseAndExtent(node, at(name.anchor), node, at(name.focus));
+}
+
 export function beginViewComposition(el) {
  if ($('#view').contains?.(el) && textSelection(el)) composing = el;
 }
@@ -57,6 +78,7 @@ export function renderView(opts = {}) {
  if (composing !== active || !opts.keepFocus) composing = null;
  deferredView = null;
  ctxs.clear(); clearReg(); measureCols();
+ beginPlaylistGenreRender();
  // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
  cancelWithin(v);
  const fk = fkOf(v);
@@ -87,12 +109,17 @@ export function renderView(opts = {}) {
  // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  saveShelves(v);
+ const name = opts.keepFocus ? typedName(v) : null;
+ keepingName = !!name;
  v.innerHTML = html;
+ keepingName = false;
+ if (name) restoreName(name);
  if (route.name === 'search') { applySearchTopGlow(v); syncPillRow(); }
  syncSuggest();
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  afterGenreRender(v);
+ afterPlaylistGenreRender(v);
  restoreShelves(v);
  syncArtistMotion(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
