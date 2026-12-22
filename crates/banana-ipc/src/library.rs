@@ -76,7 +76,7 @@ pub struct LibSong {
     pub album_id: String,
     pub duration_ms: u32,
     pub identity: TrackIdentity,
-    /// Why Banana cannot play this local file yet, when the format is known: `opus` today.
+    /// Why Banana cannot play this local file, when the scan can tell: `opusSurround` for Opus with more than two channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unplayable: Option<String>,
 }
