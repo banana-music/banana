@@ -1,5 +1,6 @@
 /* ---------- Changes in the listener's Apple Music library ----------
-   Songs into an Apple playlist, a new Apple playlist, and songs or an album saved to the library. Each one is sent straight
+   Songs into an Apple playlist, a new Apple playlist, songs or an album saved to the library, and an album, a playlist or an
+   artist as a favorite. Likes of songs are in appleFavorites.js. Each one is sent straight
    from a click and only once. The host tells what became of it. Apple documents no request that takes any of these back, so
    no message here offers Undo. After an answer that never came the host looks at the end of the playlist itself; the page
    never sends songs to a playlist again on its own, because they would be there twice. */
@@ -8,7 +9,7 @@ import {appleConnected} from './apple.js';
 import {AB, SIDEBAR_VIEW, colOf, sideItems} from './browse/collections.js';
 import {request, syncAppleSidebar} from './browse/requests.js';
 import {hasOp, send} from './host.js';
-import {WIRE, cleanFavorite, cleanRef, sameRef} from './logic/appleWire.js';
+import {WIRE, cleanFavorite, cleanRef, isCatalogId, sameRef} from './logic/appleWire.js';
 import {plural} from './logic/util.js';
 import {song} from './state.js';
 import {$, esc} from './ui/dom.js';
@@ -44,11 +45,12 @@ const SHARED_LINES = {
  notListed: 'This list is out of date. Open it again, then try once more.'
 };
 
-function ask(payload, done) {
+/* `all` gives `done` every result, also the ones that have a shared line. */
+function ask(payload, done, {all = false} = {}) {
  let id = null;
  try { id = appleLibraryOn() ? send(WIRE.in.libraryWrite, payload) : null; } catch { id = null; }
  if (!Number.isSafeInteger(id) || id < 0) { toast(SHARED_LINES.appleUnavailable); return false; }
- WRITES.set(id, {gen: AB.gen, done, timer: setTimeout(() => finish(id, 'unconfirmed'), WRITE_TIMEOUT_MS)});
+ WRITES.set(id, {gen: AB.gen, done, all, timer: setTimeout(() => finish(id, 'unconfirmed'), WRITE_TIMEOUT_MS)});
  return true;
 }
 function finish(id, result) {
@@ -56,7 +58,7 @@ function finish(id, result) {
  if (!w) return;
  clearTimeout(w.timer);
  WRITES.delete(id);
- if (SHARED_LINES[result]) toast(SHARED_LINES[result]);
+ if (SHARED_LINES[result] && !w.all) toast(SHARED_LINES[result]);
  else w.done(result, w.gen === AB.gen);
 }
 export function onAppleLibraryWrite(p) {
@@ -118,15 +120,47 @@ function save(payload, what, view) {
   if (result === 'refused') { toast('Apple Music did not accept this. Nothing was saved.'); return; }
   if (result === 'added') toast('Saved ' + what + ' to your Apple Music library');
   // Saving something twice changes nothing on Apple Music, so trying again is safe. Only in the account it was meant for.
-  else {
-   const gen = AB.gen, text = 'Apple Music did not confirm that ' + what + ' was saved.';
-   if (current) toast(text, () => { if (AB.gen === gen) save(payload, what, view); }, undefined, 'Try again');
-   else toast(text);
-  }
+  else tryAgain('Apple Music did not confirm that ' + what + ' was saved.', current, () => save(payload, what, view));
   if (current) rereadLater(() => [colOf(view)]);
  });
  if (sent) toast('Saving ' + what + ' to your Apple Music library…');
  return sent;
+}
+
+/* ---------- Favorites other than songs ---------- */
+/* A catalog album or playlist goes by the reference of its card. */
+export function favoriteOnApple(ref, title) {
+ const item = cleanRef(ref);
+ return !!item && favorite({action: 'favorite', item}, title);
+}
+/* Follow on an Apple artist's page is a switch in Banana. Turning it on also asks Apple Music for a favorite, and whatever
+   Apple answers, the switch stays as the listener set it. Turning it off stays in Banana, because Apple documents no request
+   that takes a favorite back. `key` is the switch's own id (views/appleArtist.js). */
+const FOLLOW_KEY = 'apple.artist.';
+export function followOnApple(key, name, on) {
+ const artist = typeof key === 'string' && key.startsWith(FOLLOW_KEY) ? key.slice(FOLLOW_KEY.length) : '';
+ if (!isCatalogId(artist) || !appleLibraryOn()) return false;
+ const who = name || 'this artist';
+ if (on) return favorite({action: 'favoriteArtist', artist}, who, ' You still follow ' + who + ' in Banana.');
+ toast('You no longer follow ' + who + ' in Banana. Your Apple Music favorites stay as they are.');
+ return false;
+}
+function favorite(payload, what, kept = '') {
+ const sent = ask(payload, (result, current) => {
+  if (result === 'added') { toast('Added ' + what + ' to your Apple Music favorites'); return; }
+  if (SHARED_LINES[result]) { toast(SHARED_LINES[result] + kept); return; }
+  if (result === 'refused') { toast('Apple Music did not accept ' + what + ' as a favorite.' + kept); return; }
+  // Asking for the same favorite twice changes nothing on Apple Music, so trying again is safe.
+  tryAgain('Apple Music did not confirm ' + what + ' as a favorite.' + kept, current, () => favorite(payload, what, kept));
+ }, {all: true});
+ if (sent) toast('Adding ' + what + ' to your Apple Music favorites…');
+ return sent;
+}
+/* Offered only in the account the click was meant for. */
+function tryAgain(text, current, run) {
+ const gen = AB.gen;
+ if (current) toast(text, () => { if (AB.gen === gen) run(); else toast('Nothing was sent, because the connection to Apple Music changed.'); }, undefined, 'Try again');
+ else toast(text);
 }
 
 /* ---------- Choosing a playlist ---------- */

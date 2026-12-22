@@ -158,3 +158,31 @@ fn a_lost_connection_or_sign_in_answers_every_waiting_change_and_frees_its_place
         }
     }
 }
+
+#[test]
+fn only_an_artist_the_page_was_given_can_become_a_favorite() {
+    let (mut router, _) = router();
+    router.apple.artists.insert(cid("5765"));
+    let artist = |id: &str| Write::FavoriteArtist { artist: id.into() };
+    assert_eq!(
+        told(&ask(&mut router, 3, artist("999"))),
+        [(3, Told::NotListed)]
+    );
+    assert!(ask(&mut router, 4, artist("5765")).is_empty());
+    assert_eq!(
+        asked(&mut router),
+        [AppleRequest::LibraryWrite {
+            request: 4,
+            write: artist("5765")
+        }]
+    );
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+    assert_eq!(
+        told(&ask(&mut router, 5, artist("5765"))),
+        [(5, Told::NotListed)],
+        "it went with the account"
+    );
+}

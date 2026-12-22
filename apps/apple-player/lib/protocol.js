@@ -167,7 +167,7 @@ function browseId(value) {
 }
 
 // The closed list of what `favoriteAdd` can add to the listener's Apple Music favorites. One item per command.
-const FAVORITE_TYPES = ['songs'];
+const FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
 // What `libraryAdd` can save, and the most items any write names.
 const LIBRARY_TYPES = ['songs', 'albums'];
 const MAX_WRITE_ITEMS = 100;

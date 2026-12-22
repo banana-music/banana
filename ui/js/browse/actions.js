@@ -9,7 +9,7 @@ import {appleItemFields, appleItemText, arrangeList} from '../logic/listTools.js
 import {go, route} from '../router.js';
 import {save, store} from '../state.js';
 import {openSongContextMenu} from '../actions.js';
-import {appleLibraryOn, saveAppleAlbum} from '../appleLibraryWrites.js';
+import {appleLibraryOn, favoriteOnApple, saveAppleAlbum} from '../appleLibraryWrites.js';
 import {icon} from '../ui/icons.js';
 import {openMenu} from '../ui/menu.js';
 import {toast} from '../ui/toast.js';
@@ -310,6 +310,7 @@ export function openApplePlaylistContextMenu(target, at, opts = {}) {
  const saveItem = savedId ? {id: 'unsave', label: BROWSE_LINES.removeFromSidebar, icon: icon('minus')}
   : info ? {id: saved ? 'unsave' : 'save', label: saved ? BROWSE_LINES.removeFromSidebar : BROWSE_LINES.savePlaylist, icon: icon(saved ? 'minus' : 'plus')} : null;
  if (saveItem) { if (items.length) items.push('-'); items.push(saveItem); }
+ if (isCatalogPlaylist(ref) && appleLibraryOn()) { if (items.length && !saveItem) items.push('-'); items.push({id: 'appleFav', label: 'Add to Apple Music favorites', icon: icon('heart')}); }
  if (!items.length) return false;
  const btn = opts.btn || null;
  openAppleMenu(btn, at, items, pick => {
@@ -318,6 +319,7 @@ export function openApplePlaylistContextMenu(target, at, opts = {}) {
   else if (pick === 'queue') { if (canBrowse) actCollection(ref, title, {queue: true}, origin); }
   else if (pick === 'open' && canBrowse) { if (savedId) openSavedPlaylist(savedId); else openList('playlistTracks', ref, title, subtitle, origin, genre); }
   else if (pick === 'save' && info) saveApplePlaylist(info);
+  else if (pick === 'appleFav') favoriteOnApple(ref, title);
   else if (pick === 'unsave') { if (savedId) removeSavedById(savedId); else if (info) removeApplePlaylist(info); }
  }, opts.returnTo || btn || target.anchor || null);
  return true;
@@ -351,7 +353,7 @@ export function openAppleAlbumContextMenu(target, at, opts = {}) {
   items.push({id: 'play', label: 'Play', icon: icon('play')}, {id: 'shuffle', label: 'Shuffle', icon: icon('shuffle')}, {id: 'queue', label: BROWSE_LINES.addToQueue, icon: icon('queue')});
   if (!isDetail && !isCurrent) items.push({id: 'open', label: 'Open', icon: icon('right')});
  }
- if (ref && ref.namespace === 'catalog' && appleLibraryOn()) { if (items.length) items.push('-'); items.push({id: 'appleSave', label: 'Save to Apple Music library', icon: icon('plus')}); }
+ if (ref && ref.namespace === 'catalog' && appleLibraryOn()) { if (items.length) items.push('-'); items.push({id: 'appleSave', label: 'Save to Apple Music library', icon: icon('plus')}, {id: 'appleFav', label: 'Add to Apple Music favorites', icon: icon('heart')}); }
  if (!items.length) return false;
  const btn = opts.btn || null;
  openAppleMenu(btn, at, items, pick => {
@@ -359,6 +361,7 @@ export function openAppleAlbumContextMenu(target, at, opts = {}) {
   else if (pick === 'shuffle') { if (canBrowse) actCollection(ref, title, {shuffle: true}, origin); }
   else if (pick === 'queue') { if (canBrowse) actCollection(ref, title, {queue: true}, origin); }
   else if (pick === 'appleSave') saveAppleAlbum(ref, title);
+  else if (pick === 'appleFav') favoriteOnApple(ref, title);
   else if (pick === 'open' && canBrowse) openList('albumTracks', ref, title, subtitle, origin, genre);
  }, opts.returnTo || btn || target.anchor || null);
  return true;

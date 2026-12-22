@@ -1,11 +1,12 @@
-//! The changes in the listener's Apple Music account: likes, songs into a playlist, new playlists and saved songs and albums.
+//! The changes in the listener's Apple Music account: likes, other favorites, songs into a playlist, new playlists and saved
+//! songs and albums.
 //!
 //! One is sent at a time, in the order of the clicks, and each once. Nothing else in the worker sends any. When Apple's answer
 //! does not come, or says nothing certain, a like and an addition to a playlist are looked up once; the page is told that nobody
 //! knows when that does not settle it either.
 
 use super::*;
-use banana_apple::protocol::LibraryKind;
+use banana_apple::protocol::{FavoriteKind, LibraryKind};
 use banana_ipc::AppleLibraryWrite;
 
 /// How long after the click a change may still be sent. Later the page is told that Apple Music is busy. With the time a change
@@ -17,6 +18,8 @@ const CHECK_TIME: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug)]
 pub(super) enum Write {
     Favorite(CatalogId),
+    /// An album, a playlist or an artist. A song is a like, which has its own message.
+    FavoriteItem(FavoriteKind, CatalogId),
     AddToPlaylist {
         playlist: LibraryId,
         songs: Vec<CatalogId>,
@@ -85,6 +88,19 @@ impl<P: HelperPort> Worker<P> {
                 Some(_) => Err(AppleFavoriteResult::Refused),
                 None => Err(AppleFavoriteResult::NotListed),
             },
+            AppleLibraryWrite::Favorite { item } => {
+                let found = match self.write_target(&item) {
+                    Some(DetailTarget::CatalogAlbum(id)) => Ok((FavoriteKind::Album, id)),
+                    Some(DetailTarget::CatalogPlaylist(id)) => Ok((FavoriteKind::Playlist, id)),
+                    Some(_) => Err(AppleFavoriteResult::Refused),
+                    None => Err(AppleFavoriteResult::NotListed),
+                };
+                found.and_then(|(kind, id)| favorite_item(kind, id))
+            }
+            // The host has checked that it gave the page this artist.
+            AppleLibraryWrite::FavoriteArtist { artist } => {
+                favorite_item(FavoriteKind::Artist, &artist)
+            }
         };
         match resolved {
             Ok(write) => self.queue_write(request, write, out),
@@ -144,6 +160,7 @@ impl<P: HelperPort> Worker<P> {
             let next = &self.writes[at];
             let sent = match &next.write {
                 Write::Favorite(song) => self.catalog.favorite_song(song),
+                Write::FavoriteItem(kind, id) => self.catalog.favorite(*kind, id),
                 Write::AddToPlaylist { playlist, songs } => {
                     self.catalog.add_to_playlist(playlist, songs)
                 }
@@ -193,7 +210,7 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// Starts the look at whether Apple made a change. A new playlist has none, because two playlists can share a name, and a
-    /// saved song needs none, because saving it again changes nothing.
+    /// saved song or a favorite album needs none, because asking for it again changes nothing.
     fn check(&self, write: &Write) -> Option<WriteCheck> {
         match write {
             Write::Favorite(song) => {
@@ -212,7 +229,7 @@ impl<P: HelperPort> Worker<P> {
                     last: VecDeque::new(),
                 }))
             }
-            Write::NewPlaylist { .. } | Write::Save(..) => None,
+            Write::FavoriteItem(..) | Write::NewPlaylist { .. } | Write::Save(..) => None,
         }
     }
 
@@ -285,7 +302,15 @@ impl<P: HelperPort> Worker<P> {
     /// The lists this change shows up in are read from Apple again the next time the page asks for them.
     fn mark_changed(&mut self, write: &Write) {
         let keys = match write {
-            Write::Favorite(_) => Vec::new(),
+            // Apple can put a favorite into the library too.
+            Write::Favorite(_) | Write::FavoriteItem(FavoriteKind::Song, _) => Vec::new(),
+            Write::FavoriteItem(FavoriteKind::Album, _) => vec![BrowseCollectionKey::LibraryAlbums],
+            Write::FavoriteItem(FavoriteKind::Playlist, _) => {
+                vec![BrowseCollectionKey::LibraryPlaylists]
+            }
+            Write::FavoriteItem(FavoriteKind::Artist, _) => {
+                vec![BrowseCollectionKey::LibraryArtists]
+            }
             Write::AddToPlaylist { playlist, .. } => {
                 let id = playlist.as_str();
                 let count = playlist_count_key(self.browse.generation, id);
@@ -349,11 +374,18 @@ impl Write {
     fn name(&self) -> &'static str {
         match self {
             Self::Favorite(_) => "favorite",
+            Self::FavoriteItem(..) => "favorite item",
             Self::AddToPlaylist { .. } => "playlist add",
             Self::NewPlaylist { .. } => "new playlist",
             Self::Save(..) => "library save",
         }
     }
+}
+
+fn favorite_item(kind: FavoriteKind, id: &str) -> Result<Write, AppleFavoriteResult> {
+    CatalogId::new(id)
+        .map(|id| Write::FavoriteItem(kind, id))
+        .map_err(|_| AppleFavoriteResult::Refused)
 }
 
 fn told(request: u32, write: &Write, result: AppleFavoriteResult) -> WorkerOut {

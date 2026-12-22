@@ -198,7 +198,19 @@ impl Router {
                     return Some(vec![Outbound::Error { code }]);
                 }
                 // The worker checks the playlist or album: it issued the reference and knows what the account may edit.
-                if let Some(result) = self.write_refused(write.songs().iter().map(String::as_str)) {
+                let refused = self
+                    .write_refused(write.songs().iter().map(String::as_str))
+                    .or_else(|| match write {
+                        // Only an artist this router handed to the page, as when the page opens one.
+                        AppleLibraryWrite::FavoriteArtist { artist }
+                            if !CatalogId::new(artist.as_str())
+                                .is_ok_and(|id| self.apple.artists.contains(&id)) =>
+                        {
+                            Some(AppleFavoriteResult::NotListed)
+                        }
+                        _ => None,
+                    });
+                if let Some(result) = refused {
                     return Some(vec![Outbound::AppleLibraryWrite {
                         request: id,
                         result,

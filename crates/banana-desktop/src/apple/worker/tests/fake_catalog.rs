@@ -1,4 +1,5 @@
 use super::*;
+use banana_apple::protocol::FavoriteKind;
 
 /// A catalog search answer with every kind: three songs, two artists (the second without artwork), two albums (the
 /// second without a usable release date), one playlist and one album without a name, which is malformed. At most
@@ -451,7 +452,10 @@ impl HelperLink for Link {
                 }
                 return Ok(id);
             }
-            Command::FavoriteAdd { id: song, .. } => {
+            Command::FavoriteAdd {
+                kind: FavoriteKind::Song,
+                id: song,
+            } => {
                 a.favorites_sent.push(song.clone());
                 let status = a.favorite_replies.pop_front().flatten();
                 if !a.favorite_silent {
@@ -459,10 +463,14 @@ impl HelperLink for Link {
                 }
                 return Ok(id);
             }
-            Command::PlaylistAdd { .. }
+            Command::FavoriteAdd { .. }
+            | Command::PlaylistAdd { .. }
             | Command::PlaylistCreate { .. }
             | Command::LibraryAdd { .. } => {
                 a.writes_sent.push(match command {
+                    Command::FavoriteAdd { kind, id } => {
+                        ("favorite", format!("{kind:?}"), vec![id.clone()])
+                    }
                     Command::PlaylistAdd { id, songs } => ("add", id.clone(), songs.clone()),
                     Command::PlaylistCreate { name, songs } => {
                         ("create", name.clone(), songs.clone())

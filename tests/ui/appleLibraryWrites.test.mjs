@@ -6,7 +6,7 @@ import {
   env, AB, Lib, browses, card, connectApple, lastId, onBridge, page, ref, sentLog, song, songRow, status, wire
 } from './appleLibrary/fixture.mjs';
 
-const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, appleWritable, applePlaylistItems, createApplePlaylist, editableApplePlaylists, openNewApplePlaylist, resetWrites, saveAppleAlbum, saveToAppleLibrary } = await import('../../ui/js/appleLibraryWrites.js');
+const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, appleWritable, applePlaylistItems, createApplePlaylist, editableApplePlaylists, favoriteOnApple, followOnApple, openNewApplePlaylist, resetWrites, saveAppleAlbum, saveToAppleLibrary } = await import('../../ui/js/appleLibraryWrites.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
 
@@ -139,6 +139,47 @@ test('a save is not offered again once the account it was meant for is gone', ()
  connectApple();
  again();
  assert.equal(sent.length, 1, 'a click on the old message sends nothing to the new account');
+});
+
+test('a catalog album or playlist becomes a favorite by its reference, once', () => {
+ setup();
+ for (const kind of ['album', 'playlist']) {
+  const item = ref(kind, kind + '1', 'catalog');
+  assert.equal(favoriteOnApple(item, 'Blue <1>'), true);
+  assert.deepEqual(sent.at(-1), { action: 'favorite', item });
+  answer('added');
+  assert.match(text(), /Added Blue &lt;1&gt; to your Apple Music favorites/);
+ }
+ favoriteOnApple(ref('album', 'al1', 'catalog'), 'Blue');
+ answer('refused');
+ assert.match(text(), /did not accept Blue as a favorite/);
+ assert.doesNotMatch(text(), /<button|Banana/);
+ assert.equal(sent.length, 3);
+ favoriteOnApple(ref('album', 'al1', 'catalog'), 'Blue');
+ answer('unconfirmed');
+ toastEl._undo();
+ assert.equal(sent.length, 5, 'Try again is a click of its own');
+ assert.equal(favoriteOnApple('9001', 'Blue'), false);
+});
+
+test('following an Apple artist asks Apple Music once, and unfollowing sends nothing', () => {
+ setup();
+ assert.equal(followOnApple('apple.artist.5765', 'Mitski', true), true);
+ assert.deepEqual(sent, [{ action: 'favoriteArtist', artist: '5765' }]);
+ answer('refused');
+ assert.match(text(), /did not accept Mitski as a favorite. You still follow Mitski in Banana/);
+ followOnApple('apple.artist.5765', 'Mitski', true);
+ answer('appleBusy');
+ assert.match(text(), /busy.*You still follow Mitski in Banana/);
+ followOnApple('apple.artist.5765', 'Mitski', false);
+ assert.match(text(), /no longer follow Mitski in Banana. Your Apple Music favorites stay as they are/);
+ assert.equal(sent.length, 2);
+ toastEl.innerHTML = '';
+ for (const key of ['spotify.artist.1', 'artist-1', 'apple.artist.', 'apple.artist.../1', undefined]) assert.equal(followOnApple(key, 'Other', true), false, String(key));
+ status('signedOut');
+ assert.equal(followOnApple('apple.artist.5765', 'Mitski', true), false);
+ assert.equal(text(), '', 'other artists, and Follow without a connection, stay as quiet as before');
+ assert.equal(sent.length, 2);
 });
 
 test('a new playlist asks for its name first and sends it clean', () => {

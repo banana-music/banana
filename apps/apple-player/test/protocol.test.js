@@ -102,12 +102,13 @@ test('apiRequest is GET-style catalog and library reads only', () => {
   assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
 });
 
-test('favoriteAdd takes one catalog song id and nothing else', () => {
+test('favoriteAdd takes one catalog id of a listed type and nothing else', () => {
   const ok = (payload) => P.parseCommand(cmd('favoriteAdd', payload)).ok;
   assert.equal(ok({ type: 'songs', id: '1440857781' }), true);
-  assert.deepEqual(P.FAVORITE_TYPES, ['songs']);
+  assert.deepEqual(P.FAVORITE_TYPES, ['songs', 'albums', 'playlists', 'artists']);
+  for (const type of P.FAVORITE_TYPES) assert.equal(ok({ type, id: 'pl.u-1' }), true, type);
   for (const payload of [
-    {}, { type: 'songs' }, { id: '1' }, { type: 'artists', id: '1' }, { type: 'albums', id: '1' }, { type: 'toString', id: '1' },
+    {}, { type: 'songs' }, { id: '1' }, { type: 'stations', id: '1' }, { type: 'library-songs', id: '1' }, { type: 'toString', id: '1' },
     { type: ['songs'], id: '1' }, { type: 'songs', id: 1 }, { type: 'songs', id: ['1'] }, { type: 'songs', id: '' },
     { type: 'songs', id: '1,2' }, { type: 'songs', id: '..' }, { type: 'songs', id: '../1' }, { type: 'songs', id: '1&ids[albums]=2' },
     { type: 'songs', id: 'a'.repeat(65) }, { type: 'songs', id: '1', method: 'DELETE' }, { type: 'songs', id: '1', path: '/v1/me/library' },

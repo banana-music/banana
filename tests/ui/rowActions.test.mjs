@@ -480,7 +480,7 @@ test('redesigned search playlist, album and artist cards open working menus with
   items = menu.innerHTML;
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(items.includes('>' + label + '<'), label);
   assert.doesNotMatch(items, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
-  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open', 'appleSave']);
+  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   menu._onPick('open');
   assert.equal(router.route.name, 'appleList');
   assert.equal(router.route.view, 'albumTracks');
@@ -863,7 +863,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(target.from, 'card');
   assert.equal(openContextMenuFor(card, { x: 100, y: 140 }), true);
   let ids = assertMenuIcons(menu.innerHTML, 'Apple album card');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
   assert.doesNotMatch(menu.innerHTML, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
   menu._onPick('open');
@@ -879,7 +879,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   ids = assertMenuIcons(menu.innerHTML, 'Apple album card More');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   closeMenu();
   // Apple album detail header shares Play, Shuffle and Add to queue and omits Open because the album is on screen.
   const headerMore = { dataset: { ai: appleReg({ collection: ref('album', 'alctx'), title: 'Context Album', sub: 'Context Artist', genre: 'Rock', trackCount: null }) } };
@@ -893,7 +893,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(headTarget.from, 'collection');
   assert.equal(openAppleAlbumContextMenu(headTarget, { x: 80, y: 90 }), true);
   ids = assertMenuIcons(menu.innerHTML, 'Apple album header');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'appleSave']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'appleSave', 'appleFav']);
   // Apple artist card has a real Open action and no dead play/queue/save items.
   const artistBtn = { dataset: { act: 'go', route: 'appleArtist', id: 'ctxartist' } };
   const artistCard = {

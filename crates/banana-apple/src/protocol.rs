@@ -285,12 +285,18 @@ impl BrowseRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FavoriteKind {
     Song,
+    Album,
+    Playlist,
+    Artist,
 }
 
 impl FavoriteKind {
     fn wire(self) -> &'static str {
         match self {
             Self::Song => "songs",
+            Self::Album => "albums",
+            Self::Playlist => "playlists",
+            Self::Artist => "artists",
         }
     }
 }
@@ -1421,6 +1427,19 @@ mod browse_protocol_tests {
             std::str::from_utf8(command.encode(7).expect("valid").as_bytes()).expect("utf8"),
             "{\"v\":1,\"id\":7,\"op\":\"favoriteAdd\",\"payload\":{\"type\":\"songs\",\"id\":\"1440857781\"}}\n"
         );
+        for (kind, wire) in [
+            (FavoriteKind::Album, "albums"),
+            (FavoriteKind::Playlist, "playlists"),
+            (FavoriteKind::Artist, "artists"),
+        ] {
+            let command = Command::FavoriteAdd {
+                kind,
+                id: "pl.u-1".into(),
+            };
+            let line = command.encode(7).expect("valid");
+            let line = std::str::from_utf8(line.as_bytes()).expect("utf8");
+            assert!(line.contains(&format!("{{\"type\":\"{wire}\",\"id\":\"pl.u-1\"}}")));
+        }
         for bad in [
             "",
             "..",

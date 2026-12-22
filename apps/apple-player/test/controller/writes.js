@@ -41,6 +41,9 @@ test('each library write is one POST that the helper builds itself', async () =>
     ['playlistAdd', { id: 'p.abc123', songs: ['2', '1', '2'] }, '/v1/me/library/playlists/p.abc123/tracks', {}, { data: [track('2'), track('1'), track('2')] }],
     ['playlistCreate', { name: 'Früh "wach" & müde', songs: ['7'] }, '/v1/me/library/playlists', {}, { attributes: { name: 'Früh "wach" & müde' }, relationships: { tracks: { data: [track('7')] } } }],
     ['playlistCreate', { name: 'Empty', songs: [] }, '/v1/me/library/playlists', {}, { attributes: { name: 'Empty' } }],
+    ['favoriteAdd', { type: 'albums', id: '9' }, '/v1/me/favorites', { 'ids[albums]': '9' }, null],
+    ['favoriteAdd', { type: 'playlists', id: 'pl.u-1' }, '/v1/me/favorites', { 'ids[playlists]': 'pl.u-1' }, null],
+    ['favoriteAdd', { type: 'artists', id: '5765' }, '/v1/me/favorites', { 'ids[artists]': '5765' }, null],
     ['libraryAdd', { type: 'songs', ids: ['1', '2'] }, '/v1/me/library', { 'ids[songs]': '1,2' }, null],
     ['libraryAdd', { type: 'albums', ids: ['9'] }, '/v1/me/library', { 'ids[albums]': '9' }, null],
   ]) {
@@ -108,7 +111,7 @@ test('nothing is written while nobody is signed in, or for a payload the parser 
   assert.deepEqual(out.sent[0].payload, { ok: false, code: 'api-failed', status: 401 });
   assert.equal(out.api.length, 0);
   const t = await writer(() => ({}));
-  for (const payload of [{ type: 'albums', id: '1' }, { type: 'songs', id: '1,2' }, { type: 'songs', id: '1', method: 'DELETE' }, { type: 'songs' }, [], null]) {
+  for (const payload of [{ type: 'stations', id: '1' }, { type: 'songs', id: '1,2' }, { type: 'songs', id: '1', method: 'DELETE' }, { type: 'songs' }, [], null]) {
     await t.ctl.handleCommand({ id: 9, op: 'favoriteAdd', payload });
     assert.equal(t.sent.at(-1).payload.code, 'bad-payload', JSON.stringify(payload));
   }

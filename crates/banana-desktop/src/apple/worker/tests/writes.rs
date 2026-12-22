@@ -246,3 +246,66 @@ fn a_like_does_not_wait_for_the_end_of_a_playlist_but_the_next_addition_does() {
     assert_eq!(told(&out), [(7, Told::Unconfirmed), (8, Told::Added)]);
     assert_eq!(sent(&rig).len(), 2);
 }
+
+/// The album and the playlist go by the reference of their card, the artist by its id. Without an answer nothing is sent again.
+#[test]
+fn albums_playlists_and_artists_become_favorites_once() {
+    for (silent, result) in [(false, Told::Added), (true, Told::Unconfirmed)] {
+        let mut rig = signed_in(Duration::from_millis(200), &["1"]);
+        let out = read(&mut rig, 201, req(AppleBrowseView::Recommendations));
+        let page = page_for(&out, 201).expect("recommendations");
+        let AppleBrowseItem::Shelf(shelf) = &page.4[0] else {
+            panic!("a shelf");
+        };
+        let of = |kind: ResourceKind| {
+            shelf
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    AppleBrowseItem::Card(card) if card.reference.kind == kind => {
+                        Some(card.reference.clone())
+                    }
+                    _ => None,
+                })
+                .expect("a card of this kind")
+        };
+        let (album, playlist) = (of(ResourceKind::Album), of(ResourceKind::Playlist));
+        let own = card(&mut rig, 202, "Mine").reference;
+        rig.link.0.lock().unwrap().write_silent = silent;
+        let favorite = |item: &ResourceRef| Ask::Favorite { item: item.clone() };
+        for (request, write) in [
+            (7, favorite(&album)),
+            (8, favorite(&playlist)),
+            (
+                9,
+                Ask::FavoriteArtist {
+                    artist: "5765".into(),
+                },
+            ),
+        ] {
+            assert_eq!(told(&ask(&mut rig, request, write)), [(request, result)]);
+        }
+        let mut unknown = album.clone();
+        unknown.id = "d99999".into();
+        for (request, item, result) in [(10, own, Told::Refused), (11, unknown, Told::NotListed)] {
+            let out = ask(&mut rig, request, favorite(&item));
+            assert_eq!(told(&out), [(request, result)]);
+        }
+        rig.drain(Duration::from_millis(60));
+        let sent = sent(&rig);
+        let kinds: Vec<_> = sent
+            .iter()
+            .map(|(op, kind, _)| (*op, kind.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("favorite", "Album"),
+                ("favorite", "Playlist"),
+                ("favorite", "Artist")
+            ]
+        );
+        assert_eq!(sent[1].2, ["pl.1"]);
+        assert_eq!(sent[2].2, ["5765"]);
+    }
+}

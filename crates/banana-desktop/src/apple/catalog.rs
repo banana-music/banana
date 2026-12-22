@@ -420,10 +420,19 @@ impl Catalog {
     /// Success means that Apple took the request; it leaves out a song it cannot add without saying so. A
     /// [`CatalogError::Timeout`] does not mean that Apple did not do it: see [`Catalog::song_in_favorites`].
     pub fn favorite_song(&self, song: &CatalogId) -> Result<Pending<()>, CatalogError> {
+        self.favorite(FavoriteKind::Song, song)
+    }
+
+    /// Adds one catalog item to the listener's Apple Music favorites. Adding one that is there already changes nothing.
+    pub fn favorite(
+        &self,
+        kind: FavoriteKind,
+        id: &CatalogId,
+    ) -> Result<Pending<()>, CatalogError> {
         self.submit_command(
             Command::FavoriteAdd {
-                kind: FavoriteKind::Song,
-                id: song.as_str().to_owned(),
+                kind,
+                id: id.as_str().to_owned(),
             },
             |_| Ok(()),
         )

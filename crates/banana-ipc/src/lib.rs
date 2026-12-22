@@ -1093,6 +1093,14 @@ pub enum AppleLibraryWrite {
     SaveAlbum {
         album: ResourceRef,
     },
+    /// A catalog album or playlist becomes one of the listener's Apple Music favorites.
+    Favorite {
+        item: ResourceRef,
+    },
+    /// The same for an artist the host gave the page, by its catalog id.
+    FavoriteArtist {
+        artist: String,
+    },
 }
 
 /// The name of a playlist is the listener's own text, so it is left out.
@@ -1103,6 +1111,8 @@ impl fmt::Debug for AppleLibraryWrite {
             Self::NewPlaylist { songs, .. } => ("NewPlaylist", songs.len()),
             Self::SaveSongs { songs } => ("SaveSongs", songs.len()),
             Self::SaveAlbum { .. } => ("SaveAlbum", 0),
+            Self::Favorite { .. } => ("Favorite", 0),
+            Self::FavoriteArtist { .. } => ("FavoriteArtist", 0),
         };
         f.debug_struct("AppleLibraryWrite")
             .field("action", &action)
@@ -1117,14 +1127,18 @@ impl AppleLibraryWrite {
             Self::AddToPlaylist { songs, .. }
             | Self::NewPlaylist { songs, .. }
             | Self::SaveSongs { songs } => songs,
-            Self::SaveAlbum { .. } => &[],
+            Self::SaveAlbum { .. } | Self::Favorite { .. } | Self::FavoriteArtist { .. } => &[],
         }
     }
 
     pub fn validate(&self) -> Result<(), IpcError> {
         let (reference, fewest) = match self {
             Self::AddToPlaylist { playlist, .. } => (
-                Some((playlist, ResourceNamespace::Library, ResourceKind::Playlist)),
+                Some((
+                    playlist,
+                    ResourceNamespace::Library,
+                    &[ResourceKind::Playlist][..],
+                )),
                 1,
             ),
             Self::NewPlaylist { name, .. } => {
@@ -1138,14 +1152,32 @@ impl AppleLibraryWrite {
             }
             Self::SaveSongs { .. } => (None, 1),
             Self::SaveAlbum { album } => (
-                Some((album, ResourceNamespace::Catalog, ResourceKind::Album)),
+                Some((
+                    album,
+                    ResourceNamespace::Catalog,
+                    &[ResourceKind::Album][..],
+                )),
                 0,
             ),
+            Self::Favorite { item } => (
+                Some((
+                    item,
+                    ResourceNamespace::Catalog,
+                    &[ResourceKind::Album, ResourceKind::Playlist][..],
+                )),
+                0,
+            ),
+            Self::FavoriteArtist { artist } => {
+                if !is_apple_path_id(artist) {
+                    return Err(IpcError::Bounds);
+                }
+                (None, 0)
+            }
         };
-        if let Some((reference, namespace, kind)) = reference
+        if let Some((reference, namespace, kinds)) = reference
             && (reference.provider != ResourceProvider::AppleMusic
                 || reference.namespace != namespace
-                || reference.kind != kind
+                || !kinds.contains(&reference.kind)
                 || !is_handle_text(&reference.id))
         {
             return Err(IpcError::Schema);

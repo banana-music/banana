@@ -227,7 +227,7 @@
 
   // The writes. Each one is a command of its own, and the method, path and query are made here from checked fields. This
   // mirrors lib/protocol.js, like the reads above.
-  var FAVORITE_TYPES = ['songs'];
+  var FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
   function favoriteCall(p) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
     var keys = Object.keys(p);

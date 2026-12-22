@@ -1708,6 +1708,9 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "newPlaylist", "name": "Früh", "songs": []}),
         json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS]}),
         json!({"action": "saveAlbum", "album": album}),
+        json!({"action": "favorite", "item": album}),
+        json!({"action": "favorite", "item": {"provider": "appleMusic", "namespace": "catalog", "kind": "playlist", "id": "d6"}}),
+        json!({"action": "favoriteArtist", "artist": "5765"}),
     ] {
         assert!(
             matches!(
@@ -1731,6 +1734,12 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS + 1]}),
         json!({"action": "saveAlbum", "album": playlist}),
         json!({"action": "saveAlbum", "album": album, "songs": ["9001"]}),
+        json!({"action": "favorite", "item": playlist}),
+        json!({"action": "favorite", "item": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d6"}}),
+        json!({"action": "favorite", "item": "9001"}),
+        json!({"action": "favorite", "item": album, "remove": true}),
+        json!({"action": "favoriteArtist", "artist": "../1"}),
+        json!({"action": "favoriteArtist", "artist": ""}),
     ] {
         assert!(write(payload.clone()).is_err(), "{payload}");
     }
