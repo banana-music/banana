@@ -57,6 +57,9 @@ pub enum UndoLabel {
     Clear {
         cleared: u32,
     },
+    AutoplayCleared {
+        count: u32,
+    },
 }
 
 /// Each removed row follows the closest surviving entry in its original group.
@@ -179,6 +182,18 @@ pub enum UndoAction {
         previous_lane: Vec<Entry>,
         previous_source: Option<SourceRef>,
     },
+    /// Undo a new start that took Banana's songs out of Up next: the song before it plays again from where it was, with
+    /// those songs behind it. `source` also puts back a replaced collection. The session applies it.
+    RestoreStart {
+        started: EntryId,
+        previous: Option<Entry>,
+        playing: bool,
+        position_ms: u32,
+        autos: RemovedRows,
+        /// The listener's queued song that became the started one, with the place it had.
+        taken: Option<Box<(Group, usize, Entry)>>,
+        source: Option<Box<UndoAction>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +234,11 @@ impl UndoAction {
     pub fn would_change(&self, state: &QueueState) -> Option<UndoUnavailable> {
         use UndoUnavailable::{AlreadyPlayed, NoEffect, SourceChanged};
         match self {
+            Self::RestoreStart { started, .. } => state
+                .current
+                .as_ref()
+                .is_none_or(|current| current.id != *started)
+                .then_some(AlreadyPlayed),
             Self::RemoveInserted { entries } => {
                 if entries.iter().any(|id| state.find(*id).is_some()) {
                     None
@@ -350,7 +370,25 @@ impl UndoAction {
             Self::RestoreSkipped { lane, tail, .. } => {
                 lane.iter().chain(tail).map(|entry| entry.id).collect()
             }
+            Self::RestoreStart { autos, taken, .. } => {
+                let queued = taken.iter().filter(|taken| taken.0 != Group::Picks);
+                (autos.0.iter().map(|row| row.entry.id))
+                    .chain(queued.map(|taken| taken.2.id))
+                    .collect()
+            }
             _ => Vec::new(),
+        }
+    }
+
+    /// The songs a started collection added, also when that start took Banana's songs out of Up next.
+    pub(crate) fn added_by_start(&mut self) -> Option<&mut Vec<EntryId>> {
+        match self {
+            Self::RestoreSource { added, .. } => Some(added),
+            Self::RestoreStart {
+                source: Some(source),
+                ..
+            } => source.added_by_start(),
+            _ => None,
         }
     }
 
@@ -433,6 +471,8 @@ impl UndoAction {
                 state.lane = previous_lane;
                 state.lane_source = previous_source;
             }
+            // It changes the current song, which only the session can do.
+            Self::RestoreStart { .. } => {}
         }
         None
     }
@@ -450,7 +490,10 @@ impl UndoLabel {
             Self::PlaylistChange {
                 new_source_title, ..
             } => new_source_title,
-            Self::Clear { .. } | Self::Insertion { .. } | Self::Selection { .. } => {
+            Self::Clear { .. }
+            | Self::Insertion { .. }
+            | Self::Selection { .. }
+            | Self::AutoplayCleared { .. } => {
                 return PlainText::sanitize("Up next");
             }
         };

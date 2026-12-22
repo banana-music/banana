@@ -704,6 +704,7 @@ impl PlaybackFile {
         let queue_changed = self.saved.as_ref().is_none_or(|saved| {
             saved.current != state.current
                 || saved.up_next != state.up_next
+                || saved.auto != state.auto
                 || saved.shuffle != state.shuffle
                 || saved.repeat != state.repeat
         });

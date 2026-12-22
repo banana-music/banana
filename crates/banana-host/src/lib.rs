@@ -351,7 +351,11 @@ impl Router {
         };
         let mut up_next: VecDeque<_> = saved_up_next
             .iter()
-            .filter_map(|id| self.local.track(id).cloned())
+            .enumerate()
+            .filter_map(|(place, id)| {
+                let auto = state.auto.contains(&(place as u32));
+                Some((self.local.track(id).cloned()?, auto))
+            })
             .collect();
         let mut current = state
             .current
@@ -360,13 +364,18 @@ impl Router {
         let mut position_ms = state.position_ms;
         if current.is_none() {
             position_ms = 0;
-            current = up_next.pop_front();
+            current = up_next.pop_front().map(|(track, _)| track);
         }
+        let auto = (0..)
+            .zip(&up_next)
+            .filter_map(|(place, (_, auto))| auto.then_some(place))
+            .collect();
         let outbound = self
             .apply(Input::RestorePaused {
                 current,
                 position_ms,
-                up_next: up_next.into(),
+                up_next: up_next.into_iter().map(|(track, _)| track).collect(),
+                auto,
                 shuffle: state.shuffle,
                 repeat: state.repeat,
             })
@@ -1250,6 +1259,9 @@ impl Router {
             Command::PlayNextRun { track, join } => Command::PlayNextRun {
                 track: self.prepare_track(track)?,
                 join,
+            },
+            Command::AppendAutoplay { track } => Command::AppendAutoplay {
+                track: self.prepare_track(track)?,
             },
             Command::AppendArtistTrack { track } => {
                 if !self.apple.enabled || !matches!(&track.identity, TrackIdentity::Catalog(_)) {
