@@ -677,6 +677,17 @@ impl<P: HelperPort> Worker<P> {
                     out.push(WorkerOut::Event(event));
                 }
                 EngineOut::Log(line) => out.push(WorkerOut::Log(line.into())),
+                EngineOut::Failure {
+                    code,
+                    played,
+                    again,
+                } => {
+                    let when = if played { "while" } else { "before" };
+                    let then = if again { ", loading it once more" } else { "" };
+                    out.push(WorkerOut::Log(format!(
+                        "apple playback failure code {code}, {when} it played{then}"
+                    )));
+                }
                 EngineOut::Lookup { rev, items } => {
                     self.with_storefront(
                         AfterStorefront::Lookup(self.account_gen, rev, items),

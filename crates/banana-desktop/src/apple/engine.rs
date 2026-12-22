@@ -46,6 +46,8 @@ pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
 /// How long after a refused song load the engine sends it again. The commands ahead of it have mostly settled by then.
 pub(crate) const LOAD_RETRY: Duration = Duration::from_millis(250);
+/// How long after a failure of the song whose turn it is the engine loads it once more.
+pub(crate) const FAILED_RETRY: Duration = Duration::from_secs(1);
 /// How long a first or restored play may stay pending before the engine gives up and reports it paused. Long enough for a
 /// cold MusicKit start, short enough that the page never shows Starting for ever.
 pub(crate) const START_DEADLINE: Duration = Duration::from_secs(30);
@@ -117,6 +119,13 @@ pub(crate) enum EngineOut {
     },
     /// A log line: names only, never helper text or payloads.
     Log(&'static str),
+    /// A log line about a failed song: MusicKit's reason from [`failure_code`], whether the song had played, and whether it
+    /// is loaded once more.
+    Failure {
+        code: String,
+        played: bool,
+        again: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +140,10 @@ struct Current {
     ended: bool,
     /// Started again after its end, and not reported Playing since: an end reported now is still the old one.
     replaying: bool,
+    /// It failed, so the helper has nothing to play until it is loaded again. Reports until then are not about it.
+    needs_load: bool,
+    /// The one load after a failure that the engine does by itself was used.
+    retried: bool,
     position_ms: u32,
 }
 
@@ -235,6 +248,46 @@ pub(crate) fn failure_reason(message: &str) -> UnavailableReason {
     }
 }
 
+/// The words of the player page's own closed list (`safeMessage`), for a failure MusicKit gave no reason code.
+const FAILURE_WORDS: [&str; 19] = [
+    "subscription",
+    "authorization",
+    "restricted",
+    "network",
+    "storefront",
+    "AbortError",
+    "NotAllowedError",
+    "NotSupportedError",
+    "SecurityError",
+    "InvalidStateError",
+    "TypeError",
+    "MediaError",
+    "MKError",
+    "NetworkError",
+    "OperationError",
+    "QuotaExceededError",
+    "NotReadableError",
+    "EncodingError",
+    "UnknownError",
+];
+
+/// The short code of a `playback-failed` for the log: MusicKit's reason code or a word of the closed list, else `none`.
+/// Nothing else of the message gets through, and a code with more than three digits could be an id, so it does not either.
+pub(crate) fn failure_code(message: &str) -> &str {
+    let word = message.split([':', ' ']).next().unwrap_or("");
+    let is_code = (2..=48).contains(&word.len())
+        && word.starts_with(|c: char| c.is_ascii_uppercase())
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && word.bytes().filter(u8::is_ascii_digit).count() <= 3;
+    if is_code || FAILURE_WORDS.contains(&word) {
+        word
+    } else {
+        "none"
+    }
+}
+
 impl AppleEngine {
     /// A command from the router's Apple route.
     pub(crate) fn player(
@@ -259,7 +312,12 @@ impl AppleEngine {
                 {
                     self.pending_since = Some(now);
                 }
-                if self.current.is_some() && !self.settled_as(now, Playback::Playing) {
+                if self.needs_load() {
+                    // The helper has no song to play. One that waits for its second try plays then.
+                    if self.reload.is_none() {
+                        self.send_load(now, helper, &mut out);
+                    }
+                } else if self.current.is_some() && !self.settled_as(now, Playback::Playing) {
                     self.transport(now, &HelperCommand::Play, helper, &mut out);
                 }
             }
@@ -268,6 +326,9 @@ impl AppleEngine {
                 self.want_playing = false;
                 self.pause_retries = 0;
                 self.pending_since = None;
+                if self.needs_load() {
+                    self.reload = None;
+                }
                 if let Some(current) = &mut self.current {
                     // A pause from the user clears any start confirmation; the next play needs a fresh one.
                     current.started = false;
@@ -279,6 +340,13 @@ impl AppleEngine {
                     && (was_playing || !self.settled_as(now, Playback::Paused))
                 {
                     self.transport(now, &HelperCommand::Pause, helper, &mut out);
+                }
+                self.feed_target(helper);
+            }
+            PlayerCommand::Seek { position_ms } if self.needs_load() => {
+                // The next load starts there.
+                if let Some(current) = &mut self.current {
+                    current.position_ms = position_ms;
                 }
                 self.feed_target(helper);
             }
@@ -323,6 +391,12 @@ impl AppleEngine {
             PlayerCommand::ResetSession => self.stop(now, helper, &mut out),
         }
         out
+    }
+
+    fn needs_load(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|current| current.needs_load)
     }
 
     /// The Apple item the engine plays now: its entry and catalog id.
@@ -596,6 +670,12 @@ impl AppleEngine {
                 event: Event::AuthStatus(auth),
                 reply_to,
             }) => self.on_auth(&auth, reply_to, &mut out),
+            Notice::Event(Received {
+                event: Event::Error(error),
+                reply_to,
+            }) if error.code == ErrorCode::PlaybackFailed => {
+                self.on_failed(now, &error.message, reply_to, helper, &mut out);
+            }
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
         }
         out
@@ -730,8 +810,6 @@ impl AppleEngine {
         }
         self.want_playing = window.playing;
         self.pending_seek = None;
-        self.seek_settle =
-            (window.position_ms > 0).then_some((window.position_ms, now + SEEK_SETTLE));
         self.current = Some(Current {
             entry: slot.entry,
             id,
@@ -740,6 +818,8 @@ impl AppleEngine {
             started: false,
             ended: false,
             replaying: false,
+            needs_load: false,
+            retried: false,
             position_ms: window.position_ms,
         });
         self.pending_since = window.playing.then_some(now);
@@ -752,9 +832,13 @@ impl AppleEngine {
         // A refusal of the load before this one says nothing any more.
         let old = std::mem::take(&mut self.load_ids);
         self.sent.retain(|(id, _)| !old.contains(id));
-        let Some(current) = &self.current else {
+        let Some(current) = &mut self.current else {
             return;
         };
+        current.accepted = false;
+        current.needs_load = false;
+        self.seek_settle =
+            (current.position_ms > 0).then_some((current.position_ms, now + SEEK_SETTLE));
         let mut commands = vec![HelperCommand::SetQueue {
             ids: vec![current.id.clone()],
             start_index: None,
@@ -908,6 +992,9 @@ impl AppleEngine {
 
     fn report_restarted(&mut self, out: &mut Vec<EngineOut>) {
         self.pending_since = None;
+        if self.needs_load() {
+            self.reload = None;
+        }
         if let Some(current) = &mut self.current {
             current.started = false;
         }
@@ -1017,7 +1104,7 @@ impl AppleEngine {
                 let matches = self
                     .current
                     .as_ref()
-                    .is_some_and(|current| current.id == track.id);
+                    .is_some_and(|current| current.id == track.id && !current.needs_load);
                 if matches
                     && let Some(current) = &mut self.current
                     && !current.accepted
@@ -1049,6 +1136,7 @@ impl AppleEngine {
             Event::Time(time) => {
                 if let Some(current) = &mut self.current
                     && current.accepted
+                    && !current.needs_load
                     && !current.ended
                 {
                     // Bounded: the helper's seconds are finite and at most a day.
@@ -1069,7 +1157,7 @@ impl AppleEngine {
                     )));
                 }
             }
-            Event::Error(error) => self.on_error(now, error.code, &error.message, helper, out),
+            Event::Error(error) => self.on_error(error.code, out),
             // A new ready page starts at MusicKit's own level; let a SetVolume send again instead of trusting an old report.
             Event::Ready(_) => {
                 self.reported_volume = None;
@@ -1099,7 +1187,7 @@ impl AppleEngine {
             let Some(current) = self.current.as_mut() else {
                 return;
             };
-            if !current.accepted || current.started || current.ended {
+            if !current.accepted || current.needs_load || current.started || current.ended {
                 return;
             }
             current.started = true;
@@ -1122,7 +1210,7 @@ impl AppleEngine {
         let Some((entry, position_ms, ended, started)) = self
             .current
             .as_ref()
-            .filter(|current| current.accepted)
+            .filter(|current| current.accepted && !current.needs_load)
             .map(|current| {
                 (
                     current.entry,
@@ -1193,65 +1281,103 @@ impl AppleEngine {
         }
     }
 
-    fn on_error(
+    /// MusicKit could not play the song, or could not carry out the command `reply_to` names.
+    fn on_failed(
         &mut self,
         now: Duration,
-        code: ErrorCode,
         message: &str,
+        reply_to: Option<u32>,
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
-        match code {
-            ErrorCode::PlaybackFailed => {
-                let Some(current) = &self.current else {
-                    return;
-                };
-                let reason = failure_reason(message);
-                let entry = current.entry;
-                // Names only: which MusicKit refusal it was, and for a restriction whether MusicKit's own web flag
-                // removed the song before Apple was asked.
-                out.push(EngineOut::Log(match reason {
-                    UnavailableReason::Restricted if message.ends_with("[web restrictions flag on]") => {
-                        "apple playback failed: restricted, MusicKit web restrictions flag on from Apple's sign-in answer"
-                    }
-                    UnavailableReason::Restricted
-                        if message.ends_with("[web restrictions flag on, storefront default]") =>
-                    {
-                        "apple playback failed: restricted, MusicKit storefront default kept after a sign-out, restart Banana"
-                    }
-                    UnavailableReason::Restricted if message.ends_with("[web restrictions flag off]") => {
-                        "apple playback failed: restricted by Apple, MusicKit web restrictions flag off"
-                    }
-                    UnavailableReason::Restricted => "apple playback failed: restricted",
-                    UnavailableReason::SubscriptionInactive => "apple playback failed: subscription",
-                    UnavailableReason::AuthorizationExpired => "apple playback failed: authorization",
-                    UnavailableReason::Connection => "apple playback failed: connection",
-                    UnavailableReason::NotInStorefront => "apple playback failed: storefront",
-                    _ => "apple playback failed: other",
-                }));
-                self.want_playing = false;
-                self.pending_since = None;
-                if let Some(current) = &mut self.current {
-                    current.started = false;
-                }
-                // Stop whatever MusicKit may still be playing (a failed setQueue can leave the previous queue active and
-                // a queued play would otherwise start it). The item stays paused and honestly unavailable in the core.
-                self.transport(now, &HelperCommand::Pause, helper, out);
-                self.feed_target(helper);
-                out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Failed {
-                    entry,
-                    reason,
-                })));
-                if reason == UnavailableReason::AuthorizationExpired {
-                    out.push(EngineOut::Event(AppleEvent::Account(AppleAccount::Expired)));
-                    // The card offers Sign in again. This is not a sign-out: the queue stays suspended with its
-                    // evidence, and a later signed out report from the helper is no change, so nothing is wiped.
-                    if self.signed_in == Some(true) {
-                        self.signed_in = Some(false);
-                        out.push(EngineOut::Event(self.status_event()));
-                    }
-                }
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        let reason = failure_reason(message);
+        let entry = current.entry;
+        // MusicKit often reports one failure twice: as an event, and as the answer to the play or load that ran into it.
+        // The second one must not use up the second try. Nor does an answer to a command from before this load, or a
+        // failure after the end, say anything about this song. The sign in and the subscription concern every song.
+        let passing = matches!(
+            reason,
+            UnavailableReason::Unknown | UnavailableReason::Connection
+        );
+        let of_account = matches!(
+            reason,
+            UnavailableReason::AuthorizationExpired | UnavailableReason::SubscriptionInactive
+        );
+        let earlier =
+            matches!((reply_to, self.load_ids.first()), (Some(id), Some(first)) if id < *first);
+        let waits = current.needs_load && self.reload.is_some();
+        if !of_account && (earlier || current.ended || (waits && passing)) {
+            out.push(EngineOut::Log(
+                "apple playback failure not about this load, ignored",
+            ));
+            return;
+        }
+        // Names only: which MusicKit refusal it was, and for a restriction whether MusicKit's own web flag
+        // removed the song before Apple was asked.
+        out.push(EngineOut::Log(match reason {
+            UnavailableReason::Restricted if message.ends_with("[web restrictions flag on]") => {
+                "apple playback failed: restricted, MusicKit web restrictions flag on from Apple's sign-in answer"
             }
+            UnavailableReason::Restricted
+                if message.ends_with("[web restrictions flag on, storefront default]") =>
+            {
+                "apple playback failed: restricted, MusicKit storefront default kept after a sign-out, restart Banana"
+            }
+            UnavailableReason::Restricted if message.ends_with("[web restrictions flag off]") => {
+                "apple playback failed: restricted by Apple, MusicKit web restrictions flag off"
+            }
+            UnavailableReason::Restricted => "apple playback failed: restricted",
+            UnavailableReason::SubscriptionInactive => "apple playback failed: subscription",
+            UnavailableReason::AuthorizationExpired => "apple playback failed: authorization",
+            UnavailableReason::Connection => "apple playback failed: connection",
+            UnavailableReason::NotInStorefront => "apple playback failed: storefront",
+            _ => "apple playback failed: other",
+        }));
+        let again = passing && self.want_playing && !current.retried;
+        out.push(EngineOut::Failure {
+            code: failure_code(message).to_owned(),
+            played: current.started,
+            again,
+        });
+        current.started = false;
+        current.needs_load = true;
+        self.pending_seek = None;
+        if again {
+            current.retried = true;
+            self.reload = Some(Reload::At(now + FAILED_RETRY));
+            // The time limit of a start runs on from the first try.
+            self.pending_since.get_or_insert(now);
+        } else {
+            self.reload = None;
+            self.want_playing = false;
+            self.pending_since = None;
+        }
+        // Stop whatever MusicKit may still be playing (a failed setQueue can leave the previous queue active and
+        // a queued play would otherwise start it). The item stays paused and honestly unavailable in the core, or loading
+        // when it gets a second try.
+        self.transport(now, &HelperCommand::Pause, helper, out);
+        self.feed_target(helper);
+        out.push(EngineOut::Event(AppleEvent::Report(if again {
+            PlayerReport::Loading { entry }
+        } else {
+            PlayerReport::Failed { entry, reason }
+        })));
+        if reason == UnavailableReason::AuthorizationExpired {
+            out.push(EngineOut::Event(AppleEvent::Account(AppleAccount::Expired)));
+            // The card offers Sign in again. This is not a sign-out: the queue stays suspended with its
+            // evidence, and a later signed out report from the helper is no change, so nothing is wiped.
+            if self.signed_in == Some(true) {
+                self.signed_in = Some(false);
+                out.push(EngineOut::Event(self.status_event()));
+            }
+        }
+    }
+
+    fn on_error(&mut self, code: ErrorCode, out: &mut Vec<EngineOut>) {
+        match code {
             ErrorCode::Busy => out.push(EngineOut::Log("apple helper busy")),
             // A play after a failed queue load was refused: the failed load already reported its reason, and the page and
             // the sign in are fine, so nothing changes here.
