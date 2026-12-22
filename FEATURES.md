@@ -35,6 +35,7 @@
 - Focus Up next with Alt+Shift+Q.
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
+- Spot songs Banana added automatically by the sparkle beside them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
