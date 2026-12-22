@@ -12,7 +12,7 @@ import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
 import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -439,7 +439,13 @@ document.addEventListener('keydown', e => {
  }
  if (rowTypeAheadKey(t, e)) return;
 });
-document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
+document.addEventListener('mouseup', e => {
+ if (e.button !== 3 && e.button !== 4) return;
+ e.preventDefault();
+ // Like Back and Forward on the keyboard, these leave the page alone while a dialog, full screen or the mini player covers it.
+ if (document.querySelector('dialog[open]') || fsOpen() || miniActive()) return;
+ if (e.button === 3) back(); else fwd();
+});
 bindSettingsDialog();
 bindShortcutSheet();
 initSliders();
@@ -488,7 +494,8 @@ $('#qSuggest').addEventListener('mousedown', e => e.preventDefault());
 $('#q').addEventListener('blur', e => { if (!e.relatedTarget || typeof e.relatedTarget.closest !== 'function' || !e.relatedTarget.closest('.search')) closeSuggest(); });
 $('#searchIcon').outerHTML = icon('search');
 renderSourcePill();
-loadLibrary(DEMO);
+// A desktop host sends the library, demo or real, so the made-up one is only for a page that has no host to ask.
+loadLibrary(servesLibrary ? {loading: true, local: true, artists: [], albums: [], songs: [], playlists: []} : DEMO);
 renderDemoNote();
 renderPlSearch();
 if (!live && store.settings.resume && store.resume && song(store.resume.song)) {

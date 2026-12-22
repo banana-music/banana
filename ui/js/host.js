@@ -35,6 +35,8 @@ export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE
 
 // Only this module talks to the desktop bridge. It also handles library transfers and settings.
 export const live = typeof window.banana === 'object' && window.banana !== null && typeof window.banana.onMessage === 'function';
+// A host that serves a library sends it itself, the demo one included.
+export const servesLibrary = live && typeof window.banana.requestLibrary === 'function';
 
 /* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
