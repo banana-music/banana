@@ -1,3 +1,4 @@
+import {drawAllRows} from './listRows.js';
 import {isSongPlayable} from './providers.js';
 import {addSongsToPlaylist, addedText, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
 import {likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
@@ -206,6 +207,7 @@ export function batchKeys(e) {
  if (mod && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
   const queue = !!(queueRow || t?.closest?.('#np .uplist, #fsQueue') || (inBar && sel.queue));
   if (!queue && t && t.closest && t.closest('#np, #fs, #mini, #bar, dialog, #menu')) return false;
+  if (!queue) drawAllRows();
   if (selectEvery(queue)) { e.preventDefault(); return true; }
   return false;
  }

@@ -1,6 +1,6 @@
 import test, {afterEach, beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-import {installEnv} from './env.mjs';
+import {installEnv, eachSong} from './env.mjs';
 
 const env = installEnv();
 const {browseStatus, onAddons, providerArtistState, resetAddons} = await import('../../ui/js/addons.js');
@@ -105,8 +105,8 @@ test('the artist page has the songs, the newest release first and the rest in sh
  const ctx = ctxs.get('spotifyArtist:' + BAND);
  assert.equal(ctx.ids.length, 2);
  A.playList(ctx.ids, 0, ctx.src);
- const calls = env.take().filter(([op]) => op === 'playNow' || op === 'playNext');
- assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.addon.id.slice(-1)]), [['playNow', 'V'], ['playNext', 'W']]);
+ const calls = eachSong(env.take().filter(([op]) => op === 'startList'));
+ assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.addon.id.slice(-1)]), [['startList', 'V'], ['startList', 'W']]);
  // Opening it again asks nobody.
  viewSpotifyArtist(BAND);
  assert.equal(sent.length, 1);

@@ -5,6 +5,21 @@ fn window(state: SignInWindow) -> WorkerMsg {
     notice(Event::SignInWindow(state))
 }
 
+/// An `authStatus` that names the command it answers.
+fn auth_reply(state: AuthState, reply_to: u32) -> WorkerMsg {
+    WorkerMsg::Notice(Notice::Event(Received {
+        event: Event::AuthStatus(AuthStatus {
+            configured: true,
+            state,
+            reason: None,
+        }),
+        reply_to: Some(reply_to),
+    }))
+}
+
+/// An id of the supervisor's own commands.
+const QUESTION: u32 = 0x8000_0007;
+
 fn restart_soon() -> WorkerMsg {
     WorkerMsg::Notice(Notice::RestartSoon)
 }
@@ -247,6 +262,37 @@ fn a_report_during_the_confirming_read_makes_it_start_again() {
             announce(&mut rig, &["i.two"]),
             expected,
             "changed {changed}"
+        );
+    }
+}
+
+/// The supervisor asks a silent player for its state. That it is still signed in is no news, before the read or during it.
+#[test]
+fn the_answer_to_the_supervisor_s_question_keeps_the_permission() {
+    let mut rig = signed_in();
+    rig.send(auth_reply(AuthState::SignedIn, QUESTION));
+    assert_eq!(announce(&mut rig, &["i.two"]), [fingerprint(&["i.two"])]);
+    library(&rig, &["i.three"]);
+    let mut out = rig.send(restart_soon());
+    out.extend(rig.send(auth_reply(AuthState::SignedIn, QUESTION)));
+    out.extend(rig.drain(Duration::from_millis(150)));
+    assert_eq!(told(&out), [fingerprint(&["i.three"])]);
+}
+
+/// Any other answer ends it: signed out, or signed in as the answer to a command of the listener.
+#[test]
+fn an_answer_that_says_more_than_the_same_sign_in_ends_the_permission() {
+    for (state, reply_to) in [
+        (AuthState::SignedOut, QUESTION),
+        (AuthState::Failed, QUESTION),
+        (AuthState::Authorizing, QUESTION),
+        (AuthState::SignedIn, 7),
+    ] {
+        let mut rig = signed_in();
+        rig.send(auth_reply(state, reply_to));
+        assert!(
+            announce(&mut rig, &["i.two"]).is_empty(),
+            "{state:?} {reply_to}"
         );
     }
 }

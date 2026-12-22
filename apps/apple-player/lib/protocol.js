@@ -110,6 +110,10 @@ function scrub(text) {
 // Apple's picture addresses can run past the blob limit (some artists' banners do), so their paths are left out of it.
 const ARTWORK_PATH_RE = /https:\/\/[a-z0-9-]+\.mzstatic\.com\/[A-Za-z0-9+/=_.{}-]*/g;
 
+// Lists of cards, where a missing item only hides a card. Never songs: a playlist read with one left out could later be
+// written back without it.
+const CARD_ROW_TYPES = ['library-albums', 'library-artists', 'library-playlists'];
+
 function looksSecret(text) {
   return JWT_LIKE_RE.test(text) || LONG_BLOB_RE.test(String(text).replace(ARTWORK_PATH_RE, ''));
 }
@@ -126,6 +130,16 @@ function artworkUrl(value) {
   if (u.protocol !== 'https:' || u.username || u.password || u.port) bad();
   if (!/^(?:[a-z0-9-]+\.)*mzstatic\.com$/.test(u.hostname)) bad();
   return u.href;
+}
+
+// The song playing keeps its event when its picture address is refused: only the picture is dropped. A whole refused
+// nowPlaying would leave a playing song reported as never started.
+function pictureOrNone(value) {
+  try {
+    return artworkUrl(value);
+  } catch (_) {
+    return null;
+  }
 }
 
 // The closed Home/Library browse list. Every shape names one GET endpoint; the helper builds its path and query from
@@ -392,7 +406,7 @@ function itemShape(item, withAlbum) {
   };
   if (withAlbum) {
     out.album = cleanText(item.album, 300);
-    out.artworkUrl = artworkUrl(item.artworkUrl);
+    out.artworkUrl = pictureOrNone(item.artworkUrl);
   }
   return out;
 }
@@ -519,8 +533,18 @@ function encodeEvent(op, payload, replyTo) {
     return { ok: false, code: op === 'apiResult' ? 'response-too-large' : 'too-large' };
   }
   // A filtered apiResult gets its own code, so the host can tell filtering from a malformed event.
-  if (looksSecret(line)) return { ok: false, code: op === 'apiResult' ? 'response-filtered' : 'bad-event' };
-  return { ok: true, line };
+  if (!looksSecret(line)) return { ok: true, line };
+  if (op !== 'apiResult') return { ok: false, code: 'bad-event' };
+  // One refused item of a list is left out, so it does not take the rest of the page with it. What is sent is checked again.
+  const rows = clean.data && clean.data.data;
+  if (Array.isArray(rows)) {
+    const kept = rows.filter((row) => !CARD_ROW_TYPES.includes(row && row.type) || !looksSecret(JSON.stringify(row)));
+    if (kept.length > 0 && kept.length < rows.length) {
+      line = JSON.stringify({ ...env, payload: { ...clean, data: { ...clean.data, data: kept } } });
+      if (!looksSecret(line)) return { ok: true, line, withheld: rows.length - kept.length };
+    }
+  }
+  return { ok: false, code: 'response-filtered' };
 }
 
 /** Validate an event from the page (already JSON.parsed): { op, payload, replyTo? }. */

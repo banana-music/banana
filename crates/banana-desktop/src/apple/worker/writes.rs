@@ -461,7 +461,7 @@ impl<P: HelperPort> Worker<P> {
                         return;
                     }
                     Some(Ok(details)) if details.can_edit == Some(false) => {
-                        Err(CatalogError::Refused)
+                        Err(CatalogError::Forbidden)
                     }
                     Some(Ok(details)) => self.catalog.rename_playlist(&playlist, &name, details),
                     // Nothing was sent, so a missing answer here is not an unknown outcome.
@@ -639,10 +639,12 @@ pub(super) fn failed(request: u32, write: &Write, error: &CatalogError) -> [Work
 /// What a failed change means for the listener. Only an answer that shows Apple did not do it counts as a refusal.
 pub(super) fn outcome(error: &CatalogError) -> AppleFavoriteResult {
     match error {
+        // Apple gave up waiting for the request, which does not show that it did nothing.
+        CatalogError::Status(408) => AppleFavoriteResult::Unconfirmed,
         CatalogError::Unauthorized
         | CatalogError::Forbidden
         | CatalogError::NotFound
-        | CatalogError::Refused
+        | CatalogError::Status(_)
         | CatalogError::InvalidRequest => AppleFavoriteResult::Refused,
         CatalogError::TooManyInFlight | CatalogError::Busy | CatalogError::RateLimited => {
             AppleFavoriteResult::AppleBusy

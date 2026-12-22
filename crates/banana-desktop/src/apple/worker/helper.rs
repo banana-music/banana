@@ -1,6 +1,7 @@
 //! Helper commands and notices, account resets and supervisor diagnostics.
 
 use super::*;
+use banana_apple::supervisor::is_supervisor_id;
 
 impl<P: HelperPort> Worker<P> {
     /// Everything the worker holds for the account that is signing out: its storefront, its work in flight and the images that
@@ -97,7 +98,14 @@ impl<P: HelperPort> Worker<P> {
             Notice::Event(received) => match &received.event {
                 Event::SignInWindow(window) => self.refresh.window(*window),
                 Event::AuthStatus(auth) => {
-                    self.refresh.account_reported();
+                    // The answer to the supervisor's own question that only repeats the sign-in is no news about the account.
+                    // Everything else is.
+                    let repeats = received.reply_to.is_some_and(is_supervisor_id)
+                        && auth.state == AuthState::SignedIn
+                        && self.signed_in;
+                    if !repeats {
+                        self.refresh.account_reported();
+                    }
                     let signed_in = auth.state == AuthState::SignedIn;
                     // The helper names no account. Another account's sign-in is always preceded by a sign-out or a restart of
                     // the helper, so a repeated "signed in" keeps everything; covers rely on that like the rest of this worker.
