@@ -99,6 +99,8 @@ struct Answers {
     search_status: Option<u16>,
     /// Catalog ids the storefront has.
     playable: Vec<&'static str>,
+    /// Items a songs lookup answers with besides those.
+    lookup_extra: Vec<Value>,
     /// Library song ids, in API order, and the status of a library read when it fails.
     library: Vec<&'static str>,
     library_status: Option<u16>,

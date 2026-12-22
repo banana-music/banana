@@ -773,7 +773,7 @@ impl HelperLink for Link {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
             };
-            let found: Vec<Value> = ids
+            let mut found: Vec<Value> = ids
                 .split(',')
                 .filter(|id| a.playable.contains(id))
                 .map(|id| {
@@ -787,6 +787,7 @@ impl HelperLink for Link {
                     item
                 })
                 .collect();
+            found.extend(a.lookup_extra.iter().cloned());
             answer(id, a.lookup_status, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))

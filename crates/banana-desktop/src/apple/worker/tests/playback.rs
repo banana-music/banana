@@ -97,6 +97,47 @@ fn upcoming_items_are_confirmed_or_rejected_by_a_catalog_lookup() {
     assert_eq!(rig.port.take(), ["setQueue", "play"]);
 }
 
+/// "Not in your region" is said only when the storefront's answer leaves the song out.
+#[test]
+fn a_lookup_answer_that_is_not_about_the_region_does_not_say_so() {
+    let item = |id: &str, plays: &str| {
+        json!({"id": id, "type": "songs", "attributes": {
+            "name": "Song", "artistName": "Artist", "playParams": {"id": plays, "kind": "song"}}})
+    };
+    let mut listed = item("a3", "a3");
+    listed["attributes"]["playParams"] = Value::Null;
+    for (extra, reason) in [
+        (listed, Some(UnavailableReason::Unknown)),
+        // Playback under another id, and another song than Banana asked for.
+        (item("a3", "a9"), None),
+        (item("a9", "a9"), None),
+    ] {
+        let mut rig = new_rig(&["a2"]);
+        rig.link.0.lock().unwrap().lookup_extra = vec![extra.clone()];
+        rig.send(load(
+            Some(slot(1, "a1")),
+            [Some(slot(3, "a3")), Some(slot(2, "a2"))],
+        ));
+        // The answers go out in the order of the queue, so nothing about the first song comes after the second.
+        let accepted = |e: &&AppleEvent| matches!(e, AppleEvent::Report(PlayerReport::Accepted { entry, .. }) if *entry == EntryId::from_raw(2));
+        let out = rig.until(|seen| events(seen).iter().any(|e| accepted(e)));
+        let said: Vec<_> = events(&out)
+            .into_iter()
+            .filter_map(|e| match e {
+                AppleEvent::Report(PlayerReport::Rejected { entry, reason, .. }) => {
+                    Some((*entry, *reason))
+                }
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = reason
+            .map(|reason| (EntryId::from_raw(3), reason))
+            .into_iter()
+            .collect();
+        assert_eq!(said, expected, "{extra}");
+    }
+}
+
 #[test]
 fn only_the_current_item_gets_art_and_each_image_is_fetched_once_at_a_time() {
     const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/a.jpg";

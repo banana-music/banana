@@ -95,6 +95,7 @@ fn an_item_without_play_params_is_unplayable_and_never_a_track() {
         assert_eq!(list.songs.len(), 1);
         assert_eq!(list.songs[0].track.title.as_str(), "Playable");
         assert_eq!((list.unplayable, list.malformed), (1, 0));
+        assert_eq!(list.unplayable_ids, ["100"]);
     }
 }
 

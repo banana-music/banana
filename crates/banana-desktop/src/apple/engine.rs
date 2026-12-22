@@ -12,8 +12,8 @@
 //!   `Ended` (W15: the next Apple item from its start, or nothing).
 //! * W15: scrub seeks are sent at most four times a second, the last one always; a play, pause or volume that matches the
 //!   settled reported state is not sent.
-//! * Upcoming Apple items are confirmed by a catalog lookup (`Accepted`, or `Rejected { NotInStorefront }`), through the
-//!   catalog boundary.
+//! * Upcoming Apple items are confirmed by a catalog lookup (`Accepted`, or `Rejected`), through the catalog boundary. Only a
+//!   song the listener's storefront does not have is `NotInStorefront`; see [`CatalogAnswer`].
 //! * `EngineRestarted` goes to the core only when the supervisor gives up (`Unavailable`), a restore could not resume the
 //!   music (the loss is older than the resume age limit), or the user retried after a failure. A restart that restored the
 //!   item is invisible to the core.
@@ -199,6 +199,18 @@ fn catalog_id(slot: &banana_core::player::WindowSlot) -> Option<String> {
     }
 }
 
+/// What the catalog said about one upcoming song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogAnswer {
+    Playable,
+    /// Apple lists the song but gives it no playback: withdrawn or not out yet, for example. That is not about the region.
+    NotPlayable,
+    /// The listener's storefront does not have the song.
+    Missing,
+    /// The answer holds something Banana could not read or did not ask for, which may be this song. The player finds out.
+    Unclear,
+}
+
 /// The reason for a `playback-failed`. The helper leads the message with MusicKit's own reason code when it has one
 /// (`CONTENT_RESTRICTED: Content restricted [web restrictions flag on]`); that code decides. Only a message without a known
 /// code falls back to words in MusicKit's text, which Apple may localise.
@@ -236,7 +248,7 @@ pub(crate) fn failure_reason(message: &str) -> UnavailableReason {
         UnavailableReason::Restricted
     } else if has(&["network", "connection", "offline", "timed out", "timeout"]) {
         UnavailableReason::Connection
-    } else if has(&["not available in", "storefront", "region"]) {
+    } else if has(&["storefront"]) {
         UnavailableReason::NotInStorefront
     } else {
         UnavailableReason::Unknown
@@ -612,7 +624,7 @@ impl AppleEngine {
         &mut self,
         rev: WindowRev,
         entry: EntryId,
-        playable: bool,
+        answer: CatalogAnswer,
     ) -> Vec<EngineOut> {
         let upcoming = self.next.iter().flatten().any(|(next, _)| *next == entry);
         if !upcoming {
@@ -623,16 +635,26 @@ impl AppleEngine {
                 *state = Lookup::Done;
             }
         }
-        let report = if playable {
-            PlayerReport::Accepted { rev, entry }
-        } else {
-            PlayerReport::Rejected {
-                rev,
-                entry,
-                reason: UnavailableReason::NotInStorefront,
-            }
+        let rejected = |reason| PlayerReport::Rejected { rev, entry, reason };
+        let (report, line) = match answer {
+            CatalogAnswer::Playable => (Some(PlayerReport::Accepted { rev, entry }), None),
+            CatalogAnswer::Missing => (
+                Some(rejected(UnavailableReason::NotInStorefront)),
+                Some("apple lookup: upcoming song not in this storefront"),
+            ),
+            CatalogAnswer::NotPlayable => (
+                Some(rejected(UnavailableReason::Unknown)),
+                Some("apple lookup: upcoming song listed without playback"),
+            ),
+            CatalogAnswer::Unclear => (
+                None,
+                Some("apple lookup: no clear answer for an upcoming song"),
+            ),
         };
-        vec![EngineOut::Event(AppleEvent::Report(report))]
+        line.map(EngineOut::Log)
+            .into_iter()
+            .chain(report.map(|report| EngineOut::Event(AppleEvent::Report(report))))
+            .collect()
     }
 
     /// A notice from the supervisor that is not a catalog reply.
