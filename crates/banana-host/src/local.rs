@@ -92,7 +92,7 @@ impl Local {
                 identity: song.identity.clone(),
                 library_id: None,
                 title: song.title.clone(),
-                artist: (*artist).clone(),
+                artist: song.performer.as_ref().unwrap_or(artist).clone(),
                 album: Some((*album).clone()),
                 duration_ms: (song.duration_ms != 0).then_some(song.duration_ms),
             };

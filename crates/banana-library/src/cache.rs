@@ -11,6 +11,9 @@ use std::{
 
 const MAX_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const CACHE_VERSION: u32 = 1;
+/// Which tags a scan reads. A song saved under a lower number is read again even when its file is unchanged, and
+/// keeps its old record until that works. Raising this does not empty the library, unlike `CACHE_VERSION`.
+pub(crate) const TAGS_READ: u8 = 1;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +36,8 @@ pub(crate) struct Record {
     pub stamp: Stamp,
     pub track: Result<Track, Failure>,
     pub folder_art: Option<String>,
+    #[serde(default)]
+    pub tags_read: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

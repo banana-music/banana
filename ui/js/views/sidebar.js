@@ -7,6 +7,7 @@ import {Lib, save, store} from '../state.js';
 import {artHtml} from '../ui/art.js';
 import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {icon, navIcon, serviceIcon, serviceStack} from '../ui/icons.js';
 import {bindListDrag, flipRows, isDragging, morphList, rowTops} from './sidebarMotion.js';
 
@@ -19,10 +20,11 @@ export function renderNav() {
  // return once. Rendering the same page again (a late cover, a list refresh) never replays it.
  const leavingLibrary = lastNavRoute === 'library' && route.name !== 'library';
  lastNavRoute = route.name;
- $('#nav').innerHTML = items.map(([r, label, ic]) => {
+ const nav = $('#nav');
+ keepFocus(nav, () => { nav.innerHTML = items.map(([r, label, ic]) => {
   const on = route.name === r;
   return '<button class="navitem" data-act="go" data-route="' + r + '"' + (on ? ' aria-current="page"' : '') + '>' + navIcon(ic, on, leavingLibrary && r === 'library') + '<span>' + label + '</span></button>';
- }).join('');
+ }).join(''); });
  syncSling();
 }
 export const PLS = {filter: '', open: false};

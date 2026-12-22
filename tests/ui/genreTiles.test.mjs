@@ -319,7 +319,7 @@ test('the styles carry the handoff numbers and turn the movement off for reduced
  for (const want of [
   'aspect-ratio:2/1', 'border-radius:14px', 'transition:transform 320ms cubic-bezier(.2,.8,.2,1)', 'translateX(calc(-1 * var(--page, 0) * (100% + var(--gt-gap))))',
   'width:calc((100% - (var(--gt-per) - 1) * var(--gt-gap)) / var(--gt-per))', '--gt-per:5', '@container main (max-width:1339px){.gtrow,.gtgridpage{--gt-per:4}}', '@container main (max-width:599px){.gtrow,.gtgridpage{--gt-per:1}}', '.srchead+.sec.gtrow{margin-top:0}', '.gtview{overflow:hidden;padding:4px;margin:-4px}', 'background:var(--s5);border-color:var(--q-div)', 'transition:background 160ms ease-out,border-color 160ms ease-out',
-  'outline:2px solid var(--accent);outline-offset:3px', 'top:36px;width:64px;height:64px;border-radius:8px', 'box-shadow:0 8px 20px rgba(0,0,0,.5)', 'transition:transform 200ms cubic-bezier(.2,.8,.2,1)',
+  'outline:2px solid var(--ring);outline-offset:3px', 'top:36px;width:64px;height:64px;border-radius:8px', 'box-shadow:0 8px 20px rgba(0,0,0,.5)', 'transition:transform 200ms cubic-bezier(.2,.8,.2,1)',
   '.gc.f1{right:58px;transform:rotate(-10deg)}', '.gc.f3{right:14px;transform:rotate(10deg)}', '.gc.f2{right:36px;transform:translateY(-4px)}',
   'translateX(-14px) rotate(-16deg)', 'translateX(14px) rotate(16deg)', 'translateY(-10px) scale(1.06)',
   'left:18px;top:0;bottom:0;width:48%', '-webkit-line-clamp:2', 'font:700 17px/1.2', 'font:600 13px/1.2', 'font:700 22px/1.2', 'font-size:26px', 'width:32px;height:32px', 'color:#4A453A'.replace('color:#4A453A', '--gt-off:#4A453A'),

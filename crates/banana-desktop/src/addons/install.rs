@@ -125,6 +125,9 @@ pub enum Failure {
     /// The release is signed and complete, and its manifest asks for something this Banana does not know: it needs a
     /// newer Banana. Nothing is replaced.
     Newer,
+    /// The release is below the add-on's lowest allowed version in the catalog: an old signed release served as the
+    /// newest. Nothing is downloaded and nothing on disk changes.
+    TooOld,
 }
 
 impl Failure {
@@ -135,6 +138,7 @@ impl Failure {
             Self::Signature => "badSignature",
             Self::Package => "badPackage",
             Self::Newer => "newerSchema",
+            Self::TooOld => "tooOld",
         }
     }
 }
@@ -243,6 +247,11 @@ impl Installer {
     pub fn check(&self, listed: &Official, addons_dir: &Path) -> Result<Option<String>, Failure> {
         let deadline = Instant::now() + CHECK_TIMEOUT;
         let newest = self.newest(listed, deadline)?;
+        // A release below the add-on's lowest allowed version is never offered, even when it is newer than what is
+        // installed. The installed add-on keeps working as it is.
+        if !listed.allows_install(&newest.index.version) {
+            return Ok(None);
+        }
         // Only a strictly newer version is news. A release at the installed version never is, even when the files on disk
         // differ from it: that is a repair, which the user asks for with Reinstall (`prepare` still does it).
         let installed = read_manifest(&addons_dir.join(listed.id))
@@ -310,6 +319,12 @@ impl Installer {
         // An update never goes back. A later version on disk was not checked against anything, so it gets no record.
         if is_later_installed(&folder, listed.id, &index.version) {
             return Ok(Prepared::UpToDate { signed: None });
+        }
+        // An old signed release served as the newest one is never freshly installed. A folder already holding a later
+        // version was handled above, and any installed add-on keeps working; this refuses a fresh install or a
+        // downgrade before anything is downloaded.
+        if !listed.allows_install(&index.version) {
+            return Err(Failure::TooOld);
         }
         // A folder that is exactly the release needs no download. Anything less, such as one file more, is replaced.
         if let Ok(release) = check_staged(&folder, listed, index) {
