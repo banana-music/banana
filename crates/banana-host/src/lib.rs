@@ -20,6 +20,7 @@ use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod addons;
 mod apple;
@@ -94,6 +95,8 @@ pub struct Router {
     levels_seen: Option<AudioLevels>,
     /// The full screen player is open, so the page wants the audio levels.
     watching_levels: bool,
+    /// When the sleep timer pauses, in milliseconds since 1970.
+    sleep_at: Option<u64>,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -202,6 +205,7 @@ impl Router {
             sound_seen: (None, Loudness::default()),
             levels_seen: None,
             watching_levels: false,
+            sleep_at: None,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -507,6 +511,7 @@ impl Router {
             locked,
             folders: self.roots.clone(),
             scan: self.scan,
+            library_rev: self.local.revision(),
             audio_output: self.audio_output(),
         }
     }
@@ -928,6 +933,10 @@ impl Router {
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
+            Inbound::SleepAt { at } => {
+                self.sleep_at = at;
+                return Vec::new();
+            }
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {
@@ -1050,6 +1059,7 @@ impl Router {
             self.last_audio_output = audio_output;
             outbound.push(Outbound::Settings(self.settings_snapshot()));
         }
+        self.pause_for_sleep(&mut outbound);
         self.local.drain_pages(&mut outbound);
         // The page shows where the loudness of the song playing comes from, and whether a
         // streaming source has locked the sound choices. Tell it when either changes.
@@ -1072,6 +1082,28 @@ impl Router {
             outbound.push(Outbound::AudioLevels(levels));
         }
         outbound
+    }
+
+    /// Pauses once when the sleep timer's time has come. Music that is already paused stays paused.
+    fn pause_for_sleep(&mut self, outbound: &mut Vec<Outbound>) {
+        let Some(at) = self.sleep_at else { return };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        if now < u128::from(at) {
+            return;
+        }
+        self.sleep_at = None;
+        if matches!(
+            self.session.snapshot(),
+            QueueSnapshot::Open {
+                current: Some(_),
+                playing: true,
+                ..
+            }
+        ) {
+            outbound.extend(self.relay(Inbound::Command(Command::TogglePlay)));
+        }
     }
 
     /// Wipe completions since the last call, for the app to coordinate.

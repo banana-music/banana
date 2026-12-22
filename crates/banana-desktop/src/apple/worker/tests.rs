@@ -40,6 +40,7 @@ mod browse_art;
 mod cache;
 mod catalog_search;
 mod diagnostics;
+mod evidence_refresh;
 mod fake_catalog;
 mod hires;
 mod mix;
@@ -348,7 +349,7 @@ fn new_rig(playable: &[&'static str]) -> Rig {
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let ring = Arc::clone(&diagnostics);
     let (tx, rx) = mpsc::channel();
-    let worker = Worker::new(
+    let mut worker = Worker::new(
         port.clone(),
         catalog,
         Box::new(move || ring.lock().unwrap().clone()),
@@ -358,6 +359,7 @@ fn new_rig(playable: &[&'static str]) -> Rig {
         },
         tx,
     );
+    worker.evidence_retry = Duration::from_millis(2);
     Rig {
         worker,
         rx,
@@ -884,7 +886,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let ring = Arc::clone(&diagnostics);
     let (tx, rx) = mpsc::channel();
-    let worker = Worker::new(
+    let mut worker = Worker::new(
         port.clone(),
         catalog,
         Box::new(move || ring.lock().unwrap().clone()),
@@ -894,6 +896,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
         },
         tx,
     );
+    worker.evidence_retry = Duration::from_millis(2);
     Rig {
         worker,
         rx,

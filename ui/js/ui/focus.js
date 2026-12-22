@@ -17,6 +17,27 @@ export function textSelection(el) {
  return {value: el.value, start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection};
 }
 
+/* Runs a redraw that replaces buttons inside `root` and puts keyboard focus back on the same control. A control whose label
+   or target changed with the song (the heart, the artist link) is found by what it does; one that is gone hands focus to
+   `fallback`, so it never drops to the top of the page. */
+const ACTION_ATTRS = ['data-act', 'data-route', 'data-ctl'];
+export function keepFocus(root, draw, fallback) {
+ const had = typeof document !== 'undefined' ? document.activeElement : null;
+ const key = had && typeof root?.contains === 'function' ? focusKey(root, had) : null;
+ let loose = '';
+ if (key) for (const a of ACTION_ATTRS) { const v = had.getAttribute(a); if (v !== null) loose += '[' + a + '="' + CSS.escape(v) + '"]'; }
+ if (loose) loose = had.tagName.toLowerCase() + loose;
+ draw();
+ if (!key) return;
+ const now = document.activeElement;
+ // The control is still there, or the redraw moved focus somewhere on purpose.
+ if (now && now !== document.body && (now !== had || had.isConnected !== false)) return;
+ for (const selector of [key, loose, fallback]) {
+  const el = selector ? root.querySelector(selector) : null;
+  if (el && !el.disabled && typeof el.focus === 'function') { el.focus({preventScroll: true}); return; }
+ }
+}
+
 /* Gives focus back to the control the key names, without scrolling. False when it is gone. */
 export function restoreFocus(root, key, text) {
  if (!key || typeof root?.querySelector !== 'function') return false;
