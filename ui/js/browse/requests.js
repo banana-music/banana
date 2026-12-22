@@ -1,6 +1,5 @@
 // Request scheduling, sidebar refreshes and recovery when the host retires a reference.
 
-import {song} from '../state.js';
 import {AP, appleConnected} from '../apple.js';
 import {live, send} from '../host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, sectionsFor, sidebarAppleRows} from '../logic/appleLibrary.js';
@@ -432,12 +431,6 @@ export function ensureLiked(filter = 'all') {
  const had = colOf('favorites');
  const e = ensureCol('favorites');
  if (!had && e && e.state === 'loading') announceLoading('liked');
-}
-/* Is this catalog song one of the account's Apple Music Favorites, as far as the pages read so far say? Banana's own likes
-   are a separate list: a heart is filled when the song is in either. */
-export function isAppleFavorite(catalog) {
- const e = colOf('favorites');
- return !!catalog && !!e && e.items.some(it => { const s = it.kind === 'song' && it.sid ? song(it.sid) : null; return !!s && !!s.identity && s.identity.catalog === catalog; });
 }
 /* Coming to Liked songs reads the Favorites again, unless they were asked for less than a minute ago. */
 export const FAVORITES_FRESH_MS = 60000;

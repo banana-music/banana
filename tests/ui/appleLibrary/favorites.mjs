@@ -141,12 +141,10 @@ test('Favorites states: empty, a host answering favoritesUnavailable, offline fa
  assert.equal(SIDEBAR.apple.connected, false);
 });
 
-test('a favorite that is also a Banana like is listed once, fills either heart test, and Liked songs reads again on return', () => {
+test('a favorite that is also a Banana like is listed once, and Liked songs reads again on return', () => {
  connectApple({ ...ALL, favorites: true });
  openLiked('all');
  page(lastId('favorites'), 'favorites', [songRow(61, { pos: 0, key: 'd0' }), songRow(62, { pos: 1, key: 'd1' })]);
- assert.equal(browse.isAppleFavorite('c61'), true);
- assert.equal(browse.isAppleFavorite('c99'), false);
  toggleLike(AB.cols.get('favorites').items[0].sid);
  renderView({ keepFocus: true });
  let parts = view().split('id="like-apple"');
