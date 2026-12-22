@@ -8,8 +8,15 @@ pub(super) enum Waiting {
     Storefront(u32, Pending<StorefrontId>, AfterStorefront),
     Search(u32, Pending<SongList>),
     /// The core page of an artist (top songs and albums, or only the top songs when that is all the helper could carry), for
-    /// the `Artist` request with this id.
-    Artist(u32, ArtistRead, CatalogId, Instant, Pending<AppleArtist>),
+    /// the `Artist` request with this id. The last read is the one of the optional views, when it was sent along.
+    Artist(
+        u32,
+        ArtistRead,
+        CatalogId,
+        Instant,
+        Pending<AppleArtist>,
+        Option<Pending<AppleArtist>>,
+    ),
     /// The optional views of a page whose core arrived: the latest release and the similar artists. The page goes out when
     /// this read settles, with them or, when it fails, without them. The flag marks a plain retry after Apple refused
     /// the editorial artwork extension.
@@ -99,12 +106,12 @@ impl<P: HelperPort> Worker<P> {
                     out.push(Self::search_failed(query_id, &error));
                 }
             },
-            Waiting::Artist(request, read, artist, started, pending) => {
+            Waiting::Artist(request, read, artist, started, pending, extras) => {
                 match pending.try_result() {
-                    None => self
-                        .waiting
-                        .push(Waiting::Artist(request, read, artist, started, pending)),
-                    Some(Ok(page)) => self.artist_core_ready(request, started, page, out),
+                    None => self.waiting.push(Waiting::Artist(
+                        request, read, artist, started, pending, extras,
+                    )),
+                    Some(Ok(page)) => self.artist_core_ready(request, started, page, extras, out),
                     // Too large for the helper: the top songs alone are asked for, so the page still opens.
                     Some(Err(CatalogError::ResponseTooLarge))
                         if read == ArtistRead::Full
@@ -128,6 +135,7 @@ impl<P: HelperPort> Worker<P> {
                                 artist,
                                 started,
                                 pending,
+                                extras,
                             )),
                             Err(error) => out.push(Self::artist_failed(request, &error)),
                         }

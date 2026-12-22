@@ -302,10 +302,16 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
     let handle = banana_apple::supervisor::start(config, tokens).ok()?;
     let commander = handle.sender();
     let handle = Arc::new(Mutex::new(handle));
-    let notices = tx.clone();
-    let catalog = Catalog::new(SharedHandle(Arc::clone(&handle)), move |notice| {
-        let _ = notices.send(WorkerMsg::Notice(notice));
-    })
+    let (notices, answers) = (tx.clone(), tx.clone());
+    let catalog = Catalog::new(
+        SharedHandle(Arc::clone(&handle)),
+        move |notice| {
+            let _ = notices.send(WorkerMsg::Notice(notice));
+        },
+        move || {
+            let _ = answers.send(WorkerMsg::Answered);
+        },
+    )
     .ok()?;
     let diagnostics = Box::new(move || lock(&handle).diagnostics());
     let worker = Worker::new(

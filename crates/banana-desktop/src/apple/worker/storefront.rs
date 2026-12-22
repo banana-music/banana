@@ -67,12 +67,21 @@ impl<P: HelperPort> Worker<P> {
             AfterStorefront::Artist(request, artist, started) => {
                 match self.catalog.artist(storefront, &artist) {
                     Ok(pending) => {
+                        // The optional views are read at the same time: the page waits for both, so this saves a whole round
+                        // trip. One background read, such as the count of a playlist, may be under way too. That is no more
+                        // at once than this read next to two of those, and one catalog slot stays free for Play.
+                        let extras = (started.elapsed() < self.artist_policy.page_budget
+                            && self.catalog.in_flight() < 3
+                            && self.browse_in_flight() < 2)
+                            .then(|| self.catalog.artist_extras(storefront, &artist).ok())
+                            .flatten();
                         self.waiting.push(Waiting::Artist(
                             request,
                             ArtistRead::Full,
                             artist,
                             started,
                             pending,
+                            extras,
                         ));
                     }
                     Err(error) => out.push(Self::artist_failed(request, &error)),
