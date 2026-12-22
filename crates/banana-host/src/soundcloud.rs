@@ -339,9 +339,11 @@ impl SoundCloud {
                     if unavailable {
                         self.commands.push(PlayerCommand::ResetSession);
                     } else {
+                        // The song after it only when this player has it too: the regular engine takes over otherwise.
+                        let next = window.next[0].clone().filter(is_soundcloud);
                         self.commands.push(PlayerCommand::LoadWindow(PlayerWindow {
                             current: Some(slot.clone()),
-                            next: [None, None],
+                            next: [next, None],
                             ..window.clone()
                         }));
                     }
@@ -691,7 +693,9 @@ mod tests {
             .collect();
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].current.as_ref().unwrap().track, songs[0]);
-        assert_eq!(windows[0].next, [None, None]);
+        // It is told which one comes next, and nothing after that.
+        assert_eq!(windows[0].next[0].as_ref().unwrap().track, songs[1]);
+        assert_eq!(windows[0].next[1], None);
     }
 
     #[test]
