@@ -1,7 +1,7 @@
 import {A, L, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
-import {appleText, canSuggest, fieldTag, fold, localGenres, lyricText, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
+import {appleText, canSuggest, fieldTag, fold, localGenres, lyricHolds, lyricText, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {PILLS, PILL_MIN_VALUES, emptyPills, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
@@ -233,7 +233,7 @@ function catalog(q) {
   const pop = Math.max(0,30-2*index);
   if (kind === 'song') {
    const s = song(it.sid);
-   if (s && it.availability === 'playable') songs.push({id:it.sid,lyric:lyricText(q) ? it.lyric : undefined,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop,year:it.year || ''});
+   if (s && it.availability === 'playable') songs.push({id:it.sid,lyric:lyricText(q) && lyricHolds(q,it.lyric) ? it.lyric : undefined,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop,year:it.year || ''});
    return;
   }
   const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,artToken:it.artToken,src:'apple',pop,catalogId};

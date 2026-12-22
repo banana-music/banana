@@ -67,9 +67,20 @@ export function lyricText(raw) {
   const value = p.tags.filter(t => t.field === 'lyrics').map(t => t.value).join(' ');
   return plain(value).length >= 2 ? value : '';
  }
- const found = words(p.freeText);
- const unspaced = found.length === 1 && found[0].length >= 4 && /[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]/.test(found[0]);
- return found.length >= 3 || unspaced ? p.freeText : '';
+ return words(p.freeText).length >= 3 || unspaced(p.freeText) ? p.freeText : '';
+}
+const unspaced = text => !/\s/.test(text.trim()) && text.trim().length >= 4 && /[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]/.test(text);
+
+/* Apple picks its own matching line, which may share a single word with what was typed. Unless a lyrics: tag asks for
+   lyrics, the line must hold two different typed words; the last one may still be half typed. */
+export function lyricHolds(raw, line) {
+ const p = parseSearchQuery(raw);
+ if (p.lyrics) return true;
+ const joined = s => words(String(s ?? '').replace(/['\u2019]/g, ''));
+ if (unspaced(p.freeText)) return String(line ?? '').includes(p.freeText.trim());
+ const typed = joined(p.freeText), have = joined(line);
+ const held = typed.filter((t, i) => have.some(h => h === t || (i === typed.length - 1 && t.length >= 3 && h.startsWith(t))));
+ return new Set(held).size >= 2;
 }
 
 export function fieldTag(field, value) {

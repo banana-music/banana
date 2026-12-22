@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 import {search} from '../../ui/js/logic/searchRanking.js';
-import {appleText, FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, lyricText, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
+import {appleText, FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, lyricHolds, lyricText, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
 
 const env = installEnv();
 const {resultsHtml, viewSearch} = await import('../../ui/js/views/search.js');
@@ -276,4 +276,16 @@ test('a lyrics answer is taken only for the newest request, and kept by its text
  reply(72, 'b');
  assert.deepEqual([...L.lyricsAnswers.get('made up words').hits.keys()], ['a'], 'going Back finds the earlier songs');
  assert.deepEqual([...L.lyrics.hits.keys()], ['b']);
+});
+
+test("Apple's matching line must hold two typed words, unless a lyrics: tag asks", () => {
+ const line = "Don't count the paper lanterns";
+ assert.equal(lyricHolds('lanterns over water', line), false, 'one shared word is too weak');
+ assert.equal(lyricHolds('lanterns lanterns water', line), false, 'the same word twice is one word');
+ assert.equal(lyricHolds('dont count them', line), true);
+ assert.equal(lyricHolds('the river pap', line), true, 'the last word may be half typed');
+ assert.equal(lyricHolds('pap river the', line), false, 'an earlier word may not');
+ assert.equal(lyricHolds('lyrics: lanterns', line), true);
+ assert.equal(lyricHolds('paper lantern night', undefined), false);
+ assert.equal(lyricText('\u304c\u3063\u3053\u3046'), '\u304c\u3063\u3053\u3046', 'voiced kana stay one word');
 });
