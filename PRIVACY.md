@@ -6,7 +6,7 @@ This policy explains what the Banana app does with information. It describes the
 
 ## Coming changes
 
-Banana plans the changes below. They are not in effect yet, and none of them takes effect before [START DATE: 30 days after this notice is merged into main].
+Banana plans the changes below. They are not in effect yet, and none of them takes effect before January 21, 2027.
 
 - **Lyrics online:** a new **Find lyrics online** setting, off by default. When you turn it on and lyrics are on screen, Banana will send the song's title, artist, album and length over HTTPS to LRCLIB (`lrclib.net`). LRCLIB will see your IP address, and the request names Banana and its version. No file paths or names are sent, and lyrics stay in memory until Banana closes.
 - **Lyrics on Discord:** a new option to show lyric lines on your Discord profile, off by default. With it and Discord sharing on, the lyric lines will go to Discord as part of the card. With **Find lyrics online** also on, Banana will look up lyrics from LRCLIB for the card even while the lyrics view is closed.
