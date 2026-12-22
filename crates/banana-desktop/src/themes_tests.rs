@@ -125,6 +125,29 @@ fn the_sample_theme_is_accepted() {
     assert!(theme.colors.len() > 30);
 }
 
+/// Blackout is part of the page, so nothing checks it when Banana runs. It has to pass the rules for everybody's themes here.
+#[test]
+fn blackout_passes_the_rules_for_every_theme() {
+    let file = repo("ui/js/logic/blackout.js");
+    let body = file.split_once("BLACKOUT_FILE = ").unwrap().1;
+    let body = body.split_once("\n};").unwrap().0.to_owned() + "}";
+    let theme = parse(body.as_bytes(), "blackout").unwrap();
+    assert_eq!(
+        (theme.name.as_str(), theme.base),
+        ("Blackout", ThemeBase::Dark)
+    );
+    // The page uses the values as they stand there, in the one form the host sends.
+    let own: ThemeFile = serde_json::from_str(&body).unwrap();
+    for (name, value) in &own.colors {
+        assert_eq!(value.as_str(), Some(theme.colors[name.as_str()].as_str()));
+    }
+    for name in ["--bg", "--side-bg", "--np-bg", "--bar-bg", "--s1"] {
+        assert_eq!(theme.colors[name], "#000000", "{name}");
+    }
+    // A folder can't take the id the page gives it.
+    assert!(!is_id("banana:blackout"));
+}
+
 #[test]
 fn colors_are_plain_hex_and_come_out_in_one_form() {
     let colors =
@@ -241,6 +264,9 @@ fn the_other_fields_are_checked() {
         ("name", json!("  ")),
         ("name", json!("x".repeat(61))),
         ("name", json!("Sea\u{202e}gnp")),
+        ("name", json!("Sea\u{61c}gnp")),
+        ("name", json!("Sea\u{ad}gnp")),
+        ("name", json!("Sea\u{180e}gnp")),
         ("author", json!("a\nb")),
         ("version", json!("")),
         ("version", json!("1 0")),
