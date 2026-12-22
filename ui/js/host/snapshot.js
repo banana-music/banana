@@ -3,7 +3,7 @@ import {onPlayerChange} from '../player/nowplaying.js';
 import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
-import {onLinkQueued, scSong} from '../soundcloud.js';
+import {dropLeftSongs, onLinkQueued, scSong} from '../soundcloud.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../apple.js';
 import {onQueueSnapshot} from '../radio.js';
 import {settleQueueArt} from '../ui/artRegistry.js';
@@ -53,6 +53,7 @@ export function applySnapshot(p) {
  // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
  // that changes the song (those default to Next).
  if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
+ dropLeftSongs([S.cur, ...S.up]);
  const queueArtChanged = endQueueArt(), artChanged = settleQueueArt() || queueArtChanged;
  if (open) onLinkQueued([p.current].concat(p.picks || [], p.lane || [], p.tail || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
