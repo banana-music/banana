@@ -115,6 +115,52 @@ export function tagMatches(kind, item, tag) {
  return qWords.length > 0 && fields.some(text => coversWords(text, qWords));
 }
 
+/* For each value, how many items tagMatches() would accept for {field, value}. The items are walked once, not once per
+   value: a large library offers hundreds of artists over thousands of songs. */
+export function countTagMatches(field, values, items) {
+ if (field === 'year') {
+  const years = new Map();
+  for (const item of items) { const y = Number(item.year); years.set(y, (years.get(y) || 0) + 1); }
+  return values.map(value => {
+   const range = parseYearFilter(value);
+   if (!range) return 0;
+   let n = 0;
+   for (const [y, count] of years) if (Number.isInteger(y) && y >= range.from && y <= range.to) n += count;
+   return n;
+  });
+ }
+ // Items with the same text in the field match the same values, so each distinct text is checked once.
+ const groups = new Map();
+ for (const item of items) {
+  const fields = textFields(item.kind, item, field).map(v => String(v ?? '')).filter(v => fold(v));
+  if (!fields.length) continue;
+  const key = fields.join('\u0000');
+  const group = groups.get(key);
+  if (group) group.n++;
+  else groups.set(key, {fields, n: 1});
+ }
+ // A value can only match a text that has a word starting with the value's first word.
+ const byFirst = new Map();
+ const queries = values.map(value => words(value));
+ queries.forEach((qWords, i) => {
+  if (!qWords.length) return;
+  const list = byFirst.get(qWords[0]);
+  if (list) list.push(i);
+  else byFirst.set(qWords[0], [i]);
+ });
+ const counts = values.map(() => 0);
+ for (const {fields, n} of groups.values()) {
+  const candidates = new Set();
+  for (const text of fields) {
+   for (const word of words(text)) {
+    for (let end = 1; end <= word.length; end++) for (const i of byFirst.get(word.slice(0, end)) || []) candidates.add(i);
+   }
+  }
+  for (const i of candidates) if (fields.some(text => coversWords(text, queries[i]))) counts[i] += n;
+ }
+ return counts;
+}
+
 export function matchesAllFields(kind, item, tags) {
  if (!tags || !tags.length) return true;
  return tags.every(tag => tagMatches(kind, item, tag));
