@@ -1726,11 +1726,33 @@ impl Session {
             .collect();
         let title = title.unwrap_or(first);
         if placement == SoundCloudPlacement::Now {
+            // A new start like any other: the songs Autoplay picked leave, and one Undo step puts everything back.
+            let (previous, playing, position_ms) =
+                (self.queue.current.clone(), self.playing, self.position_ms);
+            let autos = self.take_autoplay();
             let current = entries.remove(0);
+            let started = current.id;
+            let rest = entries.iter().map(|entry| entry.id).collect();
             for (at, entry) in entries.into_iter().enumerate() {
                 self.queue.picks.insert(at, entry);
             }
             self.start(current, true, changes);
+            if let Some(autos) = autos {
+                let count = autos.len() as u32;
+                let undo = self.record(
+                    UndoLabel::AutoplayCleared { count },
+                    UndoAction::RestoreStart {
+                        started,
+                        previous,
+                        playing,
+                        position_ms,
+                        autos,
+                        taken: None,
+                        source: Some(Box::new(UndoAction::RemoveInserted { entries: rest })),
+                    },
+                );
+                changes.say(NoticeKind::AutoplayCleared { count }, undo);
+            }
             return;
         }
         let undo = self.record(
