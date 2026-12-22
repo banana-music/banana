@@ -37,10 +37,12 @@ pub struct OnlineRequest {
 pub(super) enum Online {
     #[default]
     Idle,
-    /// Waiting for the song to have really started.
+    /// Waiting for the song to have really started, and then for the page to ask again: it does so only while lyrics
+    /// are on screen, so nothing is sent once they are closed.
     Waiting {
         request: OnlineRequest,
         since: Option<u64>,
+        started: bool,
     },
     /// Due, and not yet taken by the shell.
     Due(OnlineRequest),
@@ -69,6 +71,14 @@ impl Router {
             return Vec::new();
         }
         if self.online.entry() == Some(entry) {
+            if let Online::Waiting {
+                request,
+                started: true,
+                ..
+            } = &self.online
+            {
+                self.online = Online::Due(request.clone());
+            }
             return vec![searching(entry)];
         }
         match track.identity {
@@ -152,12 +162,11 @@ impl Router {
         }]
     }
 
-    /// Called on every tick: a waiting lookup becomes due once its song has played long enough.
+    /// Called on every tick: marks a waiting lookup once its song has played long enough.
     pub(super) fn tick_online_lyrics(&mut self, now_ms: u64) {
-        let Online::Waiting { request, since } = &self.online else {
+        let Some(entry) = self.online.entry() else {
             return;
         };
-        let (entry, since) = (request.entry, *since);
         let playing = match self.session.snapshot() {
             QueueSnapshot::Open {
                 current: Some(view),
@@ -170,17 +179,9 @@ impl Router {
                 return;
             }
         };
-        let since = playing.then(|| since.unwrap_or(now_ms));
-        let Online::Waiting {
-            request,
-            since: kept,
-        } = &mut self.online
-        else {
-            return;
-        };
-        *kept = since;
-        if since.is_some_and(|since| now_ms.saturating_sub(since) >= STARTED_MS) {
-            self.online = Online::Due(request.clone());
+        if let Online::Waiting { since, started, .. } = &mut self.online {
+            *since = playing.then(|| since.unwrap_or(now_ms));
+            *started = since.is_some_and(|since| now_ms.saturating_sub(since) >= STARTED_MS);
         }
     }
 
@@ -214,6 +215,7 @@ impl Router {
                 duration_secs,
             },
             since: None,
+            started: false,
         };
         searching(entry)
     }

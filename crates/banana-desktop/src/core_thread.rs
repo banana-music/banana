@@ -1211,6 +1211,9 @@ fn run(
                 }
             }
         }
+        if let Some(worker) = &online_lyrics {
+            worker.allow(router.preferences().online_lyrics);
+        }
         if let Some(request) = router.take_online_lyrics_request() {
             let entry = request.entry;
             match &online_lyrics {

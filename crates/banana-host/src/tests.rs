@@ -235,6 +235,10 @@ mod wave5_local {
         assert_eq!(said(&again), Some(Some(LyricsOnline::Searching)));
         assert!(router.take_lyrics_request().is_none());
         router.tick(12_000);
+        // Nothing goes until the page asks again, which it does only while lyrics are on screen.
+        router.tick(60_000);
+        assert!(router.take_online_lyrics_request().is_none());
+        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
         let request = router.take_online_lyrics_request().expect("due");
         assert_eq!(
             (request.entry, request.duration_secs, request.names.album),
@@ -263,6 +267,7 @@ mod wave5_local {
         router.finish_lyrics(entry, None, names());
         router.tick(0);
         router.tick(2_000);
+        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
         router.take_online_lyrics_request().expect("due");
         ui(
             &mut router,

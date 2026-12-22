@@ -11,7 +11,7 @@ import {esc} from '../ui/dom.js';
    and a new line only moves classes, never the list.
    Synced lyrics follow the clock (position()), so seek, pause and Repeat one need nothing of their own. A scroll by hand
    pauses following for a few seconds, or until the current line is scrolled back into reach or a line is clicked. */
-export const LYRIC_LINES = 2000, LYRIC_CHARS = 500, ASKS = 3, RETRY_MS = 1500, FOLLOW_AFTER_MS = 4000, TICK_MS = 150;
+export const LYRIC_LINES = 2000, LYRIC_CHARS = 500, ASKS = 3, RETRY_MS = 1500, PING_MS = 1000, FOLLOW_AFTER_MS = 4000, TICK_MS = 150;
 /* Where the current line rests, as a share of the view's height, and the band in which a scroll by hand counts as back. */
 const REST = .38, BACK = [.2, .6];
 
@@ -68,6 +68,18 @@ function ask() {
  if (song.timer && typeof song.timer.unref === 'function') song.timer.unref();
 }
 
+/* The app sends a lookup only when asked again after the song has started, so ask while lyrics are on screen and not
+   otherwise: closed or hidden lyrics send nothing. */
+function ping() {
+ clearTimeout(song.timer);
+ song.timer = setTimeout(() => {
+  if (song.status !== 'loading' || song.online !== 'searching') return;
+  if (views.some(v => v.visible())) send('requestLyrics', {entry: song.entry});
+  ping();
+ }, PING_MS);
+ if (song.timer && typeof song.timer.unref === 'function') song.timer.unref();
+}
+
 /* Starts over when the song changed since the lyrics were last asked for. */
 function want() {
  const key = songKey();
@@ -84,6 +96,7 @@ export function onLyrics(p) {
  // While the app looks online a second answer follows, so nothing is asked again meanwhile.
  song.online = p.online === 'searching' || p.online === 'unreachable' ? p.online : '';
  song.status = song.online === 'searching' && !song.data ? 'loading' : 'ready';
+ if (song.status === 'loading') ping();
  song.version++;
  redraw();
 }
@@ -179,6 +192,11 @@ function createView(variant) {
   get element() { return el; },
   get on() { return on; },
   get following() { return following; },
+  /* On screen: open, and not in a hidden panel or window. */
+  visible() {
+   if (!on || !el || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return false;
+   return typeof el.getClientRects !== 'function' || el.getClientRects().length > 0;
+  },
   /* Before the host's markup is replaced: remember the scroll and focus the move would lose. */
   keep() {
    if (!on || !el) return;

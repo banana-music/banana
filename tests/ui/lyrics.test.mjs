@@ -124,3 +124,26 @@ test('an unreachable LRCLIB is not reported as a song without lyrics, and openin
 test('a file’s own lyrics carry no credit', () => {
   assert.equal(lyrics.cleanLyrics({ source: 'file', plain: ['mine'] }).source, undefined);
 });
+
+test('while looking, the page asks again only as long as lyrics are on screen', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  toggleNPLyrics(false);
+  play(6);
+  env.take();
+  toggleNPLyrics(true);
+  assert.deepEqual(asked(), [6]);
+  onBridge({ op: 'lyrics', payload: { entry: 6, lyrics: null, online: 'searching' } });
+  t.mock.timers.tick(lyrics.PING_MS);
+  assert.deepEqual(asked(), [6]);
+  toggleNPLyrics(false);
+  env.take();
+  t.mock.timers.tick(lyrics.PING_MS * 5);
+  assert.deepEqual(asked(), [], 'closed lyrics ask nothing, so nothing is looked up');
+  toggleNPLyrics(true);
+  t.mock.timers.tick(lyrics.PING_MS);
+  assert.deepEqual(asked(), [6]);
+  onBridge({ op: 'lyrics', payload: { entry: 6, lyrics: null } });
+  t.mock.timers.tick(lyrics.PING_MS * 5);
+  assert.deepEqual(asked(), [], 'an answer ends the asking');
+  toggleNPLyrics(false);
+});

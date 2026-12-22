@@ -8,7 +8,11 @@ use std::{
     hash::{BuildHasher, RandomState},
     io,
     panic::{self, AssertUnwindSafe},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -28,6 +32,7 @@ pub type Outcome = Result<Option<Lyrics>, ()>;
 
 pub struct OnlineLyrics {
     jobs: mpsc::Sender<(EntryId, Song)>,
+    allowed: Arc<AtomicBool>,
 }
 
 impl OnlineLyrics {
@@ -42,6 +47,8 @@ impl OnlineLyrics {
         report: impl Fn(EntryId, Outcome) -> bool + Send + 'static,
     ) -> io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<(EntryId, Song)>();
+        let allowed = Arc::new(AtomicBool::new(true));
+        let switch = Arc::clone(&allowed);
         thread::Builder::new()
             .name("banana-lrclib".into())
             .spawn(move || {
@@ -50,6 +57,10 @@ impl OnlineLyrics {
                 while let Ok(mut job) = queue.recv() {
                     while let Ok(newer) = queue.try_recv() {
                         job = newer;
+                    }
+                    // A job queued before the switch was turned off is not sent.
+                    if !switch.load(Ordering::SeqCst) {
+                        continue;
                     }
                     let (entry, song) = job;
                     let outcome = if let Some(kept) = cache.answers.get(&song) {
@@ -76,7 +87,12 @@ impl OnlineLyrics {
                     }
                 }
             })?;
-        Ok(Self { jobs })
+        Ok(Self { jobs, allowed })
+    }
+
+    /// Follows the listener's switch.
+    pub fn allow(&self, on: bool) {
+        self.allowed.store(on, Ordering::SeqCst);
     }
 
     pub fn find(&self, entry: EntryId, song: Song) {
@@ -174,6 +190,32 @@ mod tests {
         lyrics.find(entry(), song("two"));
         assert_eq!(next(&answers), Err(()));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_job_still_queued_when_the_switch_goes_off_is_not_sent() {
+        let (started, starts) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (tx, answers) = mpsc::channel();
+        let lyrics = OnlineLyrics::spawn_with(
+            move |song| {
+                let _ = started.send(song.title.clone());
+                let _ = released.recv_timeout(Duration::from_secs(10));
+                Answer::Missing
+            },
+            move |_, outcome| tx.send(outcome).is_ok(),
+        )
+        .expect("a thread");
+        lyrics.find(entry(), song("one"));
+        assert_eq!(
+            starts.recv_timeout(Duration::from_secs(10)).as_deref(),
+            Ok("one")
+        );
+        lyrics.find(entry(), song("two"));
+        lyrics.allow(false);
+        release.send(()).expect("the worker");
+        assert_eq!(next(&answers), Ok(None));
+        assert!(starts.recv_timeout(Duration::from_secs(2)).is_err());
     }
 
     #[test]
