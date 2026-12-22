@@ -2438,3 +2438,52 @@ fn keep_your_queue_counts_only_the_listener_s_songs_and_start_instead_takes_the_
     );
     assert_eq!(up(&s), ["P2", "Mine"]);
 }
+
+#[test]
+fn after_a_restart_banana_s_picks_are_still_known_and_leave_on_a_new_start() {
+    let mut s = session();
+    restore(&mut s, Some(1), 0, &[2]);
+    command(
+        &mut s,
+        Command::AppendAutoplay {
+            track: local_track(3),
+        },
+    );
+    let (_, _, saved) = s.resume_state(10).unwrap();
+    assert_eq!(saved.auto, [1]);
+
+    let mut s = session();
+    s.handle(Input::RestorePaused {
+        current: Some(local_track(1)),
+        position_ms: 0,
+        up_next: vec![local_track(2), local_track(3)],
+        auto: saved.auto,
+        shuffle: false,
+        repeat: RepeatMode::Off,
+    });
+    command(
+        &mut s,
+        Command::PlayNow {
+            track: local_track(4),
+            origin: Origin::Pick,
+        },
+    );
+    assert_eq!(up(&s), ["L2"]);
+}
+
+#[test]
+fn starting_a_soundcloud_song_takes_banana_s_picks_out() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    command(
+        &mut s,
+        Command::QueueSoundCloud {
+            track: track("Cloud"),
+            thumbnail_url: None,
+            placement: SoundCloudPlacement::Now,
+        },
+    );
+    assert_eq!(now(&s), "Cloud");
+    assert!(up(&s).is_empty());
+}
