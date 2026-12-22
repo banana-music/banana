@@ -31,6 +31,11 @@ pub enum WidgetCommand {
         permalink: Permalink,
         volume: u8,
     },
+    /// Loads the player of the song that comes next, so that song's `Load` finds it ready. It plays nothing and reports
+    /// nothing until then.
+    Prepare {
+        permalink: Permalink,
+    },
     Play,
     Pause,
     Seek {

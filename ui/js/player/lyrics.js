@@ -149,12 +149,17 @@ function createView(variant) {
   resume = setTimeout(follow, FOLLOW_AFTER_MS);
   if (resume && typeof resume.unref === 'function') resume.unref();
  }
+ /* The panel fades its top edge only while lines are scrolled past it (lyrics.css). */
+ function edge() { if (moves) el.classList.toggle('is-scrolled', el.scrollTop > 1); }
  function scrolled() {
+  edge();
   if (following) return;
   pause();
   const node = nodeAt(current); if (!node) return;
-  const at = (node.offsetTop + node.offsetHeight / 2 - el.scrollTop) / (el.clientHeight || 1);
-  if (at < BACK[0] || at > BACK[1]) away = true;
+  const height = el.clientHeight || 1, at = (node.offsetTop + node.offsetHeight / 2 - el.scrollTop) / height;
+  // The panel's first lines rest above the band, with the list at its top: there the top is where following would be.
+  const back = moves && node.offsetTop <= height * FOCUS ? el.scrollTop <= 1 : at >= BACK[0] && at <= BACK[1];
+  if (!back) away = true;
   else if (away) follow();
  }
  function keys(e) {
@@ -193,6 +198,7 @@ function createView(variant) {
    moves = nodes.length > 0 && nodes.length === song.data.synced.length;
    el.classList.toggle('is-moving', moves);
    el.classList.toggle('is-browsing', false);
+   el.classList.toggle('is-scrolled', false);
    if (moves) motion.prepare(nodes, song.data.synced); else motion.clear();
   }
   current = -2; following = true; away = false;

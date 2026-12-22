@@ -33,6 +33,7 @@ impl HelperPort for FakeHelper {
             HelperCommand::Play => "play".into(),
             HelperCommand::Pause => "pause".into(),
             HelperCommand::Volume { level } => format!("volume {level}"),
+            HelperCommand::Equalizer { bands } => format!("equalizer {bands:?}"),
             HelperCommand::Next | HelperCommand::Previous => "never".into(),
             _ => "other".into(),
         });

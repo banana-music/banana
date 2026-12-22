@@ -64,6 +64,20 @@ fn catalog_search_needs_search_and_its_answer_holds_a_bounded_number_of_artists_
         parse(&rich).unwrap().provider.capabilities,
         [Capability::Search, Capability::CatalogSearch]
     );
+    rich["provider"]["capabilities"] = json!(["account", "library"]);
+    assert_eq!(
+        parse_manifest(&serde_json::to_vec(&rich).unwrap(), "soundcloud-web")
+            .unwrap()
+            .provider
+            .capabilities,
+        [Capability::Account, Capability::Library]
+    );
+    // A library belongs to an account.
+    rich["provider"]["capabilities"] = json!(["search", "library"]);
+    assert_eq!(
+        parse_manifest(&serde_json::to_vec(&rich).unwrap(), "soundcloud-web"),
+        Err(ManifestError::Invalid)
+    );
     rich["provider"]["capabilities"] = json!(["resolve", "catalogSearch"]);
     assert_eq!(parse(&rich), Err(ManifestError::Invalid));
 
@@ -905,6 +919,63 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
             "{bad}"
         );
     }
+
+    // A page of the signed-in account's library: the same cursor, and only the kind of the list asked for.
+    for (list, word) in [
+        (LibraryList::Likes, "likes"),
+        (LibraryList::Playlists, "playlists"),
+        (LibraryList::LikedPlaylists, "likedPlaylists"),
+        (LibraryList::Following, "following"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(HostMessage::Library {
+                id: 12,
+                list,
+                cursor: None
+            })
+            .unwrap(),
+            json!({"type": "library", "id": 12, "list": word})
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(HostMessage::Library {
+            id: 13,
+            list: LibraryList::Likes,
+            cursor: Some("likes~7~offset=1".into())
+        })
+        .unwrap(),
+        json!({"type": "library", "id": 13, "list": "likes", "cursor": "likes~7~offset=1"})
+    );
+    let decode =
+        |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
+    let page = decode(json!({"type": "library", "id": 13, "next": "likes~7~offset=2"})).unwrap();
+    assert_eq!(page.answers(), Some(13));
+    assert!(matches!(
+        page,
+        AddonMessage::Library {
+            next: Some(_),
+            incomplete: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(json!({"type": "error", "id": 13, "code": "signedOut"})).unwrap(),
+        AddonMessage::Error {
+            code: ErrorCode::SignedOut,
+            ..
+        }
+    ));
+    let artist =
+        json!({"id": "soundcloud:users:1", "name": "a", "permalink": "https://soundcloud.com/a"});
+    for bad in [
+        json!({"type": "library", "id": 13, "next": "has space"}),
+        json!({"type": "library", "id": 13, "total": 3}),
+        json!({"type": "library", "id": 13, "artists": vec![artist; 51]}),
+        json!({"type": "library"}),
+    ] {
+        assert_eq!(decode(bad), Err(FrameError::Malformed));
+    }
+
     let too_many: Vec<serde_json::Value> = (0..=MAX_TRACKS)
         .map(|n| json!({"id": format!("sc-{n}"), "title": "t", "artist": "a", "permalink": "https://soundcloud.com/a/b"}))
         .collect();
@@ -1073,4 +1144,40 @@ fn credits_name_artist_pages_of_their_source_and_are_bounded() {
     };
     assert!(results(MAX_CREDITS).is_ok());
     assert_eq!(results(MAX_CREDITS + 1), Err(FrameError::Malformed));
+}
+
+#[test]
+fn a_track_takes_its_release_date_and_only_then_the_day_of_its_upload() {
+    let dated = |extra: serde_json::Value| {
+        let mut raw = json!({"id": "soundcloud:tracks:1", "title": "Song", "artist": "Uploader",
+            "permalink": "https://soundcloud.com/uploader/song"});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let track = serde_json::from_value::<AddonTrack>(raw).unwrap();
+        assert!(
+            to_track_meta("soundcloud", &track, false).is_some(),
+            "a day never costs the track"
+        );
+        to_date(&track).map(|date| (date.day, date.uploaded))
+    };
+    let day = |day: &str, uploaded| Some((day.to_owned(), uploaded));
+    assert_eq!(
+        dated(json!({"releaseDate": "2003-06-02", "uploadDate": "2007-09-22"})),
+        day("2003-06-02", false)
+    );
+    assert_eq!(dated(json!({"releaseDate": "2003"})), day("2003", false));
+    assert_eq!(
+        dated(json!({"uploadDate": "2012-05-23"})),
+        day("2012-05-23", true)
+    );
+    // A day that is not on the calendar is no day, and none is made up in its place.
+    assert_eq!(
+        dated(json!({"releaseDate": "2023-02-29", "uploadDate": "2024-02-29"})),
+        day("2024-02-29", true)
+    );
+    for bad in ["2024-02-30", "2024-05-01T10:00:00Z", "0000", "soon", ""] {
+        assert_eq!(dated(json!({"releaseDate": bad, "uploadDate": bad})), None);
+    }
+    assert_eq!(dated(json!({})), None);
 }

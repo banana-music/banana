@@ -94,7 +94,8 @@ use self::{
     playlist_order::*, queue_art::*, settle::*, storefront::*, writes::*,
 };
 
-/// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
+/// How often the worker looks at its timers: the engine's scrub seek, retries, cooldowns and deadlines. A catalog answer does
+/// not wait for this, see [`WorkerMsg::Answered`].
 const POLL: Duration = Duration::from_millis(50);
 
 /// How many background cover downloads run at once, whichever page or queue entry needs them.
@@ -122,6 +123,8 @@ pub(crate) enum WorkerMsg {
     SignInWhenReady,
     /// A notice the catalog did not take (everything but its own answers).
     Notice(Notice),
+    /// A catalog request has got its result: the poll after this message takes it.
+    Answered,
     /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
     /// while it ran.
     Art {
@@ -330,6 +333,11 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_asked: HashSet<CatalogId>,
     /// The playing song while its artists still have to be asked for, because the catalog had no free request.
     playing_artists: Option<CatalogId>,
+    /// Songs of a long list still to be asked for their artists, once the catalog has room.
+    artist_backlog: Vec<CatalogId>,
+    /// Songs whose lookup failed once and is tried again, and when the backlog may go on after a failure.
+    artist_retried: HashSet<CatalogId>,
+    artist_retry_at: Option<Instant>,
     /// The pictures of the artists the answers so far named, for the Discord card. Cleared with the account.
     artist_pictures: HashMap<CatalogId, ArtworkUrl>,
     artist_play: Option<ArtistPlayJob>,
@@ -442,6 +450,9 @@ impl<P: HelperPort> Worker<P> {
             artist_of: HashMap::new(),
             artist_asked: HashSet::new(),
             playing_artists: None,
+            artist_backlog: Vec::new(),
+            artist_retried: HashSet::new(),
+            artist_retry_at: None,
             artist_pictures: HashMap::new(),
             artist_play: None,
             artist_play_read: None,
@@ -569,7 +580,7 @@ impl<P: HelperPort> Worker<P> {
                     path,
                 }));
             }
-            WorkerMsg::Stop => {}
+            WorkerMsg::Answered | WorkerMsg::Stop => {}
         }
     }
 
@@ -594,6 +605,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_art_demand(None, out);
         self.tell_art_states(out);
         self.drive_playing_artists();
+        self.drive_artist_backlog();
     }
 
     /// Retries playback lookups that met a full catalog once room is free. They keep their engine retry budget and are
@@ -618,6 +630,9 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::Player(command) => {
                 let engine_out = self.engine.player(self.now(), command, &mut self.port);
                 self.engine_out(engine_out, out);
+            }
+            AppleRequest::Equalizer(steps) => {
+                self.engine.set_equalizer(self.now(), steps, &mut self.port);
             }
             AppleRequest::SignIn => {
                 let engine_out = self.engine.sign_in(self.now(), &mut self.port);
@@ -729,6 +744,17 @@ impl<P: HelperPort> Worker<P> {
                     out.push(WorkerOut::Event(event));
                 }
                 EngineOut::Log(line) => out.push(WorkerOut::Log(line.into())),
+                EngineOut::Failure {
+                    code,
+                    played,
+                    again,
+                } => {
+                    let when = if played { "while" } else { "before" };
+                    let then = if again { ", loading it once more" } else { "" };
+                    out.push(WorkerOut::Log(format!(
+                        "apple playback failure code {code}, {when} it played{then}"
+                    )));
+                }
                 EngineOut::Lookup { rev, items } => {
                     self.with_storefront(
                         AfterStorefront::Lookup(self.account_gen, rev, items),

@@ -28,7 +28,7 @@
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
 - Set the sleep timer to stop after a delay or at the end of the current track.
-- Share copies a song's Apple Music, SoundCloud or Spotify link. For a song on this PC it copies the title and artist and says that it is not a link.
+- Share copies the Apple Music, SoundCloud or Spotify link of a song, and of a SoundCloud or Spotify artist, album or playlist where its menu has one. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
@@ -43,7 +43,8 @@
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
 - See how many more songs follow when Up next is too long to show them all.
-- Spot songs Banana added automatically by the sparkle beside them in Up next.
+- Spot songs Autoplay added by the sparkle beside them in Up next.
+- Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
@@ -103,6 +104,7 @@
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
 - Take an Apple Music favorite back with Unlike or Unfollow.
+- Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
 - Open the original track on SoundCloud.

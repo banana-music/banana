@@ -2364,6 +2364,11 @@ impl Session {
                     changes.state = true;
                 }
             }
+            PlayerReport::Loading { entry }
+                if self.current_is(entry) && self.current_is_apple() =>
+            {
+                changes.state |= std::mem::take(&mut self.apple_started);
+            }
             PlayerReport::Duration { entry, duration_ms }
                 if self.current_is(entry) && self.current_is_external() =>
             {
