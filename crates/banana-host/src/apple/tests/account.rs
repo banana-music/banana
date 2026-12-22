@@ -455,3 +455,27 @@ fn the_page_s_sign_out_is_marked_to_be_saved_until_it_is_done() {
     router.set_apple_sign_out_owed(false);
     assert!(router.take_prefs_to_save().is_none());
 }
+
+#[test]
+fn the_sign_in_mark_follows_the_player_but_not_a_stray_signed_out_report() {
+    let (mut router, _) = router();
+    let mark = |router: &Router| router.preferences().apple_signed_in;
+    // Nothing known yet: the first word counts.
+    router.set_apple_signed_in(false);
+    assert_eq!(mark(&router), Some(false));
+    router.set_apple_signed_in(true);
+    assert_eq!(mark(&router), Some(true));
+    assert!(router.take_prefs_to_save().is_some());
+    router.set_apple_signed_in(false);
+    assert_eq!(mark(&router), Some(true), "it may still be there");
+    assert!(router.take_prefs_to_save().is_none());
+    // A sign out that is done, and one that Apple refused.
+    for still_signed_in in [false, true] {
+        router.set_apple_signed_in(true);
+        router.relay(Inbound::AppleSignOut);
+        assert_eq!(mark(&router), None);
+        router.set_apple_sign_out_owed(false);
+        router.set_apple_signed_in(still_signed_in);
+        assert_eq!(mark(&router), Some(still_signed_in));
+    }
+}

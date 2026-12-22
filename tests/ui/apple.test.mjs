@@ -255,6 +255,7 @@ test('Sign in is sent once, only for a real click, with the latest token the hos
   }
   status('signedOut');
   assert.deepEqual(acts(card()), ['appleSignIn:off'], 'no token, no sign in');
+  assert.ok(lines(card()).includes(esc(words.SIGNING_IN_NOTE)), 'the host started the player for this sign in');
   // The token belongs to signedOut only.
   status('connected', { click: 9 });
   assert.equal(apple.appleSignIn(true), false);
