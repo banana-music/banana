@@ -109,11 +109,11 @@ fn an_unanswered_addition_is_looked_up_at_the_end_of_the_playlist() {
     let long: Vec<String> = (0..150).map(|n| format!("{}", 5000 + n)).collect();
     let with = |end: &[&str]| -> Vec<String> { long.iter().cloned().chain(names(end)).collect() };
     for (after, expected) in [
-        (with(&["102", "101"]), Told::Added),
+        (with(&["102", "101"]), Told::AtEnd),
         (with(&[]), Told::Unconfirmed),
         (with(&["101", "102"]), Told::Unconfirmed),
         (with(&["102", "101", ""]), Told::Unconfirmed),
-        (names(&["102", "101"]), Told::Added),
+        (names(&["102", "101"]), Told::AtEnd),
         (names(&["101"]), Told::Unconfirmed),
     ] {
         let mut rig = signed_in(Duration::from_millis(200), &["1"]);

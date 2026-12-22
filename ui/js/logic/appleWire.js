@@ -213,7 +213,7 @@ export function cleanMixFailed(p) {
      appleLibraryWrite {action: 'newPlaylist', name, songs}         songs may be empty
      appleLibraryWrite {action: 'saveSongs', songs}
      appleLibraryWrite {action: 'saveAlbum', album}                 album is the reference of a catalog album card */
-export const FAVORITE_RESULTS = ['added', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed'];
+export const FAVORITE_RESULTS = ['added', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
 export function cleanFavorite(p) {
  if (!record(p) || !u32(p.request)) return null;
  return {request: p.request, result: FAVORITE_RESULTS.includes(p.result) ? p.result : 'unconfirmed'};

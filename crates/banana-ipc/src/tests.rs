@@ -1999,6 +1999,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleFavoriteResult::AppleUnavailable, "appleUnavailable"),
         (AppleFavoriteResult::NotListed, "notListed"),
         (AppleFavoriteResult::Unconfirmed, "unconfirmed"),
+        (AppleFavoriteResult::AtEnd, "atEnd"),
     ] {
         assert_eq!(
             serde_json::to_value(Outbound::AppleFavorite { request: 4, result }).unwrap(),

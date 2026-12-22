@@ -201,6 +201,26 @@ test('likes waiting when the connection goes never reach the next sign-in', () =
  } finally { mock.timers.reset(); }
 });
 
+test('an old message cannot send likes to the account that is connected now', () => {
+ setup();
+ const ids = [9001, 9002].map(apple);
+ for (const id of ids) setLiked(id, true);
+ sendLikes(ids);
+ status('signedOut');
+ assert.match(text(), /did not confirm 1 song, and 1 song was not sent/);
+ assert.doesNotMatch(text(), /Try again/);
+ setup();
+ setLiked(ids[0], true);
+ sendLikes([ids[0]]);
+ answer('unconfirmed');
+ const again = toastEl._undo;
+ status('signedOut');
+ status('connected');
+ again();
+ assert.equal(sent.length, 1);
+ assert.match(text(), /Nothing was sent/);
+});
+
 test('a refusal also takes back the like of a song that has left the page', () => {
  setup();
  const id = apple(9001);

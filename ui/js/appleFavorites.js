@@ -9,6 +9,7 @@
 
 import {isLikedSong, likeSlot, save, song, store} from './state.js';
 import {appleConnected} from './apple.js';
+import {AB} from './browse/collections.js';
 import {setLiked} from './actions.js';
 import {hasOp, send} from './host.js';
 import {WIRE, cleanFavorite} from './logic/appleWire.js';
@@ -24,6 +25,10 @@ export const FAVORITES_WAITING = 200;
    id and timer. A group is one click: it says once, at its end, what became of its songs. */
 export const FAV = {waiting: [], sent: null, timer: 0};
 
+/* Changes with every lost connection and every account, so an old message cannot send likes to another account. */
+let lost = 0;
+const session = () => lost + ':' + AB.gen;
+
 /* Whether a like of this song would go to Apple Music now. */
 export const likesGoToApple = s => !!(s && s.apple && likeSlot(s) && appleConnected() && hasOp(WIRE.in.favorite));
 
@@ -31,7 +36,7 @@ export const likesGoToApple = s => !!(s && s.apple && likeSlot(s) && appleConnec
    well, so the click's own message keeps its Undo. */
 export function sendLikes(ids, {quiet = false} = {}) {
  const jobs = [];
- const group = {left: 0, added: 0, kept: 0, back: [], unsure: [], unsent: [], why: null, quiet};
+ const group = {left: 0, added: 0, kept: 0, back: [], unsure: [], unsent: [], why: null, quiet, session: session()};
  for (const id of ids) {
   const s = song(id);
   if (!likesGoToApple(s) || !isLikedSong(id)) continue;
@@ -87,6 +92,7 @@ function settle(job, result) {
 }
 /* The connection is gone. The song Apple was asked about may be there, and the others were never sent. */
 export function dropFavorites() {
+ lost++;
  clearTimeout(FAV.timer); FAV.timer = 0;
  const job = FAV.sent, rest = FAV.waiting.splice(0);
  FAV.sent = null;
@@ -126,7 +132,8 @@ function say(g) {
   const again = [...g.unsure, ...g.unsent];
   const text = single ? 'Liked in Banana. Apple Music did not confirm it.'
    : 'Your likes stay in Banana. Apple Music did not confirm ' + plural(g.unsure.length, 'song', 'songs') + (g.kept ? ', and ' + plural(g.kept, 'song was', 'songs were') + ' not sent.' : '.');
-  toast(text, () => { if (!sendLikes(again)) toast('Apple Music isn\'t available right now.'); }, undefined, 'Try again');
+  if (g.session !== session()) { toast(text); return; }
+  toast(text, () => { if (g.session !== session() || !sendLikes(again)) toast('Nothing was sent, because the connection to Apple Music changed.'); }, undefined, 'Try again');
  } else if (g.kept) {
   toast(g.why === 'tooMany' ? plural(g.kept, 'song is', 'songs are') + ' liked in Banana only. Up to ' + FAVORITES_WAITING + ' likes go to Apple Music at a time.' : g.why === 'notListed'
    ? n(g.kept, 'Liked in Banana only. To add it to Apple Music, find the song in search and like it there.', ' are liked in Banana only.')

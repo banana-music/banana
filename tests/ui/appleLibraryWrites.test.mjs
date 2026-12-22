@@ -55,7 +55,7 @@ test('songs go to the playlist once, in order, and the count follows Apple\'s ye
 });
 
 test('each answer says what happened, and an unclear one never offers to add again', () => {
- for (const [result, words] of [['refused', /did not accept the change to Mine. Nothing was added/], ['appleBusy', /busy, so nothing was changed/], ['appleUnavailable', /isn't connected|isn&#39;t connected/], ['notListed', /out of date/], ['unconfirmed', /Look at Mine before you add again/], ['strange', /did not confirm/]]) {
+ for (const [result, words] of [['refused', /did not accept the change to Mine. Nothing was added/], ['appleBusy', /busy, so nothing was changed/], ['appleUnavailable', /isn't connected|isn&#39;t connected/], ['notListed', /out of date/], ['unconfirmed', /Look at Mine before you add again/], ['atEnd', /did not confirm the change, but Mine ends with this song/], ['strange', /did not confirm/]]) {
   setup();
   addToApplePlaylist(mine(), [apple(9001)]);
   answer(result);

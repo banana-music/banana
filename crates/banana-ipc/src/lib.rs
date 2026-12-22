@@ -1498,7 +1498,7 @@ pub enum AppleMixFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AppleFavoriteResult {
-    /// Apple took it, or a later look showed that Apple has it.
+    /// Apple took it, or a later look showed that Apple has the like.
     Added,
     /// Apple answered that it did not do it.
     Refused,
@@ -1510,6 +1510,8 @@ pub enum AppleFavoriteResult {
     NotListed,
     /// It was sent and nobody knows whether Apple kept it. Banana does not send it again by itself.
     Unconfirmed,
+    /// As `Unconfirmed`, but the songs stand at the end of the playlist now. They may have stood there before.
+    AtEnd,
 }
 
 /// What a picture on an artist page is for.

@@ -267,7 +267,7 @@ impl<P: HelperPort> Worker<P> {
                         }
                         // Not at the end can also mean that Apple is still working on it.
                         if next.is_none() && end.holds_the_songs() {
-                            AppleFavoriteResult::Added
+                            AppleFavoriteResult::AtEnd
                         } else {
                             AppleFavoriteResult::Unconfirmed
                         }
@@ -333,8 +333,7 @@ impl PlaylistEnd {
         }
     }
 
-    /// The same songs may have stood at the end before. Then the listener added them a second time, and the message is right
-    /// about what the playlist holds.
+    /// The same songs may have stood at the end before, so this does not prove that Apple took the addition.
     fn holds_the_songs(&self) -> bool {
         self.last.len() == self.songs.len()
             && self

@@ -97,7 +97,8 @@ export function addToApplePlaylist(card, ids) {
    const e = current ? colOf(SIDEBAR_VIEW) : null;
    const live = e ? sideItems(e).find(it => it.kind === 'card' && sameRef(it.ref, ref)) : null;
    if (live && live.trackCount != null) { live.trackCount += n; syncAppleSidebar(); }
-  } else toast('Apple Music did not confirm the change. Look at ' + title + ' before you add again, so no song is there twice.');
+  } else if (result === 'atEnd') toast('Apple Music did not confirm the change, but ' + title + ' ends with ' + (n === 1 ? 'this song.' : 'these songs.'));
+  else toast('Apple Music did not confirm the change. Look at ' + title + ' before you add again, so no song is there twice.');
   if (current) rereadLater(() => [colOf('playlistTracks', ref)]);
  });
  if (sent) toast('Adding ' + songWords(n) + ' to ' + title + ' on Apple Music…');
