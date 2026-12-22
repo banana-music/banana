@@ -1184,10 +1184,16 @@ impl Session {
             new_source_title: pending.source.title.clone(),
             previous_source_title: previous_source.as_ref().map(|source| source.title.clone()),
         };
+        let returned = previous_lane
+            .iter()
+            .map(|entry| entry.id)
+            .filter(|id| self.queue.played.contains(id))
+            .collect();
         let source = UndoAction::RestoreSource {
             added,
             previous_lane,
             previous_source,
+            returned,
         };
         let undo = match autos {
             Some(autos) => self.record(

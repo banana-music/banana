@@ -392,6 +392,7 @@ fn would_change_is_pure_for_unavailable_reinsert_and_noop_source_restore() {
         added: Vec::new(),
         previous_lane: s.queue.lane.clone(),
         previous_source: s.queue.lane_source.clone(),
+        returned: Default::default(),
     };
     assert_eq!(
         action.would_change(&s.queue),
@@ -3121,4 +3122,46 @@ fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
     command(&mut s, Command::Previous);
     assert_eq!(playing(&s), "one");
     assert!(!s.current_unavailable());
+}
+
+#[test]
+fn undo_of_a_new_list_keeps_the_songs_previous_put_back_in_up_next() {
+    for presses in 1..=3 {
+        let mut s = session();
+        start(&mut s, "base", &["A", "B", "C", "D", "E"], 0);
+        for _ in 0..presses {
+            command(&mut s, Command::Next);
+        }
+        for _ in 0..presses {
+            command(&mut s, Command::Previous);
+        }
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+        let started = start_list(&mut s, 2, "other", &["X", "Y", "Z"]);
+        // The new list plays on before Undo.
+        command(&mut s, Command::Next);
+        command(&mut s, Command::Next);
+        let token = notice(&started).undo.unwrap();
+        undo(&mut s, UndoScope::Notice(token));
+        assert_eq!(
+            titles(&s.queue.lane),
+            ["B", "C", "D", "E"],
+            "{presses} presses"
+        );
+    }
+}
+
+#[test]
+fn undo_of_a_new_list_that_dropped_autoplay_keeps_a_song_previous_put_back() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C"], 0);
+    auto(&mut s, "M");
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Previous);
+    let started = start_list(&mut s, 2, "other", &["X", "Y"]);
+    assert!(s.queue.tail.is_empty());
+    let token = notice(&started).undo.unwrap();
+    undo(&mut s, UndoScope::Notice(token));
+    assert_eq!(playing(&s), "A");
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    assert_eq!(titles(&s.queue.tail), ["M"]);
 }
