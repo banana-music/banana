@@ -103,6 +103,7 @@
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
+- Switch Liked songs between your Apple Music Favorites and your Apple Music library.
 - Take an Apple Music favorite back with Unlike or Unfollow.
 - Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 

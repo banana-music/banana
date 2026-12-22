@@ -29,18 +29,19 @@ export function listHeadHtml(key, sort, showAlbum, lastLabel = '') {
     '<th class="lk" scope="col">' + (lastLabel ? '<span class="sr">' + esc(lastLabel) + '</span>' : '') + '</th></tr></thead>';
 }
 
-export function listToolbarHtml(key, label, info) {
+/* `partial`: more songs exist than are loaded, and the filter and the sort only know the loaded ones. */
+export const listCountText = (info, partial) => info.filtered
+    ? 'Showing ' + info.shown + ' of ' + info.total + (partial ? ' loaded' : '') + (info.total === 1 ? ' song' : ' songs')
+    : info.total + (info.total === 1 ? ' song' : ' songs') + (partial ? ' loaded' : '');
+export function listToolbarHtml(key, label, info, partial = false) {
   const named = label || 'songs';
   const query = info.query || '';
-  const count = info.filtered
-    ? 'Showing ' + info.shown + ' of ' + info.total + (info.total === 1 ? ' song' : ' songs')
-    : info.total + (info.total === 1 ? ' song' : ' songs');
   return '<div class="listtools" data-list="' + esc(key) + '" role="group" aria-label="' + esc(named) + ' list tools">' +
     '<div class="listfield">' + icon('search') +
     '<input class="listq" type="search" data-list-filter="' + esc(key) + '" data-fk="listFilter:' + esc(key) + '" value="' + esc(query) + '" placeholder="Filter songs" autocomplete="off" spellcheck="false" aria-label="Filter ' + esc(named) + '">' +
     (query ? '<button class="listclear" data-act="listClearFilter" data-list="' + esc(key) + '" data-fk="listClear:' + esc(key) + '" aria-label="Clear filter for ' + esc(named) + '">' + icon('x', 2) + '</button>' : '') +
     '</div>' +
-    '<span class="listcount" role="status" aria-live="polite">' + esc(count) + '</span>' +
+    '<span class="listcount" role="status" aria-live="polite">' + esc(listCountText(info, partial)) + '</span>' +
     (info.sort && info.sort.key ? '<button class="linkbtn listreset" data-act="listSortReset" data-list="' + esc(key) + '" data-fk="listReset:' + esc(key) + '">Original order</button>' : '') +
     '</div>';
 }

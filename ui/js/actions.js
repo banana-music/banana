@@ -1,3 +1,4 @@
+import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {A} from './host.js';
 import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
@@ -221,7 +222,8 @@ export function setLiked(id, on, {render = true} = {}) {
  }
  save();
  updateLikeControls(id, on);
- if (render && route.name === 'liked') renderView({keepFocus: true});
+ // The library list keeps its rows, and their hearts have just changed in place.
+ if (render && route.name === 'liked' && !showsLikedLibrary(route)) renderView({keepFocus: true});
  return true;
 }
 export function toggleLike(id) {
@@ -233,7 +235,7 @@ export function toggleLike(id) {
  setLiked(id, on);
  if (!slot) return;
  // Apple Music's answer brings its own message.
- const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: () => { if (route.name === 'liked') renderView({keepFocus: true}); }});
+ const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: () => { if (route.name === 'liked' && !showsLikedLibrary(route)) renderView({keepFocus: true}); }});
  toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
   : 'Removed from Liked songs' + (apple ? '. Asking Apple Music too.' : ''));
 }

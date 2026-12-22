@@ -30,6 +30,12 @@ export function likedFilterHtml(filter, shown = ['pc', 'apple']) {
   '<button class="pilltab" data-act="likedFilter" data-filter="' + f + '" data-fk="liked:f:' + f + '" aria-pressed="' + (filter === f) + '">' + esc(L.filters[f]) + '</button>').join('') + '</div>';
 }
 
+/* What Apple Music shows on Liked songs: the favorites or the songs of the library. */
+export function likedListHtml(list) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(L.listLabel) + '">' + ['favorites', 'library'].map(l =>
+  '<button class="pilltab" data-act="likedList" data-show="' + l + '" data-fk="liked:l:' + l + '" aria-pressed="' + (list === l) + '">' + esc(L.lists[l]) + '</button>').join('') + '</div>';
+}
+
 /* The sections the host advertises for this account; empty until an appleBrowseState has arrived. */
 export const appleSections = () => sectionsFor(AB.enabled);
 export function activeLibSection(route, sections) {
@@ -110,10 +116,10 @@ export function appleFavoritesMeta() {
  if (state !== 'done' || !entry) return '';
  return sectionMeta('songs', entry);
 }
-/* Play and Shuffle for the Apple Music Favorites group or filter page, through the same Apple queue path as Home. */
-export function appleFavoritesActionButtons(entry, group = false) {
+/* Play and Shuffle for the Apple Music list on Liked songs or its group under All, through the same Apple queue path as Home. */
+export function appleListActionButtons(entry, group = false, title = L.favorites) {
  if (!entry || entry.state !== 'done' || !entry.items.some(it => it.kind === 'song' && it.availability === 'playable')) return '';
- const x = reg({entry, title: L.favorites});
+ const x = reg({entry, title});
  if (group) return '<button class="linkbtn" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:g:apple:play">' + esc(L.playLoaded) + '</button><button class="linkbtn" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:g:apple:shuffle">' + esc(L.shuffleLoaded) + '</button>';
  return '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:top:play">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:top:shuffle">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>';
 }
