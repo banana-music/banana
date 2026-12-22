@@ -1,6 +1,7 @@
 import {field} from '../logic/util.js';
 import {tickProgress} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
+import {syncBlend} from '../player/crossfadeBlend.js';
 import {tickSleep} from '../sleepTimer.js';
 import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
@@ -66,6 +67,8 @@ export function applyPosition(p) {
  tickProgress();
  // With Repeat one, End of track knows the end only by the place just before it. A minimised page's own timer is too slow for that.
  tickSleep();
+ // A cover that fades with the sound follows the same clock.
+ syncBlend();
 }
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
@@ -94,6 +97,7 @@ export function applySnapshot(p) {
  if (open) onLinkQueued([p.current].concat(p.picks || [], p.lane || [], p.tail || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  S.playPending = open && !!field(p, 'playPending', 'play_pending');
+ S.fadeMs = open && +field(p, 'crossfadeMs', 'crossfade_ms') || 0;
  const now = performance.now();
  if (!seekDrag) {
   const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;

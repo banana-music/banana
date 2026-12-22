@@ -30,6 +30,14 @@ pub struct SessionConfig {
 /// SoundCloud itself is out of reach the whole list must not run through.
 const MAX_LIST_FAILS: u8 = 3;
 
+/// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SoundCloudSong {
+    pub track: TrackMeta,
+    pub thumbnail_url: Option<String>,
+}
+
 /// Where a resolved SoundCloud link goes: the same three places a local song can be sent to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +87,15 @@ pub enum Command {
     QueueSoundCloud {
         track: TrackMeta,
         thumbnail_url: Option<String>,
+        #[serde(default)]
+        placement: SoundCloudPlacement,
+    },
+    /// The songs of a SoundCloud playlist link, each already credited to its own uploader by the native host. They go
+    /// where `placement` says as one run, in playlist order. No UI payload can construct this command.
+    QueueSoundCloudPlaylist {
+        /// The playlist's own title, for the notice. `None` when SoundCloud gave none.
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
         #[serde(default)]
         placement: SoundCloudPlacement,
     },
@@ -253,6 +270,10 @@ pub enum QueueSnapshot {
         #[serde(default)]
         play_pending: bool,
         position_ms: u32,
+        /// The current song fades in over the end of the one before it, for this long from its start. Absent once the mix is
+        /// over, and for every song that starts without one.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        crossfade_ms: Option<u32>,
         picks: Vec<EntryView>,
         lane: Vec<EntryView>,
         /// Add to queue entries, after the picks and the collection lane.
@@ -286,6 +307,7 @@ impl QueueSnapshot {
                 playing,
                 play_pending,
                 position_ms,
+                crossfade_ms,
                 picks: _,
                 lane: _,
                 tail: _,
@@ -305,6 +327,7 @@ impl QueueSnapshot {
                 playing: *playing,
                 play_pending: *play_pending,
                 position_ms: *position_ms,
+                crossfade_ms: *crossfade_ms,
                 picks: Vec::new(),
                 lane: Vec::new(),
                 tail: Vec::new(),
@@ -482,6 +505,8 @@ pub struct Session {
     /// The current Apple item reported Started since it became current and playing was requested.
     apple_started: bool,
     replaying_current: bool,
+    /// The song that fades in now, or is about to start, and for how long.
+    crossfade: Option<(EntryId, u32)>,
     ever_advanced: bool,
     rev: u64,
     window_rev: u64,
@@ -814,6 +839,10 @@ impl Session {
                 && self.current_is_apple()
                 && !self.apple_started,
             position_ms: self.shown_position_ms(),
+            crossfade_ms: self
+                .crossfade
+                .filter(|(entry, _)| self.current_is(*entry))
+                .map(|(_, ms)| ms),
             picks: list(&self.queue.picks),
             lane: list(&self.queue.lane),
             tail: list(&self.queue.tail),
@@ -920,6 +949,13 @@ impl Session {
                     }
                     SoundCloudPlacement::Now => self.play_now(track, origin(false), changes),
                 }
+            }
+            Command::QueueSoundCloudPlaylist {
+                title,
+                songs,
+                placement,
+            } => {
+                self.queue_soundcloud_playlist(title, songs, placement, changes);
             }
             Command::PlayNow { track, origin } => self.play_now(track, origin, changes),
             Command::StartCollection {
@@ -1663,6 +1699,68 @@ impl Session {
         changes.say(NoticeKind::Added { title, then }, undo);
     }
 
+    /// A playlist's songs go in together, in playlist order, with one notice and one Undo step. Each is an ordinary
+    /// SoundCloud entry of its own link, so it plays, ends and hands over to the next like any other. Next puts them
+    /// ahead of the older picks, End at the end of the queue, and Now starts the first and puts the rest up next.
+    fn queue_soundcloud_playlist(
+        &mut self,
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
+        placement: SoundCloudPlacement,
+        changes: &mut Changes,
+    ) {
+        let Some(first) = songs.first().map(|song| song.track.title.clone()) else {
+            return;
+        };
+        let then = self
+            .queue
+            .upcoming()
+            .next()
+            .map(|entry| entry.track.title.clone());
+        let mut entries: Vec<Entry> = songs
+            .into_iter()
+            .map(|song| {
+                self.new_entry(
+                    song.track,
+                    Origin::SoundCloud {
+                        thumbnail_url: song.thumbnail_url,
+                        sound_url: None,
+                        queued: placement == SoundCloudPlacement::End,
+                    },
+                )
+            })
+            .collect();
+        let title = title.unwrap_or(first);
+        if placement == SoundCloudPlacement::Now {
+            let current = entries.remove(0);
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            self.start(current, true, changes);
+            return;
+        }
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted {
+                entries: entries.iter().map(|entry| entry.id).collect(),
+            },
+        );
+        if placement == SoundCloudPlacement::End {
+            // The absolute end: a round of Repeat all that waits already comes after these songs.
+            self.take_back_next_round();
+            self.queue.tail.append(&mut entries);
+            changes.say(NoticeKind::AddedAtEnd { title }, undo);
+        } else {
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            changes.say(NoticeKind::Added { title, then }, undo);
+        }
+        changes.load();
+    }
+
     fn queue_pick(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
         let then = self
             .queue
@@ -1860,6 +1958,7 @@ impl Session {
         if self.queue.current.is_some() {
             let position_ms = self.clamp_position(position_ms);
             self.position_ms = position_ms;
+            self.crossfade = None;
             self.seek_preview = None;
             self.ended = false;
             self.awaiting_handoff = false;
@@ -2142,6 +2241,16 @@ impl Session {
                     }
                 }
             }
+            PlayerReport::Crossfade { entry, duration_ms } => {
+                if duration_ms > 0 {
+                    self.crossfade = Some((entry, duration_ms));
+                } else if self.crossfade.is_some_and(|(fading, _)| fading == entry) {
+                    self.crossfade = None;
+                } else {
+                    return;
+                }
+                changes.state = self.current_is(entry);
+            }
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_external() =>
             {
@@ -2215,6 +2324,7 @@ impl Session {
         self.seek_preview = None;
         self.awaiting_handoff = false;
         self.replaying_current = false;
+        self.crossfade = None;
         self.slot_status.clear();
         self.windows.clear();
         match self.account {
