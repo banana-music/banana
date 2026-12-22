@@ -41,6 +41,9 @@ pub enum Capability {
     /// up the tracks. Needs `search`. A Banana that does not know it refuses the manifest, and its update check never
     /// offers such an add-on.
     CatalogSearch,
+    /// Lists the signed-in account's own library, a page at a time (`library`). Needs `account`. As with `catalogSearch`, a
+    /// Banana that does not know it refuses the manifest.
+    Library,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +205,12 @@ pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, Manif
     // Artists and albums only ever add to the tracks of a search.
     if provider.capabilities.contains(&Capability::CatalogSearch)
         && !provider.capabilities.contains(&Capability::Search)
+    {
+        return Err(bad);
+    }
+    // A library belongs to an account.
+    if provider.capabilities.contains(&Capability::Library)
+        && !provider.capabilities.contains(&Capability::Account)
     {
         return Err(bad);
     }

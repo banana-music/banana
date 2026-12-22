@@ -978,6 +978,19 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderLibrary {
+                source,
+                list,
+                cursor,
+            } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Library {
+                    query_id: id,
+                    source,
+                    list,
+                    cursor,
+                });
+                return Vec::new();
+            }
             Inbound::SetAddonEnabled { id, enabled } if self.addons.enabled => {
                 self.addons
                     .requests
@@ -1098,6 +1111,7 @@ impl Router {
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }
+            | Inbound::ProviderLibrary { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }

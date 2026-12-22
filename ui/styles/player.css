@@ -181,6 +181,8 @@
 .app.cover-right #barNow>.ellipsis,.app.cover-right #barNow .nowin>.ellipsis{animation:barTextRight .25s var(--ease)}
 @keyframes barTextLeft{from{transform:translateX(70px)}to{transform:none}}
 @keyframes barTextRight{from{transform:translateX(-70px)}to{transform:none}}
+/* A long credit line is cut with dots, which can hide its links. It opens up while the pointer or the keyboard is on it. */
+.nptitle .sub:hover,.nptitle .sub.hv,.nptitle .sub:focus-within,.fs-by:hover,.fs-by.hv,.fs-by:focus-within{white-space:normal}
 /* With the big cover in the sidebar the Now playing view drops its own cover and moves its text to the top */
 .np.cover-side .nptitle{margin-top:0}
 .center{display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:2px}
