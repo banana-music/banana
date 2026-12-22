@@ -373,3 +373,45 @@ fn a_song_picked_while_the_helper_restarts_plays_once_it_is_ready() {
         ["target a1 7 playing", "setQueue a1", "seek 7", "play"]
     );
 }
+
+const BASS: &str = "equalizer [6.0, 5.0, 4.0, 2.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]";
+const FLAT: &str = "equalizer [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]";
+
+#[test]
+fn a_new_page_gets_the_equalizer_again_and_a_flat_one_is_not_told() {
+    let bass = [12, 10, 8, 5, 2, 0, 0, 0, 0, 0];
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.set_equalizer(ms(0), bass, &mut helper);
+    assert!(helper.take().is_empty(), "no page yet");
+    engine.notice(ms(10), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(helper.take(), [BASS]);
+    engine.notice(ms(20), Notice::Status(Status::Ready), &mut helper);
+    assert!(helper.take().is_empty(), "the same page has it");
+    engine.notice(ms(30), Notice::Status(Status::Recovering), &mut helper);
+    engine.notice(ms(40), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(helper.take(), [BASS]);
+    engine.set_equalizer(ms(50), [0; 10], &mut helper);
+    assert_eq!(helper.take(), [FLAT], "a page that has a curve is told");
+    engine.notice(ms(60), Notice::Status(Status::Recovering), &mut helper);
+    engine.notice(ms(70), Notice::Status(Status::Ready), &mut helper);
+    assert!(helper.take().is_empty());
+}
+
+#[test]
+fn an_equalizer_curve_the_helper_did_not_take_goes_out_again() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    engine.set_equalizer(ms(10), [12, 10, 8, 5, 2, 0, 0, 0, 0, 0], &mut helper);
+    helper.take();
+    let id = helper.last_id;
+    let reason = banana_apple::supervisor::DropReason::Busy;
+    engine.notice(ms(20), Notice::Dropped { id, reason }, &mut helper);
+    engine.tick(ms(1_000), &mut helper);
+    assert!(helper.take().is_empty());
+    engine.tick(ms(1_020), &mut helper);
+    assert_eq!(helper.take(), [BASS]);
+    engine.tick(ms(9_000), &mut helper);
+    assert!(helper.take().is_empty(), "once is enough");
+}

@@ -5,7 +5,7 @@
    module keeps one pending mix request at a time, ignores late or foreign answers, drops queued and recently played
    Apple tracks, and starts the seed first. Autoplay only fires when a new last queue entry starts with Repeat off and the
    setting on: it checks the queue is still empty before appending through Add to queue (addToEnd), cancels on manual
-   pause, Clear, Repeat or entry change, marks the appended rows as Autoplay picks, and reports honestly that SoundCloud
+   pause, Clear, Repeat or entry change, marks the appended rows as Autoplay picks or related songs, and reports honestly that SoundCloud
    links have no autoplay source. A batch that follows a new start leaves out the picks that start just removed, unless
    there is nothing else. */
 
@@ -37,8 +37,11 @@ export const RADIO = {
  // last change of the current song.
  autos: new Map(),
  removed: new Set(),
- // The song a search click started and the moment its wait for the first snapshot runs out.
+ // The song a search click started and the moment its wait for the first snapshot runs out, and the Up next rows that are
+ // related songs (a subset of marks) with the song ids still waiting to be marked as such.
  related: null,
+ relatedMarks: new Set(),
+ expectRelated: new Set(),
  repaint: null
 };
 // How long a search pick waits for the host to show it as the current song before the related songs are given up.
@@ -50,6 +53,12 @@ export function initRadio(opts = {}) {
 const repaint = () => { if (typeof RADIO.repaint === 'function') RADIO.repaint(); };
 
 export const isAutoplayPick = key => RADIO.marks.has(key);
+/* Why Banana added an Up next row: 'autoplay' when the setting did, 'related' when a search pick asked for it, '' for
+   the listener's own rows. */
+export function pickKind(key) {
+ if (!RADIO.marks.has(key)) return '';
+ return RADIO.relatedMarks.has(key) ? 'related' : 'autoplay';
+}
 /* A song picked in search plays on its own; once it is the current song and nothing else is queued, related songs follow it
    one time, whatever the Autoplay setting says. SoundCloud links have no related-song source, so nothing is asked for them. */
 export function wantRelated(songId) {
@@ -85,6 +94,7 @@ function dropPending(mode = null) {
 /* Manual pause, Clear or Repeat stops a waiting autoplay batch from landing after the user changed playback. */
 export function cancelAutoplay() {
  RADIO.expect.clear();
+ RADIO.expectRelated.clear();
  RADIO.related = null;
  const autoplay = dropPending('autoplay'), related = dropPending('related');
  return autoplay || related;
@@ -97,9 +107,11 @@ export function onRadioConnection() {
   dropPending();
   RADIO.recent = [];
   RADIO.expect.clear();
+  RADIO.expectRelated.clear();
  } else if (!RADIO.connected) {
   RADIO.recent = [];
   RADIO.expect.clear();
+  RADIO.expectRelated.clear();
  }
  RADIO.connected = connected;
 }
@@ -237,7 +249,10 @@ function appendAutoplay(ids, related = false) {
  const list = (Array.isArray(ids) ? ids : []).filter(id => id && song(id)).slice(0, 25);
  if (!list.length || !mayAdd(related) || S.repeat !== 'off' || S.up.length || !S.cur) return 0;
  const before = new Set(S.up.map(e => e.key));
- for (const id of list) RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
+ for (const id of list) {
+  RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
+  if (related) RADIO.expectRelated.add(id);
+ }
  A.appendAutoplay(list);
  if (!live) {
   markExpected(S.up, before);
@@ -251,7 +266,8 @@ function markExpected(up, beforeKeys) {
   const left = RADIO.expect.get(e.song) || 0;
   if (left <= 0) continue;
   RADIO.marks.add(e.key);
-  if (left > 1) RADIO.expect.set(e.song, left - 1); else RADIO.expect.delete(e.song);
+  if (RADIO.expectRelated.has(e.song)) RADIO.relatedMarks.add(e.key);
+  if (left > 1) RADIO.expect.set(e.song, left - 1); else { RADIO.expect.delete(e.song); RADIO.expectRelated.delete(e.song); }
  }
 }
 
@@ -296,7 +312,7 @@ export function onQueueSnapshot(prev = {}) {
  if (newEntry && catalog) rememberAppleCatalog(catalog);
 
  const upKeys = new Set(S.up.map(e => e.key));
- for (const key of [...RADIO.marks]) if (!upKeys.has(key)) RADIO.marks.delete(key);
+ for (const key of [...RADIO.marks]) if (!upKeys.has(key)) { RADIO.marks.delete(key); RADIO.relatedMarks.delete(key); }
  const prevKeys = new Set(Array.isArray(prev.upKeys) ? prev.upKeys : []);
  markExpected(S.up, prevKeys);
  // The host knows which songs are Banana's, also after a restart and after the listener moves one.
@@ -343,4 +359,6 @@ export function resetRadioState() {
  RADIO.autos = new Map();
  RADIO.removed = new Set();
  RADIO.related = null;
+ RADIO.relatedMarks.clear();
+ RADIO.expectRelated.clear();
 }

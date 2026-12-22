@@ -12,6 +12,7 @@ import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../a
 import {onQueueSnapshot} from '../radio.js';
 import {settleQueueArt} from '../ui/artRegistry.js';
 import {played} from './preview.js';
+import {askAppleEqualizer} from '../appleEqualizer.js';
 
 export const L = {prompt: null, query: 0, results: null};
 /* Availability is internally tagged on the wire: {state:"queued"|"checking"|"confirmed"} or
@@ -118,4 +119,5 @@ export function applySnapshot(p) {
  // End of track is judged as soon as the host says the track changed: a minimised page's own timer can be a minute late.
  tickSleep();
  if (artChanged) refreshSearchArt();
+ askAppleEqualizer();
 }

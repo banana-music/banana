@@ -249,7 +249,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "browseTracks", "account", "play"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "browseTracks", "account", "play", "library"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -698,6 +698,133 @@ fn an_add_on_without_catalog_search_is_never_asked_and_a_crossed_answer_stops_on
     assert_eq!(results(&out), [(3, true, 0)]);
 }
 
+/// A SoundCloud add-on whose songs carry days. Its `hello` is as strict as the released 0.2.0: a field it does not know ends
+/// it. The first song has both days, the second only its upload, the third a day that does not exist and the last none.
+fn dated_songs(message: &Value) -> Vec<Value> {
+    let track = |n: u32, extra: Value| {
+        let mut track = json!({"id": format!("sc-{n}"), "title": format!("Song {n}"), "artist": "Uploader",
+            "permalink": format!("https://soundcloud.com/uploader/song-{n}")});
+        track
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        track
+    };
+    let tracks = json!([
+        track(
+            1,
+            json!({"releaseDate": "2003-06-02", "uploadDate": "2007-09-22"})
+        ),
+        track(2, json!({"uploadDate": "2012-05-23"})),
+        track(3, json!({"releaseDate": "2024-02-30"})),
+        track(4, json!({}))
+    ]);
+    let id = &message["id"];
+    match message["type"].as_str() {
+        Some("hello") => {
+            let mut fields: Vec<_> = message.as_object().unwrap().keys().cloned().collect();
+            fields.sort();
+            assert_eq!(fields, ["banana", "protocol", "type"]);
+            vec![json!({"type": "hello", "protocol": 1,
+                "capabilities": ["search", "browse", "browseTracks"]})]
+        }
+        Some("search") => vec![json!({"type": "results", "id": id, "tracks": tracks})],
+        Some("artist") => vec![
+            json!({"type": "artist", "id": id, "tracks": tracks, "collections": [],
+            "artist": {"id": "soundcloud:users:1", "name": "Uploader",
+                "permalink": "https://soundcloud.com/uploader"}}),
+        ],
+        Some("collection") => vec![json!({"type": "collection", "id": id, "tracks": tracks,
+            "collection": {"id": "soundcloud:playlists:1", "title": "Night EP", "kind": "ep", "artist": "Uploader",
+                "permalink": "https://soundcloud.com/uploader/sets/night-ep"}})],
+        Some("artistTracks") => {
+            vec![json!({"type": "artistTracks", "id": id, "tracks": tracks})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn songs_reach_the_page_with_their_day_in_a_search_and_on_every_page_that_lists_them() {
+    let mut harness = Harness::new("dated", &[("dated", "soundcloud", dated_songs)]);
+    harness.addons.start(harness.now);
+    harness.switch("dated", true);
+    harness.until(has_state("dated", AddonState::On));
+    let source = || "soundcloud".to_owned();
+    let target = || "https://soundcloud.com/uploader".to_owned();
+    harness.search(1, "song");
+    harness.request(AddonRequest::Artist {
+        query_id: 2,
+        source: source(),
+        target: target(),
+    });
+    harness.request(AddonRequest::Collection {
+        query_id: 3,
+        source: source(),
+        target: target() + "/sets/night-ep",
+    });
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 4,
+        source: source(),
+        target: target(),
+        cursor: None,
+    });
+    let answers = |out: &[Outbound]| {
+        let mut found: Vec<_> = out
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::ProviderSearchResults {
+                    query_id,
+                    tracks,
+                    dates,
+                    ..
+                }
+                | Outbound::ProviderArtist {
+                    query_id,
+                    tracks,
+                    dates,
+                    ..
+                }
+                | Outbound::ProviderCollection {
+                    query_id,
+                    tracks,
+                    dates,
+                    ..
+                }
+                | Outbound::ProviderArtistTracks {
+                    query_id,
+                    tracks,
+                    dates,
+                    ..
+                } => Some((*query_id, tracks.len(), dates.clone())),
+                _ => None,
+            })
+            .collect();
+        found.sort_by_key(|(query_id, ..)| *query_id);
+        found
+    };
+    let out = harness.until(|out| answers(out).len() == 4);
+    let day = |day: &str, uploaded| {
+        Some(banana_addon::ProviderDate {
+            day: day.into(),
+            uploaded,
+        })
+    };
+    for (query_id, tracks, dates) in answers(&out) {
+        assert_eq!(tracks, 4, "a day never costs a song ({query_id})");
+        assert_eq!(
+            dates,
+            [
+                day("2003-06-02", false),
+                day("2012-05-23", true),
+                None,
+                None
+            ],
+            "{query_id}"
+        );
+    }
+}
+
 #[test]
 fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_page_can_take_it() {
     let mut harness = Harness::new("longest", &[("longest", "soundcloud", longest)]);
@@ -744,6 +871,7 @@ fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_pag
             query_id: 3,
             tracks: more,
             credits: Vec::new(),
+            dates: Vec::new(),
             failed: false,
         })
         .unwrap_err(),
@@ -1134,7 +1262,10 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     drop(launched.process);
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
-    assert!(out.contains("[1] [artists releaseDate]"), "{out}");
+    assert!(
+        out.contains("[1] [artists releaseDate trackDates]"),
+        "{out}"
+    );
     // Nothing of Banana's own environment is passed on.
     assert!(out.contains("[%USERNAME%]"), "{out}");
     assert!(out.contains("Packages"), "{out}");
@@ -1310,6 +1441,9 @@ mod signin_window_tests;
 
 #[path = "browse_tests.rs"]
 mod browse_tests;
+
+#[path = "library_tests.rs"]
+mod library_tests;
 
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {

@@ -102,7 +102,6 @@ export function songMenuItems(id, opts = {}) {
  if (!s.sc) extra.push({id: 'copyInfo', label: 'Copy song info', icon: icon('copy')});
  extra.push({id: 'copyTitle', label: 'Copy title', icon: icon('copy')}, {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')});
  if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path', icon: icon('copy')});
- if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link', icon: icon('copy')});
  extra.push({id: 'share', label: 'Share', icon: icon('share')});
  addBlock(items, extra);
  // SoundCloud, Apple Music and Spotify songs open their own page in the default browser, never inside Banana.
@@ -121,7 +120,7 @@ export function runSongPick(id, pick, opts = {}) {
  }
  if (pick === 'open') return openProviderLink(id);
  if (pick === 'info') return openSongInfo(id);
- if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath' || pick === 'copyLink') { copySongField(id, pick); return true; }
+ if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath') { copySongField(id, pick); return true; }
  if (pick === 'share') { shareSong(id); return true; }
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }

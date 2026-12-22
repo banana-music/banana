@@ -18,7 +18,7 @@ use banana_core::{
     session::{EntryView, Input, QueueSnapshot},
     track::TrackMeta,
 };
-use banana_ipc::{Outbound, ProviderCover};
+use banana_ipc::{LibraryList, Outbound, ProviderCover};
 
 use crate::{Router, apple::is_art_path};
 
@@ -61,6 +61,13 @@ pub enum AddonRequest {
         target: String,
         cursor: Option<String>,
     },
+    /// Load one page of a list of the signed-in account from an add-on with `library`. Answered by `providerLibrary`.
+    Library {
+        query_id: u32,
+        source: String,
+        list: LibraryList,
+        cursor: Option<String>,
+    },
     /// Turn an add-on on or off.
     SetEnabled { id: String, enabled: bool },
     /// Install an official add-on, or update it to its newest release.
@@ -99,6 +106,8 @@ struct Listed {
     named: u64,
     /// The local path of the cover, once it is here.
     art: Option<String>,
+    /// The local path of the bigger cover a SoundCloud song got when it played (see [`Router::take_soundcloud_cover`]).
+    larger: Option<String>,
 }
 
 /// Which SoundCloud song each cover of an answer belongs to, by the place `providerSearchArt` or `providerBrowseArt` gives.
@@ -128,7 +137,11 @@ impl Addons {
             _ => return,
         }
         self.named += 1;
-        let art = self.tracks.remove(&track.identity).and_then(|old| old.art);
+        let (art, larger) = self
+            .tracks
+            .remove(&track.identity)
+            .map(|old| (old.art, old.larger))
+            .unwrap_or_default();
         if self.tracks.len() >= MAX_ALLOWED_TRACKS
             && let Some(oldest) = self
                 .tracks
@@ -144,6 +157,7 @@ impl Addons {
                 track: track.clone(),
                 named: self.named,
                 art,
+                larger,
             },
         );
     }
@@ -194,7 +208,8 @@ impl Addons {
         }
     }
 
-    /// Puts the covers of SoundCloud songs that an add-on listed on their queue entries. A pasted link has its own.
+    /// Puts the covers of SoundCloud songs that an add-on listed on their queue entries. A link that was looked up has its
+    /// own. A song queued by its link gets the bigger cover once that is here, the size a lookup gives.
     pub(crate) fn soundcloud_art(&self, snapshot: &mut QueueSnapshot) {
         let QueueSnapshot::Open {
             current,
@@ -213,13 +228,41 @@ impl Addons {
                 ..
             } = view
                 && matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
-                && !matches!(entry.origin, Origin::SoundCloud { .. })
+                && let Some(listed) = self.tracks.get(&entry.track.identity)
             {
-                *art_url = self
-                    .tracks
-                    .get(&entry.track.identity)
-                    .and_then(|listed| listed.art.clone());
+                *art_url = match (&entry.origin, &listed.larger) {
+                    (
+                        Origin::SoundCloud {
+                            thumbnail_url: Some(_),
+                            ..
+                        },
+                        _,
+                    ) => None,
+                    (Origin::SoundCloud { .. }, Some(path)) => Some(path.clone()),
+                    _ => listed.art.clone(),
+                };
             }
+        }
+    }
+
+    /// True for a listed song whose bigger cover is not here, or not `held` any more.
+    pub(crate) fn wants_larger(
+        &mut self,
+        song: &TrackIdentity,
+        held: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.tracks.get_mut(song).is_some_and(|listed| {
+            listed.larger = listed.larger.take().filter(|path| held(path));
+            listed.larger.is_none()
+        })
+    }
+
+    pub(crate) fn larger_cover(&mut self, song: &TrackIdentity, path: String) {
+        if is_art_path(&path)
+            && let Some(listed) = self.tracks.get_mut(song)
+        {
+            listed.larger = Some(path);
+            self.covers_due = true;
         }
     }
 
@@ -308,6 +351,9 @@ impl Router {
                     query_id, tracks, ..
                 }
                 | Outbound::ProviderArtistTracks {
+                    query_id, tracks, ..
+                }
+                | Outbound::ProviderLibrary {
                     query_id, tracks, ..
                 } => (*query_id, true, tracks),
                 Outbound::ProviderSearchArt {

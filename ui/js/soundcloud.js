@@ -1,5 +1,6 @@
 import {A, hasOp, live, send, songStarts} from './host.js';
 import {SC_LINK, artPath, scLink} from './logic/clean.js';
+import {onPlayerChange} from './player/nowplaying.js';
 import {cancelAutoplay} from './radio.js';
 import {route} from './router.js';
 import {runBus} from './scRunBus.js';
@@ -356,6 +357,17 @@ runBus.wake = () => {
 /* A song row waits here while its link is read, so it can say so. */
 export const scBusy = s => SC.state === 'adding' && !!SC.link && SC.link === scTrackLink(s);
 
+/* A song that plays gets a bigger cover a moment after it started. The one shown stays until the new one can be drawn, so the
+   cover is never empty in between; one that does not load changes nothing. */
+function coverFor(s, art) {
+ if (!s.art || !art || s.art === art || typeof Image !== 'function') { s.waitingArt = null; return art; }
+ if (s.waitingArt?.src !== art) {
+  const waiting = s.waitingArt = {src: art, img: new Image()};
+  waiting.img.src = art;
+  waiting.img.decode().then(() => { if (s.waitingArt === waiting) { s.art = art; onPlayerChange({repaintOnly: true}); } }, () => {});
+ }
+ return s.art;
+}
 /* Each queue entry is its own song, so a playlist's current sound never renames another entry. A pasted link brings its cover
    with it; for a song of a list the host gives it as `art` once it is there. */
 export function scSong(e, art) {
@@ -364,7 +376,7 @@ export function scSong(e, art) {
  const o = e.origin && typeof e.origin === 'object' && e.origin.soundCloud && typeof e.origin.soundCloud === 'object' ? e.origin.soundCloud : {};
  const id = 'sc.' + e.id, ms = +(tr.durationMs ?? tr.duration_ms);
  const s = Lib.songs.get(id) || {id, transient: true};
- Object.assign(s, {title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 604800000) : 0, identity: {soundCloud: link}, art: artPath(o.thumbnailUrl) || artPath(art), sc: {link, sound: scLink(o.soundUrl)}});
+ Object.assign(s, {title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 604800000) : 0, identity: {soundCloud: link}, art: coverFor(s, artPath(o.thumbnailUrl) || artPath(art)), sc: {link, sound: scLink(o.soundUrl)}});
  Lib.songs.set(id, s);
  return id;
 }

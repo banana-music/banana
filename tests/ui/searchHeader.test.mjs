@@ -181,3 +181,25 @@ test('the stylesheet puts the dropdown 8px under the field and gives the menu si
  assert.match(css, /\.findPills\[data-wrapped\] \.findPillDiv\{display:none\}/);
  assert.match(css, /\.findPills\[data-wrapped\]\{flex-basis:100%\}/, 'a wrapped group always takes its own line, so it cannot creep back up without its divider');
 });
+
+test('a year filter goes by the year of the merged song: a release year before the year of an upload', () => {
+ const v = (id, src, title, len, extra) => ({id, src, title, artist: 'Band', album: '', time: '', len, pop: 5, genre: '', year: '', ...extra});
+ const data = {artists: [], albums: [], playlists: [], songs: [
+  v('l1', 'local', 'Love One', 100, {year: 2013}), v('s1', 'soundcloud', 'Love One', 100, {year: '2019', yearUploaded: true}),
+  v('a2', 'apple', 'Love Two', 200), v('s2', 'soundcloud', 'Love Two', 200, {year: '2019', yearUploaded: true}),
+  v('s3', 'soundcloud', 'Love Three', 300, {year: '2019'}),
+  v('s4', 'soundcloud', 'Love Four', 400)
+ ]};
+ const all = search(data, 'love', 'all', 'apple');
+ assert.equal(all.songs.length, 4);
+ assert.deepEqual(pillValues('year', all.songs).map(y => y.value + ':' + y.count), ['2019:2', '2013:1'], 'the song without a year is in no year');
+ for (const {value, count} of pillValues('year', all.songs)) {
+  assert.equal(search(data, 'love', 'all', 'apple', [{field: 'year', value}]).counts.songs, count, value);
+  assert.equal(search(data, 'love year:' + value, 'all', 'apple').counts.songs, count, value);
+ }
+ // The upload stays out of the way of the year the song came out, and the merged row keeps both versions.
+ const [one] = search(data, 'love year:2013', 'all', 'apple').songs;
+ assert.deepEqual(one.versions.map(x => x.id), ['s1', 'l1']);
+ // With only SoundCloud picked there is no other version, so the year is the upload's.
+ assert.deepEqual(ids(search(data, 'love year:2019', 'soundcloud', 'apple')), ['s1', 's2', 's3']);
+});

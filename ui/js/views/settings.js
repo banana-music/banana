@@ -4,7 +4,7 @@ import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
-import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {APPLE_EQ_RISK, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -35,14 +35,17 @@ export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {v
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
 /* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. The equalizer is
-   locked while a streaming song is current, because that audio never passes through Banana. Normalization and crossfade count
+   locked while a streaming song is current that it does not reach: SoundCloud, an add-on with its own player, and Apple Music
+   when the listener said no to it. Normalization and crossfade count
    for the next song from the PC, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
    a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
 const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
 export function soundLockOf(k) {
  const sound = soundOf(), next = NEXT_SONG_KEYS.includes(k);
- const lock = next ? soundLock(sound && {...sound, lock: null}, null, live) : soundLock(sound, streamingNow(), live);
+ // The answer about Apple Music can be changed whatever plays.
+ const free = next || k === 'appleEq';
+ const lock = free ? soundLock(sound && {...sound, lock: null}, null, live) : soundLock(sound, streamingNow(), live);
  // A host that plays sound but does not send the crossfade choice cannot fade, so those two rows stay locked off.
  if (!lock && (k === 'crossfade' || k === 'crossfadeSec') && sound && sound.crossfade === null) return {value: soundValue(sound, k), note: k === 'crossfade' ? LATER_NOTE : ''};
  if (!lock) return null;
@@ -191,6 +194,7 @@ function normalizationRow() {
  const line = isLocked('normalization') || nextSongNote('normalization') ? '' : loudnessLine(soundOf());
  return seg('normalization', 'Volume normalization', esc(NORMALIZATION_NOTE + (line ? ' ' + line : '')), NORMALIZATION);
 }
+const appleEqShown = () => appleOn() && !!soundOf()?.appleEq;
 // Ten sliders, one per band, each from -12 to +12 decibels in half-decibel steps. A slider that moves switches to Custom.
 function eqBandsRow() {
  const sound = soundOf(), off = isLocked('eqBands'), values = valueOf('eqBands'), hz = sound ? sound.bands : DEFAULT_BAND_HZ;
@@ -224,19 +228,20 @@ export function sectionHtml(id) {
    seg('bitDepth', 'Bit depth', qualityOf() ? 'Matches the file depth or widens it without loss.' : '', [['source', 'Match source'], ['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
    seg('resampler', 'Resampler quality', 'Used when file and device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
   ]) + group('Sound', [
-   sw('eq', 'Equalizer', 'Ten bands, 31 Hz to 16 kHz, for local files.'),
+   sw('eq', 'Equalizer', 'Ten bands, 31 Hz to 16 kHz, for local files' + (appleEqShown() ? ' and, if you turn it on below, Apple Music' : '') + '. SoundCloud songs play without it.'),
    pick('eqPreset', 'Preset', '', EQ_PRESETS),
-   eqBandsRow()
+   eqBandsRow(),
+   ...(appleEqShown() ? [sw('appleEq', 'Equalizer for Apple Music', esc(APPLE_EQ_RISK))] : [])
   ]);
   case 'library': {
    const hs = H.settings, scanning = !!(hs && hs.scan && hs.scan.state === 'scanning');
    const demo = hs ? hs.mode === 'demo' : !(Lib.data && Lib.data.demo === false);
    const canRemove = !!hs && hasOp('removeFolder');
-   const folders = hs ? hs.folders.map(path => ({path})) : st.folders;
+   const folders = hs ? hs.folders.map(path => ({path, gone: !!hs.missing?.includes(path)})) : st.folders;
    const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis.';
    const addBtn = hs && hasOp('addFolder') ? '<button class="btn ghost" data-act="addFolder"' + (scanning ? ' disabled' : '') + '>Add folder</button>' : '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>';
    const rescanBtn = hs && hasOp('rescan') ? '<button class="btn ghost" data-act="rescan"' + (scanning ? ' disabled' : '') + '>Rescan now</button>' : '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>';
-   return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
+   return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.gone ? '<div class="ld">Not found. Its songs stay in your library until it is back.</div>' : f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
     row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
     group('Scanning', [
      sw('watchFolders', 'Watch folders for changes', 'Updates your library when folder files change.'),
@@ -424,6 +429,7 @@ function soundControl(b) {
  const k = b.dataset.set;
  if (k === 'eq') soundSetting('eq', !valueOf('eq'));
  else if (k === 'crossfade') soundSetting('crossfade', !valueOf('crossfade'));
+ else if (k === 'appleEq') soundSetting('appleEq', !valueOf('appleEq'));
  else if (b.dataset.val !== undefined) soundSetting(k, b.dataset.val);
 }
 /* A band slider sends the whole curve, at most once every BAND_GAP_MS while it moves and once more when it stops, so the
