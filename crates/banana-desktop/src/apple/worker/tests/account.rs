@@ -446,6 +446,37 @@ fn the_page_s_sign_out_forgets_the_storefront_of_the_account() {
     assert!(rig.worker.storefront.is_none());
 }
 
+/// A restarted helper signs the account in again before the owed sign-out reaches it.
+#[test]
+fn an_account_with_an_owed_sign_out_is_not_used_until_the_helper_answers() {
+    let account = |out: &[WorkerOut]| {
+        (events(out).iter()).any(|e| matches!(e, AppleEvent::Account(AppleAccount::SignedIn(_))))
+    };
+    let mut rig = new_rig(&[]);
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(account);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Recovering)));
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Ready)));
+    assert_eq!(rig.port.take(), ["signOut", "signOut"]);
+    let before = rig.sent();
+    let mut out = rig.send(auth(AuthState::SignedIn));
+    out.extend(rig.drain(Duration::from_millis(100)));
+    assert!(!account(&out), "{out:?}");
+    assert_eq!(rig.sent(), before, "no storefront read");
+    // Its refusal names the sign-out: the account is in use again.
+    rig.send(WorkerMsg::Notice(Notice::Event(Received {
+        event: Event::AuthStatus(AuthStatus {
+            configured: true,
+            state: AuthState::SignedIn,
+            reason: None,
+        }),
+        reply_to: Some(1),
+    })));
+    rig.until(account);
+    assert!(rig.sent().len() > before.len());
+}
+
 #[test]
 fn a_storefront_read_that_an_account_change_outdated_is_not_kept_and_the_engine_asks_again() {
     let mut rig = new_rig(&["a2"]);
