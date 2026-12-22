@@ -2723,8 +2723,10 @@ fn soundcloud_list(s: &mut Session, names: &[&str]) {
         .iter()
         .map(|name| TrackMeta {
             identity: TrackIdentity::SoundCloud(
-                crate::soundcloud::Permalink::parse(&format!("https://soundcloud.com/artist/{name}"))
-                    .unwrap(),
+                crate::soundcloud::Permalink::parse(&format!(
+                    "https://soundcloud.com/artist/{name}"
+                ))
+                .unwrap(),
             ),
             ..track(name)
         })

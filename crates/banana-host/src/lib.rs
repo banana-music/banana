@@ -1219,8 +1219,9 @@ impl Router {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
-            (TrackIdentity::Local(_), HostMode::Demo)
-            | (_, HostMode::Local) => Err(IpcError::NotAllowed),
+            (TrackIdentity::Local(_), HostMode::Demo) | (_, HostMode::Local) => {
+                Err(IpcError::NotAllowed)
+            }
             _ => Ok(track),
         }
     }
