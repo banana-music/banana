@@ -25,7 +25,7 @@ const L = words.LIBRARY_LINES, W = words.BROWSE_LINES;
 // As main.js wires it: the browse layer redraws the sidebar when its Apple rows change.
 AB.onSidebar = renderPlaylists;
 
-const ALL = { recommendations: true, recent: true, librarySongs: true, favorites: false, libraryPlaylists: true, libraryAlbums: false, libraryArtists: false, playlistTracks: true, albumTracks: true, artistAlbums: false, search: false, genres: false, charts: false };
+const ALL = { recommendations: true, recent: true, librarySongs: true, favorites: false, libraryPlaylists: true, libraryAlbums: false, libraryArtists: false, playlistTracks: true, albumTracks: true, artistAlbums: false, artistSingles: false, search: false, genres: false, charts: false };
 let GEN = 10;
 function advanceGeneration(by = 1) { GEN += by; }
 const status = (state, extra = {}) => onBridge({ op: 'appleStatus', payload: { state, ...extra } });

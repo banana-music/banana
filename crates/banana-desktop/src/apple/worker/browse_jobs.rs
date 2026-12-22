@@ -235,6 +235,10 @@ impl<P: HelperPort> Worker<P> {
                 .catalog
                 .library_playlists(limit, offset, None)
                 .map(BrowsePending::LibraryPlaylists),
+            BrowseCollectionKey::Favorites => self
+                .catalog
+                .favorite_tracks(limit, offset, None)
+                .map(BrowsePending::Tracks),
             BrowseCollectionKey::Tracks(target) => match target {
                 DetailTarget::LibraryPlaylist(id) => {
                     let id =
@@ -276,6 +280,17 @@ impl<P: HelperPort> Worker<P> {
                     self.catalog
                         .library_artist_albums(&id, limit, offset, None)
                         .map(BrowsePending::LibraryAlbums)
+                }
+                DetailTarget::ArtistSingles(id) => {
+                    let storefront = self
+                        .storefront
+                        .as_ref()
+                        .ok_or(CatalogError::InvalidRequest)?;
+                    let id =
+                        CatalogId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .catalog_artist_singles(storefront, &id, limit, offset)
+                        .map(BrowsePending::RecommendationContents)
                 }
                 DetailTarget::RecommendationGroup(_)
                 | DetailTarget::CatalogArtist(_)
@@ -377,8 +392,30 @@ impl<P: HelperPort> Worker<P> {
             self.browse.jobs.push(job);
             return;
         }
+        // Apple answers "not found" for a view that has nothing in it: this artist has no singles.
+        let result = match result {
+            Err(CatalogError::NotFound)
+                if job.offset == 0
+                    && matches!(
+                        job.key,
+                        BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_))
+                    ) =>
+            {
+                Ok(BrowseOutcome::Mixed(BrowsePage {
+                    items: Vec::new(),
+                    unplayable: 0,
+                    unsupported: 0,
+                    malformed: 0,
+                    next_offset: None,
+                }))
+            }
+            result => result,
+        };
         match result {
             Err(error) => self.browse_retry_or_fail(job, &error, out),
+            Ok(BrowseOutcome::Tracks(page)) if job.key == BrowseCollectionKey::Favorites => {
+                self.commit_favorites(job, page, out, now);
+            }
             Ok(outcome) => self.browse_commit(job, outcome, out, now),
         }
     }
@@ -444,7 +481,14 @@ impl<P: HelperPort> Worker<P> {
             },
             job.attempt
         )));
-        self.emit_browse_failures(job, map_browse_error(error), out);
+        // The helper answers "not found" when no playlist is marked as the account's favorites.
+        let code = match (&job.key, error) {
+            (BrowseCollectionKey::Favorites, CatalogError::NotFound) => {
+                AppleBrowseFailure::FavoritesUnavailable
+            }
+            _ => map_browse_error(error),
+        };
+        self.emit_browse_failures(job, code, out);
     }
 }
 
@@ -463,7 +507,9 @@ pub(crate) const BROWSE_MIN_LIMIT: u8 = 5;
 
 /// The next smaller page size after a too large or filtered answer: 25, then 10, then 5.
 pub(super) fn smaller_browse_limit(limit: u8) -> u8 {
-    if limit > 10 {
+    if usize::from(limit) > BROWSE_PAGE_ROWS {
+        BROWSE_PAGE_ROWS as u8
+    } else if limit > 10 {
         10
     } else {
         BROWSE_MIN_LIMIT.min(limit)
@@ -480,6 +526,8 @@ pub(super) fn browse_key_name(key: &BrowseCollectionKey) -> &'static str {
         BrowseCollectionKey::LibraryAlbums => "library albums",
         BrowseCollectionKey::LibraryArtists => "library artists",
         BrowseCollectionKey::LibraryPlaylists => "library playlists",
+        BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_)) => "artist singles",
+        BrowseCollectionKey::Favorites => "favorites",
         BrowseCollectionKey::Tracks(_) => "tracks",
         BrowseCollectionKey::Search(_) => "search",
         BrowseCollectionKey::Genres => "genres",
@@ -500,6 +548,8 @@ pub(super) fn browse_limit(key: &BrowseCollectionKey) -> u8 {
         BrowseCollectionKey::LibraryAlbums => apple_json::LIBRARY_ALBUMS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryArtists => apple_json::LIBRARY_ARTISTS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryPlaylists => apple_json::LIBRARY_PLAYLISTS_LIMIT.min(rows),
+        // Read whole, so in Apple's largest pages; `commit_favorites` cuts them to the page's size.
+        BrowseCollectionKey::Favorites => apple_json::TRACKS_MAX_LIMIT,
         BrowseCollectionKey::Tracks(_) => apple_json::TRACKS_DEFAULT_LIMIT.min(rows),
         BrowseCollectionKey::Search(_) => apple_json::SEARCH_LIMIT,
         BrowseCollectionKey::Genres => apple_json::GENRES_LIMIT.min(rows),

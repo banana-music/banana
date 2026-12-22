@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  env, onBridge, Lib, browse, AB, browseAct, router, renderPlaylists, read, view, sentLog, browses,
+  env, onBridge, renderView, Lib, browse, AB, browseAct, router, renderPlaylists, read, view, sentLog, browses,
   lastId, ALL, GEN, status, ref, songRow, card, page, failed, tok, el, connectApple, openLibrary,
   sideHtml, art
 } from './fixture.mjs';
+const { listPages } = await import('../../../ui/js/browse/collections.js');
 
 test('the 200-row cap follows the worker retained pages, stops Load more and says N of T loaded', () => {
  // The worker keeps only eight pages of 25 rows (200) for one collection; page nine retires the oldest rows and their
@@ -223,4 +224,29 @@ test('refresh prunes removed rows and LRU eviction drops origins with no retaine
  assert.equal(AB.cols.has(keptKey), false);
  assert.ok(AB.origins.has(keptKey), 'a retained route keeps its origin across LRU eviction');
  status('notInstalled');
+});
+
+test('Liked songs reads every Apple favorite by itself, and a song that two pages share is listed once', t => {
+ t.mock.timers.enable({ apis: ['setTimeout'] });
+ const worker = read('crates/banana-desktop/src/apple/worker.rs');
+ assert.equal(listPages('favorites'), +/const MAX_FAVORITES_PAGES: usize = (\d+);/.exec(worker)[1], 'the host keeps as many pages');
+ connectApple({ ...ALL, favorites: true });
+ router.setRoute({ name: 'liked', filter: 'apple' });
+ renderView();
+ const total = 812, last = Math.ceil(total / 25) - 1;
+ const answer = n => page(lastId('favorites'), 'favorites', Array.from({ length: Math.min(25, total - n * 25) }, (_, i) => songRow(5000 + n * 25 + i - (n === 1 && i === 0 ? 1 : 0), { pos: n * 25 + i, key: 'fav' + n + '-' + i })), { hold: true, more: n > 0, total, next_cursor: n < last ? 'f' + (n + 1) : null });
+ answer(0);
+ for (let n = 1; n <= last; n++) { t.mock.timers.tick(browse.BROWSE_FOLLOW_MS); answer(n); }
+ const list = browse.colOf('favorites');
+ assert.equal(list.cursor, null);
+ assert.equal(list.items.length, total - 1);
+ assert.match(view(), /811 of 812 songs loaded/);
+ // Reading again keeps the rows on screen until as many are back.
+ browse.request(list, 'refresh');
+ answer(0);
+ assert.ok(list.redrawAt >= 811);
+ for (let n = 1; n <= last; n++) { t.mock.timers.tick(browse.BROWSE_FOLLOW_MS); answer(n); }
+ assert.equal(list.redrawAt, 0);
+ assert.equal(list.items.length, total - 1);
+ router.setRoute({ name: 'home' });
 });

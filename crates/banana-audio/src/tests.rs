@@ -2420,6 +2420,46 @@ fn a_damaged_spot_in_an_m4a_is_a_short_silence_and_the_song_plays_on() {
     );
 }
 
+/// The pages of an Ogg file, each followed by the same page of a second stream.
+fn with_a_second_stream(file: &[u8]) -> Vec<u8> {
+    let (mut both, mut at) = (Vec::new(), 0);
+    while at < file.len() {
+        let lengths = at + 27 + usize::from(file[at + 26]);
+        let body: usize = file[at + 27..lengths].iter().map(|&n| usize::from(n)).sum();
+        let mut page = file[at..lengths + body].to_vec();
+        both.extend_from_slice(&page);
+        at += page.len();
+        // Another serial number, and the checksum that fits it.
+        page[14] ^= 1;
+        page[22..26].fill(0);
+        let crc = page.iter().fold(0_u32, |crc, &byte| {
+            (0..8).fold(crc ^ (u32::from(byte) << 24), |crc, _| {
+                (crc << 1) ^ if crc >> 31 == 1 { 0x04c1_1db7 } else { 0 }
+            })
+        });
+        page[22..26].copy_from_slice(&crc.to_le_bytes());
+        both.extend_from_slice(&page);
+    }
+    both
+}
+
+#[test]
+fn an_ogg_file_with_two_streams_is_refused_because_a_seek_in_it_never_ends() {
+    let files = Fixtures::new();
+    let one = fs::read(shared_fixtures().join("good/tone.ogg")).unwrap();
+    // Under any name: the content decides.
+    for name in ["two.ogg", "two.oga", "two.mp3"] {
+        let path = files.write(name, &with_a_second_stream(&one));
+        assert_eq!(
+            decode::Decoder::open(&path).err(),
+            Some(UnavailableReason::UnsupportedFormat),
+            "{name}"
+        );
+    }
+    let mut decoder = decode::Decoder::open(&files.write("one.ogg", &one)).unwrap();
+    assert_eq!(decoder.seek(500), Ok(()));
+}
+
 /// One second of music as MP3 frames.
 fn mp3_frames() -> Vec<Vec<u8>> {
     let bytes = fs::read(shared_fixtures().join("good/tone.mp3")).unwrap();

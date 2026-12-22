@@ -2,15 +2,15 @@ import {appleBusyLine, appleConnected, appleOn, appleStarting} from '../apple.js
 import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
 import {AM, showsMotion} from '../appleArtistMotion.js';
-import {reg} from '../appleBrowse.js';
-import {ARTIST_LINES} from '../logic/appleText.js';
+import {ensureCol, reg} from '../appleBrowse.js';
+import {ARTIST_LINES, BROWSE_LINES} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, longDate, plural} from '../logic/util.js';
 import {S, Lib, store} from '../state.js';
 import {artBroken, artHtml, coverTint, goneArt} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
-import {appleCard} from './appleBrowse.js';
+import {appleCard, appleMoreHtml, failureHtml} from './appleBrowse.js';
 import {circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music artist page ----------
@@ -18,7 +18,7 @@ import {circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCol
    page can take focus: not connected, loading, failed (with Try again unless Apple has no such artist), empty and done.
    The done page follows the HANDOFF's artist page without a banner (Apple's artist data has no banner image, so none is made
    up): a soft glow from the artist picture, the round avatar, the name and Shuffle, Play and Follow; then the latest release
-   beside the top songs in two columns of big rows; then Albums and Fans also like.
+   beside the top songs in two columns of big rows; then Albums, Singles and EPs, and Fans also like.
    Songs play through the same Apple route as search rows. An album card and the latest release open the album's page when the
    host issued a reference for them (the card has Play and More like the cards on Home); one without a reference only shows.
    Follow is a switch kept on this PC. A click on it also asks Apple Music to add or remove the artist as a favorite. */
@@ -80,6 +80,23 @@ function albumCardHtml(a, artist, key) {
  return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art, token: a.artToken}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>';
 }
 
+const shelfHtml = (title, body) => '<section class="sec" aria-label="' + esc(title) + '"><div class="sechead"><h2>' + esc(title) + '</h2></div>' + body + '</section>';
+const cardsHtml = cards => '<div class="shelf" data-cols="' + shelfCols + '">' + cards.join('') + '</div>';
+
+/* Singles and EPs are a read of their own, asked for once the rest of the page is on screen, so nothing above waits for them.
+   Until they are here, and for an artist with none, there is no shelf. A release already under Albums is not shown twice.
+   A card keeps its place in the read as its focus key, so Load more lands on the first new one. */
+function singlesHtml(e, entry) {
+ if (!entry || entry.state === 'loading' || entry.state === 'idle') return '';
+ if (entry.state === 'failed') return entry.error === 'notFound' ? '' : shelfHtml(ARTIST_LINES.singles, failureHtml([entry], BROWSE_LINES.listFailed(ARTIST_LINES.singles)));
+ const albums = new Set(e.albums.map(a => a.id));
+ const cards = entry.items.map((it, i) => ({it, i})).filter(x => !albums.has(x.it.catalogId)).sort((x, y) => (y.it.year || 0) - (x.it.year || 0))
+  .map(({it, i}) => appleCard({...it, subtitle: [it.subtitle || e.name, it.year].filter(Boolean).join(' · ')}, entry, 'i' + i));
+ // A first page that only repeats the albums still has its Load more, or the singles after it could not be reached.
+ if (!cards.length && !entry.cursor) return '';
+ return shelfHtml(ARTIST_LINES.singles, (cards.length ? cardsHtml(cards) : '') + appleMoreHtml(entry, ARTIST_LINES.singles));
+}
+
 /* The wide header holds Apple's motion artwork, else Apple's banner. The page knows from the start that a banner is coming,
    so it never draws the round picture first; a banner that cannot be had or drawn gives the centred page back. */
 const showsBanner = e => !showsMotion(e) && !!(e.hasBanner || e.banner) && !(e.banner && artBroken(e.banner)) && !goneArt.has(e.bannerToken);
@@ -135,17 +152,19 @@ export function viewAppleArtist(id) {
   : banner ? bannerMedia(e) + '<div class="heroline">' + named + '</div>'
   : artHtml(src, 'avatar') + named;
  let html = '<div class="arthead' + (hero ? ' wide' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
+ const single = e.singles ? ensureCol('artistSingles', e.singles) : null, singles = singlesHtml(e, single);
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
- if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
+ if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + (singles || note(single?.state === 'loading' ? ARTIST_LINES.loading : ARTIST_LINES.empty));
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';
  const rows = ids.slice(0, TOP_ROWS).map(sid => topRow(sid, ctx, e.years)).join('');
  const songs = '<section aria-label="' + esc(ARTIST_LINES.songs) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.songs) + '</h2></div>' + (rows ? '<div class="topsongs" role="list">' + rows + '</div>' : '<p class="scmsg">' + esc(ARTIST_LINES.noSongs) + '</p>') + '</section>';
  // Songs and the latest release are the main block; a page of similar artists alone goes straight to them.
  if (ids.length || latest || e.albums.length) html += '<div class="artgrid' + (latest ? '' : ' solo') + '">' + latest + songs + '</div>';
  if (e.albums.length) {
-  const cards = e.albums.map(a => albumCardHtml(a, e.name, 'appleArtist:' + id + ':album:' + a.id)).join('');
-  html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.albums) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.albums) + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + cards + '</div></section>';
+  const cards = e.albums.map(a => albumCardHtml(a, e.name, 'appleArtist:' + id + ':album:' + a.id));
+  html += shelfHtml(ARTIST_LINES.albums, cardsHtml(cards));
  }
+ html += singles;
  // Fans also like: only what the host named, one row. Each circle opens that artist's page.
  const fans = e.similar.slice(0, circleCols);
  if (fans.length) {

@@ -12,7 +12,7 @@ import {heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.
 
 /* ---------- SoundCloud artist page ----------
    Laid out like the Apple Music artist page: a soft glow from the artist picture, the round avatar, the name and the play
-   button; then the latest release beside the top songs in two columns of big rows; then albums and playlists, and last every
+   button; then the latest release beside the top songs in two columns of big rows; then albums, singles and EPs, and playlists, and last every
    song the artist uploaded, newest first, a page at a time (a song need not be on any release, so this is the only place
    that shows them all). SoundCloud's own logo and the profile's facts sit on one quiet line under the name. No repeated
    "Uploaded by" and no visible "Open on SoundCloud" link ("Open on SoundCloud" lives in the More / right-click context menu
@@ -149,5 +149,5 @@ export function viewScArtist(rawRef) {
  }
 
  // The playlist standing in as the latest release is not listed a second time.
- return html + shelf('Albums and EPs', releases) + shelf('Playlists', playlists.filter(c => c !== latest)) + songs;
+ return html + shelf('Albums', releases.filter(c => c.kind === 'album')) + shelf('Singles and EPs', releases.filter(c => c.kind !== 'album')) + shelf('Playlists', playlists.filter(c => c !== latest)) + songs;
 }
