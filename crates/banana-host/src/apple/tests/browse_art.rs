@@ -10,6 +10,8 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
     let key = |text: &str| AppleBrowseArtKey::new(text).unwrap();
     let items = vec![
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
+            genre_names: Vec::new(),
             occurrence_key: "w1-60-0".into(),
             position: 0,
             track: apple("701", "Row"),
@@ -40,6 +42,8 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
                     year: None,
                 }),
                 AppleBrowseItem::Song(AppleBrowseSongRow {
+                    popular: false,
+                    genre_names: Vec::new(),
                     occurrence_key: "w1-60-1".into(),
                     position: 1,
                     track: apple("702", "Nested row"),
@@ -56,6 +60,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         revision: 2,
     };
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 200,
         generation: 1,
         scope: 60,
@@ -280,6 +285,8 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         ..collection.clone()
     };
     let refreshed_items = vec![AppleBrowseItem::Song(AppleBrowseSongRow {
+        popular: false,
+        genre_names: Vec::new(),
         occurrence_key: "w1-61-0".into(),
         position: 0,
         track: apple("703", "Refreshed"),
@@ -288,6 +295,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         year: None,
     })];
     router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 201,
         generation: 1,
         scope: 61,
@@ -363,6 +371,7 @@ fn browse_art_binds_only_items_that_survive_frame_fitting() {
         }));
     }
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 90,
         generation: 1,
         scope: 15,

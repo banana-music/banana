@@ -7,7 +7,10 @@ import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const { A, onBridge } = await import('../../ui/js/host.js');
+const { A, LIB, SET, onBridge } = await import('../../ui/js/host.js');
+// The fake host never answers the first library and settings requests, so mark both as already received;
+// host messages must not add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { Lib, S, H, song, store, loadLibrary, DEFAULT_SETTINGS } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { appleTrackId, AP } = await import('../../ui/js/apple.js');
@@ -208,7 +211,9 @@ test('local autoplay fires only when a new last entry starts, appends through ad
  assert.ok(S.up.every(e => isAutoplayPick(e.key)));
  renderNP();
  assert.equal((npEl.innerHTML.match(/class="uprow autoplay"/g) || []).length, 3);
- assert.equal((npEl.innerHTML.match(/<span class="autotag" title="Added by autoplay">Autoplay<\/span>/g) || []).length, 3);
+ assert.equal((npEl.innerHTML.match(/<span class="arname ellipsis">[^<]*<\/span><svg class="autospark" width="12"/g) || []).length, 3);
+ assert.equal((npEl.innerHTML.match(/aria-description="Added by autoplay"/g) || []).length, 3);
+ assert.doesNotMatch(npEl.innerHTML, /autotag|title="Added by autoplay"/);
  assert.match(npEl.innerHTML, /data-act="removeQ"/);
 });
 
@@ -331,8 +336,8 @@ test('a song picked in search plays on its own, then related songs follow, even 
  snapshot({ current: localEntry(1001, 2), tail: related.map(([, p], i) => entry(1100 + i, p.track, 'queued')) });
  assert.deepEqual(env.take(), [], 'no second batch for the same song');
  renderNP();
- assert.match(npEl.innerHTML, /<span class="autotag" title="Related to the song you picked in search">Related<\/span>/);
- assert.doesNotMatch(npEl.innerHTML, />Autoplay<\/span>/);
+ assert.match(npEl.innerHTML, /aria-description="Added by autoplay"/);
+ assert.match(npEl.innerHTML, /class="autospark"/);
  // The wish is used once: the next song to start does not ask again.
  snapshot({ current: localEntry(1002, 3) });
  assert.deepEqual(env.take(), [], 'with Autoplay off nothing else is added');
@@ -464,4 +469,16 @@ test('a SoundCloud link picked in search plays on its own and nothing is invente
  assert.equal(env.take().some(([op]) => op === 'addToEnd' || op === 'appleMix'), false);
  assert.equal(toastEl.hidden, true, 'no unavailable line when Autoplay is off');
  Lib.songs.delete(sc.id);
+});
+
+test('local radio skips unplayable songs and a seed that cannot play', () => {
+ const songs = new Map([
+  ['seed', { id: 'seed', artistId: 'a', albumId: 'al' }],
+  ['good', { id: 'good', artistId: 'a', albumId: 'al' }],
+  ['opus', { id: 'opus', artistId: 'a', albumId: 'al', unplayable: 'opus' }],
+ ]);
+ const albums = new Map([['al', { id: 'al', genre: 'Rock' }]]);
+ assert.deepEqual(localMix('seed', { songs, albums, rng: () => 0.5 }), ['seed', 'good']);
+ assert.deepEqual(localMix('opus', { songs, albums, rng: () => 0.5 }), []);
+ assert.deepEqual(localMix('seed', { songs, albums, includeSeed: false, rng: () => 0.5 }), ['good']);
 });

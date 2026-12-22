@@ -8,6 +8,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibrarySong {
     pub track: TrackMeta,
+    pub genre_names: Vec<PlainText>,
     /// Apple's `inFavorites` flag: `Some(true)` or `Some(false)` only when Apple sent a boolean; missing or null is `None`.
     pub in_favorites: Option<bool>,
     pub artwork: Option<ArtworkTemplate>,
@@ -104,7 +105,10 @@ pub(super) fn library_song_from(obj: &Map<String, Value>) -> Option<LibrarySong>
     let library_id = LibraryId::new(id).ok()?;
     let attrs = obj.get("attributes").and_then(Value::as_object)?;
     let title = clean_required(attrs, "name")?;
-    let artist = clean_required(attrs, "artistName")?;
+    // An upload may name no artist. The song is still the listener's, so it is listed with an empty one.
+    let artist = clean_optional(attrs, "artistName")
+        .ok()?
+        .unwrap_or_else(|| clean_text(""));
     let album = clean_optional(attrs, "albumName").ok()?;
     let duration_ms = optional_duration(attrs).ok()?;
     let in_favorites = optional_bool_field(attrs, "inFavorites").ok()?;
@@ -149,6 +153,7 @@ pub(super) fn library_song_from(obj: &Map<String, Value>) -> Option<LibrarySong>
             duration_ms,
         },
         in_favorites,
+        genre_names: songs::song_genres(attrs),
         artwork: artwork_of(attrs),
     })
 }

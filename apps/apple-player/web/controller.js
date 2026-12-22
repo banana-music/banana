@@ -37,8 +37,16 @@
   }
 
   function safeMessage(e) {
-    var m = e && typeof e.message === 'string' ? e.message : String(e);
-    return m.slice(0, 200);
+    // Keep the host's failure categories without forwarding arbitrary SDK text.
+    var m = typeof e === 'string' ? e : e && typeof e.message === 'string' ? e.message : '';
+    if (/subscription/i.test(m)) return 'subscription';
+    if (/authoriz|unauthenticated|not signed in/i.test(m)) return 'authorization';
+    if (/restrict|explicit|parental/i.test(m)) return 'restricted';
+    if (/network|connection|offline|timed out|timeout/i.test(m)) return 'network';
+    if (/not available in|storefront|region/i.test(m)) return 'storefront';
+    var names = ['AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError'];
+    var name = e && e.name;
+    return names.includes(name) ? name : 'unknown';
   }
 
   // MusicKit's own reason code of an error (MKError.errorCode / reason, for example CONTENT_RESTRICTED), when it has one
@@ -363,10 +371,27 @@
 
     // One MusicKit API read, shared by the legacy typed-limit apiRequest and the closed browseRequest list. Only the body
     // comes back; the request path, query and credentials never appear in an event.
-    async function sendApiRead(id, path, params) {
+    // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
+    // and they are not asked for again in this run.
+    var optionalRefused = false;
+    async function sendApiRead(id, path, params, optional) {
       try {
         var options = readOptions(path, params);
-        var res = options ? await music.api.music(path, params, options) : await music.api.music(path, params || {});
+        var read = function (query) {
+          return options ? music.api.music(path, query, options) : music.api.music(path, query || {});
+        };
+        var res;
+        if (optional && !optionalRefused) {
+          try {
+            res = await read(Object.assign({}, params, optional));
+          } catch (e) {
+            if (!e || (e.status !== 400 && e.status !== 403)) throw e;
+            res = await read(params);
+            optionalRefused = true;
+          }
+        } else {
+          res = await read(params);
+        }
         var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
         // The host refuses an event over its size limit without reading which command it answers, so the size is checked
         // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
@@ -522,7 +547,7 @@
               send('authStatus', { configured: false, state: 'signedOut', reason: 'not-configured' }, id);
               return;
             }
-            sendAuth();
+            sendAuth(undefined, undefined, id);
             sendState();
             sendNowPlaying();
             sendQueue();
@@ -540,7 +565,9 @@
               send('error', { code: 'bad-payload', message: 'unsupported browse request' }, id);
               return;
             }
-            await sendApiRead(id, browse.path, browse.params);
+            // Apple's popular-song value (meta.popularity on each track), which its web player asks for on album pages.
+            var extra = p.shape === 'catalogAlbumTracks' ? { 'meta[albums:tracks]': 'popularity' } : undefined;
+            await sendApiRead(id, browse.path, browse.params, extra);
             return;
           }
           default:
@@ -553,13 +580,17 @@
 
     function reportViolation(directive, blockedUri) {
       var what = typeof blockedUri === 'string' ? blockedUri : '';
-      var host = what;
+      var host = ['inline', 'eval', 'wasm-eval', 'blob', 'data'].includes(what) ? what : 'unknown';
       try {
-        host = new URL(what).host || what;
+        var url = new URL(what);
+        if (url.protocol === 'https:' || url.protocol === 'http:') host = url.hostname;
+        else if (url.protocol === 'blob:' || url.protocol === 'data:') host = url.protocol.slice(0, -1);
       } catch (_) {
-        /* keyword such as inline or eval */
+        // Never fall back to the raw URI.
       }
-      send('error', { code: 'csp-violation', message: (text(directive) + ' ' + host).slice(0, 200) });
+      var rule = typeof directive === 'string' ? directive.split(/\s/)[0] : '';
+      if (!/^(?:[a-z]+-src(?:-elem|-attr)?|base-uri|form-action|frame-ancestors)$/.test(rule)) rule = 'unknown';
+      send('error', { code: 'csp-violation', message: (rule + ' ' + host).slice(0, 200) });
     }
 
     return { handleCommand: handleCommand, reportViolation: reportViolation, mapItem: mapItem };

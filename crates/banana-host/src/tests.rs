@@ -35,12 +35,15 @@ mod wave5_local {
             .map(|i| {
                 let id = song_id(i);
                 LibSong {
+                    genre_names: Vec::new(),
                     id: id.as_str().into(),
                     title: PlainText::sanitize(title),
                     artist_id: ARTIST.into(),
+                    performer: None,
                     album_id: if i % 2 == 0 { A } else { B }.into(),
                     duration_ms: 120_000,
                     identity: TrackIdentity::Local(id),
+                    unplayable: None,
                 }
             })
             .collect();
@@ -432,6 +435,53 @@ mod wave5_local {
     }
 
     #[test]
+    fn local_collections_skip_unplayable_songs_and_map_starts_to_playable_positions() {
+        let mut library = catalog(6, "Tide");
+        // Library and artist order is [4, 2, 0, 5, 3, 1]; mark 4 and 3 unplayable, leaving [2, 0, 5, 1].
+        for index in [4, 3] {
+            library.songs[index].unplayable = Some("opus".into());
+        }
+        let ids = |indexes: &[usize]| -> Vec<TrackIdentity> {
+            indexes
+                .iter()
+                .map(|&i| TrackIdentity::Local(song_id(i)))
+                .collect()
+        };
+        for (kind, full_start, expected) in [
+            ("library", 0, ids(&[2, 0, 5, 1])),
+            ("library", 1, ids(&[2, 0, 5, 1])),
+            ("library", 2, ids(&[0, 5, 1])),
+            ("library", 3, ids(&[5, 1])),
+            ("library", 5, ids(&[1])),
+            // A position on an unplayable song starts at the next playable one.
+            ("library", 4, ids(&[1])),
+            ("artist", 0, ids(&[2, 0, 5, 1])),
+            ("artist", 4, ids(&[1])),
+        ] {
+            let mut router = Router::with_local(fake(), library.clone());
+            let id = if kind == "library" { "library" } else { ARTIST };
+            let reply = collection(&mut router, kind, id, full_start);
+            assert_eq!(error_code(&reply), None, "{kind} {full_start}");
+            let QueueSnapshot::Open { current, lane, .. } = router.snapshot() else {
+                panic!("open queue");
+            };
+            let actual: Vec<_> = current
+                .into_iter()
+                .chain(lane)
+                .map(|view| view.entry.track.identity)
+                .collect();
+            assert_eq!(actual, expected, "{kind} {full_start}");
+        }
+        // Past the last playable song is out of bounds, and an unplayable song is never queued.
+        let mut router = Router::with_local(fake(), library);
+        assert_eq!(
+            error_code(&collection(&mut router, "library", "library", 6)),
+            Some(IpcError::Bounds)
+        );
+        assert_eq!(state(&router).current, None);
+    }
+
+    #[test]
     fn collections_use_scanner_order_bounds_and_cap() {
         for (kind, id, start, expected) in [
             ("album", A, 1, vec![2, 0]),
@@ -772,6 +822,21 @@ mod wave5_local {
             [Outbound::Settings(s)] if !s.media_keys && s.mode == LibMode::Local && s.scan == idle)
         );
         assert!(!router.take_prefs_to_save().unwrap().media_keys);
+    }
+
+    #[test]
+    fn a_scan_that_changes_nothing_keeps_the_library_number_and_its_pages() {
+        let mut router = Router::new(HostMode::Local);
+        // Enough songs that pages are still waiting after the first reply.
+        let library = || catalog(530, &"x".repeat(1024));
+        router.set_library(library());
+        let first = router.settings_snapshot().library_rev;
+        assert_eq!(page_count(&ui(&mut router, "requestLibrary", json!({}))), 8);
+        router.set_library(library());
+        assert_eq!(router.settings_snapshot().library_rev, first);
+        assert!(page_count(&router.tick(0)) > 0);
+        router.set_library(catalog(3, "Tide"));
+        assert_ne!(router.settings_snapshot().library_rev, first);
     }
 
     fn saved(
@@ -2128,6 +2193,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "openAtStartup": false,
                 "preferEmbedded": true,
                 "watchFolders": false,
+                "libraryRev": 0,
                 "discord": false,
                 "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
                                 "memberName": "song", "whenPaused": "show", "cover": true,
@@ -2865,4 +2931,61 @@ fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
             reason: UnavailableReason::AddonUnavailable
         }
     ));
+}
+
+#[test]
+fn playlist_genre_is_read_from_reloaded_preferences() {
+    let key = format!("apple:{}", "a".repeat(64));
+    let mut router = Router::new(HostMode::Demo);
+    let reply = router.relay(Inbound::SetPlaylistGenre {
+        key: key.clone(),
+        genre: Some("Indie Rock".into()),
+    });
+    assert!(
+        matches!(&reply[..], [Outbound::PlaylistGenre { genre: Some(genre), .. }] if genre == "Indie Rock")
+    );
+
+    let mut disk = banana_store::MemoryPrefsBackend::default();
+    banana_store::save_prefs(&mut disk, &router.take_prefs_to_save().unwrap()).unwrap();
+    let (prefs, warning) = banana_store::load_prefs(&disk);
+    assert_eq!(warning, None);
+    let mut restarted = Router::new(HostMode::Demo);
+    restarted.set_preferences(prefs);
+    let reply = restarted.relay(Inbound::RequestPlaylistGenre(key.clone()));
+    assert!(
+        matches!(&reply[..], [Outbound::PlaylistGenre { key: saved, genre: Some(genre) }] if saved == &key && genre == "Indie Rock")
+    );
+    let reply = restarted.relay(Inbound::SetPlaylistGenre { key, genre: None });
+    assert!(matches!(
+        &reply[..],
+        [Outbound::PlaylistGenre { genre: None, .. }]
+    ));
+}
+
+#[test]
+fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
+    let playing =
+        |router: &Router| matches!(router.snapshot(), QueueSnapshot::Open { playing: true, .. });
+    let (mut router, _) = demo_with_two_picks();
+    if !playing(&router) {
+        router.relay(Inbound::Command(Command::TogglePlay));
+    }
+    assert!(playing(&router));
+
+    router.relay(Inbound::SleepAt { at: Some(u64::MAX) });
+    router.tick(250);
+    assert!(playing(&router), "not yet");
+
+    router.relay(Inbound::SleepAt { at: Some(1) });
+    router.relay(Inbound::SleepAt { at: None });
+    router.tick(500);
+    assert!(playing(&router), "cancelled");
+
+    router.relay(Inbound::SleepAt { at: Some(1) });
+    router.tick(750);
+    assert!(!playing(&router));
+
+    router.relay(Inbound::SleepAt { at: Some(1) });
+    router.tick(1_000);
+    assert!(!playing(&router), "a paused song stays paused");
 }

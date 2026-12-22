@@ -12,7 +12,7 @@ You need:
 - **Node.js 22.** CI uses 22.23.4. The root `package.json` has no dependencies, so `npm test` works without an install.
 - **The Microsoft Edge WebView2 runtime**, which the window uses to show the interface.
 
-The Apple Music helper in `apps/apple-player/` has its own setup that downloads a pinned castLabs Electron build. Apple Music is switched off in every build, so you only need it for work on the helper. See [docs/apple-music.md](docs/apple-music.md).
+Apple Music uses the packaged helper when it is installed next to `banana.exe`. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
 
 ## Build and run
 
@@ -56,6 +56,8 @@ CI does not drive the native window or play through a real audio device, and nob
 
 ## Pull requests
 
+If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. When an add-on release changes what listeners can do, update that add-on's subsection too. Skip this for fixes, refactors and tests that leave features unchanged.
+
 1. Branch from the current `main`. Keep one concern per pull request.
 2. Put file moves and splits in their own commits, apart from logic changes, so a reviewer can check the move separately.
 3. Write commit subjects as a plain sentence in the imperative, for example "Move the Apple engine tests into modules by subject". Use the body to say why.
@@ -73,7 +75,7 @@ Ask before you change the message format between the page and the app (see [docs
 | `crates/` | The Rust workspace: the desktop app, the router, playback, the library scanner and their contracts |
 | `ui/` | The interface: `index.html`, `js/`, `styles/`, fonts and images |
 | `tests/ui/` | Interface tests |
-| `apps/apple-player/` | The Apple Music helper (switched off) |
+| `apps/apple-player/` | The Apple Music helper |
 | `tools/fixtures/` | The script that writes audio fixtures for the library tests |
 | `docs/` | These developer docs, the product plan and the rights study |
 

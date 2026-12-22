@@ -9,6 +9,7 @@ fn browse_rows_queue_and_play_in_a_mixed_queue_with_local_and_soundcloud() {
     router.relay_with_id(80, Inbound::AppleBrowse(request.clone()));
     router.take_apple_requests();
     router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 80,
         generation: 1,
         scope: 30,
@@ -176,6 +177,8 @@ fn duplicate_browse_occurrences_keep_their_positions_and_both_queue_in_order() {
     // One playlist with the same recording at positions 0 and 2: one playback identity, two occurrences.
     let row = |occurrence: &str, position: u32| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
+            genre_names: Vec::new(),
             occurrence_key: occurrence.into(),
             position,
             track: apple("201", "Same recording"),
@@ -194,6 +197,7 @@ fn duplicate_browse_occurrences_keep_their_positions_and_both_queue_in_order() {
         row("o-2", 2),
     ];
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 90,
         generation: 1,
         scope: 40,
@@ -324,6 +328,7 @@ fn a_track_from_two_browse_pages_stays_playable_until_every_scope_retires() {
     let request = browse_request(AppleBrowseView::LibrarySongs);
     let page_for_track =
         |scope: u64, request: &AppleBrowseRequest, track: TrackMeta| AppleEvent::BrowsePage {
+            playlist_genre_key: None,
             id: 700 + scope as u32,
             generation: 1,
             scope,

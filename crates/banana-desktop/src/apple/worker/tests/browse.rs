@@ -769,3 +769,47 @@ fn apple_meta_total_is_forwarded_on_library_pages() {
         "the library page carries Apple's own total: {out:?}"
     );
 }
+
+#[test]
+fn a_genre_card_still_opens_after_many_other_lists_pushed_the_genres_list_out() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+
+    let out = rig.browse(1, req(AppleBrowseView::Genres));
+    let AppleBrowseItem::Card(pop) = &page_for(&out, 1).expect("genres page").4[0] else {
+        panic!("first genre card");
+    };
+    let reference = pop.reference.clone();
+
+    // Every search is its own list, so these push the genres list out of the worker's bounded set.
+    for n in 0..MAX_BROWSE_COLLECTIONS as u32 {
+        let mut search = req(AppleBrowseView::Search);
+        search.query = Some(format!("query {n}"));
+        let out = rig.browse(10 + n, search);
+        assert!(page_for(&out, 10 + n).is_some(), "search {n}");
+    }
+    assert!(
+        !rig.worker
+            .browse
+            .collections
+            .contains_key(&BrowseCollectionKey::Genres),
+        "the genres list is gone"
+    );
+
+    let mut chart = req(AppleBrowseView::Charts);
+    chart.detail = Some(reference.clone());
+    let out = rig.browse(100, chart);
+    assert_eq!(failure_for(&out, 100), None);
+    assert_eq!(
+        page_for(&out, 100).expect("genre chart page").3.detail,
+        Some(reference.clone())
+    );
+
+    // Reading the genres again names each genre as before, so the page's tiles and covers stay theirs.
+    let out = rig.browse(101, req(AppleBrowseView::Genres));
+    let AppleBrowseItem::Card(again) = &page_for(&out, 101).expect("genres again").4[0] else {
+        panic!("first genre card");
+    };
+    assert_eq!(again.reference, reference);
+}

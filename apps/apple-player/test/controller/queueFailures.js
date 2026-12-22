@@ -48,19 +48,19 @@ test('a restricted queue reports MusicKit reason and web restrictions flag, and 
     await t.ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['1'] } });
     const failed = t.sent.find((e) => e.replyTo === 2);
     assert.equal(failed.payload.code, 'playback-failed');
-    assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: Content restricted' + note, String(flag));
+    assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: restricted' + note, String(flag));
     assert.equal(P.encodeEvent('error', failed.payload, 2).ok, true);
     await t.ctl.handleCommand({ id: 3, op: 'play', payload: {} });
     const refused = t.sent.find((e) => e.replyTo === 3);
     assert.deepEqual([refused.op, refused.payload.code], ['error', 'queue-not-loaded']);
     assert.equal(P.encodeEvent('error', refused.payload, 3).ok, true, 'the helper protocol accepts the new refusal code');
   }
-  // A MusicKit event without a reason keeps its plain message; a message already led by its reason is not doubled.
+  // A MusicKit event without a reason sends only its known label; a valid reason code leads that label.
   const t = setup();
   await configure(t.ctl);
   t.sent.length = 0;
   t.fire('mediaPlaybackError', new Error('something odd'));
   t.fire('mediaPlaybackError', Object.assign(new Error('CONTENT_UNAVAILABLE: gone'), { errorCode: 'CONTENT_UNAVAILABLE' }));
   t.fire('mediaPlaybackError', Object.assign(new Error('x'), { errorCode: 'not a code' }));
-  assert.deepEqual(t.sent.map((e) => e.payload.message), ['something odd', 'CONTENT_UNAVAILABLE: gone', 'x']);
+  assert.deepEqual(t.sent.map((e) => e.payload.message), ['unknown', 'CONTENT_UNAVAILABLE: unknown', 'unknown']);
 });

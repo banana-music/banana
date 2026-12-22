@@ -8,6 +8,7 @@ fn a_playable_browse_row_takes_its_artist_link_and_an_unplayable_one_does_not() 
     router.relay_with_id(61, Inbound::AppleBrowse(request.clone()));
     router.take_apple_requests();
     router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 61,
         generation: 1,
         scope: 12,
@@ -89,6 +90,7 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
         browse_song_row("w1-9-1", upload.clone(), AppleRowAvailability::UploadOnly),
     ];
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 41,
         generation: 1,
         scope: 9,
@@ -156,6 +158,7 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
         }),
     ];
     let out = router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
         id: 42,
         generation: 1,
         scope: 10,
@@ -210,6 +213,8 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
     let songs: Vec<AppleBrowseItem> = (0..15u32)
         .map(|i| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
+                genre_names: Vec::new(),
                 occurrence_key: format!("w1-70-{i}"),
                 position: i,
                 track: apple(&format!("90{i}"), "Found"),
@@ -263,6 +268,7 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
             [AppleRequest::Browse { id: 70, request: sent }] if *sent == request
         ));
         let out = router.apple_event(AppleEvent::BrowsePage {
+            playlist_genre_key: None,
             id: 70,
             generation: 1,
             scope: 70,

@@ -72,9 +72,8 @@ impl Launcher for SandboxLauncher {
         })
     }
 
-    fn remove_sandbox(&mut self, id: &str) {
-        // A profile that was never made (the add-on never started) is not an error worth reporting.
-        let _ = banana_win32::sandbox::delete_sandbox(&container_name(id));
+    fn remove_sandbox(&mut self, id: &str) -> io::Result<()> {
+        banana_win32::sandbox::delete_sandbox(&container_name(id))
     }
 }
 

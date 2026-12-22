@@ -4,7 +4,8 @@ compile_error!("the cdp-test feature is only allowed in debug builds");
 #[cfg(all(feature = "apple-dev", not(debug_assertions)))]
 compile_error!("the apple-dev feature is only allowed in debug builds");
 
-// Setup stays dormant until the Apple route is wired. Only the token store is public, for its importer binary.
+// The Apple module is reached only through `core_thread::apple_side` (and the token importer binary). Some of its parts are
+// used only by tests or later work, so keep dead-code warnings quiet here.
 #[allow(dead_code)]
 pub mod apple;
 
@@ -19,6 +20,7 @@ mod discord_rpc;
 mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
+pub mod listener;
 #[cfg(windows)]
 pub mod media;
 pub mod roots;
