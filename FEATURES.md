@@ -85,15 +85,25 @@
 - Start a similar artists mix from a song's menu.
 
 ## SoundCloud
-- Browse public tracks, albums, EPs and playlists on artist pages with the unofficial add-on.
 - Open the original track on SoundCloud.
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
-- Search for tracks with the unofficial SoundCloud add-on. Connect your account in Settings under Accounts when prompted.
+
+### Unofficial SoundCloud add-on
+- Browse an artist's top tracks, albums, EPs and playlists without signing in.
+- Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
+- Filter the tracks on an album or playlist by typing in the search box.
+- Play or shuffle tracks from an artist page, album or playlist.
+- Search for public tracks without a SoundCloud account.
 
 ## Spotify
-- Browse artist pages, albums, singles and EPs with the add-on and Premium.
-- Connect a Spotify Premium account through the unofficial Spotify add-on in Settings under Accounts.
-- Search for songs and play them with the add-on and Premium.
+
+### Unofficial Spotify add-on
+Banana can't install this add-on because it has no published release. If you already have a copy, you need Spotify Premium.
+
+- Browse artist pages, albums, singles and EPs.
+- Connect your Spotify Premium account in Settings under Accounts, then choose Spotify under Play songs from.
+- Play or shuffle songs from an artist or album page.
+- Search for songs and play them.
 
 ## Add-ons
 - Connect or disconnect an account on its add-on card.
