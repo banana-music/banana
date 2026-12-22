@@ -46,6 +46,10 @@ impl Song {
         let (Some(b"OpusHead"), Some(fixed)) = (header.get(..8), header.get(8..19)) else {
             return Err(UnsupportedFormat);
         };
+        // Versions up to 15 keep this layout. An MP4 file has version 0, with its numbers in the other byte order.
+        if !(1..=15).contains(&fixed[0]) {
+            return Err(UnsupportedFormat);
+        }
         let channels = fixed[1];
         let single = match fixed[10] {
             0 => true,
@@ -150,7 +154,12 @@ mod tests {
                 "{channels} channels, {family:?}"
             );
         }
-        let whole = header(2, 312, 0, &[0]);
+        let mut whole = header(2, 312, 0, &[0]);
+        for (version, plays) in [(0, false), (1, true), (15, true), (16, false)] {
+            whole[8] = version;
+            assert_eq!(read(&whole).is_ok(), plays, "version {version}");
+        }
+        whole[8] = 1;
         for length in 0..whole.len() {
             assert_eq!(read(&whole[..length]), Err(UnsupportedFormat));
         }
