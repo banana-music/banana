@@ -350,6 +350,7 @@ impl<P: HelperPort> Worker<P> {
             track,
             availability,
             art_key,
+            year: None,
         })
     }
 
@@ -586,15 +587,24 @@ impl<P: HelperPort> Worker<P> {
                 } = page;
                 let mut song_rows = Vec::new();
                 for song in songs.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
-                    let AppleSong { track, artwork, .. } = song;
-                    song_rows.push(self.browse_song_row(
+                    let AppleSong {
+                        track,
+                        artwork,
+                        year,
+                        ..
+                    } = song;
+                    let mut row = self.browse_song_row(
                         job,
                         art,
                         &mut row_index,
                         track,
                         AppleRowAvailability::Playable,
                         artwork.as_ref(),
-                    ));
+                    );
+                    if let AppleBrowseItem::Song(row) = &mut row {
+                        row.year = year;
+                    }
+                    song_rows.push(row);
                 }
                 let mut artist_cards = Vec::new();
                 for artist in artists.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
