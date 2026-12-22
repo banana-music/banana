@@ -63,6 +63,7 @@ export function cleanStatus(p) {
  const out = {state};
  if (typeof p.reason === 'string' && REASONS.includes(p.reason)) out.reason = p.reason;
  if (state === 'signedOut' && u32(p.click)) out.click = p.click;
+ if (state === 'connected' && typeof p.storefront === 'string' && /^[a-z]{2}$/.test(p.storefront)) out.storefront = p.storefront;
  return out;
 }
 
