@@ -269,6 +269,7 @@ test('every START-HERE event encodes, and unknown ops do not', () => {
     ready: { cdm: 'ready', helperVersion: '0.1.0', electron: '45.5.0', musickit: 'loaded', cdmVersion: '4.10.3112.0', musickitVersion: '3.2646.0' },
     authStatus: { configured: true, state: 'signedIn' },
     token: { source: 'web', expiresInS: 4567000 },
+    signInWindow: { state: 'open' },
     state: { playback: 'playing', volume: 0.5, index: 2 },
     nowPlaying: { id: '1', title: 'T', artist: 'A', album: 'B', durationMs: 1000, artworkUrl: 'https://is1-ssl.mzstatic.com/image/x/300x300.jpg' },
     time: { s: 1.5, durationS: 200 },
@@ -300,7 +301,7 @@ test('events reject extra fields, so a token field cannot ride along', () => {
   assert.equal(P.encodeEvent('error', { code: 'made-up', message: 'x' }).ok, false);
 });
 
-test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
+test('nowPlaying cleans text and only passes on https mzstatic artwork, dropping just the picture', () => {
   const base = { id: 'x1', title: 'a\u0000b\nc', artist: 'A', album: 'B', durationMs: 5, artworkUrl: null };
   const r = JSON.parse(P.encodeEvent('nowPlaying', base).line);
   assert.equal(r.payload.title, 'a b c');
@@ -309,8 +310,11 @@ test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
   for (const url of [
     'http://a.mzstatic.com/x.jpg', 'https://evil.example/x.jpg', 'https://mzstatic.com.evil.example/x.jpg',
     'https://user:pw@a.mzstatic.com/x.jpg', 'https://a.mzstatic.com:444/x.jpg', 'javascript:alert(1)', 'data:image/png;base64,AAAA',
+    `https://a.mzstatic.com/${'x/'.repeat(260)}a.jpg`, `https://evil.example/${'A'.repeat(250)}.jpg`, 'not an address', 5,
   ]) {
-    assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: url }).ok, false, url);
+    const sent = P.encodeEvent('nowPlaying', { ...base, artworkUrl: url });
+    assert.equal(sent.ok, true, String(url));
+    assert.equal(JSON.parse(sent.line).payload.artworkUrl, null, String(url));
   }
   assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: 'https://is1-ssl.mzstatic.com/a/b.jpg' }).ok, true);
 });
@@ -335,6 +339,25 @@ test('credential-shaped content never leaves the helper', () => {
   assert.equal(P.encodeEvent('apiResult', { ok: true, data: { url: 'https://is1-ssl.mzstatic.com/' + path } }, 4).ok, true);
   assert.equal(P.looksSecret('https://example.com/' + path), true);
   assert.equal(P.looksSecret('https://is1-ssl.mzstatic.com/eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ4In0.sig'), true);
+});
+
+test('one item the credential filter refuses does not take the rest of its list with it', () => {
+  const album = (id, extra = {}) => ({ id, type: 'library-albums', attributes: { name: id, ...extra } });
+  const bad = album('l.bad', { artwork: { url: 'https://example.com/' + 'A'.repeat(250) } });
+  const data = { data: [album('l.one'), bad, album('l.two')], next: '/v1/me/library/albums?offset=25', meta: { total: 40 } };
+  const out = P.encodeEvent('apiResult', { ok: true, data }, 4);
+  assert.equal(out.ok, true);
+  assert.equal(out.withheld, 1);
+  assert.equal(P.looksSecret(out.line), false);
+  const sent = JSON.parse(out.line).payload.data;
+  assert.deepEqual(sent.data.map((a) => a.id), ['l.one', 'l.two']);
+  assert.deepEqual([sent.next, sent.meta.total], [data.next, 40]);
+  // Nothing left, or something outside the items, still refuses the whole answer.
+  const song = (id, extra = {}) => ({ id, type: 'library-songs', attributes: { name: id, ...extra } });
+  const badSong = song('i.bad', { url: 'https://example.com/' + 'A'.repeat(250) });
+  for (const whole of [{ data: [bad] }, { data: [album('l.one')], note: 'A'.repeat(250) }, { data: [song('i.one'), badSong] }]) {
+    assert.equal(P.encodeEvent('apiResult', { ok: true, data: whole }, 4).code, 'response-filtered');
+  }
 });
 
 test('apiResult is size capped and rejects non-JSON values', () => {
@@ -398,4 +421,10 @@ test('rate limiter: burst, then refill', () => {
   assert.equal(rl.take(0), false);
   assert.equal(rl.take(400), false);
   assert.equal(rl.take(600), true);
+});
+
+test('signInWindow carries one of two words, and the page cannot send it', () => {
+  for (const state of ['open', 'closed']) assert.equal(P.encodeEvent('signInWindow', { state }).ok, true);
+  for (const bad of [{}, { state: 'other' }, { state: 'open', url: 'https://idmsa.apple.com/' }]) assert.equal(P.encodeEvent('signInWindow', bad).ok, false);
+  assert.equal(P.parsePageEvent(JSON.stringify({ op: 'signInWindow', payload: { state: 'closed' } })).ok, false);
 });

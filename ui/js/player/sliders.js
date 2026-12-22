@@ -37,7 +37,12 @@ const mark = (cls, on, el) => { const b = bar(); if (b && b.classList) b.classLi
 const bubbleOf = el => el && el.id === 'seek' ? $('#seek .bubble') : el && typeof el.querySelector === 'function' ? el.querySelector('.bubble') : null;
 function showBubble(el, f, ms) {
  const b = bubbleOf(el); if (!b) return;
- b.hidden = false; b.style.left = (f * 100) + '%'; b.textContent = fmt(ms);
+ // Replacing the text node on every move forces a much larger style update.
+ if (b.hidden) b.hidden = false;
+ b.style.left = (f * 100) + '%';
+ const time = fmt(ms);
+ if (!b.firstChild) b.textContent = time;
+ else if (b.firstChild.data !== time) b.firstChild.data = time;
 }
 export function hideBubble(el) { const b = bubbleOf(el || $('#seek')); if (b) b.hidden = true; }
 function seekTo(el, f, send) {

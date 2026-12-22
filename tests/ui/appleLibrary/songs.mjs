@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { eachSong } from '../env.mjs';
 import {
   env, words, browse, browseAct, browseRowPlay, renderView, viewLibrary, esc, W, view, browses, lastId,
   songRow, page, failed, el, tableOf, titlesOf, withDrawnFocus, connectApple, openLibrary
@@ -48,8 +49,8 @@ test('Library Apple Music songs ask once, keep source order and duplicates, and 
  env.take();
  const thirdAi = /data-ai="(a\d+)" data-fk="i2"/.exec(rows[2])[1];
  assert.equal(browseRowPlay({ dataset: { ai: thirdAi } }), true);
- let calls = env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext');
- assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c1'], ['playNext', 'c3']], 'only the rows after the picked occurrence follow it');
+ let calls = eachSong(env.take());
+ assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['startList', 'c1'], ['startList', 'c3']], 'only the rows after the picked occurrence follow it');
  // A keyboard Enter on the upload row does nothing.
  env.take();
  const uploadAi = /data-ai="(a\d+)" data-fk="i1"/.exec(rows[1])[1];

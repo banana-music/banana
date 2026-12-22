@@ -331,6 +331,7 @@ function cleanRow(t) {
  const ms = Number.isFinite(tr.durationMs) ? Math.round(tr.durationMs) : 0;
  const row = {kind: 'song', key: t.occurrenceKey, position: t.position, availability, track: {identity, title, artist: clip(tr.artist, MAX_ROW_TEXT), album: clip(tr.album, MAX_ROW_TEXT) || null, durationMs: ms > 0 ? Math.min(ms, 86400000) : null, libraryId: null}};
  if (handle(t.artKey)) row.artKey = t.artKey;
+ if (t.popular === true) row.popular = true;
  if (Array.isArray(t.genreNames)) {
   const genreNames = t.genreNames.slice(0, 8).map(cleanGenre).filter(Boolean);
   if (genreNames.length) row.genreNames = genreNames;
@@ -349,6 +350,8 @@ function cleanCard(c) {
  if (ref.namespace === 'catalog' && ref.kind === 'playlist' && isCatalogId(c.catalogId)) card.catalogId = c.catalogId;
  // Apple says the listener may add songs to this library playlist.
  if (ref.namespace === 'library' && ref.kind === 'playlist' && c.canAdd === true) card.canAdd = true;
+ const mixLine = ref.namespace === 'catalog' && ref.kind === 'playlist' ? clip(c.mixLine, MAX_CARD_TEXT).trim() : '';
+ if (mixLine) card.mixLine = mixLine;
  if (handle(c.artKey)) card.artKey = c.artKey;
  return card;
 }
@@ -360,6 +363,7 @@ function cleanShelf(s, search = false) {
  const items = [];
  for (const it of (Array.isArray(s.items) ? s.items : []).slice(0, search ? 25 : MAX_SHELF_ITEMS)) {
   const x = record(it) ? (it.kind === 'song' ? cleanRow(it) : it.kind === 'card' ? cleanCard(it) : null) : null;
+  if (search && x?.kind === 'song' && cleanYear(it.year) !== null) x.year = it.year;
   if (search && x?.kind === 'card') {
    if (x.ref.namespace !== 'catalog' || !isAppleId(it.catalogId)) continue;
    x.catalogId = it.catalogId;

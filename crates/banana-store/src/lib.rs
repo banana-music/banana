@@ -2,6 +2,7 @@
 
 mod files;
 mod likes;
+mod listener;
 mod prefs;
 mod resume;
 mod search;
@@ -13,6 +14,10 @@ pub use files::{
     roots_backend, save_roots,
 };
 pub use likes::LocalLikes;
+pub use listener::{
+    LISTENER_KEYS, ListenerDocument, ListenerFile, ListenerSaveError, ListenerStart,
+    MAX_LISTENER_BYTES,
+};
 pub use prefs::{
     LibrarySyncChoice, MAX_PREFS_BYTES, MemoryPrefsBackend, Preferences, PrefsBackend,
     PrefsWarning, load_prefs, save_prefs,

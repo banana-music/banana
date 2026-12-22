@@ -46,13 +46,14 @@ test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, neve
   page(rec, 'recommendations', [shelf('g1', 'Mix', Array.from({ length: 10 }, (_, n) => card('m' + n)))]);
   const v = env.el('#view');
   // Main pane widths: 1920 with Now playing (1340), 1366 with the 300px pane (826), 960 and 720 with the pane collapsed.
-  for (const [width, cols] of [[1340, 6], [1680, 6], [826, 3], [720, 3], [480, 2]]) {
+  // Top picks cards are larger, so a wide window shows five of them where the square cards show six.
+  for (const [width, cols] of [[1340, 5], [1680, 5], [826, 3], [720, 3], [480, 2]]) {
     v.clientWidth = width;
     renderView({ keepFocus: true });
     const html = view();
     assert.match(html, new RegExp('<div class="shelf hs" data-cols="' + cols + '" data-sk="tp">'), 'width ' + width);
     // The row is `cols` wide and the other cards wait off to the side, so each shelf scrolls sideways with arrows.
-    assert.equal((html.match(/<div class="card acard">/g) || []).length, 10, 'all ten cards are in the scrolling row at ' + width);
+    assert.equal((html.match(/<div class="card acard pick">/g) || []).length, 10, 'all ten cards are in the scrolling row at ' + width);
     assert.equal((html.match(/data-act="shelfScroll"/g) || []).length, 2, 'back and forward arrows at ' + width);
     assert.match(html, /aria-label="See all Top picks for you"/, 'more items than fit gives See all at ' + width);
   }
@@ -104,7 +105,7 @@ test('Home shelves: groups beyond the first two load on their own, scroll sidewa
   assert.equal((html.match(/<div class="shelf hs"/g) || []).length, 9);
   assert.equal(shelves[0].items.length, 10, 'the wire keeps ten items of a group');
   const top = /<section class="sec" aria-labelledby="ash0">.*?<\/section>/.exec(html)[0];
-  assert.equal((top.match(/<div class="card acard">/g) || []).length, 10, 'all ten are in the scrolling row, not only the first row');
+  assert.equal((top.match(/<div class="card acard pick">/g) || []).length, 10, 'all ten are in the scrolling row, not only the first row');
   // Recently played is a plain list rather than a group: its row of cards stops at twenty, and See all has the rest.
   page(lastId('recent'), 'recent', Array.from({ length: 25 }, (_, n) => row(200 + n)));
   const recent = /<section class="sec" aria-labelledby="ash1">.*?<\/section>/.exec(view())[0];

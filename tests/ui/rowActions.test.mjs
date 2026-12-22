@@ -144,7 +144,7 @@ test('Apple search hearts use Banana-owned local likes, update duplicate rows an
   const row = fakeRow(id);
   const inRow = { closest(sel) { return sel === 'button' ? inRow : sel === '.tt tbody tr' ? row : null; } };
   fire('dblclick', { target: inRow });
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'heart clicks never play or open rows');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'heart clicks never play or open rows');
  } finally { document.querySelectorAll = realQ; }
  assert.ok(selectors.some(x => x.includes('.heart[data-like-key="apple:8001"]')));
  assert.equal(hearts[0].attrs['aria-pressed'], 'true');
@@ -423,7 +423,7 @@ test('redesigned search song rows and top song card show hearts and open working
   env.take();
   fire('click', { target: appleHeart });
   assert.equal(store.appleLikes['9101'].title, 'Harbor Nights');
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'the search heart click never starts playback');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'the search heart click never starts playback');
   assert.ok(twoHearts.every(h => h.attrs['aria-pressed'] === 'true'));
   assert.ok(twoHearts.every(h => h.cls.has('pop')));
  } finally { document.querySelectorAll = realQ; }
@@ -726,7 +726,7 @@ test('visible More buttons render on song rows, Up next rows and cards, then ope
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'overflow song menu'), songMenuItems('d101', { playable: true }).filter(x => x !== '-' && !x.heading).map(x => x.id));
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'opening the overflow menu does not play the row');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'opening the overflow menu does not play the row');
   // Clicking the same button again dismisses and focuses the button.
   fire('click', { target: btn });
   assert.equal(menu.hidden, true);
@@ -813,7 +813,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
    assert.equal(menu.hidden, false);
    assert.equal(expanded, 'true');
    assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove']);
-   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
+   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
    fire('keydown', { target: upBtn, key: 'Escape' });
    assert.equal(menu.hidden, true);
    assert.equal(expanded, 'false');
@@ -996,4 +996,42 @@ test('artist top songs, Apple artist circles and Home playlist cards show More a
   onBridge({ op: 'appleStatus', payload: { state: 'signedOut' } });
   closeMenu();
  }
+});
+
+test('mouse Back and Forward leave the page alone behind a dialog', () => {
+ resetDemo();
+ router.go({ name: 'library' }, { focus: false });
+ const query = document.querySelector;
+ let open = true;
+ // The stand-in page finds an element for any selector, so whether a dialog is open is answered here.
+ document.querySelector = s => s === 'dialog[open]' ? (open ? {} : null) : query(s);
+ try {
+  assert.equal(fire('mouseup', { button: 3 }).prevented, true);
+  assert.equal(router.route.name, 'library', 'Back is held while a dialog is open');
+  open = false;
+  fire('mouseup', { button: 3 });
+  assert.equal(router.route.name, 'home', 'Back works again once it is closed');
+  fire('mouseup', { button: 4 });
+  assert.equal(router.route.name, 'library');
+ } finally { document.querySelector = query; }
+});
+
+test('pages made from the library say it is loading until it arrives', async () => {
+ const { renderView } = await import('../../ui/js/views/index.js');
+ resetDemo();
+ loadLibrary({ loading: true, local: true, artists: [], albums: [], songs: [], playlists: [] });
+ try {
+  for (const name of ['home', 'library', 'liked']) {
+   setRoute({ name }); renderView();
+   assert.match(env.el('#view').innerHTML, /Loading your library/, name);
+  }
+  // The host refusing the first request ends the wait with a plain message.
+  const { requestLibrary, onBridge, LIB } = await import('../../ui/js/host.js');
+  Object.assign(LIB, { got: false, left: 1, at: -Infinity });
+  requestLibrary();
+  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
+  assert.match(env.el('#view').innerHTML, /could not load your library/);
+ } finally { resetDemo(); }
+ renderView();
+ assert.doesNotMatch(env.el('#view').innerHTML, /Loading your library/);
 });

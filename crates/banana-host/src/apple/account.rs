@@ -49,6 +49,19 @@ impl Router {
         }
     }
 
+    /// Swaps the remembered evidence and does nothing else: no compare, no resume, no wipe. Without a sign-in, or without
+    /// complete evidence of the same storefront to replace, it is ignored.
+    pub(super) fn refresh_apple_evidence(&mut self, newer: AccountEvidence) {
+        if self.apple.signed_in
+            && newer.library_fingerprint.is_some()
+            && let Some(known) = &mut self.apple.evidence
+            && known.library_fingerprint.is_some()
+            && known.storefront == newer.storefront
+        {
+            *known = newer;
+        }
+    }
+
     /// Account data the route holds: the remembered tracks and artists. The evidence stays, to compare the next sign-in with.
     /// The searches and artist requests still waiting end with a calm failure each, so a page does not wait for an answer that
     /// is dropped.
