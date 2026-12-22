@@ -101,7 +101,7 @@ pub struct KeepQueuePrompt {
 }
 
 /// Personal picks always precede the collection lane; Add to queue entries follow both.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueueState {
     pub(crate) current: Option<Entry>,
     pub(crate) picks: Vec<Entry>,

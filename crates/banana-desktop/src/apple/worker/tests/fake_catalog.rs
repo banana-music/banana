@@ -1,4 +1,5 @@
 use super::*;
+use banana_apple::protocol::FavoriteKind;
 
 /// A catalog search answer with every kind: three songs, two artists (the second without artwork), two albums (the
 /// second without a usable release date), one playlist and one album without a name, which is malformed. At most
@@ -63,6 +64,35 @@ fn lib_song(id: &str, name: &str, catalog_id: Option<&str>) -> Value {
             "playParams": play
         }
     })
+}
+
+/// One page of the `p.mine` playlist. An empty id stands for a song that is only in the library.
+fn mine_page(ids: &[String], library: &[String], limit: u8, offset: u32) -> Value {
+    let end = offset as usize + usize::from(limit);
+    let data: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .skip(offset as usize)
+        .take(usize::from(limit))
+        .map(|(at, id)| {
+            let catalog = (!id.is_empty()).then_some(id.as_str());
+            let id = library
+                .get(at)
+                .cloned()
+                .unwrap_or_else(|| format!("i.m{at}"));
+            if id.starts_with("i.v") {
+                return json!({"id": id, "type": "library-music-videos", "attributes": {"name": "Video"}});
+            }
+            lib_song(&id, "Mine", catalog)
+        })
+        .collect();
+    let mut page = json!({"data": data});
+    if end < ids.len() {
+        page["next"] = json!(format!(
+            "/v1/me/library/playlists/p.mine/tracks?offset={end}&limit={limit}"
+        ));
+    }
+    page
 }
 
 /// The kind label, page limit and offset of a fake browse command.
@@ -387,6 +417,29 @@ impl HelperLink for Link {
                             a.browse_artist_art,
                             a.browse_shelves,
                         );
+                        if let BrowseRequest::LibraryPlaylistTracks { id, page } = request
+                            && id == "p.mine"
+                        {
+                            let mut library = a.mine_ids.clone();
+                            if let Some((reads, old)) = &mut a.mine_lag
+                                && *reads > 0
+                            {
+                                *reads -= 1;
+                                library = old.clone();
+                            }
+                            data = mine_page(&a.mine, &library, page.limit, page.offset);
+                        }
+                        if !a.mine.is_empty()
+                            && matches!(request, BrowseRequest::LibraryPlaylists(page) if page.offset == 0)
+                            && let Some(items) = data.get_mut("data").and_then(Value::as_array_mut)
+                        {
+                            for (id, name, edit) in [
+                                ("p.mine", "Mine", json!(true)),
+                                ("p.shared", "Shared", json!(false)),
+                            ] {
+                                items.push(json!({"id": id, "type": "library-playlists", "attributes": {"name": name, "trackCount": 5, "canEdit": edit, "canDelete": edit}}));
+                            }
+                        }
                         if let Some(total) = a.browse_total {
                             data["meta"] = json!({"total": total});
                         }
@@ -417,6 +470,71 @@ impl HelperLink for Link {
                 }
                 return Ok(id);
             }
+            Command::FavoriteAdd {
+                kind: FavoriteKind::Song,
+                id: song,
+            } => {
+                a.favorites_sent.push(song.clone());
+                let status = a.favorite_replies.pop_front().flatten();
+                if !a.favorite_silent {
+                    a.inbox.push_back(answer(id, status, json!({})));
+                }
+                return Ok(id);
+            }
+            Command::FavoriteAdd { .. }
+            | Command::FavoriteRemove { .. }
+            | Command::PlaylistAdd { .. }
+            | Command::PlaylistCreate { .. }
+            | Command::PlaylistRemoveSong { .. }
+            | Command::PlaylistRename { .. }
+            | Command::PlaylistDelete { .. }
+            | Command::PlaylistReorder { .. }
+            | Command::LibraryAdd { .. } => {
+                let line = match command {
+                    Command::FavoriteAdd { kind, id } => {
+                        ("favorite", format!("{kind:?}"), vec![id.clone()])
+                    }
+                    Command::FavoriteRemove { kind, id } => {
+                        ("unfavorite", format!("{kind:?}"), vec![id.clone()])
+                    }
+                    Command::PlaylistAdd { id, songs } => ("add", id.clone(), songs.clone()),
+                    Command::PlaylistCreate { name, songs } => {
+                        ("create", name.clone(), songs.clone())
+                    }
+                    Command::PlaylistRemoveSong { id, song } => {
+                        ("remove", id.clone(), vec![song.clone()])
+                    }
+                    Command::PlaylistRename {
+                        id,
+                        name,
+                        description,
+                        is_public,
+                    } => (
+                        "rename",
+                        id.clone(),
+                        vec![name.clone(), format!("{description:?} {is_public:?}")],
+                    ),
+                    Command::PlaylistDelete { id } => ("delete", id.clone(), Vec::new()),
+                    Command::PlaylistReorder {
+                        id,
+                        entries,
+                        videos,
+                    } => {
+                        a.mine_ids = entries.clone();
+                        let mut line = entries.clone();
+                        line.push(format!("videos {videos:?}"));
+                        ("order", id.clone(), line)
+                    }
+                    Command::LibraryAdd { kind, ids } => ("save", format!("{kind:?}"), ids.clone()),
+                    _ => unreachable!(),
+                };
+                a.writes_sent.push(line);
+                let status = a.write_replies.pop_front().flatten();
+                if !a.write_silent {
+                    a.inbox.push_back(answer(id, status, json!({})));
+                }
+                return Ok(id);
+            }
             Command::ApiRequest { .. } => {}
             other => panic!("unexpected command through the link: {}", other.op()),
         }
@@ -424,6 +542,27 @@ impl HelperLink for Link {
             unreachable!();
         };
         a.sent.push(path.clone());
+        if matches!(params.get("extend"), Some(ParamValue::Text(extend)) if extend == "inFavorites")
+        {
+            a.favorite_checks += 1;
+            let Some(ParamValue::Text(song_id)) = params.get("ids") else {
+                panic!("a check names its song");
+            };
+            let mut item = song(song_id);
+            if let Some(kept) = a.in_favorites {
+                item["attributes"]["inFavorites"] = json!(kept);
+            }
+            a.inbox.push_back(answer(id, None, json!({"data": [item]})));
+            return Ok(id);
+        }
+        if let Some(playlist) = path.strip_prefix("/v1/me/library/playlists/") {
+            let (status, attributes) = a.details.clone();
+            let data = json!({"data": [{"id": playlist, "type": "library-playlists", "attributes": attributes}]});
+            if status != Some(1) {
+                a.inbox.push_back(answer(id, status, data));
+            }
+            return Ok(id);
+        }
         let notice = if path == "/v1/me/storefront" {
             let status = if a.storefront_limited > 0 {
                 a.storefront_limited -= 1;

@@ -1,4 +1,7 @@
 use super::*;
+
+mod apple;
+
 use crate::ids::{CatalogId, LibraryId, SourceId};
 use crate::track::{PlainText, SourceKind};
 
@@ -3338,6 +3341,29 @@ fn a_soundcloud_playlist_added_at_the_end_plays_before_the_list_starts_again() {
         },
     );
     assert_eq!(played(&mut s, 4), ["Song 1", "Song 2", "A", "B"]);
+}
+
+/// Play now on a playlist link is a new start: Autoplay's songs leave, and one Undo takes the whole playlist out again.
+#[test]
+fn a_soundcloud_playlist_played_now_takes_autoplay_songs_out_and_one_undo_brings_them_back() {
+    let mut s = session();
+    play(&mut s, "Pop1");
+    auto(&mut s, "Pop2");
+    s.position_ms = 4_000;
+    let effects = command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: vec![soundcloud_song(1), soundcloud_song(2), soundcloud_song(3)],
+            placement: SoundCloudPlacement::Now,
+        },
+    );
+    assert_eq!((now(&s), up(&s)), ("Song 1", vec!["Song 2", "Song 3"]));
+    let said = notice(&effects);
+    assert_eq!(said.kind, NoticeKind::AutoplayCleared { count: 1 });
+    undo(&mut s, UndoScope::Notice(said.undo.unwrap()));
+    assert_eq!((now(&s), up(&s)), ("Pop1", vec!["Pop2"]));
+    assert_eq!(s.position_ms, 4_000);
 }
 
 #[test]
