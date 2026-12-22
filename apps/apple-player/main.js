@@ -88,6 +88,7 @@ let tokens = null; // the TokenKeeper, once the app is ready
 let configureSeq = 0;
 let signingOut = false;
 let signInWindows = 0; // allowed and not closed yet
+let signOutId; // the newest signOut command
 const blockedSeen = new Set();
 
 function emitReady() {
@@ -412,6 +413,8 @@ ipcMain.on('banana:event', (event, json) => {
     signingOut = false;
     forgetOtherSignIns();
   }
+  // Still signed in after the command: the sign out was refused, so a later signed out report is not its doing.
+  if (r.op === 'authStatus' && r.replyTo === signOutId && r.payload && r.payload.state === 'signedIn') signingOut = false;
   return emit(r.op, r.payload, r.replyTo);
 });
 
@@ -439,7 +442,10 @@ function handleLine(line) {
     configurePlayer(cmd).catch(() => emitError('internal', 'configure failed', cmd.id));
     return undefined;
   }
-  signingOut = signingOut || cmd.op === 'signOut';
+  if (cmd.op === 'signOut') {
+    signingOut = true;
+    signOutId = cmd.id;
+  }
   playerWin.webContents.send('banana:command', JSON.stringify({ id: cmd.id, op: cmd.op, payload: cmd.payload }));
   return undefined;
 }

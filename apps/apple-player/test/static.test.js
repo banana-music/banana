@@ -186,26 +186,27 @@ test('a configure only reaches the page through the token keeper, and only a sig
   assert.equal((main.match(/forgetOtherSignIns\(\);/g) || []).length, 1, 'one sign-out clear call');
   assert.equal((main.match(/clearStorageData\(/g) || []).length, 1, 'the sign-out clear is the only storage clear');
   assert.equal((main.match(/cmd\.op === 'signOut'/g) || []).length, 1, 'the signOut command alone sets the flag');
-  assert.match(main, /signingOut = signingOut \|\| cmd\.op === 'signOut';/);
-  assert.equal((main.match(/signingOut\s*=/g) || []).length, 3, 'the flag starts false, is armed by signOut, and is cleared by authStatus');
+  assert.match(main, /if \(cmd\.op === 'signOut'\) \{\s*signingOut = true;\s*signOutId = cmd\.id;\s*\}/);
+  assert.equal((main.match(/signingOut\s*=(?!=)/g) || []).length, 4, 'the flag starts false, is armed by signOut, and is cleared by authStatus, signed out or refused');
   for (const startup of [main.slice(main.indexOf('function createPlayerWindow'), main.indexOf('function senderIsPlayer')), main.slice(main.indexOf('app.whenReady()'))]) {
     assert.ok(!/forgetOtherSignIns|clearStorageData/.test(startup), 'startup leaves the saved session alone');
   }
-  // Run the real authStatus gate: a late signedIn, authorizing or failed answer does not clear or disarm it.
-  const gate = /if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{[^]*?\n  \}/.exec(main)[0];
+  // Run the real authStatus gates: only the signOut's own answer disarms on a refusal.
+  const gate = /if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{[^]*?signedIn'\) signingOut = false;/.exec(main)[0];
   const runGate = (events) => {
     let cleared = 0;
-    const ctx = vm.createContext({ signingOut: true, r: null, forgetOtherSignIns: () => { cleared += 1; } });
-    for (const payload of events) {
-      ctx.r = { op: 'authStatus', payload };
+    const ctx = vm.createContext({ signingOut: true, signOutId: 6, r: null, forgetOtherSignIns: () => { cleared += 1; } });
+    for (const [state, replyTo] of events) {
+      ctx.r = { op: 'authStatus', replyTo, payload: { state } };
       vm.runInContext(gate, ctx);
     }
     return { cleared, signingOut: ctx.signingOut };
   };
-  assert.deepEqual(runGate([{ state: 'signedIn' }, { state: 'signedOut' }]), { cleared: 1, signingOut: false });
-  assert.deepEqual(runGate([{ state: 'authorizing' }, { state: 'failed' }, { state: 'signedOut' }]), { cleared: 1, signingOut: false });
-  assert.deepEqual(runGate([{ state: 'failed' }]), { cleared: 0, signingOut: true });
-  assert.deepEqual(runGate([{ state: 'signedOut' }]), { cleared: 1, signingOut: false });
+  assert.deepEqual(runGate([['signedIn'], ['signedOut']]), { cleared: 1, signingOut: false });
+  assert.deepEqual(runGate([['signedIn', 7], ['signedOut', 6]]), { cleared: 1, signingOut: false }, 'a sign in answered first');
+  assert.deepEqual(runGate([['signedIn', 6], ['signedOut']]), { cleared: 0, signingOut: false }, 'refused');
+  assert.deepEqual(runGate([['authorizing'], ['failed', 7], ['signedOut']]), { cleared: 1, signingOut: false });
+  assert.deepEqual(runGate([['failed']]), { cleared: 0, signingOut: true });
   // Run the real clear function: it wipes cookies and local storage for every origin in the shared session.
   const fn = /function forgetOtherSignIns\(\) \{[^]*?\n\}/.exec(source)[0];
   const calls = [];

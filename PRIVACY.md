@@ -42,7 +42,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud and Spotify sign-in windows. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
-| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. |
+| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. A sign out that the helper has not done when Banana closes is not kept. |
 
 `listener.json` holds no sign-in, token, account name or list that a connected account returned. Local songs are saved by their Banana ID, which is made from the file's path. The path itself is not in this file. For a song you liked from Apple Music it holds the catalogue ID, title, artist, album, duration and when you liked it. For a song you liked from SoundCloud it holds the public link, title, uploader, duration and when you liked it. Banana writes the file about a second after a change and when you quit, and does not send it anywhere.
 
