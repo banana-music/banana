@@ -233,6 +233,8 @@ pub struct Machine {
     /// How many starts were tried without the user since the helper last ran well, and when the next one is due.
     auto_retries: usize,
     retry_at: Option<Duration>,
+    /// The running start is one of those: when it works, the helper gets its restarts back, once.
+    trial: bool,
     /// Since when this helper process has been ready.
     ready_since: Option<Duration>,
     page_recreations: u32,
@@ -294,6 +296,7 @@ impl Machine {
             restarts: 0,
             auto_retries: 0,
             retry_at: None,
+            trial: false,
             ready_since: None,
             page_recreations: 0,
             malformed: VecDeque::new(),
@@ -446,6 +449,7 @@ impl Machine {
             Input::Retry => match self.phase {
                 Phase::Unavailable(_) => {
                     self.restarts = 0;
+                    self.trial = false;
                     self.auto_retries = 0;
                     self.page_recreations = 0;
                     // A manual retry starts clean: it never resumes music from before the failure.
@@ -704,6 +708,7 @@ impl Machine {
     fn auto_retry(&mut self) {
         self.auto_retries += 1;
         self.restarts = self.policy.max_restarts;
+        self.trial = true;
         self.forget_resume();
         if let Some(target) = &mut self.target {
             target.playing = false;
@@ -719,6 +724,7 @@ impl Machine {
         self.restarts += 1;
         if self.restarts > self.policy.max_restarts {
             self.phase = Phase::Unavailable(UnavailableReason::HelperFailing);
+            self.trial = false;
             self.plan_retry(now);
         } else {
             self.phase = Phase::Backoff {
@@ -936,6 +942,9 @@ impl Machine {
         let restore = self.configured_once;
         self.configured_once = true;
         self.ready_since.get_or_insert(now);
+        if std::mem::take(&mut self.trial) {
+            self.restarts = 0;
+        }
         self.config_generation = self.config_generation.wrapping_add(1);
         self.fold_restore();
         // A new page starts at MusicKit's own volume: sync the desired level before any restore or play reaches it.

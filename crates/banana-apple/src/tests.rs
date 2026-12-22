@@ -3992,3 +3992,34 @@ fn a_helper_that_ran_well_gets_its_restarts_back() {
         assert_eq!(m.status(), Status::Ready);
     }
 }
+
+/// One crash after a try that worked is an ordinary crash. A helper that keeps crashing after it is ready still ends up
+/// waiting, and longer each time.
+#[test]
+fn a_try_that_works_gives_the_restarts_back_once() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    let mut now = fail_until_unavailable(&mut m, T0);
+    for wait in [30, 60, 120] {
+        let at = m.next_deadline(now).expect("a next try");
+        assert_eq!(at - now, secs(wait));
+        now = at;
+        // The try and three quick restarts all become ready and crash a moment later.
+        for quick in [1, 2, 4, 0] {
+            assert!(spawns(&m.step(now, Input::Tick)));
+            m.step(now, Input::Spawned);
+            reconfigure(&mut m, now + secs(1));
+            now += secs(5);
+            m.step(now, Input::Exited(Some(1)));
+            if quick == 0 {
+                assert_eq!(
+                    m.status(),
+                    Status::Unavailable(UnavailableReason::HelperFailing)
+                );
+            } else {
+                assert_eq!(m.next_deadline(now), Some(now + secs(quick)));
+                now += secs(quick);
+            }
+        }
+    }
+}
