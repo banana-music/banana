@@ -162,9 +162,9 @@ export function upRowHtml(e, i, list) {
  const grip = '<span class="upgrip" aria-hidden="true"></span>';
  // The small cloud mark starts the artist line before the uploader's name, the same size and colour as in search rows.
  const credit = u.sc ? scLogoStatic('SoundCloud', 'sclogo-row', true) : '';
- // The artist gives way (ellipsis) before the sparkle does. A row without an artist line carries it after its message.
+ // The artist gives way (ellipsis) before the sparkle or the chip does. A row without an artist line carries it after its message.
  const who = credit + upArtistHtml(u);
- const artist = e.unavailable && !u.sc ? '' : auto ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + '</span>' : '<span class="ar ellipsis db">' + who + (chip && !e.unavailable ? ' ' + chip : '') + '</span>';
+ const artist = e.unavailable && !u.sc ? '' : auto || (chip && !e.unavailable) ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + (e.unavailable ? '' : chip) + '</span>' : '<span class="ar ellipsis db">' + who + '</span>';
  const warn = !e.unavailable ? '' : auto && !u.sc ? '<span class="marked">' + upWarn(e.unavailable) + mark + '</span>' : upWarn(e.unavailable) + chip;
  return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : chip ? ' aria-description="Related to the song you picked in search"' : '') + '>' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + artist + warn + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
 }
