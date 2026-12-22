@@ -93,6 +93,7 @@ fn local_id(n: u8) -> LocalId {
 fn library() -> LocalLibrary {
     let songs: Vec<LibSong> = (1..=3)
         .map(|n| LibSong {
+            genre_names: Vec::new(),
             id: local_id(n).as_str().into(),
             title: PlainText::sanitize(&format!("Local {n}")),
             artist_id: ARTIST.into(),
@@ -424,6 +425,7 @@ fn browse_song_row(
     availability: AppleRowAvailability,
 ) -> AppleBrowseItem {
     AppleBrowseItem::Song(AppleBrowseSongRow {
+        genre_names: Vec::new(),
         occurrence_key: key.into(),
         position: 0,
         track,
