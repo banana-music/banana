@@ -38,7 +38,7 @@ test('Library Apple Music songs ask once, keep source order and duplicates, and 
  assert.equal(rows.length, 4);
  assert.match(rows[0], /data-fk="i0"><td class="n"><span class="num">1<\/span>.*<button class="rowplay" data-act="applePlayRow"[^>]*aria-label="Play Song 1">/);
  assert.match(rows[0], /data-act="appleMore"[^>]*data-fk="i0:m"[^>]*aria-label="More options for Song 1"/);
- assert.match(rows[0], /<button class="heart " data-act="like" data-id="[^"]+" data-like-key="apple:c1" aria-pressed="false" aria-label="Like Song 1 in Banana">/, 'a catalog Apple library row uses the shared Banana heart');
+ assert.match(rows[0], /<button class="heart " data-act="like" data-id="[^"]+" data-like-key="apple:c1" aria-pressed="false" aria-label="Like Song 1 in Banana and on Apple Music">/, 'a catalog Apple library row uses the shared Banana heart');
  assert.match(rows[1], /data-fk="i1" class="off">.*<button class="rowplay" data-act="applePlayRow"[^>]*aria-label="Play Song 2" disabled aria-describedby="arn1">.*<div class="ar note" id="arn1">This song can&#39;t play in Banana\.<\/div>/);
  assert.doesNotMatch(rows[1], /appleMore/, 'an upload has no queue menu');
  assert.doesNotMatch(rows[1], /data-act="like"/, 'an upload row has no local heart');

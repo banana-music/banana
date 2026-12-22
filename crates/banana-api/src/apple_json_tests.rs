@@ -206,3 +206,27 @@ fn playlist_item(id: &str, name: &str) -> Value {
             "artwork": {"url": ART, "width": 1000, "height": 1000}}
     })
 }
+
+#[test]
+fn in_favorites_answers_only_for_the_song_asked_and_only_with_a_boolean() {
+    let of = |flag: Value| {
+        json!({"data": [
+            {"id": "2", "attributes": {"inFavorites": true}},
+            {"id": "1", "attributes": {"inFavorites": flag}}
+        ]})
+    };
+    assert_eq!(in_favorites(&of(json!(true)), "1"), Some(true));
+    assert_eq!(in_favorites(&of(json!(false)), "1"), Some(false));
+    for flag in [json!(null), json!("true"), json!(1)] {
+        assert_eq!(in_favorites(&of(flag), "1"), None);
+    }
+    for answer in [
+        json!(null),
+        json!({}),
+        json!({"data": {}}),
+        json!({"data": [{"id": "1"}]}),
+    ] {
+        assert_eq!(in_favorites(&answer, "1"), None);
+    }
+    assert_eq!(in_favorites(&of(json!(true)), "3"), None);
+}

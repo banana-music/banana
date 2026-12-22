@@ -83,16 +83,22 @@
 - Use Volume normalization under Playback to even out loudness by track or album. It's off by default.
 
 ## Apple Music
+- Add albums, playlists and artists to your Apple Music favorites, from an album or playlist menu or with Follow on an artist page.
+- Add Apple songs to your Apple Music playlists, make new ones, and save songs and albums to your Apple Music library.
 - Browse recommendations, charts and genres.
+- Change the order of songs in your Apple Music playlists.
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
+- Like an Apple Music song to add it to your Apple Music favorites too.
 - Read Apple's own description under each of your personal mixes on Home.
+- Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
+- Take an Apple Music favorite back with Unlike or Unfollow.
 
 ## SoundCloud
 - Open the original track on SoundCloud.
