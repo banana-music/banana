@@ -495,6 +495,7 @@ mod desktop {
 
         /// Shows, restores and focuses the window, then resyncs the page.
         fn show_window(&self) {
+            self.set_page_visible(true);
             self.window.set_visible(true);
             self.window.set_minimized(false);
             self.window.set_focus();
@@ -502,6 +503,14 @@ mod desktop {
                 let _ = webview.focus();
             }
             let _ = self.core.activate();
+        }
+
+        /// Tells the web view that its window is in the tray, or back. Hiding the window alone leaves the page
+        /// believing it is on screen, and it goes on drawing its animations.
+        fn set_page_visible(&self, visible: bool) {
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_visible(visible);
+            }
         }
 
         fn run_action(&self, action: TrayAction, ready: bool, hidden: &mut bool) {
@@ -1011,6 +1020,8 @@ mod desktop {
                         // A rebuild while the window sits in the tray must not pop it open.
                         if !hidden {
                             view.window.set_visible(true);
+                        } else {
+                            view.set_page_visible(false);
                         }
                         let _ = view.core.activate();
                         if let Some(supervisor) = addons.take() {
@@ -1210,6 +1221,7 @@ mod desktop {
                             hidden = true;
                             view.taskbar_controls.hidden();
                             view.window.set_visible(false);
+                            view.set_page_visible(false);
                         }
                         CloseOutcome::EndSession => {
                             let _ = view.core.quit();
