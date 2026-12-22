@@ -3,6 +3,9 @@
 //! The command is lost when it is pressed while the player restarts, so it is owed until the player answers it: it is sent
 //! again each time a player is ready. The answer is an `authStatus` that names the command. `signedOut` ends the debt;
 //! `signedIn` means Apple's script refused.
+//!
+//! The player runs `signOut` and `authorize` side by side, so a Sign in pressed while a sign out is owed is held here until
+//! the answer. Sent earlier, a slow sign out could end after it and sign out the new account.
 
 use super::*;
 
@@ -15,6 +18,8 @@ pub(super) struct SignOut {
     /// The newest command sent for it.
     id: Option<u32>,
     retry_at: Option<Duration>,
+    /// The deadline of a Sign in waiting for the answer.
+    sign_in: Option<Duration>,
 }
 
 impl AppleEngine {
@@ -22,6 +27,7 @@ impl AppleEngine {
     pub(crate) fn sign_out(&mut self, helper: &mut impl HelperPort) -> Vec<EngineOut> {
         let mut out = Vec::new();
         self.signing_in = None;
+        self.signing_out.sign_in = None;
         self.signing_out.owed = true;
         self.send_sign_out(helper, &mut out);
         out
@@ -45,20 +51,56 @@ impl AppleEngine {
         }
     }
 
-    /// The listener signs in again. A ready player already has the sign out ahead of this sign in, so nothing is owed
-    /// after it: it must never sign out the new account. A player that is not ready drops the sign in, and the debt stays.
-    pub(super) fn sign_out_before_sign_in(
+    /// The listener signs in while a sign out is owed: the sign in waits for the answer, and `true` says so. A player that
+    /// is not ready drops a sign in anyway, so none is held for it.
+    pub(super) fn hold_sign_in(
         &mut self,
+        now: Duration,
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
-    ) {
+    ) -> bool {
         if !self.signing_out.owed || !matches!(self.status, Some(Status::Ready)) {
-            return;
+            return false;
         }
+        self.signing_out.sign_in = Some(now + AUTHORIZE_DEADLINE);
         if self.signing_out.retry_at.is_some() {
             self.send_sign_out(helper, out);
         }
-        self.signing_out = SignOut::default();
+        true
+    }
+
+    pub(super) fn holds_sign_in(&self, now: Duration) -> bool {
+        self.signing_out
+            .sign_in
+            .is_some_and(|deadline| now < deadline)
+    }
+
+    /// A held sign in does not outlive the player or its deadline. The sign out stays owed.
+    pub(super) fn end_held_sign_in(&mut self) {
+        self.signing_out.sign_in = None;
+    }
+
+    pub(super) fn held_sign_in_expired(&mut self, now: Duration) -> bool {
+        let expired = self
+            .signing_out
+            .sign_in
+            .is_some_and(|deadline| now >= deadline);
+        if expired {
+            self.end_held_sign_in();
+        }
+        expired
+    }
+
+    /// Sends the held Sign in once the sign out has been done.
+    pub(super) fn send_held_sign_in(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        if !self.signing_out.owed && self.signing_out.sign_in.take().is_some() {
+            self.send_authorize(now, helper, out);
+        }
     }
 
     /// The command was never delivered. A player that is not ready gets it when it is; a busy one a moment later.
@@ -112,7 +154,10 @@ impl AppleEngine {
             }
             AuthState::SignedOut => {
                 if answered {
-                    self.signing_out = SignOut::default();
+                    self.signing_out = SignOut {
+                        sign_in: self.signing_out.sign_in,
+                        ..SignOut::default()
+                    };
                 }
                 false
             }

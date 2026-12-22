@@ -57,23 +57,88 @@ fn a_sign_out_dropped_during_a_restart_is_sent_to_each_new_player_until_one_answ
     assert!(helper.take().is_empty(), "nothing is owed after the answer");
 }
 
-#[test]
-fn a_new_sign_in_is_never_signed_out_by_an_older_sign_out() {
+/// Sign out, then Sign in (twice) before the player has answered.
+fn signed_in_again_too_soon() -> (AppleEngine, FakeHelper, u32) {
     let (mut engine, mut helper) = pressed_while_restarting();
     engine.notice(ms(1), Notice::Status(Status::Ready), &mut helper);
     helper.take();
+    let sign_out = helper.last_id;
     engine.sign_in(ms(2), &mut helper);
-    assert_eq!(helper.take(), ["other"], "only the authorize");
-    let authorize = helper.last_id;
+    engine.sign_in(ms(2), &mut helper);
+    assert!(helper.take().is_empty(), "the sign in waits");
+    (engine, helper, sign_out)
+}
+
+#[test]
+fn a_sign_in_waits_for_the_sign_out_before_it() {
+    let (mut engine, mut helper, sign_out) = signed_in_again_too_soon();
     engine.notice(
         ms(3),
+        auth(AuthState::SignedOut, Some(sign_out)),
+        &mut helper,
+    );
+    assert_eq!(helper.take(), ["other"], "the authorize, after the answer");
+    let authorize = helper.last_id;
+    engine.notice(
+        ms(4),
         auth(AuthState::SignedIn, Some(authorize)),
         &mut helper,
     );
     assert_eq!(card(&engine).0, AppleState::Connected);
-    engine.notice(ms(4), Notice::Status(Status::Recovering), &mut helper);
-    engine.notice(ms(5), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(5), Notice::Status(Status::Recovering), &mut helper);
+    engine.notice(ms(6), Notice::Status(Status::Ready), &mut helper);
+    assert!(
+        helper.take().is_empty(),
+        "the new account is never signed out"
+    );
+}
+
+#[test]
+fn a_waiting_sign_in_keeps_the_sign_out_owed_when_busy_or_restarted() {
+    let (mut engine, mut helper, sign_out) = signed_in_again_too_soon();
+    engine.notice(ms(3), dropped(sign_out, DropReason::Busy), &mut helper);
+    helper.take();
+    engine.tick(ms(1_003), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["other"],
+        "the sign out again, not the sign in"
+    );
+    engine.notice(ms(1_004), Notice::Status(Status::Recovering), &mut helper);
+    helper.take();
+    engine.notice(ms(1_005), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(helper.take(), ["other"]);
+    // The restart ended the sign in, so the answer sends nothing.
+    engine.notice(
+        ms(1_006),
+        auth(AuthState::SignedOut, Some(helper.last_id)),
+        &mut helper,
+    );
     assert!(helper.take().is_empty());
+    assert!(!engine.owes_sign_out());
+}
+
+#[test]
+fn a_waiting_sign_in_ends_at_its_deadline_or_when_the_sign_out_is_refused() {
+    let (mut engine, mut helper, _) = signed_in_again_too_soon();
+    let out = engine.tick(ms(2) + AUTHORIZE_DEADLINE, &mut helper);
+    assert_eq!(
+        status_of(&out),
+        [(AppleState::SignedOut, Some(AppleReason::SignInFailed))]
+    );
+    assert!(engine.owes_sign_out());
+
+    let (mut engine, mut helper, sign_out) = signed_in_again_too_soon();
+    engine.notice(
+        ms(3),
+        auth(AuthState::SignedIn, Some(sign_out)),
+        &mut helper,
+    );
+    assert!(
+        helper.take().is_empty(),
+        "still signed in, nothing to authorize"
+    );
+    assert_eq!(card(&engine).0, AppleState::Connected);
 }
 
 #[test]
