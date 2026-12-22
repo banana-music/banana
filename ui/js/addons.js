@@ -826,12 +826,13 @@ export function scheduleProviderSearch(source, raw) {
  pace.push(term);
 }
 
-export function retryProviderSearch(source) {
- const targets = source ? [source] : [...providerSearches.keys()];
+export function retryProviderSearch(source, term, sources) {
+ const targets = source ? [source] : sources ?? [...providerSearches.keys()];
  let retried = false;
  for (const src of targets) {
   const entry = providerSearches.get(src);
   if (!entry || !entry.term || !canProviderSearch(src)) continue;
+  if (term !== undefined && entry.term !== term) continue;
   // The songs are there and only the artists and albums failed: the songs stay, and only the rest is asked for again.
   const foundFailed = entry.state === 'done' && entry.found.state === 'failed' && canCatalogSearch(src);
   if (!source && entry.state !== 'failed' && !foundFailed) continue;

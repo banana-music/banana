@@ -116,6 +116,22 @@ function rig() {
  return { seek, vol, fire, captured, released, classes };
 }
 
+test('the seek bubble moves and updates the same text node on hover', () => {
+ Sim.start(DEMO.songs.map(s => s.id), 0, null);
+ const r = rig(), bubble = env.el('#seek .bubble');
+ const text = {data: ''};
+ bubble.firstChild = text;
+ try {
+  r.fire('pointermove', {target: r.seek, clientX: 200});
+  assert.equal(bubble.style.left, '25%');
+  const first = text.data;
+  assert.match(first, /:/);
+  r.fire('pointermove', {target: r.seek, clientX: 300});
+  assert.equal(bubble.style.left, '50%');
+  assert.notEqual(text.data, first);
+ } finally { delete bubble.firstChild; }
+});
+
 test('dragging the seek bar jumps to the press, follows the pointer outside the bar, clamps, freezes time and seeks on release', () => {
  Sim.start(DEMO.songs.map(s => s.id), 0, null);
  const dur = curSong().durationMs;
