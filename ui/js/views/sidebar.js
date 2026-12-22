@@ -237,7 +237,7 @@ export function renderPlaylists(opts) {
    // A group whose playlists all stop matching folds away with them.
    const folded = hasQuery && g.playlists.length > 0 && hits === 0 && !card && !wait;
    return '<div class="plr plg' + (folded ? ' gone' : '') + '" data-mk="g:' + g.id + '"' + (folded ? ' inert' : '') + '><div class="plr-in" data-mk="i"><section class="plgroup" aria-label="' + esc(g.label) + '"' + (wait ? ' aria-busy="true"' : '') + ' data-mk="s"><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" data-fk="plg:' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + ' data-mk="h">' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + (wait && !g.playlists.length ? '' : hits) + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '" data-mk="r">' + rows + '</div>') + '</section></div></div>';
-  }).join('') : (hasQuery ? '' : '<div class="plempty">No playlists yet.</div>');
+  }).join('') : (hasQuery || Lib.data?.loading ? '' : '<div class="plempty">No playlists yet.</div>');
   if (hasQuery) html += noMatchHtml(PLS.filter.trim(), shown === 0);
  } else {
   if (appleFail) html += appleFailedCard();
@@ -259,7 +259,7 @@ export function renderPlaylists(opts) {
   } else {
    if (list.length) html += list.map(p => playlistRow(p, rowOpts)).join('');
    if (appleWait) html += appleSkeleton(list.length ? 2 : 4);
-   else if (!list.length && !hasQuery && !failed.length && !appleFail) html += '<div class="plempty">No playlists yet.</div>';
+   else if (!list.length && !hasQuery && !failed.length && !appleFail && !Lib.data?.loading) html += '<div class="plempty">No playlists yet.</div>';
   }
   if (hasQuery) html += noMatchHtml(PLS.filter.trim(), shown === 0);
  }

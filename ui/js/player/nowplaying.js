@@ -23,7 +23,8 @@ import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {scCredit, scLogoStatic} from '../soundcloud.js';
-import {autoplayNotice, pickTag} from '../radio.js';
+import {autoplayNotice, isAutoplayPick} from '../radio.js';
+import {AUTO_TEXT, sparkle} from '../ui/autoMark.js';
 import {syncSling} from '../slingshot.js';
 
 let sonicBrand = null;
@@ -151,11 +152,15 @@ export function upRowHtml(e, i, list) {
  const more = keyOk(e.key) ? '<button class="iconbtn" data-act="rowMore" data-key="' + esc(e.key) + '"' + (e.unavailable ? ' data-unavailable="true"' : '') + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + title + '">' + icon('more') + '</button>' : '';
  const remove = '<button class="upact" data-act="removeQ"' + dk + ' aria-label="Remove ' + title + ' from Up next" title="Remove from queue">' + icon('x', 2.2) + '</button>';
  const time = !e.unavailable && u.durationMs > 0 ? '<span class="tm">' + fmt(u.durationMs) + '</span>' : '';
- const tag = pickTag(e.key), auto = tag ? '<span class="autotag" title="' + esc(tag.title) + '">' + esc(tag.label) + '</span>' : '';
+ const auto = isAutoplayPick(e.key), mark = auto ? sparkle(12) : '';
  const grip = '<span class="upgrip" aria-hidden="true"></span>';
  // The small cloud mark starts the artist line before the uploader's name, the same size and colour as in search rows.
  const credit = u.sc ? scLogoStatic('SoundCloud', 'sclogo-row', true) : '';
- return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + credit + upArtistHtml(u) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
+ // The artist gives way (ellipsis) before the sparkle does. A row without an artist line carries it after its message.
+ const who = credit + upArtistHtml(u);
+ const artist = e.unavailable && !u.sc ? '' : auto ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + '</span>' : '<span class="ar ellipsis db">' + who + '</span>';
+ const warn = !e.unavailable ? '' : auto && !u.sc ? '<span class="marked">' + upWarn(e.unavailable) + mark + '</span>' : upWarn(e.unavailable);
+ return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : '') + '>' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + artist + warn + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
 }
 
 /* Confirming Clear closes the dialog and empties Up next, so its Clear button disappears in the next redraw. The panel's
@@ -279,7 +284,7 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickTag(e.key) ? '*' + pickTag(e.key).label : '')), S.locked, side, autoplayNotice()]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.locked, side, autoplayNotice()]);
  // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
  const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
  if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }

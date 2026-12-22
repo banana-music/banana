@@ -427,7 +427,7 @@ fn uninstalling_the_soundcloud_add_on_deletes_its_kept_session() {
     let sessions = FakeSessions::holding(GOOD);
     let mut harness = started("window-uninstall", ADDON, window_flow, &sessions);
     harness.until(has_account(AccountState::SignedIn));
-    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    harness.uninstall(ADDON);
     assert_eq!((sessions.saved(), sessions.forgets()), (None, 1));
     assert!(!harness.folder(ADDON).exists());
 }
@@ -518,7 +518,7 @@ fn an_uninstall_that_cannot_delete_the_kept_session_keeps_the_add_on() {
     assert_eq!(sessions.saved().as_deref(), Some(GOOD));
 
     sessions.stuck(false);
-    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    harness.uninstall(ADDON);
     assert!(!harness.folder(ADDON).exists());
     assert_eq!((sessions.saved(), sessions.forgets()), (None, 1));
 }
@@ -571,7 +571,7 @@ fn uninstalling_with_the_window_open_waits_for_the_window_and_stops_if_its_data_
 
     // Trying again once the folder can go removes everything.
     sessions.stuck(false);
-    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    harness.uninstall(ADDON);
     assert_eq!(sessions.forgets(), 1);
     assert!(!harness.folder(ADDON).exists());
 }
@@ -605,6 +605,7 @@ fn an_uninstall_after_cancel_waits_for_the_close_already_on_its_way() {
 
     harness.addons.sign_in_window_cleared(harness.now);
     assert_eq!(sessions.forgets(), 1);
+    harness.settled();
     assert!(!harness.folder(ADDON).exists());
 }
 
@@ -648,6 +649,7 @@ fn a_new_sign_in_waits_for_the_close_on_its_way_and_an_uninstall_then_waits_once
     harness.addons.sign_in_window_cleared(harness.now);
     assert_eq!(harness.addons.take_sign_in_window(), None);
     assert_eq!(sessions.forgets(), 1);
+    harness.settled();
     assert!(!harness.folder(ADDON).exists());
 }
 
@@ -664,6 +666,7 @@ fn a_window_that_closes_by_itself_during_an_uninstall_lets_it_finish() {
         .addons
         .sign_in_window_closed(ADDON, false, harness.now);
     assert_eq!(sessions.forgets(), 1);
+    harness.settled();
     assert!(!harness.folder(ADDON).exists());
 }
 

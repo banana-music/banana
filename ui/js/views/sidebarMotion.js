@@ -191,6 +191,7 @@ export function bindListDrag(list, userHooks) {
     if (Math.abs(dy) < MOTION.dragThreshold) return;
     if (drag || !hooks.canDrag() || !list.contains(row)) { stop(); return; }
     started = true;
+    if (hooks.prepare) hooks.prepare();
     begin(list, row, hooks);
    }
    follow(dy, ev.clientY);

@@ -1,6 +1,7 @@
 //! Helper commands and notices, account resets and supervisor diagnostics.
 
 use super::*;
+use banana_apple::supervisor::is_supervisor_id;
 
 impl<P: HelperPort> Worker<P> {
     /// Everything the worker holds for the account that is signing out: its storefront, its work in flight and the images that
@@ -25,6 +26,7 @@ impl<P: HelperPort> Worker<P> {
         self.evidence_retries = 0;
         self.evidence_retry_at = None;
         self.evidence_since = self.now();
+        self.refresh.new_sign_in();
         self.artist_play = None;
         self.artist_play_seeds.clear();
         self.artist_motion.clear();
@@ -84,11 +86,21 @@ impl<P: HelperPort> Worker<P> {
                 // account generation rises and old evidence reads, searches, artist pages, lookups and browse state
                 // are retired together.
                 self.forget_account_work();
+                self.refresh.helper_lost();
                 self.signed_in = false;
                 self.invalidate_browse(AppleBrowseFailure::Expired, out);
             }
             Notice::Event(received) => match &received.event {
+                Event::SignInWindow(window) => self.refresh.window(*window),
                 Event::AuthStatus(auth) => {
+                    // The answer to the supervisor's own question that only repeats the sign-in is no news about the account.
+                    // Everything else is.
+                    let repeats = received.reply_to.is_some_and(is_supervisor_id)
+                        && auth.state == AuthState::SignedIn
+                        && self.signed_in;
+                    if !repeats {
+                        self.refresh.account_reported();
+                    }
                     let signed_in = auth.state == AuthState::SignedIn;
                     // The helper names no account. Another account's sign-in is always preceded by a sign-out or a restart of
                     // the helper, so a repeated "signed in" keeps everything; covers rely on that like the rest of this worker.
@@ -129,6 +141,7 @@ impl<P: HelperPort> Worker<P> {
                 }
                 _ => {}
             },
+            Notice::RestartSoon => self.refresh_evidence(out),
             Notice::Status(_) | Notice::Dropped { .. } => {}
         }
         let engine_out = self.engine.notice(self.now(), notice, &mut self.port);

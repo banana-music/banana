@@ -26,7 +26,7 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 - Banana runs on your device and has no Banana servers or accounts that collect data. It has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. Its window also uses browser web storage while it runs.
-- Banana talks to other services only for features you use. The main ones are Apple for Apple Music when its helper is installed, SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an add-on you installed.
+- Banana contacts other services for its features. With the Apple Music helper installed, every start of Banana loads Apple's music page and MusicKit and tests the web player token with Apple, even before you sign in. Google's Widevine component updater can also be contacted. Other contacts are SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an installed add-on.
 - Discord sharing is off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
@@ -43,7 +43,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud and Spotify sign-in windows. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
-| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including a persistent browser session that can keep an Apple Music sign-in. |
+| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. |
 
 While the interface is open, the page uses browser web storage: `localStorage` and `sessionStorage`. The interface runs WebView2 in InPrivate mode, so treat these keys as web storage used while the view runs. Whether any of it survives a full quit has not been measured here, and Banana does not promise that it does.
 
@@ -51,7 +51,7 @@ While the interface is open, the page uses browser web storage: `localStorage` a
 - `localStorage` key `banana.sleepTimer.v1` holds a sleep timer while one is active, so the page can restore it while its web storage remains. Banana removes it when the timer ends or is cancelled.
 - `sessionStorage` key `banana.appleSaved.v1` holds Apple playlists you saved for the current app window and is cleared when that window closes.
 
-The profile folder is removed when you delete `%LOCALAPPDATA%\Banana`; any data WebView2 keeps there goes with it.
+The profile folders are removed when you delete `%LOCALAPPDATA%\Banana`; any data WebView2 or the Apple helper keeps there goes with it.
 
 If you turn on **Open Banana when Windows starts**, Banana writes its executable path to the per-user Windows registry value `Banana` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Turning the switch off deletes that value. Banana records it nowhere else.
 
@@ -75,7 +75,7 @@ Banana passes the current track's title, artist, album, duration and playback st
    - If Spotify sign-in failed or Banana crashed during it, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin` can remain. Delete it after Banana has quit.
    - If SoundCloud sign-in cleanup failed or Banana crashed, delete `%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin` after Banana quits. To remove a saved SoundCloud sign-in that Banana could not delete, remove `Banana.Addon.soundcloud-web.Session` in Windows Credential Manager.
    - If anyone ran `banana-musickit-token`, remove the Apple developer token it stored in Windows Credential Manager with `banana-musickit-token --remove` or through Windows Credential Manager.
-   - If Apple Music kept a sign-in you want removed, sign out in Banana or delete `%LOCALAPPDATA%\Banana\apple-player` after quitting.
+   - Signing out in Banana clears the Apple helper's cookies and local storage. If a sign-in still remains, delete `%LOCALAPPDATA%\Banana\apple-player` after quitting.
    - If a failed Spotify sign-in window opened in your default browser instead, its cookies and site data are in your browser's profile, which Banana does not control or clean. Clear them through your browser.
 
 If Banana came from its Windows installer, remove the program in Windows Settings under **Installed apps**. Do steps 1 and 2 first, because they need Banana. Removing the program deletes its own folder, `%LOCALAPPDATA%\Programs\Banana`, and the startup value above. It leaves everything else in this list, so installing Banana again brings your settings back. Steps 4 and 5 delete the rest.
@@ -139,7 +139,9 @@ Banana displays its interface, the SoundCloud widget and the SoundCloud and Spot
 
 The Apple Music integration is on. When the helper is installed next to the app, Banana starts it at startup; without the helper, the Apple side reports that it is not installed. The helper is a hidden Electron window that loads Apple's MusicKit JS and talks to Apple's music hosts. It uses the developer token that Apple's own web player sends to visitors, and falls back to a token stored in Windows Credential Manager if one was saved.
 
-When you search, browse, sign in to Apple Music or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Apple also receives normal network request information such as your IP address and client details. Apple covers stay in memory in the art store. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
+With the helper installed, every start of Banana loads Apple's music page and MusicKit and tests that web player token with Apple, even before you sign in. Apple receives normal request information for these requests, such as your IP address and client details. The helper can also contact Google's Widevine component updater to download or update the playback component.
+
+When you search, browse, sign in to Apple Music or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Apple covers stay in memory in the art store. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
 
 A separate command-line tool, `banana-musickit-token`, lets a developer store an Apple developer token in Windows Credential Manager. Running it with `--remove` deletes the token. The Apple helper uses a stored token only as a fallback for Apple's web player token.
 
@@ -152,7 +154,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 - **Banana:** no Banana account or sign-in exists.
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in.
 - **Spotify:** only through the optional Spotify add-on and its sign-in window described above. The add-on holds any sign-in it stores.
-- **Apple Music:** when the helper is installed, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
+- **Apple Music:** when the helper is installed, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.
 - **GitHub:** no sign-in. Add-on downloads and update checks send no GitHub account token.
 

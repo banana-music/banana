@@ -1,3 +1,5 @@
+import {drawAllRows} from './listRows.js';
+import {forgetRows} from './logic/rowWindow.js';
 import {clearListQuery, nextSortState, rowTypeText, setListQuery, sortStateOf, typeAhead} from './logic/listTools.js';
 import {save, store} from './state.js';
 import {renderView} from './views/index.js';
@@ -19,6 +21,7 @@ export function applyListSort(key, field) {
   const next = nextSortState(sortStateOf(store.listSort, key), field);
   if (!next.key) return false;
   store.listSort = {...store.listSort, [key]: next};
+  forgetRows(key);
   save();
   typeAhead.reset();
   renderView({keepFocus: true});
@@ -30,6 +33,7 @@ export function resetListSort(key) {
   const next = {...store.listSort};
   delete next[key];
   store.listSort = next;
+  forgetRows(key);
   save();
   typeAhead.reset();
   renderView({keepFocus: true});
@@ -39,6 +43,7 @@ export function resetListSort(key) {
 
 export function clearListFilter(key) {
   clearListQuery(key);
+  forgetRows(key);
   typeAhead.reset();
   renderView({keepFocus: true, resetText: true});
   focusFilter(key);
@@ -49,6 +54,7 @@ export function onListFilterInput(t) {
   if (!t || !t.dataset || typeof t.dataset.listFilter !== 'string') return false;
   const key = t.dataset.listFilter;
   setListQuery(key, t.value);
+  forgetRows(key);
   typeAhead.reset();
   renderView({keepFocus: true});
   focusFilter(key);
@@ -70,6 +76,7 @@ export function listFilterKey(e, t) {
   if (e.key === 'Escape') {
     if (typeof e.preventDefault === 'function') e.preventDefault();
     clearListQuery(key);
+    forgetRows(key);
     typeAhead.reset();
     renderView({keepFocus: true, resetText: true});
     focusFilter(key);
@@ -105,6 +112,7 @@ export function rowTypeAheadKey(t, e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
   const raw = typeof e.key === 'string' ? e.key : '';
   if ([...raw].length !== 1 || raw === ' ' || raw === '/' || /\s/.test(raw)) return false;
+  drawAllRows();
   const table = typeof t.closest === 'function' ? t.closest('table') : null;
   const rows = table && typeof table.querySelectorAll === 'function' ? [...table.querySelectorAll('tbody tr')] : [];
   if (!rows.length) return false;

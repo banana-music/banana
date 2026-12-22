@@ -10,6 +10,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
     let key = |text: &str| AppleBrowseArtKey::new(text).unwrap();
     let items = vec![
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key: "w1-60-0".into(),
             position: 0,
@@ -40,6 +41,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
                     year: None,
                 }),
                 AppleBrowseItem::Song(AppleBrowseSongRow {
+                    popular: false,
                     genre_names: Vec::new(),
                     occurrence_key: "w1-60-1".into(),
                     position: 1,
@@ -281,6 +283,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         ..collection.clone()
     };
     let refreshed_items = vec![AppleBrowseItem::Song(AppleBrowseSongRow {
+        popular: false,
         genre_names: Vec::new(),
         occurrence_key: "w1-61-0".into(),
         position: 0,
