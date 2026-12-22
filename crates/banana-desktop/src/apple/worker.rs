@@ -221,6 +221,14 @@ pub(crate) struct ArtistPolicy {
     pub(crate) extras_wait: Duration,
 }
 
+/// How often the account evidence of a sign-in is asked for again after a read that failed in passing, and the wait before
+/// the first of these, twice as long each time.
+pub(crate) const EVIDENCE_RETRIES: u8 = 4;
+pub(crate) const EVIDENCE_RETRY: Duration = Duration::from_millis(500);
+/// No try starts later than this after the sign-in. The queue is still the one from before and nobody knows whose account it
+/// is, so reads that each run into their timeout must not go on for all tries. The last try takes at most two timeouts more.
+pub(crate) const EVIDENCE_WINDOW: Duration = Duration::from_secs(15);
+
 impl Default for ArtistPolicy {
     fn default() -> Self {
         Self {
@@ -286,6 +294,13 @@ pub(crate) struct Worker<P: HelperPort> {
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
     account_gen: u32,
     signed_in: bool,
+    /// How often the evidence of this sign-in was asked for again, and when the next try goes out.
+    evidence_retries: u8,
+    evidence_retry_at: Option<Duration>,
+    /// When this sign-in was reported.
+    evidence_since: Duration,
+    /// [`EVIDENCE_RETRY`]; tests shorten it.
+    evidence_retry: Duration,
     clock: Instant,
     browse: Browse,
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
@@ -338,6 +353,7 @@ fn error_name(error: &CatalogError) -> &'static str {
         CatalogError::Forbidden => "forbidden",
         CatalogError::NotFound => "not found",
         CatalogError::Server => "server",
+        CatalogError::Status(_) => "status",
         CatalogError::Failed => "failed",
         CatalogError::Helper(_) => "helper error",
         CatalogError::Decode => "decode",
@@ -391,6 +407,10 @@ impl<P: HelperPort> Worker<P> {
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
+            evidence_retries: 0,
+            evidence_retry_at: None,
+            evidence_since: Duration::ZERO,
+            evidence_retry: EVIDENCE_RETRY,
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
@@ -519,6 +539,7 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
+        self.drive_evidence(out);
         self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);

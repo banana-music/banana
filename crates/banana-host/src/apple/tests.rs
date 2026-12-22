@@ -97,6 +97,7 @@ fn library() -> LocalLibrary {
             id: local_id(n).as_str().into(),
             title: PlainText::sanitize(&format!("Local {n}")),
             artist_id: ARTIST.into(),
+            performer: None,
             album_id: ALBUM.into(),
             duration_ms: 60_000,
             identity: TrackIdentity::Local(local_id(n)),

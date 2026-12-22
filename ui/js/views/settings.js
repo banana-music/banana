@@ -1,5 +1,5 @@
 import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
-import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
+import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
@@ -120,6 +120,8 @@ export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + 
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => keysHtml([ks]);
 const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
+// A row with nothing to press yet: the line is all there is to say.
+const waitingRow = (id, line) => '<div class="srow acctrow"><div class="l" role="status"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div></div>';
 function accountRowsHtml() {
  if (P.active) {
   return SERVICES.map(id => {
@@ -137,6 +139,8 @@ function accountRowsHtml() {
   if (appleConnected()) {
    const count = servicePlaylistCount('apple');
    rows.push(accountRow('apple', 'Connected' + (count ? ' ' + MIDDLE_DOT + ' ' + plural(count, 'playlist', 'playlists') : ''), 'accountDisconnect', 'Disconnect'));
+  } else if (appleBusyLine()) {
+   rows.push(waitingRow('apple', appleBusyLine()));
   } else {
    rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
   }

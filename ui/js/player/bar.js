@@ -6,6 +6,7 @@ import {S, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
 import {patchCover} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
@@ -39,11 +40,12 @@ export function buildBar() {
   '<div class="prog"><span class="tm" id="tPos">0:00</span>' + slider('seek', 'Seek', ' aria-valuenow="0" aria-valuemax="1" aria-disabled="true"') + '<span class="tm" id="tDur">0:00</span></div></div>' +
   '<div class="right"><button class="ctl" id="fsBtn" data-act="openFS" aria-label="Full screen Now playing" title="Full screen">' + icon('expand') + '</button><button class="ctl" id="npBtn" data-act="toggleNP" aria-label="Now playing panel">' + icon('queue') + '</button><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute" data-spk="w1 w2">' + SPEAKER + '</button>' + slider('vol', 'Volume', ' aria-valuemax="100"') + '</div>';
 }
+const drawNow = s => keepFocus($('#bar'), () => { $('#barNow').outerHTML = nowHtml(s); }, '#playBtn');
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0, nowArt = s && s.apple ? artKey(s.art) : '';
- setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, appleCreditKey(s)].join('|') + '|' : '') + spotifyCreditKey(s) + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { barCache.nowArt = nowArt; $('#barNow').outerHTML = nowHtml(s); });
- setOnce('nowArt', nowArt, () => { if (!coverInSidebar() && !patchCover($('#barNow .barcover .art:not(.song-ghost)'), coverArt(s))) $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, appleCreditKey(s)].join('|') + '|' : '') + spotifyCreditKey(s) + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { barCache.nowArt = nowArt; drawNow(s); });
+ setOnce('nowArt', nowArt, () => { if (!coverInSidebar() && !patchCover($('#barNow .barcover .art:not(.song-ghost)'), coverArt(s))) drawNow(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });

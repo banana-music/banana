@@ -75,6 +75,7 @@
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
+:root.light .fs .npwarn .warn{color:rgba(255,255,255,.78)}
 .now .mini{flex:none}
 .upempty{color:var(--faint);font-size:13px;padding:6px 0}
 /* SoundCloud credit in Now playing, a queue row and the bar */
