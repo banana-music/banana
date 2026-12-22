@@ -2100,7 +2100,7 @@ impl Session {
 
     fn retry(&mut self, id: EntryId, changes: &mut Changes) {
         if let Some(identity) = self.entry(id).map(|entry| entry.track.identity.clone()) {
-            self.unavailable.remove(&identity);
+            let failed = self.unavailable.remove(&identity).is_some();
             let rows: Vec<EntryId> = self
                 .queue
                 .current
@@ -2115,6 +2115,13 @@ impl Session {
             }
             if self.current_is(id) {
                 self.by_hand = Some(id);
+                // The failure stopped the music, so another try starts it. The window carries the play.
+                if failed && !self.playing {
+                    self.playing = true;
+                    self.external_started = false;
+                    self.apple_started = false;
+                    changes.state = true;
+                }
             }
             changes.load();
         }

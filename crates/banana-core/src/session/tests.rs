@@ -3292,6 +3292,16 @@ fn a_song_that_fails_as_the_last_or_with_repeat_one_stays() {
     command(&mut s, Command::Next);
     fails(&mut s, missing);
     assert_eq!((playing(&s), s.playing), ("B", false));
+    // Retry on the song that stopped the music plays it, not only clears its mark.
+    let entry = now(&s);
+    let effects = command(&mut s, Command::RetryEntry { entry });
+    assert_eq!(window(&effects).current.as_ref().unwrap().entry, entry);
+    assert!(s.playing && !s.current_unavailable());
+    // A song that is fine and only paused stays paused.
+    plays(&mut s);
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::RetryEntry { entry });
+    assert!(!s.playing);
     let mut s = session();
     start(&mut s, "list", &["A", "B"], 0);
     repeat(&mut s, RepeatMode::One);
