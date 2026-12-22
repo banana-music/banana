@@ -22,6 +22,9 @@ impl<P: HelperPort> Worker<P> {
         // Playback lookups in flight (or waiting for their storefront) belong to the account that asked: their answers are
         // told apart by this number, since the engine may still be waiting for the item and asks again. Browse state
         // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
+        self.evidence_retries = 0;
+        self.evidence_retry_at = None;
+        self.evidence_since = self.now();
         self.artist_play = None;
         self.artist_play_seeds.clear();
         self.artist_motion.clear();

@@ -12,7 +12,7 @@ import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send} from './host.js';
 import {initHover} from './hover.js';
 import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -500,7 +500,7 @@ renderView({keepFocus: true});
 mountSonicBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
-initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, change: updateSleepButton, tick: updateSleepButton});
+initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, hold: holdSleepPause, change: updateSleepButton, tick: updateSleepButton});
 onPlayerChange();
 if (live) {
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
