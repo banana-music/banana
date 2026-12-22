@@ -3,6 +3,7 @@
 pub mod covers;
 mod editorial;
 mod loader;
+pub mod lrclib;
 mod mock;
 mod storefront;
 

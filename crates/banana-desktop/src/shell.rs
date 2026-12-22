@@ -49,6 +49,13 @@ impl StartupError {
     }
 }
 
+/// Whether a close request while the mini player is open asks Banana to end. The main window is hidden then, so its
+/// close button cannot have been clicked. A close button or Alt+F4 sends the message to its window; an installer or
+/// `taskkill` posts it to the queue, which also tells the mini window's requests apart.
+pub fn closed_from_outside(mini_open: bool, main_window: bool, posted: bool) -> bool {
+    mini_open && (main_window || posted)
+}
+
 /// What the shell does with the window when the user closes it. Closing hides
 /// the window only when a tray icon exists to bring it back and the "Keep in
 /// tray" setting is on; otherwise the session ends.
@@ -63,6 +70,7 @@ pub use windows_only::*;
 mod windows_only {
     use crate::media::{KeyGate, MediaSync};
     use crate::tray::tray_to_wire;
+    use banana_core::ids::EntryId;
     use banana_core::session::QueueSnapshot;
     use banana_ipc::TrayActionWire;
     use banana_os::{
@@ -109,6 +117,8 @@ mod windows_only {
         sync: MediaSync,
         gate: KeyGate,
         playing: bool,
+        /// The current song of the last snapshot, without Up next, so a new position can stand in for a whole snapshot.
+        last: Option<QueueSnapshot>,
         demo_mode: bool,
         reported: [bool; 4],
         /// The "Media keys" setting. Off drops every key before routing. The
@@ -130,6 +140,7 @@ mod windows_only {
                 sync: MediaSync::default(),
                 gate: KeyGate::default(),
                 playing: false,
+                last: None,
                 demo_mode,
                 reported: [false; 4],
                 keys_enabled: true,
@@ -152,6 +163,34 @@ mod windows_only {
         /// state for the key filter. Returns an error only the first time each
         /// kind occurs, so the caller can log it once.
         pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot, now_ms: u64) -> Option<OsError> {
+            self.last = Some(snapshot.without_queue());
+            self.push(snapshot, now_ms)
+        }
+
+        /// The song `entry` moved to `position_ms`: the same as a snapshot that differs from the last one only in that.
+        pub fn on_position(
+            &mut self,
+            entry: EntryId,
+            position_ms: u32,
+            now_ms: u64,
+        ) -> Option<OsError> {
+            let mut snapshot = self.last.take()?;
+            let error = match &mut snapshot {
+                QueueSnapshot::Open {
+                    current: Some(view),
+                    position_ms: shown,
+                    ..
+                } if view.entry.id == entry => {
+                    *shown = position_ms;
+                    self.push(&snapshot, now_ms)
+                }
+                _ => None,
+            };
+            self.last = Some(snapshot);
+            error
+        }
+
+        fn push(&mut self, snapshot: &QueueSnapshot, now_ms: u64) -> Option<OsError> {
             let (_, playback) = snapshot_to_media(snapshot, self.demo_mode);
             // The system panel keeps showing confirmed playback only (paused while an Apple start is pending). The key
             // filter also treats pending play as playing, so an explicit Pause or Toggle stops the start while an
@@ -260,6 +299,7 @@ pub(crate) mod tests {
             playing,
             play_pending: false,
             position_ms,
+            crossfade_ms: None,
             picks: Vec::new(),
             lane: Vec::new(),
             tail: Vec::new(),
@@ -376,6 +416,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn t_close_from_outside_is_told_apart_from_the_mini_players_close_button() {
+        // (mini open, main window, posted) -> Banana ends
+        assert!(
+            closed_from_outside(true, true, false),
+            "the main window is hidden"
+        );
+        assert!(closed_from_outside(true, false, true), "another program");
+        assert!(!closed_from_outside(true, false, false), "the close button");
+        assert!(
+            !closed_from_outside(false, true, true),
+            "the tray setting decides"
+        );
+    }
+
+    #[test]
     fn t_tray_actions_route_to_show_quit_or_the_core() {
         assert_eq!(route_tray(TrayAction::ShowWindow), TrayRoute::ShowWindow);
         assert_eq!(route_tray(TrayAction::Quit), TrayRoute::Quit);
@@ -423,6 +478,40 @@ pub(crate) mod tests {
             playback.lock().unwrap().last(),
             Some(&MediaPlayback::Paused { position_ms: 2000 })
         );
+    }
+
+    #[test]
+    fn t_pipeline_position_alone_counts_like_a_snapshot() {
+        let recorder = Recorder::default();
+        let (metadata, playback) = (recorder.metadata.clone(), recorder.playback.clone());
+        let mut pipeline = pipeline(recorder);
+        let snapshot = open(true, 1000);
+        let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = &snapshot
+        else {
+            unreachable!();
+        };
+        let entry = view.entry.id;
+        assert_eq!(pipeline.on_position(entry, 500, 0), None, "no song yet");
+        pipeline.on_snapshot(&snapshot, 0);
+        // Normal progress pushes nothing, and neither does a report about another song.
+        pipeline.on_position(entry, 2000, 1000);
+        pipeline.on_position(EntryId::from_raw(entry.get() + 1), 90_000, 1000);
+        assert_eq!(playback.lock().unwrap().len(), 1);
+        // A place that normal playback would not have reached is a seek.
+        pipeline.on_position(entry, 60_000, 1250);
+        assert_eq!(
+            playback.lock().unwrap().last(),
+            Some(&MediaPlayback::Playing {
+                position_ms: 60_000
+            })
+        );
+        assert_eq!(metadata.lock().unwrap().len(), 1);
+        // The next snapshot starts from there.
+        pipeline.on_snapshot(&open(true, 60_250), 1500);
+        assert_eq!(playback.lock().unwrap().len(), 2);
     }
 
     #[test]

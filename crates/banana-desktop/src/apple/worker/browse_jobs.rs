@@ -435,9 +435,13 @@ impl<P: HelperPort> Worker<P> {
         }
         // Names only, for the local log: which read failed and the closed catalog reason, never a URL, id or token.
         out.push(WorkerOut::Log(format!(
-            "apple browse {} failed: {} (attempt {})",
+            "apple browse {} failed: {}{} (attempt {})",
             browse_key_name(&job.key),
             error_name(error),
+            match error {
+                CatalogError::Status(status) => format!(" {status}"),
+                _ => String::new(),
+            },
             job.attempt
         )));
         self.emit_browse_failures(job, map_browse_error(error), out);
@@ -510,7 +514,7 @@ pub(super) fn browse_retryable(error: &CatalogError) -> bool {
         CatalogError::RateLimited
             | CatalogError::Timeout
             | CatalogError::Server
-            | CatalogError::Refused
+            | CatalogError::Status(_)
             | CatalogError::Failed
             | CatalogError::NotReady
             | CatalogError::Unwritable
@@ -523,14 +527,15 @@ pub(super) fn browse_retryable(error: &CatalogError) -> bool {
 pub(super) fn map_browse_error(error: &CatalogError) -> AppleBrowseFailure {
     match error {
         CatalogError::Timeout => AppleBrowseFailure::Timeout,
-        CatalogError::TooManyInFlight | CatalogError::Busy | CatalogError::RateLimited => {
-            AppleBrowseFailure::Busy
-        }
+        CatalogError::TooManyInFlight
+        | CatalogError::Busy
+        | CatalogError::RateLimited
+        | CatalogError::Server => AppleBrowseFailure::Busy,
+        // Apple answered and said no: that is not the listener's connection.
+        CatalogError::Status(_) => AppleBrowseFailure::Unavailable,
         CatalogError::NotReady
         | CatalogError::Unwritable
         | CatalogError::Stopped
-        | CatalogError::Refused
-        | CatalogError::Server
         | CatalogError::Failed
         | CatalogError::Helper(_) => AppleBrowseFailure::Offline,
         CatalogError::Forbidden => AppleBrowseFailure::Forbidden,

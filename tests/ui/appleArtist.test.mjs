@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv, localLibrary } from './env.mjs';
+import { installEnv, localLibrary, eachSong, earlierSongs } from './env.mjs';
 
 globalThis.innerHeight = 1080;
 const env = installEnv();
@@ -283,24 +283,20 @@ test('Play and Shuffle and a song row start an Apple queue through the existing 
   env.take();
   A.playList(ctx.ids, 0, ctx.src, false);
   let calls = env.take();
-  assert.deepEqual(calls.map(c => c[0]), ['playNow', 'playNext', 'playNext', 'appleArtistPlay'], 'the top songs start before the catalog read');
-  assert.deepEqual(calls[0][1].track.identity, { catalog: 'a1' });
-  assert.equal(calls[0][1].origin, 'pick');
-  assert.deepEqual(calls.slice(1, 3).map(c => c[1].track.identity.catalog), ['a3', 'a2'], 'sent last first, so the queue runs in order');
+  assert.deepEqual(calls.map(c => c[0]), ['startList', 'appleArtistPlay'], 'the top songs start before the catalog read');
+  assert.deepEqual(calls[0][1].source, { kind: 'artist', id: '5765', title: 'The Band' });
+  assert.deepEqual(calls[0][1].tracks.map(t => t.identity.catalog), ['a1', 'a2', 'a3']);
   // A row picks its own song and keeps the order after it.
   A.playSong(ctx.ids[1], ctx);
   calls = env.take();
-  assert.deepEqual(calls.map(c => c[0]), ['playNow', 'playNext']);
-  assert.deepEqual(calls[0][1].track.identity, { catalog: 'a2' });
-  assert.deepEqual(calls[1][1].track.identity, { catalog: 'a3' });
+  assert.deepEqual(eachSong(calls).map(([op, p]) => [op, p.track.identity.catalog]), [['startList', 'a2'], ['startList', 'a3']]);
   // Shuffle turns the host's shuffle on and starts a song of the page.
   S.shuffle = false;
   A.playList(ctx.ids, 0, ctx.src, true);
   calls = env.take();
   assert.deepEqual(calls[0], ['setShuffle', { on: true }]);
-  assert.equal(calls[1][0], 'playNow');
-  assert.ok(['a1', 'a2', 'a3'].includes(calls[1][1].track.identity.catalog));
-  assert.equal(calls.filter(c => c[0] === 'playNext').length, 2);
+  assert.deepEqual(calls.slice(1).map(c => c[0]), ['startList']);
+  assert.deepEqual(calls[1][1].tracks.map(t => t.identity.catalog).sort(), ['a1', 'a2', 'a3']);
   // No Apple-only call ever carries a library artist route.
   assert.ok(!calls.some(c => c[0] === 'startCollection'));
 });
@@ -358,7 +354,7 @@ test('the editorial banner and wordmark fill the wide header, keep the heading t
   fire(t);
  });
  html = view();
- assert.match(html, /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><span class="art heroart"(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg"/);
+ assert.match(html, /<div class="arthead wide"><div class="heromedia" aria-hidden="true"><span class="art heroart"(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg"/);
  assert.doesNotMatch(html, /art avatar/, 'the round picture gives way to the banner');
  assert.match(html, /<div class="heroline"><h1>[^]*<\/h1><div class="artacts">/, 'the buttons sit beside the wordmark');
  assert.match(html, /<h1><span class="sr">The Band<\/span><span class="wordmark" aria-hidden="true"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/b{32}\.png"/);
@@ -407,12 +403,12 @@ test('a broken wordmark or banner falls back to the visible artist name and the 
  let html = view();
  assert.match(html, /<div class="arthead"><span class="art avatar">/);
  assert.match(html, /<h1>The Band<\/h1>/, 'the visible heading is the artist name, not a placeholder image');
- assert.doesNotMatch(html, /heroart|wordmark|hero/);
+ assert.doesNotMatch(html, /heroart|wordmark|wide/);
  // Only the wordmark is broken: the banner stays and the name is visible text again.
  artArrived(ART_A);
  renderView({keepFocus: true});
  html = view();
- assert.match(html, /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><span class="art heroart"/);
+ assert.match(html, /<div class="arthead wide"><div class="heromedia" aria-hidden="true"><span class="art heroart"/);
  assert.match(html, /<h1>The Band<\/h1>/);
  assert.doesNotMatch(html, /wordmark|class="sr">The Band/);
  // Only the banner is broken: the wordmark keeps its screen-reader name and the header is the centred one again.
@@ -700,9 +696,9 @@ test('a big row plays its own song and keeps the order after it', () => {
   const third = rows[2][2];
   A.playSong(third, ctxs.get(rows[2][1]));
   const calls = env.take();
-  assert.deepEqual(calls[0][1].track.identity, { catalog: 'm3' });
-  assert.deepEqual(calls.slice(1).map(c => c[1].track.identity.catalog), ['m7', 'm6', 'm5', 'm4'], 'the songs after it, sent last first');
-  assert.equal(calls[0][1].origin, 'pick');
+  assert.deepEqual(calls.map(c => c[0]), ['startList', 'extendList']);
+  assert.deepEqual(calls[0][1].tracks.map(t => t.identity.catalog), ['m3', 'm4', 'm5', 'm6', 'm7'], 'the song and the ones after it');
+  assert.deepEqual(earlierSongs(calls).map(t => t.identity.catalog), ['m1', 'm2'], 'the ones before it wait for Repeat all');
   // The song that plays is marked in its row.
   snapshot(entry(1, 'm2'), []);
   withTimers(() => renderView({ keepFocus: true }));
@@ -1098,12 +1094,12 @@ test('artist Play starts before catalog reads and only the current request appen
   try {
     env.take();
     A.playList(ctx.playIds, 0, ctx.src);
-    assert.deepEqual(env.take().map(c => c[0]), ['playNow', 'playNext', 'appleArtistPlay']);
+    assert.deepEqual(env.take().map(c => c[0]), ['startList', 'appleArtistPlay']);
     assert.match(view(), /Adding more songs/);
     reply(play, [track('a1'), track('x1'), track('x2')]);
-    assert.deepEqual(env.take().filter(c => c[0] === 'appendArtistTrack').map(c => c[1].track.identity.catalog), ['x1', 'x2']);
+    assert.deepEqual(eachSong(env.take().filter(c => c[0] === 'extendList')).map(c => c[1].track.identity.catalog), ['x1', 'x2']);
     reply(play, [track('x2'), track('x3')]);
-    assert.deepEqual(env.take().filter(c => c[0] === 'appendArtistTrack').map(c => c[1].track.identity.catalog), ['x3']);
+    assert.deepEqual(eachSong(env.take().filter(c => c[0] === 'extendList')).map(c => c[1].track.identity.catalog), ['x3']);
     A.addToQueue([ctx.ids[2]]);
     assert.deepEqual(env.take().filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['a3']);
     withTimers(() => onBridge({op: 'notice', payload: {kind: {kind: 'addedAtEnd', title: 'Top three'}, undo: 42}}));
@@ -1113,17 +1109,17 @@ test('artist Play starts before catalog reads and only the current request appen
     A.clear();
     assert.ok(env.take().some(c => c[0] === 'clearQueue'));
     reply(play, [track('x4')]);
-    assert.ok(!env.take().some(c => c[0] === 'appendArtistTrack'));
+    assert.ok(!env.take().some(c => c[0] === 'extendList'));
     A.playList(ctx.playIds, 0, ctx.src);
     A.playSong(ctx.ids[1], ctx);
     env.take();
     reply(play, [track('x5')]);
-    assert.ok(!env.take().some(c => c[0] === 'appendArtistTrack'));
+    assert.ok(!env.take().some(c => c[0] === 'extendList'));
     A.playList(ctx.playIds, 0, ctx.src);
     env.take();
     reply(play, [], true);
     assert.doesNotMatch(view(), /Adding more songs/);
-    assert.ok(!env.take().some(c => ['clearQueue', 'appendArtistTrack'].includes(c[0])));
+    assert.ok(!env.take().some(c => ['clearQueue', 'extendList'].includes(c[0])));
   } finally {
     delete window.banana.appleArtistPlay;
   }
@@ -1143,7 +1139,7 @@ function withStage(width, fn) {
   const realQuery = view$.querySelector, realCreate = document.createElement;
   const videos = [];
   const slot = { children: [], appendChild(el) { this.children.push(el); } };
-  view$.querySelector = sel => (sel === '.arthead.motion' && view$.innerHTML.includes('class="arthead hero motion"')
+  view$.querySelector = sel => (sel === '.arthead.motion' && view$.innerHTML.includes('class="arthead wide motion"')
     ? { clientWidth: width, querySelector: inner => (inner === '.motionslot' ? slot : null) } : null);
   document.createElement = tag => {
     const el = { tag, log: [], src: '', play() { this.log.push('play'); }, pause() { this.log.push('pause'); }, load() { this.log.push('load'); }, remove() { this.log.push('remove'); }, removeAttribute(name) { this.log.push('unset ' + name); } };
@@ -1170,7 +1166,7 @@ test('a page without a motion header asks for none and keeps its layout', () => 
 test('the motion header shows the still, then one looping video that survives redraws, and is let go on leaving', () => withStage(1100, ({ videos, slot }) => {
   openPage({ motion: true });
   assert.deepEqual(motionCalls(), [{ artist: '5765', wide: false, still: false }]);
-  assert.match(view(), /class="arthead hero motion"><div class="heromedia" aria-hidden="true"><div class="motionslot"><\/div>/);
+  assert.match(view(), /class="arthead wide motion"><div class="heromedia" aria-hidden="true"><div class="motionslot"><\/div>/);
   assert.doesNotMatch(view(), /class="art avatar/, 'the round picture gives way to the video');
   assert.match(view(), /data-act="playCtx"[^]*data-act="follow"/);
   assert.equal(videos.length, 0);
@@ -1235,14 +1231,14 @@ test('a page told that a banner is coming draws the wide header at once, and giv
  reset();
  const { request } = open('5765');
  withTimers(() => page(request, { banner: true }));
- assert.match(view(), /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><\/div><div class="heroline"><h1>The Band<\/h1>/);
+ assert.match(view(), /<div class="arthead wide"><div class="heromedia" aria-hidden="true"><\/div><div class="heroline"><h1>The Band<\/h1>/);
  assert.doesNotMatch(view(), /art avatar/, 'no round picture first');
  const token = tokenOf([request, 'banner', '5765'].join(' '));
  withTimers(t => {
   onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'artist', request }, items: [{ slot: { kind: 'picture', role: 'banner', id: '5765' }, art: { token, revision: 1, state: 'registered' } }] } });
   fire(t);
  });
- assert.match(view(), /class="arthead hero"/);
+ assert.match(view(), /class="arthead wide"/);
  withTimers(t => {
   onBridge({ op: 'appleArtState', payload: { generation: 7, items: [{ token, revision: 2, state: 'failed' }] } });
   fire(t);
@@ -1252,8 +1248,8 @@ test('a page told that a banner is coming draws the wide header at once, and giv
 
 test('a motion header that cannot be had gives way to the banner', () => withStage(1100, () => {
  openPage({ motion: true, banner: true });
- assert.match(view(), /class="arthead hero motion"/);
+ assert.match(view(), /class="arthead wide motion"/);
  motion(nextMotion);
- assert.match(view(), /<div class="arthead hero"><div class="heromedia"/);
+ assert.match(view(), /<div class="arthead wide"><div class="heromedia"/);
  assert.doesNotMatch(view(), /art avatar|motionslot/);
 }));

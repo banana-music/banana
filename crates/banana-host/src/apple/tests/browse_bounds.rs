@@ -98,6 +98,7 @@ fn browse_page_is_bounded_before_it_reaches_the_page() {
         art_key: None,
         year: None,
         can_add: false,
+        mix_line: None,
     }));
     items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
         reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d2"),
@@ -173,6 +174,7 @@ fn a_trimmed_browse_page_clears_its_cursor_so_load_more_cannot_skip_rows_or_loop
                 art_key: None,
                 year: None,
                 can_add: false,
+                mix_line: None,
             }));
         }
         cards.push(row(shelf));
@@ -285,6 +287,7 @@ fn nested_recommendation_shelves_with_quote_heavy_text_stay_inside_one_encoded_f
                 art_key: None,
                 year: None,
                 can_add: false,
+                mix_line: None,
             }));
         }
         let song_id = format!("75{shelf}");

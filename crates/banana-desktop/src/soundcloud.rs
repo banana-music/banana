@@ -9,7 +9,7 @@ mod state;
 #[cfg(windows)]
 mod transport;
 #[cfg(windows)]
-pub use transport::WidgetTransport;
+pub use transport::{Player, WidgetTransport};
 
 pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundcloud.com/player/api.js; frame-src https://w.soundcloud.com/player/; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 #[cfg(any(windows, test))]
@@ -39,7 +39,15 @@ pub enum WidgetCommand {
     Volume {
         percent: u8,
     },
+    /// Asks the player for an [`WidgetEvent::Alive`].
+    Check,
     Clear,
+    /// Reads the songs of a playlist in a hidden widget of its own, so a song that is playing is not disturbed. Answered
+    /// by exactly one `Members` or `ListFailed` event with the same `list_id`.
+    List {
+        list_id: u32,
+        permalink: Permalink,
+    },
 }
 
 impl WidgetCommand {
@@ -96,6 +104,10 @@ pub enum WidgetEvent {
         load_id: u32,
         reason: WidgetError,
     },
+    /// The player answered [`WidgetCommand::Check`]: it works and is not paused, also when the song waits for the network.
+    Alive {
+        load_id: u32,
+    },
     /// The sound playing now inside a playlist, for its credit. Text is
     /// literal and sanitized again into `PlainText` before it leaves the shell.
     Sound {
@@ -107,6 +119,44 @@ pub enum WidgetEvent {
         #[serde(deserialize_with = "public_permalink")]
         permalink: Option<Permalink>,
     },
+    /// The songs a playlist lists, in order, at most [`MAX_LISTED_SONGS`] of them. `total` is how many it has.
+    Members {
+        list_id: u32,
+        total: u32,
+        members: Vec<WidgetMember>,
+    },
+    /// The playlist could not be read.
+    ListFailed {
+        list_id: u32,
+    },
+}
+
+/// One song as the widget lists it. Text is literal, and a link that is not a canonical public permalink becomes `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WidgetMember {
+    #[serde(deserialize_with = "public_permalink")]
+    pub permalink: Option<Permalink>,
+    pub title: String,
+    pub uploader: String,
+    pub artwork: Option<String>,
+    pub access: WidgetAccess,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetAccess {
+    Playable,
+    Preview,
+    Blocked,
+}
+
+/// What a widget view tells the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WidgetSignal {
+    Event(WidgetEvent),
+    /// A process the player needs ended, so it says nothing more. Carries the name for the log.
+    Lost(String),
 }
 
 fn public_permalink<'de, D: serde::Deserializer<'de>>(
@@ -119,12 +169,18 @@ fn public_permalink<'de, D: serde::Deserializer<'de>>(
 /// Control events are small. Only a sound credit carries text.
 const MAX_EVENT_BYTES: usize = 256;
 const MAX_SOUND_EVENT_BYTES: usize = 2048;
+/// A playlist's songs come in one event: up to [`MAX_LISTED_SONGS`] songs. The page cuts what it sends to fit under
+/// 500,000 bytes (`maxListingBytes` in `player.js`), so this limit is above everything the page may send. It is not
+/// sized for 200 songs of the longest text, which the page trims instead.
+const MAX_MEMBERS_EVENT_BYTES: usize = 512 * 1024;
 const MAX_CREDIT_BYTES: usize = 512;
+const MAX_ARTWORK_BYTES: usize = 512;
+pub use banana_host::MAX_LISTED_SONGS;
 
 impl WidgetEvent {
     pub fn load_id(&self) -> Option<u32> {
         match *self {
-            Self::BridgeReady {} => None,
+            Self::BridgeReady {} | Self::Members { .. } | Self::ListFailed { .. } => None,
             Self::Ready { load_id }
             | Self::Play { load_id }
             | Self::Pause { load_id }
@@ -132,12 +188,21 @@ impl WidgetEvent {
             | Self::Progress { load_id, .. }
             | Self::Duration { load_id, .. }
             | Self::Error { load_id, .. }
+            | Self::Alive { load_id }
             | Self::Sound { load_id, .. } => Some(load_id),
         }
     }
 
+    /// The playlist reading an event answers, for the events that answer one.
+    pub fn list_id(&self) -> Option<u32> {
+        match *self {
+            Self::Members { list_id, .. } | Self::ListFailed { list_id } => Some(list_id),
+            _ => None,
+        }
+    }
+
     pub fn decode(source: &str, body: &str) -> Option<Self> {
-        if source != PLAYER_URL || body.len() > MAX_SOUND_EVENT_BYTES {
+        if source != PLAYER_URL || body.len() > MAX_MEMBERS_EVENT_BYTES {
             return None;
         }
         let event = serde_json::from_str::<Self>(body).ok()?;
@@ -148,10 +213,35 @@ impl WidgetEvent {
                     .is_empty()
         };
         match &event {
+            Self::Members {
+                list_id,
+                total,
+                members,
+            } => {
+                // A song may have no text yet (the host then asks SoundCloud for it), but text is bounded.
+                let bounded = members.iter().all(|member| {
+                    member.title.len() <= MAX_CREDIT_BYTES
+                        && member.uploader.len() <= MAX_CREDIT_BYTES
+                        && member
+                            .artwork
+                            .as_ref()
+                            .is_none_or(|art| art.len() <= MAX_ARTWORK_BYTES)
+                });
+                if *list_id == 0
+                    || members.len() > MAX_LISTED_SONGS
+                    || (*total as usize) < members.len()
+                    || !bounded
+                {
+                    return None;
+                }
+                return Some(event);
+            }
+            _ if body.len() > MAX_SOUND_EVENT_BYTES => return None,
             Self::Sound {
                 title, uploader, ..
             } if !credit(title) || !credit(uploader) => return None,
             Self::Sound { .. } => {}
+            Self::ListFailed { list_id } if *list_id == 0 => return None,
             _ if body.len() > MAX_EVENT_BYTES => return None,
             Self::Duration { duration_ms, .. } if *duration_ms > MAX_TIME_MS => return None,
             Self::Progress { position_ms, .. } if *position_ms > MAX_TIME_MS => return None,
@@ -182,6 +272,7 @@ fn asset(method: &str, url: &str) -> Option<(&'static str, &'static [u8])> {
 #[cfg(windows)]
 pub mod windows {
     use super::state::BridgeState;
+    use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
     use std::{
         borrow::Cow,
         cell::{Cell, RefCell},
@@ -193,9 +284,14 @@ pub mod windows {
         event_loop::EventLoopWindowTarget,
         window::{Window, WindowBuilder},
     };
-    use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+    use wry::{
+        NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+        WebViewExtWindows as _,
+    };
 
-    use super::{PLAYER_CSP, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand, WidgetEvent, asset};
+    use super::{
+        PLAYER_CSP, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand, WidgetEvent, WidgetSignal, asset,
+    };
 
     pub struct WidgetView {
         webview: WebView,
@@ -214,8 +310,10 @@ pub mod windows {
         pub fn new<T>(
             target: &EventLoopWindowTarget<T>,
             app_data: &Path,
-            deliver: impl Fn(WidgetEvent) + 'static,
+            deliver: impl Fn(WidgetSignal) + 'static,
         ) -> Result<Self, WidgetViewError> {
+            let deliver = Rc::new(deliver);
+            let lost = Rc::clone(&deliver);
             let profile = app_data.join("WebView2").join("soundcloud");
             std::fs::create_dir_all(&profile).map_err(|_| WidgetViewError::Profile)?;
             let window = WindowBuilder::new()
@@ -279,7 +377,7 @@ pub mod windows {
                         }
                         rate.set((start, count + 1));
                         if receive_state.borrow_mut().admits_event(&event) {
-                            deliver(event);
+                            deliver(WidgetSignal::Event(event));
                         }
                     }
                 })
@@ -289,6 +387,14 @@ pub mod windows {
                 .with_url(format!("{}/", super::PLAYER_ORIGIN))
                 .build(&window)
                 .map_err(|_| WidgetViewError::WebView)?;
+            // Without the hook the transport still notices a player that went quiet, only later.
+            let _ = on_process_failed(&webview.webview(), move |failure, _| {
+                // The embed runs in a frame, often with a process of its own. WebView2 names only frames that are
+                // directly in this page, and PLAYER_CSP allows no other than the embed, so this is always the song.
+                if failure.page_lost() || failure == WebViewFailure::FrameExited {
+                    lost(WidgetSignal::Lost(failure.name()));
+                }
+            });
 
             Ok(Self {
                 webview,
@@ -429,6 +535,116 @@ mod tests {
         ] {
             assert_eq!(WidgetEvent::decode(PLAYER_URL, &body), None, "{body}");
         }
+    }
+
+    #[test]
+    fn a_playlist_listing_is_bounded_literal_data_for_one_reading() {
+        let song = |link: &str, access: &str| {
+            format!(
+                r#"{{"permalink":{link},"title":"<b>One</b>","uploader":"A","artwork":null,"access":"{access}"}}"#
+            )
+        };
+        let body = |list_id: u32, total: u32, songs: &str| {
+            format!(
+                r#"{{"type":"members","listId":{list_id},"total":{total},"members":[{songs}]}}"#
+            )
+        };
+        let one = song("\"https://soundcloud.com/a/one\"", "playable");
+        let Some(WidgetEvent::Members {
+            list_id,
+            total,
+            members,
+        }) = WidgetEvent::decode(
+            PLAYER_URL,
+            &body(2, 5, &format!("{one},{}", song("null", "preview"))),
+        )
+        else {
+            panic!("a listing decodes");
+        };
+        assert_eq!((list_id, total, members.len()), (2, 5, 2));
+        assert_eq!(members[0].title, "<b>One</b>");
+        assert_eq!(members[0].access, WidgetAccess::Playable);
+        assert_eq!(members[1].permalink, None);
+        assert_eq!(members[1].access, WidgetAccess::Preview);
+        // A page that is not a canonical public one is kept as no page at all.
+        let odd = song(
+            "\"https://soundcloud.com/a/one?secret_token=s\"",
+            "playable",
+        );
+        assert!(matches!(
+            WidgetEvent::decode(PLAYER_URL, &body(2, 1, &odd)),
+            Some(WidgetEvent::Members { members, .. }) if members[0].permalink.is_none()
+        ));
+        let long = "x".repeat(MAX_CREDIT_BYTES + 1);
+        let many = vec![one.as_str(); MAX_LISTED_SONGS + 1].join(",");
+        let overlong = one.replace("<b>One</b>", &long);
+        for bad in [
+            body(0, 1, &one),
+            body(2, 0, &one),
+            body(2, 1, &song("null", "free")),
+            body(2, 1, &one.replace("}", r#","html":"x"}"#)),
+            body(2, 1, &overlong),
+            body(2, 1000, &many),
+            body(2, 1, &one).replace(r#""listId":2"#, r#""listId":"2""#),
+        ] {
+            assert_eq!(WidgetEvent::decode(PLAYER_URL, &bad), None, "{bad}");
+        }
+        assert_eq!(
+            WidgetEvent::decode("https://w.soundcloud.com/player/", &body(2, 1, &one)),
+            None
+        );
+        // The longest listing the page may send is received: 200 songs, each with 120 four-byte characters in its
+        // title and uploader. (The page trims anything past 500,000 bytes before it sends.)
+        let wide = "\u{1F3B5}".repeat(120);
+        let longest = format!(
+            r#"{{"permalink":"https://soundcloud.com/a/one","title":"{wide}","uploader":"{wide}","artwork":"https://i1.sndcdn.com/{}.jpg","access":"playable"}}"#,
+            "x".repeat(480)
+        );
+        let all = vec![longest.as_str(); MAX_LISTED_SONGS].join(",");
+        let full = body(2, 200, &all);
+        assert!(
+            full.len() > 190_000,
+            "longer than the old limit: {}",
+            full.len()
+        );
+        assert!(full.len() < 500_000);
+        assert!(matches!(
+            WidgetEvent::decode(PLAYER_URL, &full),
+            Some(WidgetEvent::Members { members, .. }) if members.len() == MAX_LISTED_SONGS
+        ));
+        let huge = body(
+            2,
+            1,
+            &format!("{one}{}", " ".repeat(MAX_MEMBERS_EVENT_BYTES)),
+        );
+        assert_eq!(WidgetEvent::decode(PLAYER_URL, &huge), None);
+        // A listing names no load, only its own reading.
+        let listing = WidgetEvent::decode(PLAYER_URL, &body(2, 1, &one)).unwrap();
+        assert_eq!((listing.load_id(), listing.list_id()), (None, Some(2)));
+        let failed = r#"{"type":"listFailed","listId":4}"#;
+        assert_eq!(
+            WidgetEvent::decode(PLAYER_URL, failed),
+            Some(WidgetEvent::ListFailed { list_id: 4 })
+        );
+        for body in [
+            r#"{"type":"listFailed","listId":0}"#,
+            r#"{"type":"listFailed","listId":4,"reason":"x"}"#,
+        ] {
+            assert_eq!(WidgetEvent::decode(PLAYER_URL, body), None, "{body}");
+        }
+        // The command carries only a typed id and a canonical link.
+        let command = WidgetCommand::List {
+            list_id: 9,
+            permalink: Permalink::parse("https://soundcloud.com/artist/sets/list").unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_value(&command).unwrap(),
+            serde_json::json!({
+                "type": "list",
+                "listId": 9,
+                "permalink": "https://soundcloud.com/artist/sets/list",
+            })
+        );
     }
 
     #[test]
