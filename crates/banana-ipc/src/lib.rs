@@ -563,6 +563,8 @@ pub enum AppleReason {
     SignInDenied,
     SignInUnsupported,
     SignInFailed,
+    /// With `connected`: Apple did not sign the account out.
+    SignOutFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

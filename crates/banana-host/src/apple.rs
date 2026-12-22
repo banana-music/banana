@@ -174,6 +174,9 @@ pub enum AppleEvent {
         state: AppleState,
         reason: Option<AppleReason>,
     },
+    /// A Sign in that had to wait for the player to start is under way: nobody is signed in, and the card offers no second one.
+    /// A `Status` ends it.
+    SigningIn,
     /// Results of an `appleSearch`. They also fill the allowlist.
     SearchResults {
         query_id: u32,

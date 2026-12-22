@@ -51,6 +51,12 @@ impl Router {
                     }))
                     .collect()
             }
+            AppleEvent::SigningIn => {
+                self.apple.state = Some((AppleState::SignedOut, None));
+                self.apple.signing_in = true;
+                self.apple.click = None;
+                self.apple_status().into_iter().collect()
+            }
             AppleEvent::SearchResults { query_id, tracks } => {
                 // Only the answer to a live search: a late one (after a sign out or an account change) changes nothing.
                 if !self.take_search_request(query_id) {

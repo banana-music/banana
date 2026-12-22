@@ -34,7 +34,8 @@ export const REASON_LINES = {
  signInCancelled: 'Sign in was cancelled',
  signInDenied: 'Apple didn\'t allow that sign in',
  signInUnsupported: 'This Apple Music player can\'t sign in',
- signInFailed: 'Sign in didn\'t work. Try again'
+ signInFailed: 'Sign in didn\'t work. Try again',
+ signOutFailed: 'Sign out didn\'t work. Try again'
 };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 export const reasonLine = r => own(REASON_LINES, r) ? REASON_LINES[r] : '';
