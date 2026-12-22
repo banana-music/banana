@@ -3,9 +3,13 @@
 
 use super::{HostMode, Router};
 use banana_core::ids::{EntryId, LocalId, TrackIdentity};
-use banana_core::lyrics::Lyrics;
+use banana_core::lyrics::{Lyrics, LyricsText};
 use banana_core::session::QueueSnapshot;
-use banana_ipc::Outbound;
+use banana_ipc::{MAX_FRAME_BYTES, Outbound};
+use serde::Serialize;
+
+/// Room the message around the lines takes, generously.
+const ENVELOPE_BYTES: usize = 256;
 
 /// Lyrics the shell has to read for a queue entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +48,7 @@ impl Router {
             .current_song()
             .is_some_and(|(current, _)| current == entry)
         {
+            let lyrics = lyrics.map(fit);
             vec![Outbound::Lyrics { entry, lyrics }]
         } else {
             Vec::new()
@@ -59,4 +64,26 @@ impl Router {
             _ => None,
         }
     }
+}
+
+/// A very long file is cut after the last line that still fits in one message to the page.
+fn fit(mut lyrics: Lyrics) -> Lyrics {
+    match &mut lyrics.text {
+        LyricsText::Synced(lines) => cut(lines),
+        LyricsText::Plain(lines) => cut(lines),
+    }
+    lyrics
+}
+
+fn cut<T: Serialize>(lines: &mut Vec<T>) {
+    let mut left = MAX_FRAME_BYTES - ENVELOPE_BYTES;
+    let fitting = lines
+        .iter()
+        .take_while(|line| {
+            // The comma after the line counts too.
+            let size = serde_json::to_vec(line).map_or(usize::MAX, |json| json.len() + 1);
+            left.checked_sub(size).map(|rest| left = rest).is_some()
+        })
+        .count();
+    lines.truncate(fitting);
 }

@@ -182,6 +182,42 @@ mod wave5_local {
     }
 
     #[test]
+    fn a_very_long_lyrics_file_is_cut_to_fit_one_message() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText};
+        let mut router = Router::with_local(fake(), catalog(3, "Tide"));
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(0), "origin": "pick"}),
+        );
+        let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = router.snapshot()
+        else {
+            panic!("a current song");
+        };
+        let long = Lyrics {
+            source: LyricsSource::File,
+            text: LyricsText::Plain(vec!["\"made up\" ".repeat(40); 2_000]),
+        };
+        let reply = router.finish_lyrics(view.entry.id, Some(long));
+        let [
+            message @ Outbound::Lyrics {
+                lyrics: Some(sent), ..
+            },
+        ] = reply.as_slice()
+        else {
+            panic!("lyrics: {reply:?}");
+        };
+        banana_ipc::encode(message).expect("fits one message");
+        let LyricsText::Plain(lines) = &sent.text else {
+            panic!("plain lyrics");
+        };
+        assert!(lines.len() > 50 && lines.len() < 2_000);
+    }
+
+    #[test]
     fn a_demo_song_has_no_lyrics_to_read() {
         let mut router = Router::new(HostMode::Demo);
         let library = ui(&mut router, "requestLibrary", json!({}));
