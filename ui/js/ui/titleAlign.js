@@ -2,7 +2,7 @@
 // which grows with the font size and differs per letter, so a large title looks indented beside the small label above
 // it. No fixed margin fits every letter: each title is measured and moved by its own amount. `left` on a relatively
 // positioned heading moves it without rewrapping it or adding sideways scrolling, and the CSP allows it from script.
-const TITLES = '.colhead h1, .pagehead h1, .banner h1, .arthead.hero h1, .hero h1, .hero h3, .find h1';
+const TITLES = '.colhead h1, .pagehead h1, .banner h1, .arthead.wide h1, .hero h1, .hero h3, .find h1';
 const LINES = '.kind, .eyebrow, .madeby, .byline, .meta';
 // The letter is drawn large and its pixels are read: the font's own measurements are wrong for colour emoji.
 const EM = 400, ORIGIN = EM / 4, SIDE = EM * 1.5;
