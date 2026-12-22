@@ -1134,10 +1134,11 @@ fn token_is_renewed_by_a_planned_restart_while_idle() {
     );
     // Idle: planned restart, not counted as a failure.
     m.step(soft + secs(10), Input::Event(playback(Playback::Paused)));
-    let a = m.step(soft + secs(30), Input::Tick);
+    assert!(!closes(&m.step(soft + secs(30), Input::Tick)));
+    let a = m.step(soft + secs(35), Input::Tick);
     assert!(closes(&a) && has(&a, |x| matches!(x, Action::Status(Status::Recovering))));
     assert!(!m.accepts_commands());
-    let a = m.step(soft + secs(31), Input::Exited(Some(0)));
+    let a = m.step(soft + secs(36), Input::Exited(Some(0)));
     assert!(spawns(&a));
     assert_eq!(m.restarts(), 0);
 }
@@ -1186,24 +1187,26 @@ fn a_refused_token_is_renewed_once_and_does_not_loop() {
         "a playing track is not cut off"
     );
     m.step(secs(90), Input::Event(playback(Playback::Paused)));
-    assert!(closes(&m.step(secs(95), Input::Tick)));
-    assert!(spawns(&m.step(secs(96), Input::Exited(Some(0)))));
+    assert!(!closes(&m.step(secs(93), Input::Tick)));
+    assert!(closes(&m.step(secs(98), Input::Tick)));
+    assert!(spawns(&m.step(secs(99), Input::Exited(Some(0)))));
     assert_eq!(m.restarts(), 0, "not a failure");
-    m.step(secs(96), Input::Spawned);
-    m.step(secs(97), Input::Event(good_ready()));
+    m.step(secs(99), Input::Spawned);
+    m.step(secs(99), Input::Event(good_ready()));
     m.step(
-        secs(97),
+        secs(99),
         Input::TokenIssued {
             expires_in: secs(50 * 86_400),
         },
     );
-    m.step(secs(98), Input::Event(configured()));
+    m.step(secs(99), Input::Event(configured()));
     // The new token is refused as well.
     m.step(secs(100), Input::Event(token_rejected()));
     assert!(!closes(&m.step(secs(3600), Input::Tick)));
     // An hour after the first refusal one more renewal is allowed.
     m.step(secs(3700), Input::Event(token_rejected()));
-    assert!(closes(&m.step(secs(3701), Input::Tick)));
+    assert!(!closes(&m.step(secs(3701), Input::Tick)));
+    assert!(closes(&m.step(secs(3706), Input::Tick)));
 }
 
 /// Music that never pauses is interrupted at a track boundary, or after ten minutes at the latest.
@@ -1232,6 +1235,8 @@ fn a_helper_that_ignores_the_closed_pipe_is_killed_after_the_grace() {
     m.step(secs(10), Input::Event(playback(Playback::Idle)));
     let soft = secs(2) + secs(4 * 3600) - secs(3600);
     m.step(soft, Input::Tick);
+    let soft = soft + secs(5);
+    assert!(closes(&m.step(soft, Input::Tick)));
     assert!(!kills(&m.step(soft + secs(2), Input::Tick)));
     assert!(kills(&m.step(soft + secs(3), Input::Tick)));
     assert!(spawns(&m.step(soft + secs(3), Input::Exited(None))));
@@ -1469,6 +1474,8 @@ fn a_boundary_restart_while_paused_does_not_start_playback() {
     m.step(secs(5), Input::Event(track("a")));
     m.step(secs(6), Input::Event(playback(Playback::Paused)));
     // Paused counts as idle: the plain idle restart happens at the soft margin.
+    assert!(!closes(&m.step(soft, Input::Tick)));
+    let soft = soft + secs(5);
     assert!(closes(&m.step(soft, Input::Tick)));
     m.step(soft + secs(1), Input::Exited(Some(0)));
     m.step(soft + secs(1), Input::Spawned);
@@ -1554,7 +1561,8 @@ fn idle_must_hold_for_a_few_seconds_before_the_renewal_restart() {
     m.step(soft + secs(12), Input::Event(playback(Playback::Loading)));
     m.step(soft + secs(13), Input::Event(playback(Playback::Idle)));
     assert!(!closes(&m.step(soft + secs(15), Input::Tick)));
-    assert!(closes(&m.step(soft + secs(16), Input::Tick)));
+    assert!(!closes(&m.step(soft + secs(16), Input::Tick)));
+    assert!(closes(&m.step(soft + secs(21), Input::Tick)));
 }
 
 #[test]
@@ -3911,4 +3919,126 @@ fn a_helper_that_ends_by_itself_with_code_zero_is_still_recorded() {
         ]
     );
     handle.shutdown();
+}
+
+// ---------- the announced planned restart ----------
+
+fn announces(a: &[Action]) -> bool {
+    has(a, |x| matches!(x, Action::RestartSoon))
+}
+
+/// Ticks every half second from `from` to `to`: when a restart was announced, and when it closed the helper.
+fn renewal(m: &mut Machine, from: Duration, to: Duration) -> (Vec<Duration>, Option<Duration>) {
+    let mut said = Vec::new();
+    let mut now = from;
+    while now < to {
+        now += Duration::from_millis(500);
+        let a = m.step(now, Input::Tick);
+        if announces(&a) {
+            said.push(now);
+        }
+        if closes(&a) {
+            return (said, Some(now));
+        }
+    }
+    (said, None)
+}
+
+/// A paused helper that starts to wait for its idle restart at the returned time.
+fn waiting_to_restart() -> (Machine, Duration) {
+    let ttl = secs(4 * 3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(10), Input::Event(playback(Playback::Paused)));
+    let soft = secs(2) + ttl - secs(3600);
+    assert!(announces(&m.step(soft, Input::Tick)));
+    (m, soft)
+}
+
+#[test]
+fn an_idle_restart_is_announced_once_and_goes_ahead_after_five_seconds() {
+    let (mut m, soft) = waiting_to_restart();
+    assert_eq!(m.next_deadline(soft), Some(soft + secs(5)));
+    assert_eq!(
+        renewal(&mut m, soft, soft + secs(60)),
+        (vec![], Some(soft + secs(5)))
+    );
+}
+
+#[test]
+fn whatever_starts_during_the_wait_calls_the_restart_off_until_the_next_idle_moment() {
+    let auth = |state| {
+        Input::Event(Event::AuthStatus(AuthStatus {
+            configured: true,
+            state,
+            reason: None,
+        }))
+    };
+    for input in [
+        Input::UserTransport(UserTransport::Play),
+        Input::UserTransport(UserTransport::Queue),
+        auth(AuthState::SignedOut),
+        auth(AuthState::Authorizing),
+    ] {
+        let (mut m, soft) = waiting_to_restart();
+        let at = soft + secs(4);
+        m.step(at, input.clone());
+        // Idle has to hold for three seconds again, and then there is one new wait.
+        assert_eq!(
+            renewal(&mut m, at, at + secs(60)),
+            (vec![at + secs(3)], Some(at + secs(8))),
+            "{input:?}"
+        );
+    }
+    let (mut m, soft) = waiting_to_restart();
+    m.step(soft + secs(4), Input::Event(playback(Playback::Playing)));
+    let paused = soft + secs(100);
+    assert_eq!(renewal(&mut m, soft + secs(4), paused), (vec![], None));
+    m.step(paused, Input::Event(playback(Playback::Paused)));
+    assert_eq!(
+        renewal(&mut m, paused, paused + secs(60)),
+        (vec![paused + secs(3)], Some(paused + secs(8)))
+    );
+}
+
+#[test]
+fn an_open_sign_in_window_holds_the_idle_restart_but_not_the_hard_one() {
+    let (mut m, soft) = waiting_to_restart();
+    let window = |state| Input::Event(Event::SignInWindow(state));
+    m.step(soft + secs(4), window(SignInWindow::Open));
+    let closed = soft + secs(300);
+    assert_eq!(renewal(&mut m, soft + secs(4), closed), (vec![], None));
+    m.step(closed, window(SignInWindow::Closed));
+    assert_eq!(
+        renewal(&mut m, closed, closed + secs(60)),
+        (vec![closed + secs(3)], Some(closed + secs(8)))
+    );
+
+    let (mut m, soft) = waiting_to_restart();
+    m.step(soft + secs(4), window(SignInWindow::Open));
+    let hard = soft + secs(3600 - 120);
+    assert_eq!(
+        renewal(&mut m, soft + secs(4), hard + secs(9)).1,
+        Some(hard)
+    );
+}
+
+#[test]
+fn a_restart_at_a_track_boundary_or_at_the_hard_margin_does_not_wait() {
+    let ttl = secs(4 * 3600);
+    let soft = secs(2) + ttl - secs(3600);
+    let hard = soft + secs(3600 - 120);
+    for boundary in [true, false] {
+        let mut m = ready_machine(ttl);
+        m.step(secs(5), Input::Event(queue_at(0)));
+        m.step(secs(5), Input::Event(track("a")));
+        m.step(secs(6), Input::Event(playback(Playback::Playing)));
+        // Told once when its time comes, so that a boundary soon after finds a fresh read.
+        assert!(announces(&m.step(soft, Input::Tick)));
+        if boundary {
+            assert_eq!(renewal(&mut m, soft, soft + secs(60)), (vec![], None));
+            assert!(closes(&m.step(soft + secs(61), Input::Event(track("b")))));
+        } else {
+            assert_eq!(renewal(&mut m, soft, hard + secs(9)), (vec![], Some(hard)));
+        }
+    }
 }

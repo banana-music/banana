@@ -22,10 +22,13 @@
 //!   restored and only if the loss is younger than [`RESUME_MAX_AGE`]. A restart while paused or idle never starts playback, and
 //!   a manual retry never resumes old music. A track that has just ended resumes at the next track, never at the finished one;
 //! * the plain idle restart waits until idle has held for [`IDLE_SETTLE`] and never fires on `ended`, which is only the gap
-//!   before the next track.
+//!   before the next track. It is announced and then waits [`RESTART_NOTICE`], so that the last reads from this helper can end.
+//!   Music, a load, a sign-out or a sign-in window drops that wait, and the next idle moment starts over. The restart at a track
+//!   boundary and the one at the hard margin never wait.
 
 use crate::protocol::{
-    Cdm, CdmReason, Command, ErrorCode, Event, MusicKitState, NowPlaying, Playback, RestoreTarget,
+    AuthState, Cdm, CdmReason, Command, ErrorCode, Event, MusicKitState, NowPlaying, Playback,
+    RestoreTarget, SignInWindow,
 };
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -36,6 +39,8 @@ const RESTORE_WINDOW: Duration = Duration::from_secs(30);
 pub const RESUME_MAX_AGE: Duration = Duration::from_secs(120);
 /// Idle must have held this long before the token-renewal restart treats it as idle.
 pub const IDLE_SETTLE: Duration = Duration::from_secs(3);
+/// How long an idle restart waits after it was announced. It goes ahead then, whatever was asked for has arrived or not.
+pub const RESTART_NOTICE: Duration = Duration::from_secs(5);
 /// A token Apple refused is renewed by a planned restart, but not again before this much time has passed: when the new one is
 /// refused too, more restarts would only interrupt the music.
 pub const TOKEN_REJECTED_GAP: Duration = Duration::from_secs(3600);
@@ -194,6 +199,8 @@ pub enum Action {
     Send(Command),
     CloseStdin,
     Kill,
+    /// The planned restart comes soon.
+    RestartSoon,
     Status(Status),
 }
 
@@ -217,6 +224,11 @@ pub struct Machine {
     phase: Phase,
     published: Status,
     restarts: u32,
+    /// The planned restart of this helper was announced, and when the announced idle restart goes ahead.
+    announced: bool,
+    restart_at: Option<Duration>,
+    /// An Apple sign-in window is open: an idle restart would close it under the listener's hands.
+    window_open: bool,
     page_recreations: u32,
     /// When each recent malformed line arrived, oldest first, limited to the policy window.
     malformed: VecDeque<Duration>,
@@ -274,6 +286,9 @@ impl Machine {
             phase: Phase::Stopped,
             published: Status::Stopped,
             restarts: 0,
+            announced: false,
+            restart_at: None,
+            window_open: false,
             page_recreations: 0,
             malformed: VecDeque::new(),
             resume_playing: false,
@@ -354,7 +369,7 @@ impl Machine {
                     idle_at
                 } else {
                     // Past the soft margin the restart waits for playback to go idle, so look again soon.
-                    hard_at.min(now + Duration::from_secs(30))
+                    hard_at.min(self.restart_at.unwrap_or(now + Duration::from_secs(30)))
                 }
             }),
             _ => None,
@@ -439,6 +454,9 @@ impl Machine {
             },
             Input::UserTransport(kind) => {
                 if self.phase == Phase::Ready {
+                    if matches!(kind, UserTransport::Play | UserTransport::Queue) {
+                        self.drop_restart_wait(now);
+                    }
                     self.carry_seek = None;
                     self.paused_resume = None;
                     match (kind, self.restore.as_mut()) {
@@ -576,6 +594,9 @@ impl Machine {
     fn begin_spawn(&mut self) {
         self.phase = Phase::Spawning;
         self.token_expires = None;
+        self.announced = false;
+        self.restart_at = None;
+        self.window_open = false;
         self.malformed.clear();
         self.page_recreations = 0;
         self.playback = Playback::Idle;
@@ -648,7 +669,48 @@ impl Machine {
             .is_some_and(|e| now >= e.saturating_sub(self.policy.token_refresh_margin))
     }
 
+    /// Something is going on after all: the announced idle restart is off, and idle has to hold again.
+    fn drop_restart_wait(&mut self, now: Duration) {
+        if self.restart_at.take().is_some() {
+            self.idle_since = self.idle_since.map(|_| now);
+        }
+    }
+
+    /// The renewal of the token, once its time has come: at once at the hard margin, or announced and a moment later while
+    /// nothing plays. A track boundary restarts in `on_track`.
+    fn renew_token(&mut self, now: Duration, expires: Duration) {
+        if now >= expires.saturating_sub(self.policy.token_hard_margin) {
+            self.note_playing(now);
+            self.start_planned_restart(now);
+            return;
+        }
+        if now < expires.saturating_sub(self.policy.token_refresh_margin) {
+            return;
+        }
+        let idle = !self.window_open
+            && self
+                .idle_since
+                .is_some_and(|since| now.saturating_sub(since) >= IDLE_SETTLE);
+        match self.restart_at {
+            _ if !idle => self.restart_at = None,
+            Some(at) if now >= at => {
+                self.note_playing(now);
+                self.start_planned_restart(now);
+                return;
+            }
+            Some(_) => return,
+            None => {
+                self.restart_at = Some(now + RESTART_NOTICE);
+                self.announced = false;
+            }
+        }
+        if !std::mem::replace(&mut self.announced, true) {
+            self.out.push(Action::RestartSoon);
+        }
+    }
+
     fn start_planned_restart(&mut self, now: Duration) {
+        self.restart_at = None;
         self.out.push(Action::CloseStdin);
         self.phase = Phase::PlannedRestart {
             deadline: now + self.policy.shutdown_grace,
@@ -726,15 +788,7 @@ impl Machine {
             }
             Phase::Ready => {
                 if let Some(expires) = self.token_expires {
-                    let idle_at = expires.saturating_sub(self.policy.token_refresh_margin);
-                    let hard_at = expires.saturating_sub(self.policy.token_hard_margin);
-                    let idle = self
-                        .idle_since
-                        .is_some_and(|since| now.saturating_sub(since) >= IDLE_SETTLE);
-                    if (now >= idle_at && idle) || now >= hard_at {
-                        self.note_playing(now);
-                        self.start_planned_restart(now);
-                    }
+                    self.renew_token(now, expires);
                 }
             }
             _ => {}
@@ -769,6 +823,19 @@ impl Machine {
                 self.queue_index = -1;
             }
             Event::NowPlaying(NowPlaying::Item(track)) => self.on_track(now, &track.id),
+            Event::SignInWindow(window) => {
+                self.drop_restart_wait(now);
+                let open = *window == SignInWindow::Open;
+                if std::mem::replace(&mut self.window_open, open) && !open {
+                    // Somebody was just busy with it: idle has to hold again.
+                    self.idle_since = self.idle_since.map(|_| now);
+                }
+            }
+            Event::AuthStatus(auth)
+                if matches!(auth.state, AuthState::SignedOut | AuthState::Authorizing) =>
+            {
+                self.drop_restart_wait(now);
+            }
             _ => {}
         }
         match (self.phase, &event) {
@@ -873,6 +940,8 @@ impl Machine {
     fn finish_recovery(&mut self, now: Duration) {
         let restore = self.configured_once;
         self.configured_once = true;
+        self.announced = false;
+        self.restart_at = None;
         self.config_generation = self.config_generation.wrapping_add(1);
         self.fold_restore();
         // A new page starts at MusicKit's own volume: sync the desired level before any restore or play reaches it.

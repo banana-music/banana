@@ -22,6 +22,10 @@ impl<P: HelperPort> Worker<P> {
         // Playback lookups in flight (or waiting for their storefront) belong to the account that asked: their answers are
         // told apart by this number, since the engine may still be waiting for the item and asks again. Browse state
         // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
+        self.evidence_retries = 0;
+        self.evidence_retry_at = None;
+        self.evidence_since = self.now();
+        self.refresh.new_sign_in();
         self.artist_play = None;
         self.artist_play_seeds.clear();
         self.artist_motion.clear();
@@ -86,11 +90,14 @@ impl<P: HelperPort> Worker<P> {
                 // account generation rises and old evidence reads, searches, artist pages, lookups and browse state
                 // are retired together.
                 self.forget_account_work();
+                self.refresh.helper_lost();
                 self.signed_in = false;
                 self.invalidate_browse(AppleBrowseFailure::Expired, out);
             }
             Notice::Event(received) => match &received.event {
+                Event::SignInWindow(window) => self.refresh.window(*window),
                 Event::AuthStatus(auth) => {
+                    self.refresh.account_reported();
                     let signed_in = auth.state == AuthState::SignedIn;
                     // The helper names no account. Another account's sign-in is always preceded by a sign-out or a restart of
                     // the helper, so a repeated "signed in" keeps everything; covers rely on that like the rest of this worker.
@@ -131,6 +138,7 @@ impl<P: HelperPort> Worker<P> {
                 }
                 _ => {}
             },
+            Notice::RestartSoon => self.refresh_evidence(out),
             Notice::Status(_) | Notice::Dropped { .. } => {}
         }
         let engine_out = self.engine.notice(self.now(), notice, &mut self.port);

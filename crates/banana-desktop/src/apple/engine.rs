@@ -491,13 +491,19 @@ impl AppleEngine {
     }
 
     /// A lookup could not be answered (the storefront or the song read failed). Each item may be asked again later, up to
-    /// [`LOOKUP_TRIES`] times in all.
+    /// [`LOOKUP_TRIES`] times in all. A try that met a restarting helper does not count: Apple was never asked.
     pub(crate) fn lookup_failed(&mut self, now: Duration, entries: &[EntryId]) {
+        let restarting = self.status == Some(Status::Recovering);
         for (entry, state) in &mut self.lookups {
             if let Lookup::Pending { tries } = *state
                 && entries.contains(entry)
             {
-                *state = if tries >= LOOKUP_TRIES {
+                *state = if restarting {
+                    Lookup::Failed {
+                        tries: tries.saturating_sub(1),
+                        retry_at: now + LOOKUP_BACKOFF,
+                    }
+                } else if tries >= LOOKUP_TRIES {
                     Lookup::Done
                 } else {
                     Lookup::Failed {
@@ -567,6 +573,7 @@ impl AppleEngine {
                 reply_to,
             }) => self.on_auth(&auth, reply_to, &mut out),
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
+            Notice::RestartSoon => {}
         }
         out
     }
@@ -1011,7 +1018,7 @@ impl AppleEngine {
                     out.push(EngineOut::Log("apple token: stored, no web player token"));
                 }
             },
-            Event::Queue(_) | Event::ApiResult(_) => {}
+            Event::Queue(_) | Event::ApiResult(_) | Event::SignInWindow(_) => {}
         }
     }
 

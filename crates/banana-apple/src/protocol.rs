@@ -900,6 +900,11 @@ wire_enum!(
     TokenOrigin { Web = "web", Stored = "stored" }
 );
 
+wire_enum!(
+    /// Whether an Apple sign-in window is open in the helper, whoever asked for it.
+    SignInWindow { Open = "open", Closed = "closed" }
+);
+
 impl Playback {
     /// Nothing is being played or prepared: safe moment to restart the helper.
     pub fn is_idle(self) -> bool {
@@ -1029,6 +1034,7 @@ pub enum Event {
     Ready(Ready),
     AuthStatus(AuthStatus),
     Token(TokenInUse),
+    SignInWindow(SignInWindow),
     State(PlayerState),
     NowPlaying(NowPlaying),
     Time(Time),
@@ -1079,6 +1085,12 @@ struct AuthWire {
 struct TokenWire {
     source: TokenOrigin,
     expires_in_s: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowWire {
+    state: SignInWindow,
 }
 
 #[derive(Deserialize)]
@@ -1231,6 +1243,10 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                     expires_in: w.expires_in_s.map(|s| Duration::from_secs(u64::from(s))),
                 }),
             )?
+        }
+        "signInWindow" => {
+            let w: WindowWire = parse(env.payload)?;
+            Event::SignInWindow(w.state)
         }
         "state" => {
             let w: StateWire = parse(env.payload)?;

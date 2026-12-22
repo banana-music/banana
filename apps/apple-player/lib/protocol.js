@@ -46,6 +46,7 @@ const ERROR_CODES = [
 ];
 // Which developer token the player was configured with: Apple's web player's own, or the one the host sent.
 const TOKEN_SOURCES = ['web', 'stored'];
+const WINDOW_STATES = ['open', 'closed'];
 const MAX_TOKEN_LIFETIME_S = 366 * 86400;
 
 class Reject extends Error {
@@ -423,6 +424,10 @@ const EVENT_VALIDATORS = {
     if (p.expiresInS !== undefined) out.expiresInS = inRangeInt(p.expiresInS, 0, MAX_TOKEN_LIFETIME_S);
     return out;
   },
+  signInWindow(p) {
+    exactKeys(p, ['state']);
+    return { state: oneOf(p.state, WINDOW_STATES) };
+  },
   state(p) {
     exactKeys(p, ['playback', 'volume', 'index']);
     return {
@@ -466,7 +471,7 @@ const EVENT_VALIDATORS = {
   },
 };
 const EVENT_OPS = Object.keys(EVENT_VALIDATORS);
-// Events the page may send. `ready` and `token` are composed by the main process. `musickit` is internal to the helper.
+// Events the page may send. `ready`, `token` and `signInWindow` are composed by the main process. `musickit` is internal to the helper.
 const PAGE_EVENT_OPS = ['authStatus', 'state', 'nowPlaying', 'time', 'queue', 'error', 'apiResult', 'musickit'];
 
 function jsonSafe(value, depth) {
