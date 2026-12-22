@@ -204,6 +204,8 @@ impl ListenerFile {
         }
         match find(&self.backup) {
             Found::Good(bytes, data) => {
+                // Two good copies again, and the next start has nothing to report. If this fails, the next save tries.
+                let _ = self.main.write_atomic(&bytes);
                 self.backed_up = Some(Instant::now());
                 self.current = Some(bytes);
                 (ListenerStart::Recovered, Some(data))
@@ -342,12 +344,12 @@ mod tests {
             drop(ListenerFile::open(&dir.0));
             dir.write(FILE, &bad);
 
-            let (mut file, start, data) = ListenerFile::open(&dir.0);
+            let (_, start, data) = ListenerFile::open(&dir.0);
             assert_eq!(start, ListenerStart::Recovered, "{tag}");
             assert_eq!(likes(data), serde_json::json!(["l.1"]), "{tag}");
             assert_eq!(dir.read("listener.json.damaged"), bad, "{tag}");
-            // Saving the same document again puts the real file back.
-            save(&mut file, r#"{"likes":["l.1"]}"#, Instant::now()).unwrap();
+            // The real file is back at once, so the next start reports nothing, even without a change in between.
+            assert_eq!(dir.read(FILE), dir.read(BACKUP_FILE), "{tag}");
             assert_eq!(ListenerFile::open(&dir.0).1, ListenerStart::Loaded, "{tag}");
         }
     }

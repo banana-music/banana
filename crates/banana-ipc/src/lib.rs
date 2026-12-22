@@ -139,6 +139,16 @@ pub struct ListenerPart {
     pub text: String,
 }
 
+/// The text is the listener's own, so it never reaches a log line.
+impl fmt::Debug for ListenerPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveListenerData")
+            .field("part", &self.part)
+            .field("text_len", &self.text.len())
+            .finish()
+    }
+}
+
 /// What became of a `saveListenerData` document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,11 +326,7 @@ impl fmt::Debug for Inbound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Command(command) => f.debug_tuple("Command").field(command).finish(),
-            Self::SaveListenerData(part) => f
-                .debug_struct("SaveListenerData")
-                .field("part", &part.part)
-                .field("text_len", &part.text.len())
-                .finish(),
+            Self::SaveListenerData(part) => part.fmt(f),
             Self::Search { query } => f
                 .debug_struct("Search")
                 .field("query_len", &query.len())
