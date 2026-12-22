@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -629,6 +629,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         ("removeFolder", json!({"index":15})),
         ("rescan", json!({})),
         ("clearArtCache", json!({})),
+        ("requestThemes", json!({})),
     ] {
         let bytes = input(&envelope("ui", op, payload.clone()));
         let (7, request) = decode(&bytes, Sender::Ui).unwrap() else {
@@ -640,6 +641,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
                 | ("removeFolder", Inbound::RemoveFolder { index: 15 })
                 | ("rescan", Inbound::Rescan)
                 | ("clearArtCache", Inbound::ClearArtCache)
+                | ("requestThemes", Inbound::RequestThemes)
         ));
         for (channel, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
             let bytes = input(&envelope(name, op, payload.clone()));
@@ -663,7 +665,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         .split_once("]);")
         .unwrap()
         .0;
-    for name in ["addFolder", "rescan", "clearArtCache"] {
+    for name in ["addFolder", "rescan", "clearArtCache", "requestThemes"] {
         assert!(empty.contains(&format!("{name:?}")));
     }
     assert!(!empty.contains("\"removeFolder\""));
@@ -761,6 +763,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RemoveFolder,
         OpName::Rescan,
         OpName::ClearArtCache,
+        OpName::RequestThemes,
         OpName::AppleSignIn,
         OpName::AppleSignOut,
         OpName::AppleRetry,
@@ -780,6 +783,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
+        OpName::ProviderLibrary,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -2236,6 +2240,7 @@ fn apple_outbound_messages_have_exact_json() {
         play_excluded: Vec::new(),
         motion: false,
         banner: false,
+        singles: None,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -2278,6 +2283,12 @@ fn apple_outbound_messages_have_exact_json() {
         play_excluded: Vec::new(),
         motion: false,
         banner: true,
+        singles: Some(ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace: ResourceNamespace::Catalog,
+            kind: ResourceKind::Artist,
+            id: "d9".to_owned(),
+        }),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -2305,7 +2316,8 @@ fn apple_outbound_messages_have_exact_json() {
         json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "banner": true, "songs": [], "albums": [],
             "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
             "similar": [{"id": "77", "name": "Other"}],
-            "years": [{"id": "301", "year": 2018}]}})
+            "years": [{"id": "301", "year": 2018}],
+            "singles": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d9"}}})
     );
     for (kind, wire) in [
         (ArtistArtKind::Artist, "artist"),
@@ -2440,6 +2452,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
         (AppleBrowseView::PlaylistTracks, "playlistTracks"),
         (AppleBrowseView::AlbumTracks, "albumTracks"),
         (AppleBrowseView::ArtistAlbums, "artistAlbums"),
+        (AppleBrowseView::ArtistSingles, "artistSingles"),
         (AppleBrowseView::Genres, "genres"),
         (AppleBrowseView::Charts, "charts"),
     ] {
@@ -2451,6 +2464,8 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d4"});
     let artist_ref =
         json!({"provider": "appleMusic", "namespace": "library", "kind": "artist", "id": "d8"});
+    let catalog_artist_ref =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d10"});
     let genre_ref =
         json!({"provider": "appleMusic", "namespace": "catalog", "kind": "genre", "id": "d9"});
     // Recommendations accepts an optional shelf detail; charts accept an optional catalog genre reference; library
@@ -2460,6 +2475,8 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"view": "recommendations", "cursor": "k3", "refresh": false}),
         json!({"view": "albumTracks", "detail": album_ref, "refresh": true}),
         json!({"view": "artistAlbums", "detail": artist_ref, "refresh": true}),
+        json!({"view": "artistSingles", "detail": catalog_artist_ref, "refresh": false}),
+        json!({"view": "artistSingles", "detail": catalog_artist_ref, "cursor": "k5", "refresh": false}),
         json!({"view": "recent", "refresh": true}),
         json!({"view": "libraryAlbums", "refresh": false}),
         json!({"view": "libraryArtists", "refresh": false}),
@@ -2492,6 +2509,18 @@ fn apple_browse_payload_is_exact_and_bounded() {
         ),
         (
             json!({"view": "artistAlbums", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistSingles", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistSingles", "detail": artist_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistSingles", "detail": album_ref, "refresh": false}),
             IpcError::Schema,
         ),
         (
@@ -3010,11 +3039,12 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "librarySongs": true,
                     "libraryAlbums": true,
                     "libraryArtists": true,
-                    "favorites": false,
+                    "favorites": true,
                     "libraryPlaylists": true,
                     "playlistTracks": true,
                     "albumTracks": true,
                     "artistAlbums": true,
+                    "artistSingles": true,
                     "search": true,
                     "genres": true,
                     "charts": true
@@ -3766,6 +3796,44 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         IpcError::Schema
     );
 
+    // A page of the signed-in account's library: a known list, and the cursor it was given.
+    for (word, want) in [
+        ("likes", banana_addon::LibraryList::Likes),
+        ("playlists", banana_addon::LibraryList::Playlists),
+        ("likedPlaylists", banana_addon::LibraryList::LikedPlaylists),
+        ("following", banana_addon::LibraryList::Following),
+    ] {
+        let (_, message) = run(
+            "providerLibrary",
+            json!({"source": "soundcloud", "list": word, "cursor": "likes~7~offset=1"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            message,
+            Inbound::ProviderLibrary { ref source, list, cursor: Some(ref cursor) }
+                if source == "soundcloud" && list == want && cursor == "likes~7~offset=1"
+        ));
+        assert!(!format!("{message:?}").contains("offset=1"));
+    }
+    for (bad, why) in [
+        (json!({"source": "S", "list": "likes"}), IpcError::Bounds),
+        (
+            json!({"source": "soundcloud", "list": "likes", "cursor": "a b"}),
+            IpcError::Bounds,
+        ),
+        (
+            json!({"source": "soundcloud", "list": "reposts"}),
+            IpcError::Schema,
+        ),
+        (json!({"source": "soundcloud"}), IpcError::Schema),
+        (
+            json!({"source": "soundcloud", "list": "likes", "ref": "x"}),
+            IpcError::Schema,
+        ),
+    ] {
+        assert_eq!(run("providerLibrary", bad).unwrap_err(), why);
+    }
+
     let (_, message) = run(
         "setAddonEnabled",
         json!({"id": "soundcloud-web", "enabled": true}),
@@ -3865,6 +3933,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
+        OpName::ProviderLibrary,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3885,12 +3954,34 @@ fn addons_and_provider_results_have_stable_wire_names() {
         query_id: 4,
         tracks: Vec::new(),
         credits: vec![Vec::new()],
+        dates: vec![None],
         failed: true,
     };
     assert_eq!(
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    // The days of the tracks, in their order. A release date and the day of an upload are told apart.
+    let day = |day: &str, uploaded| {
+        Some(banana_addon::ProviderDate {
+            day: day.into(),
+            uploaded,
+        })
+    };
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderSearchResults {
+            source: "soundcloud".into(),
+            query_id: 4,
+            tracks: Vec::new(),
+            credits: Vec::new(),
+            dates: vec![day("2013", false), None, day("2024-05-01", true)],
+            failed: false,
+        })
+        .unwrap(),
+        json!({"op": "providerSearchResults",
+            "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": false,
+                "dates": [{"day": "2013"}, null, {"day": "2024-05-01", "uploaded": true}]}})
     );
     let artist = banana_addon::to_artist_view(
         "soundcloud",
@@ -3923,6 +4014,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .into_iter()
         .map(|credit| vec![credit])
         .collect(),
+        dates: Vec::new(),
         collections: Vec::new(),
         failed: true,
         problem: Some(BrowseProblem::RateLimited),
@@ -3949,6 +4041,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
             collection: None,
             tracks: Vec::new(),
             credits: Vec::new(),
+            dates: Vec::new(),
             failed: true,
             problem: None,
         })
@@ -4035,6 +4128,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         source: "soundcloud".into(),
         query_id: 6,
         tracks: Vec::new(),
+        dates: Vec::new(),
         next: next.map(str::to_owned),
         partial: false,
         failed,
@@ -4049,6 +4143,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
             source: "soundcloud".into(),
             query_id: 6,
             tracks: Vec::new(),
+            dates: Vec::new(),
             next: None,
             partial: true,
             failed: false,
@@ -4056,6 +4151,28 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .unwrap(),
         json!({"op": "providerArtistTracks",
             "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "partial": true, "failed": false}})
+    );
+    let library = |next: Option<&str>, problem| Outbound::ProviderLibrary {
+        source: "soundcloud".into(),
+        query_id: 7,
+        list: banana_addon::LibraryList::LikedPlaylists,
+        tracks: Vec::new(),
+        collections: Vec::new(),
+        artists: Vec::new(),
+        next: next.map(str::to_owned),
+        partial: next.is_some(),
+        failed: next.is_none(),
+        problem,
+    };
+    assert_eq!(
+        serde_json::to_value(library(Some("o=9"), None)).unwrap(),
+        json!({"op": "providerLibrary", "payload": {"source": "soundcloud", "query_id": 7,
+            "list": "likedPlaylists", "next": "o=9", "partial": true, "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(library(None, Some(crate::BrowseProblem::SignedOut))).unwrap(),
+        json!({"op": "providerLibrary", "payload": {"source": "soundcloud", "query_id": 7,
+            "list": "likedPlaylists", "failed": true, "problem": "signedOut"}})
     );
     assert_eq!(
         serde_json::to_value(tracks(None, true)).unwrap(),

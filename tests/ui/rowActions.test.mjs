@@ -106,8 +106,8 @@ test('song menu omits options that cannot work and keeps Apple local likes hones
  assert.equal(labelsOf(songMenuItems(upload)).includes('Like song'), false, 'an upload without a catalog id has no stable like');
  const sc = { id: 'sc.menu', transient: true, sc: { link: 'https://soundcloud.com/a/b' } };
  Lib.songs.set(sc.id, sc);
- assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud'], 'a SoundCloud item plays through the host link path, is liked on this PC, copies its real link, shares and opens its page, with no library write, playlist or radio');
- assert.deepEqual(labelsOf(songMenuItems(sc.id, { playable: false })), ['Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share', 'Open on SoundCloud'], 'an unavailable SoundCloud row keeps only what works');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'a SoundCloud item plays through the host link path, is liked on this PC, copies its real link, shares and opens its page, with no library write, playlist or radio');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id, { playable: false })), ['Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'an unavailable SoundCloud row keeps only what works');
  const playlist = { id: 'sc.set', transient: true, sc: { link: 'https://soundcloud.com/a/sets/b' } };
  Lib.songs.set(playlist.id, playlist);
  assert.equal(labelsOf(songMenuItems(playlist.id)).includes('Like song'), false, 'a playlist is not a song');
@@ -1057,4 +1057,10 @@ test('going to a page closes full screen, so the page is not left hidden behind 
  assert.equal(fs.fsOpen(), true);
  router.go({ name: 'album', id: 'al.shoreline' });
  assert.equal(fs.fsOpen(), false);
+});
+
+test('full screen links the album of a song whose album has a page', async () => {
+ resetDemo();
+ const fs = await import('../../ui/js/player/fullscreen.js');
+ assert.match(fs.headHtml(Lib.songs.get('d101')), /data-act="go" data-route="album" data-id="al\.[^"]+">/);
 });

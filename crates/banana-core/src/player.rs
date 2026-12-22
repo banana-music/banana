@@ -86,6 +86,10 @@ pub enum PlayerReport {
     Started {
         entry: EntryId,
     },
+    /// The Apple song that was playing or starting is loaded again by its engine. A new `Started` follows once it plays.
+    Loading {
+        entry: EntryId,
+    },
     Duration {
         entry: EntryId,
         duration_ms: u32,

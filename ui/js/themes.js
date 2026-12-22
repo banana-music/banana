@@ -1,0 +1,54 @@
+import {applySettings} from './appearance.js';
+import {hasOp, send} from './host.js';
+import {THEMES} from './installedThemes.js';
+import {allThemes, cleanThemes, themeChoices, themesNote} from './logic/themes.js';
+import {store} from './state.js';
+import {$, esc} from './ui/dom.js';
+import {refreshSettings} from './views/settings.js';
+
+/* ---------- Color themes: Blackout and the ones from the listener's PC ----------
+   A theme is a set of values for the variables in tokens.css, set on <html> like the accent from the album cover. Its base,
+   dark or light, decides everything it leaves out, and what the window frame shows. */
+let found = cleanThemes(THEMES);
+const chosen = () => typeof store.settings.themePack === 'string' ? store.settings.themePack : '';
+/* The theme in use: null for Banana's own, also while the chosen one is missing or refused. The choice itself is kept, so a
+   folder that comes back is used again. */
+export const activeTheme = () => allThemes(found).find(t => t.id === chosen()) || null;
+export const themeColor = name => activeTheme()?.colors.find(([k]) => k === name)?.[1] || null;
+
+let painted = [], key = '';
+/* Changes with every other set of colors, for what the page draws itself. */
+export const themeKey = () => key;
+/* Sets the active theme's colors and takes the last one's away. Says whether anything changed. */
+export function paintTheme(root) {
+ const t = activeTheme(), next = t ? JSON.stringify([t.light, !!t.black, t.colors]) : '';
+ if (next === key) return false;
+ for (const name of painted) root.style.removeProperty(name);
+ painted = t ? t.colors.map(([name]) => name) : [];
+ for (const [name, value] of t ? t.colors : []) root.style.setProperty(name, value);
+ // For the few colors in the stylesheets that are no variable (themes.css).
+ root.classList.toggle('themed', !!t);
+ root.classList.toggle('blackout', !!t?.black);
+ key = next;
+ return true;
+}
+
+export const themeNote = () => themesNote(found, chosen()).map(esc).join('<br>');
+export const themeOptions = () => themeChoices(found, chosen());
+
+export function onThemes(p) {
+ const next = cleanThemes(p);
+ if (JSON.stringify(next) === JSON.stringify(found)) return;
+ found = next;
+ applySettings();
+ if ($('#settings').open) refreshSettings();
+}
+/* A theme is added, changed or removed in another window, so coming back to Banana is the time to look. */
+const LOOK_GAP_MS = 1000;
+let looked = -Infinity;
+export function lookForThemes() {
+ const now = performance.now();
+ if (!hasOp('requestThemes') || now - looked < LOOK_GAP_MS) return;
+ looked = now;
+ send('requestThemes');
+}

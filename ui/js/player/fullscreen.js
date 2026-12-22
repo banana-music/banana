@@ -1,7 +1,7 @@
 import {onLeavingForPage} from '../router.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {S, album, albumTitle, artistName, curSong} from '../state.js';
+import {S, album, albumTitle, artistName, curSong, song} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
 import {settleSongPlace} from './songTransition.js';
@@ -20,7 +20,7 @@ import {curFixButtons} from './bar.js';
 import {fullLyrics} from './lyrics.js';
 import {clearLineMode, lineModeOn, stopLineMode, syncLineMode} from './fullscreenLyrics.js';
 import {bigCoverArt} from './cover.js';
-import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMoreHtml, upRowHtml, upScroll, upShown} from './nowplaying.js';
+import {queuedCreditKey, restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMoreHtml, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
 import {miniActive} from './mini.js';
@@ -124,7 +124,9 @@ export function artHtml(s, shown = true) {
 export function headHtml(s) {
  if (!s) return '<div class="fs-ti"><h2 class="fs-title">Nothing playing</h2><div class="fs-by">Pick a song to start listening.</div></div>';
  const warn = S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
- return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + esc(albumTitle(s)) : '') + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
+ const al = album(s.albumId), name = albumTitle(s);
+ const albumPart = !name ? '' : ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(name));
+ return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + albumPart + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
 }
 export function toolsHtml() {
  const own = [...actions.values()].map(actionHtml).join('');
@@ -183,7 +185,7 @@ function drawFullscreen(r) {
  if (q) {
   q.hidden = !queueOpen;
   if (queueOpen) {
-   const qk = JSON.stringify([autoplayNotice(), S.upMore, ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
+   const qk = JSON.stringify([autoplayNotice(), S.upMore, ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || '', queuedCreditKey(song(e.song))])]);
    const covers = S.up.map(e => artKey(songCover(e.song).art)).join('|');
    if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); paintQueue(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
    cache.covers = covers;

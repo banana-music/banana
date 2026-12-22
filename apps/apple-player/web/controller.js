@@ -43,8 +43,12 @@
     if (/authoriz|unauthenticated|not signed in/i.test(m)) return 'authorization';
     if (/restrict|explicit|parental/i.test(m)) return 'restricted';
     if (/network|connection|offline|timed out|timeout/i.test(m)) return 'network';
-    if (/not available in|storefront|region/i.test(m)) return 'storefront';
-    var names = ['AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError'];
+    // Only a sentence about the listener's country: other errors speak of regions and storefronts too.
+    if (/not available in (?:your|this|the) (?:country|region|storefront|territory)/i.test(m)) return 'storefront';
+    var names = [
+      'AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError',
+      'MKError', 'NetworkError', 'OperationError', 'QuotaExceededError', 'NotReadableError', 'EncodingError', 'UnknownError',
+    ];
     var name = e && e.name;
     return names.includes(name) ? name : 'unknown';
   }
@@ -108,6 +112,7 @@
     catalogAlbumTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogArtistAlbums: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogPlaylistTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
+    favoriteTracks: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 100, defaultLimit: 25 },
     genres: { keys: ['shape', 'storefront', 'limit', 'offset', 'language'], storefront: true, maxLimit: 20, defaultLimit: 20 },
     charts: { keys: ['shape', 'storefront', 'genre', 'limit', 'offset', 'language'], storefront: true, maxLimit: 200, defaultLimit: 10 },
   };
@@ -178,6 +183,10 @@
       case 'libraryPlaylists':
         path = '/v1/me/library/playlists';
         break;
+      case 'favoriteTracks':
+        // The path holds an id the helper has to look up first (see favoritesPlaylist).
+        path = null;
+        break;
       case 'libraryPlaylistTracks':
         path = '/v1/me/library/playlists/' + p.id + '/tracks';
         break;
@@ -224,6 +233,11 @@
     });
     return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
   }
+
+  // Apple's Favorite Songs playlist has a different name in every language. The web player tells it apart by the
+  // "favorited" tag, which it only gets when it asks for tags, so the helper does the same.
+  var FAVORITES_PAGE = 100;
+  var FAVORITES_MAX_PAGES = 10;
 
   // The writes. Each one is a command of its own, and the method, path and query are made here from checked fields. This
   // mirrors lib/protocol.js, like the reads above.
@@ -441,6 +455,7 @@
         sendTime(false);
       });
       on('authorizationStatusDidChange', function () {
+        favoritesId = null;
         sendAuth();
       });
       on('mediaPlaybackError', function (e) {
@@ -481,10 +496,58 @@
 
     // One MusicKit API read, shared by the legacy typed-limit apiRequest and the closed browseRequest list. Only the body
     // comes back; the request path, query and credentials never appear in an event.
+    var favoritesId = null;
+
+    async function playlistsWithTags(offset) {
+      var path = '/v1/me/library/playlists';
+      var params = { limit: FAVORITES_PAGE, offset: offset, 'extend[library-playlists]': 'tags' };
+      try {
+        return await music.api.music(path, params, { url: EDITORIAL_HOST + path });
+      } catch (e) {
+        return music.api.music(path, params);
+      }
+    }
+
+    // The id of the account's Favorite Songs playlist, or null when no playlist carries the tag.
+    async function favoritesPlaylist() {
+      for (var page = 0; page < FAVORITES_MAX_PAGES; page += 1) {
+        var res = await playlistsWithTags(page * FAVORITES_PAGE);
+        var body = res && res.data;
+        var list = body && Array.isArray(body.data) ? body.data : [];
+        for (var i = 0; i < list.length; i += 1) {
+          var tags = list[i] && list[i].attributes && list[i].attributes.tags;
+          if (Array.isArray(tags) && tags.indexOf('favorited') !== -1 && browseIdValid(list[i].id)) return list[i].id;
+        }
+        if (!body || !body.next) break;
+      }
+      return null;
+    }
+
+    // A page of the favorite songs, in the order Apple keeps the playlist. The first page looks the playlist up again.
+    async function sendFavoriteTracks(id, params) {
+      try {
+        var playlist = params.offset > 0 ? favoritesId : null;
+        if (!playlist) playlist = await favoritesPlaylist();
+        favoritesId = playlist;
+        if (!playlist) {
+          send('apiResult', { ok: false, code: 'api-failed', status: 404 }, id);
+          return;
+        }
+      } catch (e) {
+        var out = { ok: false, code: 'api-failed' };
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
+        send('apiResult', out, id);
+        return;
+      }
+      // Apple answers 404 for the songs of a playlist that has none, and for a page behind its last song.
+      await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, undefined, true);
+    }
+
     // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
     // and they are not asked for again in this run.
     var optionalRefused = false;
-    async function sendApiRead(id, path, params, optional) {
+    async function sendApiRead(id, path, params, optional, emptyOn404) {
       try {
         var options = readOptions(path, params);
         var read = function (query) {
@@ -511,6 +574,10 @@
           send('apiResult', okResult, id);
         }
       } catch (e) {
+        if (emptyOn404 && failedStatus(e) === 404) {
+          send('apiResult', { ok: true, data: { data: [] } }, id);
+          return;
+        }
         var status = e && typeof e.status === 'number' ? e.status : undefined;
         var out = { ok: false, code: 'api-failed' };
         if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
@@ -623,6 +690,7 @@
             } catch (e) {
               send('error', { code: 'auth-failed', message: safeMessage(e) }, id);
             }
+            favoritesId = null;
             sendAuth(undefined, undefined, id);
             return;
           case 'setQueue': {
@@ -695,6 +763,10 @@
             var browse = browseCall(p);
             if (!browse) {
               send('error', { code: 'bad-payload', message: 'unsupported browse request' }, id);
+              return;
+            }
+            if (browse.path === null) {
+              await sendFavoriteTracks(id, browse.params);
               return;
             }
             // Apple's popular-song value (meta.popularity on each track), which its web player asks for on album pages.

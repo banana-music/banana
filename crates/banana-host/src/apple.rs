@@ -40,7 +40,7 @@ mod pages;
 use self::pages::*;
 
 /// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
-pub const APPLE_ALLOWLIST_CAP: usize = 2_048;
+pub const APPLE_ALLOWLIST_CAP: usize = 4_096;
 
 /// How many of the latest searches may still receive covers. The page keeps the same number of searches.
 pub const SEARCH_ART_QUERIES: usize = 8;
@@ -193,6 +193,8 @@ pub enum AppleEvent {
         play_excluded: Vec<CatalogId>,
         motion: bool,
         banner: bool,
+        /// Reads the artist's singles and EPs; `None` when browse reads are not ready.
+        singles: Option<ResourceRef>,
     },
     /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
     ArtistMotion {
@@ -553,6 +555,7 @@ impl Router {
                 self.apple.handed.contains(entry)
             }
             PlayerReport::Started { entry }
+            | PlayerReport::Loading { entry }
             | PlayerReport::Paused { entry, .. }
             | PlayerReport::Position { entry, .. }
             | PlayerReport::Ended { entry }

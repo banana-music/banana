@@ -17,16 +17,16 @@ import {circleCols, overflowBtn, shelfCols} from './shared.js';
 
 const EMPTY = {songs: L.emptySongs, albums: L.emptyAlbums, artists: L.emptyArtists, playlists: L.emptyPlaylists};
 
-export function sourceTabsHtml(source) {
- return '<div class="srctabs" role="group" aria-label="' + esc(L.sourceLabel) + '">' + ['pc', 'apple'].map(s =>
+export function sourceTabsHtml(source, shown = ['pc', 'apple']) {
+ return '<div class="srctabs" role="group" aria-label="' + esc(L.sourceLabel) + '">' + shown.map(s =>
   '<button class="srctab" data-act="libSource" data-source="' + s + '" data-fk="lib:src:' + s + '" aria-pressed="' + (source === s) + '">' + esc(L.sources[s]) + '</button>').join('') + '</div>';
 }
-export function sectionTabsHtml(section, sections) {
- return '<div class="pilltabs" role="group" aria-label="' + esc(L.sectionLabel) + '">' + sections.map(s =>
+export function sectionTabsHtml(section, sections, label = L.sectionLabel) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(label) + '">' + sections.map(s =>
   '<button class="pilltab" data-act="libSection" data-section="' + s + '" data-fk="lib:sec:' + s + '" aria-pressed="' + (section === s) + '">' + esc(sectionLabel(s)) + '</button>').join('') + '</div>';
 }
-export function likedFilterHtml(filter) {
- return '<div class="pilltabs" role="group" aria-label="' + esc(L.filterLabel) + '">' + ['all', 'pc', 'apple'].map(f =>
+export function likedFilterHtml(filter, shown = ['pc', 'apple']) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(L.filterLabel) + '">' + ['all', ...shown].map(f =>
   '<button class="pilltab" data-act="likedFilter" data-filter="' + f + '" data-fk="liked:f:' + f + '" aria-pressed="' + (filter === f) + '">' + esc(L.filters[f]) + '</button>').join('') + '</div>';
 }
 
@@ -118,9 +118,9 @@ export function appleFavoritesActionButtons(entry, group = false) {
  return '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:top:play">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:top:shuffle">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>';
 }
 /* The Favorites rows, or the state that stands in for them. Unavailable is a settled state with no Retry button: the
-   host has not proven a favorites read, so asking again would not help. Favorites stay read-only: Apple gives the helper no
-   rating write, so these provider rows carry no local Banana hearts. */
-export function appleFavoritesBody() {
+   host found no favorites list, so asking again would not help. These rows are read from Apple, so they carry no local
+   Banana hearts. `skip` leaves out rows that the page already shows elsewhere. */
+export function appleFavoritesBody(skip) {
  ensureLiked('all');
  const {state, entry} = favoritesInfo();
  if (state === 'off') return '';
@@ -129,5 +129,6 @@ export function appleFavoritesBody() {
  if (state === 'loading') { announceLoading('liked'); return '<div aria-busy="true">' + skeletonRows(5) + '</div>'; }
  if (state === 'failed') return failureHtml([entry], L.favoritesFailed);
  if (state === 'empty') return '<p class="scmsg">' + esc(L.favoritesEmpty) + '</p>';
- return appleTableHtml(entry, L.favorites, L.favorites, {hearts: false}) + appleMoreHtml(entry, L.favorites);
+ const shown = !skip || entry.items.some(it => it.kind === 'song' && !skip(it));
+ return (shown ? appleTableHtml(entry, L.favorites, L.favorites, {hearts: false, skip}) : '<p class="scmsg">' + esc(L.favoritesAllAbove) + '</p>') + appleMoreHtml(entry, L.favorites);
 }

@@ -51,6 +51,9 @@ pub(crate) fn plan(
     }
     Some(match helper {
         Err(LocateError::HelperMissing) => Plan::Status(AppleState::NotInstalled, None),
+        Err(LocateError::Unverifiable) => {
+            Plan::Status(AppleState::Unavailable, Some(AppleReason::ConfigureFailed))
+        }
         Err(LocateError::UnsafePath | LocateError::Io(_)) => {
             Plan::Status(AppleState::Unavailable, Some(AppleReason::DataDirUnusable))
         }
@@ -269,9 +272,17 @@ impl<T: TokenSource> TokenSource for ReportingTokens<T> {
     }
 }
 
-/// The worker lines written to the log file. They are made of fixed words and numbers, never a title, id or address.
+/// The worker lines written to the log file. They are made of fixed words, numbers and MusicKit's short reason codes, never a
+/// title, id or address.
 fn kept_in_the_log(line: &str) -> bool {
-    line.starts_with("apple browse ") || line.starts_with("apple cover lookup failed")
+    [
+        "apple browse ",
+        "apple cover lookup failed",
+        "apple playback fail",
+        "apple play refused",
+    ]
+    .iter()
+    .any(|start| line.starts_with(start))
 }
 
 /// Starts the supervisor, the catalog and the worker thread.
@@ -291,10 +302,16 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
     let handle = banana_apple::supervisor::start(config, tokens).ok()?;
     let commander = handle.sender();
     let handle = Arc::new(Mutex::new(handle));
-    let notices = tx.clone();
-    let catalog = Catalog::new(SharedHandle(Arc::clone(&handle)), move |notice| {
-        let _ = notices.send(WorkerMsg::Notice(notice));
-    })
+    let (notices, answers) = (tx.clone(), tx.clone());
+    let catalog = Catalog::new(
+        SharedHandle(Arc::clone(&handle)),
+        move |notice| {
+            let _ = notices.send(WorkerMsg::Notice(notice));
+        },
+        move || {
+            let _ = answers.send(WorkerMsg::Answered);
+        },
+    )
     .ok()?;
     let diagnostics = Box::new(move || lock(&handle).diagnostics());
     let worker = Worker::new(
@@ -379,6 +396,7 @@ mod tests {
             electron_exe: PathBuf::from("C:/Banana/apple-player/electron.exe"),
             app_dir: PathBuf::from("C:/Banana/apple-player/app"),
             data_dir: PathBuf::from("C:/Users/x/AppData/Local/Banana/apple-player"),
+            files: None,
         }
     }
 
@@ -532,6 +550,10 @@ mod tests {
         assert_eq!(
             shown(Err(LocateError::HelperMissing)),
             Some((S::NotInstalled, None))
+        );
+        assert_eq!(
+            shown(Err(LocateError::Unverifiable)),
+            Some((S::Unavailable, Some(R::ConfigureFailed)))
         );
         assert_eq!(
             shown(Err(LocateError::UnsafePath)),
