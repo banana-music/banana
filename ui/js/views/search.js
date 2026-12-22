@@ -1,7 +1,7 @@
 import {A, L, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
-import {fieldTag, fold, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
+import {appleText, fieldTag, fold, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {PILLS, PILL_MIN_VALUES, emptyPills, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
@@ -11,6 +11,7 @@ import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {creditSegments} from '../logic/artistCredits.js';
 import {appleCredits, artistLinkHtml} from '../ui/links.js';
+import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
@@ -25,12 +26,6 @@ import {appleGenreBrowseHtml} from './appleBrowse.js';
 const tabs = ['all','songs','artists','playlists','albums'];
 const cap = s => s[0].toUpperCase() + s.slice(1);
 const sourceName = id => sources.find(x => x.id === id)?.name || 'All sources';
-/* Apple and the local engine only receive the ordinary text of a field-tag query; `lyrics:` is unavailable. */
-function searchText(q) {
- const p = parseSearchQuery(q);
- if (p.lyrics) return '';
- return p.freeText;
-}
 /* An add-on is asked for the ordinary text and for the title: and artist: values, which every service can find songs by.
    Its answer is then filtered here like the songs of any other source. */
 const PROVIDER_FIELDS = ['artist', 'title'];
@@ -130,6 +125,12 @@ function activeProviderSourcesFor(filter) {
  return canProviderSearch(filter) ? [filter] : [];
 }
 
+/* A row from an answer to earlier text stays only when every word now typed is still in it. */
+function stillMatches(q, ...texts) {
+ const have = ' ' + fold(texts.filter(Boolean).join(' '));
+ return fold(appleText(q)).split(' ').every(word => have.includes(' ' + word));
+}
+
 function catalog(q) {
  const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
  if (L.term === q) for (const id of L.results || []) ids.add(id);
@@ -163,6 +164,7 @@ function catalog(q) {
    tracks.forEach((track, i) => {
     const s = providerSearchSong(providerSrc, track);
     keepProviderIds.add(s.id);
+    if (track.stale && !stillMatches(q, track.title, track.artist, track.album)) return;
     const pop = Math.max(0, 30 - 2 * i);
     songs.push({
      id: s.id,
@@ -173,14 +175,15 @@ function catalog(q) {
      len: lenOf(s),
      src: providerSrc,
      pop,
-     providerMatch: true
+     // Only the answer to the text on screen may show songs that do not name it.
+     providerMatch: !track.stale
     });
    });
   }
  }
  evictProviderSearchSongs(null, keepProviderIds);
- const appleTerm = clipQuery(searchText(q));
- if (!allowsApple() || !viewOn('search')) return withProviderCards(data, providerTerm);
+ const appleTerm = clipQuery(appleText(q));
+ if (!allowsApple() || !viewOn('search')) return withProviderCards(data, providerTerm, q);
  const localArtists = new Map(artists.map(x=>[normalize(x.name),x]));
  const seen = new Set();
  function add(it,index,mine=false) {
@@ -192,7 +195,7 @@ function catalog(q) {
   const pop = Math.max(0,30-2*index);
   if (kind === 'song') {
    const s = song(it.sid);
-   if (s && it.availability === 'playable') songs.push({id:it.sid,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop});
+   if (s && it.availability === 'playable') songs.push({id:it.sid,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop,year:it.year || ''});
    return;
   }
   const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,artToken:it.artToken,src:'apple',pop,catalogId};
@@ -207,8 +210,12 @@ function catalog(q) {
   else if (kind === 'playlist') playlists.push({...base,name:it.title,owner:it.subtitle || 'Apple Music',total:it.trackCount,songs:[],genre:it.genre || '',src:mine?'library':'apple',pop:mine?6:pop});
  }
  for (const item of colOf('libraryPlaylists')?.items || []) if (item.ref?.kind==='playlist') add(item,0,true);
- if (appleTerm) for (const shelf of colOf('search')?.items || []) shelf.items.forEach((item,i)=>add(item,i));
- return withProviderCards(data, providerTerm);
+ const answer = colOf('search'), older = answer?.query !== appleTerm || answer?.state !== 'done';
+ if (appleTerm) for (const shelf of answer?.items || []) shelf.items.forEach((item,i)=>{
+  if (older && !stillMatches(q, item.title, item.subtitle, item.track?.title, item.track?.artist, item.track?.album)) return;
+  add(item,i);
+ });
+ return withProviderCards(data, providerTerm, q);
 }
 
 /* SoundCloud artists, albums and playlists from an add-on with `catalogSearch`. They are scored by the same rules as every
@@ -220,7 +227,7 @@ function catalog(q) {
    They land after the songs, so the page keeps still for them: their cards follow the others in each section (see `scOnly`
    in searchRanking.js), a joined artist keeps its place, and `songsStay` keeps the top song in the Songs list too, so no
    song row moves when an artist takes over as the top result. */
-function withProviderCards(data, providerTerm) {
+function withProviderCards(data, providerTerm, q) {
  if (!providerTerm || !activeProviderSourcesFor(source).includes('soundcloud')) return data;
  const pages = canProviderBrowse('soundcloud'), found = providerSearchCatalog('soundcloud', providerTerm);
  data.songsStay = pages && canCatalogSearch('soundcloud');
@@ -230,7 +237,9 @@ function withProviderCards(data, providerTerm) {
   if (key && !byName.has(key)) byName.set(key, a);
  }
  const profiles = new Set();
+ const keep = (...texts) => !found.stale || stillMatches(q, ...texts);
  found.artists.forEach((a, i) => {
+  if (!keep(a.name)) return;
   if (profiles.has(a.permalink)) return;
   profiles.add(a.permalink);
   const pop = Math.max(0, 30 - 2 * i), joined = byName.get(normalize(a.name));
@@ -244,6 +253,7 @@ function withProviderCards(data, providerTerm) {
  });
  if (!pages) return data;
  found.collections.forEach((c, i) => {
+  if (!keep(c.title, c.artist)) return;
   const pop = Math.max(0, 30 - 2 * i);
   const base = {id: 'sc:collection:' + c.permalink, src: 'soundcloud', pop, scOnly: true, scRef: c.permalink, art: c.art || null};
   if (c.kind === 'playlist') data.playlists.push({...base, name: c.title, owner: c.artist, total: c.total, songs: [], genre: ''});
@@ -252,10 +262,13 @@ function withProviderCards(data, providerTerm) {
  return data;
 }
 
-let pendingTerm='', catalogTimer;
+let catalogFor = '';
+/* Apple Music follows the typing at the pace of logic/pace.js. */
+const catalogPace = pacer(term => {
+ if (allowsApple() && viewOn('search') && route.name==='search' && clipQuery(appleText(route.q))===term) requestCatalog(term);
+});
 function cancelCatalog() {
- clearTimeout(catalogTimer);
- pendingTerm='';
+ catalogPace.cancel();
 }
 export const searchSource = () => source;
 export const PLACEHOLDER = 'Search songs, artists, albums, playlists';
@@ -280,7 +293,7 @@ export function selectSource(id) {
  if (id!==source) {
   source=id;
   sourceVersion++;
-  cancelCatalog();
+  catalogPace.reset();
   resetProviderSearch();
  }
  renderSourcePill();
@@ -288,22 +301,16 @@ export function selectSource(id) {
  $('#qSource')?.focus();
 }
 function scheduleCatalog(q) {
- const term = clipQuery(searchText(q));
- if (!allowsApple() || !term) return cancelCatalog();
- if (pendingTerm===term && viewOn('search')) return;
- cancelCatalog();
- if (!viewOn('search') || !term || looksLikeSoundCloud(q) || colOf('search')?.query===term) return;
- pendingTerm=term;
- catalogTimer=setTimeout(()=>{
-  pendingTerm='';
-  if (allowsApple() && viewOn('search') && route.name==='search' && clipQuery(searchText(route.q))===term) requestCatalog(term);
- },250);
+ const term = clipQuery(appleText(q));
+ if (colOf('search')?.state!=='loading') catalogPace.settled();
+ if (!allowsApple() || !term || !viewOn('search') || looksLikeSoundCloud(q) || colOf('search')?.query===term) return cancelCatalog();
+ catalogPace.push(term);
 }
 function catalogStatus(q) {
- const term = clipQuery(searchText(q));
+ const term = clipQuery(appleText(q));
  if (!term) return '';
  const entry = colOf('search');
- if (pendingTerm || entry?.state==='loading') return '<p class="scmsg" role="status">Searching Apple Music…</p>';
+ if (catalogPace.pending || entry?.state==='loading') return '<p class="scmsg" role="status">Searching Apple Music…</p>';
  if (entry?.query!==term || entry.state!=='failed' || ['stale','invalidRequest'].includes(entry.error)) return '';
  if (['expired','notConnected','unavailable'].includes(entry.error)) return '<p class="scmsg">Apple Music is disconnected. <button data-act="appleSettings">Open Settings</button></p>';
  return '<p class="scmsg" role="status">Could not reach Apple Music. <button data-act="findRetry">Retry</button></p>';
@@ -494,7 +501,8 @@ function rows(list, full) {
    what it is. Nothing is highlighted when it opens; the arrow keys and the pointer highlight a row, Enter or a click runs it
    like the chip it replaced. It is drawn into #qSuggest (index.html), outside the page, so it never moves the results. */
 const SUGGEST_ROWS = 4;
-const sug = {rows: [], open: false, active: -1};
+// `offers` says this kind of search has suggestions at all, so the panel may open before the first one is found.
+const sug = {rows: [], open: false, active: -1, offers: false, waiting: false, html: ''};
 function suggestRows(data, list, source) {
  const pool = {song: data.songs, album: data.albums, artist: data.artists, playlist: data.playlists};
  const nameOf = (kind, x) => kind === 'song' || kind === 'album' ? x.title : kind === 'artist' ? x.name : x.name ?? x.title;
@@ -507,7 +515,7 @@ function suggestRows(data, list, source) {
   return {query: s.query, label: s.label, sub: by ? kind + ' · ' + by : kind, pic: item ? picture({...item, kind: s.kind}) : ''};
  });
 }
-const suggestShown = () => !!(sug.open && sug.rows.length && $('#q')?.value?.trim() && document.activeElement === $('#q'));
+const suggestShown = () => !!(sug.open && (sug.rows.length || sug.offers) && $('#q')?.value?.trim() && document.activeElement === $('#q'));
 export function syncSuggest() {
  const box = $('#qSuggest'), input = $('#q');
  if (!box || !input) return;
@@ -515,13 +523,15 @@ export function syncSuggest() {
  const wasHidden = box.hidden;
  if (!show) {
   box.hidden = true;
-  box.innerHTML = '';
+  box.innerHTML = sug.html = '';
  } else {
   const rows = sug.rows;
   if (sug.active >= rows.length) sug.active = -1;
-  box.innerHTML = rows.map((r, i) => '<div class="sgrow' + (i === sug.active ? ' on' : '') + '" role="option" id="qSuggest-' + i + '" aria-selected="' + (i === sug.active) + '" data-act="findSuggest" data-id="' + esc(r.query) + '">'
+  const html = (rows.length ? '' : '<div class="sgquiet" role="presentation">' + (sug.waiting ? 'Searching…' : 'No suggestions yet') + '</div>') + rows.map((r, i) => '<div class="sgrow' + (i === sug.active ? ' on' : '') + '" role="option" id="qSuggest-' + i + '" aria-selected="' + (i === sug.active) + '" data-act="findSuggest" data-id="' + esc(r.query) + '">'
    + '<span class="sgart">' + r.pic + '</span><span class="sgtext"><span class="sgtitle">' + esc(r.label) + '</span><span class="sgsub">' + esc(r.sub) + '</span></span></div>').join('')
    + '<div class="sgdiv" aria-hidden="true"></div><div class="sghint" aria-hidden="true"><span>Type</span><kbd>:</kbd><span>to filter by artist, album or year</span></div>';
+  // Written only when it changed, so the covers do not blink on every redraw.
+  if (wasHidden || html !== sug.html) box.innerHTML = sug.html = html;
   box.classList.toggle('fresh', wasHidden);
   box.hidden = false;
  }
@@ -667,7 +677,9 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  // An add-on source shows the kinds it found: songs, plus artists, albums or playlists from one with catalogSearch.
  const visibleTabs = songsOnly ? tabs.filter(t => t === 'all' || t === 'songs' || counts[t] > 0) : tabs;
  const chips = visibleTabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
- const suggestionList = songsOnly || parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, SUGGEST_ROWS, filter);
+ const suggestionList = songsOnly || parsed.lyrics ? [] : suggestions(data, q, SUGGEST_ROWS, filter);
+ sug.offers = !songsOnly && !parsed.lyrics;
+ sug.waiting = !!status && status.includes('Searching ');
  const lit = sug.rows[sug.active]?.query;
  sug.rows = suggestRows(data, suggestionList, filter);
  sug.active = lit === undefined ? -1 : sug.rows.findIndex(x => x.query === lit);
@@ -699,7 +711,7 @@ export function viewSearch(query) {
  setTint('#1E3F8A','glow');
  const q = query.trim();
  if (last !== q) { tab='all'; last=q; resetPills(); }
- if (!q || looksLikeSoundCloud(q)) { sug.rows = []; sug.active = -1; }
+ if (!q || looksLikeSoundCloud(q)) { sug.rows = []; sug.active = -1; sug.offers = false; }
  scheduleCatalog(q);
  if (!q) return '<div class="find">' + recentHtml() + localGenreHtml() + appleGenreBrowseHtml('h2','search') + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
@@ -774,7 +786,7 @@ export function searchKeys(e) {
 export function searchAction(act,b) {
  switch (act) {
   case 'findRetry': {
-   const term = clipQuery(searchText(route.q || ''));
+   const term = clipQuery(appleText(route.q || ''));
    if (allowsApple() && viewOn('search') && term) requestCatalog(term,true);
    break;
   }
@@ -884,11 +896,13 @@ export function onSearchInput(v) {
  clearTimeout(searchTimer);
  clearTimeout(rememberTimer);
  resetLink();
- resetProviderSearch();
+ // Songs already found stay while the next ones load. An emptied field or a link starts over.
+ if (!appleText(q) || looksLikeSoundCloud(q)) { resetProviderSearch(); catalogPace.reset(); }
  tab='all';
  resetPills();
  sug.open = !!q;
- sug.active = -1;
+ // A highlighted row stays highlighted while it is still offered (see resultsHtml).
+ if (!q) sug.active = -1;
  L.results=null;
  L.term=q;
  L.query=null;
@@ -901,7 +915,7 @@ export function onSearchInput(v) {
    let term=text.slice(0,256);
    while (new TextEncoder().encode(term).length>256) term=term.slice(0,-1);
    L.query=term ? send('search',{query:term}) : null;
-   if (version===sourceVersion && allowsApple() && !viewOn('search') && text) appleSearch(text);
+   if (version===sourceVersion && allowsApple() && !viewOn('search') && appleText(q)) appleSearch(q);
   },140);
  }
  if (route.name==='search') {

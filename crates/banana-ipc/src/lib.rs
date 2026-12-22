@@ -1199,6 +1199,9 @@ pub struct AppleBrowseSongRow {
     pub availability: AppleRowAvailability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
+    /// The song's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search song rows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
 }
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog

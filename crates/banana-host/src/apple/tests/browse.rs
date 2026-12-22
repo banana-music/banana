@@ -215,6 +215,7 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
                 track: apple(&format!("90{i}"), "Found"),
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
+                year: None,
             })
         })
         .collect();

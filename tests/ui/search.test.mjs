@@ -244,7 +244,7 @@ test('expanded Apple search scopes covers and actions to a generation and keeps 
  const ref=(kind,id)=>({provider,kind,id,namespace:'catalog'});
  const card=(kind,n)=>({kind:'card',reference:ref(kind,'d'+n),catalogId:String(n),title:'Example '+kind+n,year:2025,artKey:'d'+n});
  const shelf=(n,items)=>({kind:'shelf',title:'Localized',reference:ref('shelf','s'+n),items});
- const row={kind:'song',occurrenceKey:'w4',position:0,availability:'playable',track:{identity:{catalog:'100'},title:'Example song',artist:'Example artist1',durationMs:90000}};
+ const row={kind:'song',occurrenceKey:'w4',position:0,availability:'playable',track:{identity:{catalog:'100'},title:'Example song',artist:'Example artist1',durationMs:90000},year:2012};
  const calls=[];
  window.banana.appleBrowse=p=>calls.push(p);
  const emit=(op,payload)=>onBridge({op,payload});
@@ -272,6 +272,9 @@ test('expanded Apple search scopes covers and actions to a generation and keeps 
  assert.match(html,/2025/);
  assert.match(html,/Example playlist50/);
  assert.match(html,/data-tab="songs"[^>]*>Songs<span>1</);
+ // The Apple song's own year reaches the typed filter, apart from the albums' 2025.
+ assert.match(viewSearch('Example year:2012'),/data-tab="songs"[^>]*>Songs<span>1</);
+ assert.match(viewSearch('Example year:2011'),/data-tab="songs"[^>]*disabled/);
  const ai=[...AB.reg].find(([,x])=>x.ref?.kind==='album')[0];
  searchAction('findOpen',{dataset:{ai}});
  assert.equal(searchAction('findOpen',{dataset:{ai}}),true);
@@ -379,4 +382,38 @@ test('creditNames splits an artist credit into its names',()=>{
  assert.deepEqual(creditNames('astro raver x xn88'),['astro raver','xn88']);
  assert.deepEqual(creditNames('Max Rx'),['max rx']);
  assert.deepEqual(creditNames(''),[]);
+});
+
+test('pacing sends the first text at once, one request per interval, and the latest text last',async t=>{
+ const {pacer}=await import('../../ui/js/logic/pace.js');
+ t.mock.timers.enable({apis:['setTimeout']});
+ const sent=[],pace=pacer(text=>sent.push(text));
+ const type=(text,ms)=>{pace.push(text);t.mock.timers.tick(ms);};
+ type('s',1);
+ assert.deepEqual(sent,['s']);
+ pace.settled();
+ for(const text of ['st','str','stre'])type(text,100);
+ assert.deepEqual(sent,['s'],'nothing more inside the interval');
+ t.mock.timers.tick(201);
+ assert.deepEqual(sent,['s','stre']);
+ // While that one is out, newer text waits for its answer, or for it to be slow.
+ type('stres',1000);
+ assert.equal(sent.length,2);
+ t.mock.timers.tick(1001);
+ assert.deepEqual(sent,['s','stre','stres']);
+ type('stress',100);
+ pace.cancel();
+ pace.settled();
+ t.mock.timers.tick(3000);
+ assert.equal(sent.length,3,'cancelled text is never sent');
+});
+
+test('name tags are search text for Apple and keep matching suggestions',async()=>{
+ const {appleText,suggestions}=await import('../../ui/js/logic/searchDiscovery.js');
+ assert.equal(appleText('artist:late'),'late');
+ assert.equal(appleText('night album:"Am I" title:run year:2020 genre:rock'),'night Am I run');
+ assert.equal(appleText('year:2020 genre:rock'),'');
+ const data={songs:[{title:'Run',artist:'Late Night Drive Home',src:'apple'},{title:'Latest',artist:'Someone',src:'apple'}],artists:[{name:'Late Night Drive Home',srcs:['soundcloud']}],albums:[],playlists:[]};
+ assert.deepEqual(suggestions(data,'artist:late').map(x=>x.label).sort(),['Late Night Drive Home','Run']);
+ assert.deepEqual(suggestions(data,'year:2020'),[]);
 });

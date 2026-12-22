@@ -151,29 +151,38 @@ function suggestionRank(text, q, qWords) {
  return 2;
 }
 
-/* Real title/name suggestions from loaded local and Apple items. Never invents queries or completions; plain queries
-   only, since a field-tag search is already narrowed by its own chips. */
+/* Apple Music is asked for the ordinary text and for the artist:, title: and album: values, which it can find songs by. A
+   year or a genre alone is no search text. The page filters the answer as it filters every other song. */
+export function appleText(raw) {
+ const p = parseSearchQuery(raw);
+ if (p.lyrics) return '';
+ return [p.freeText, ...p.fields.filter(t => NAMED_FIELDS.includes(t.field)).map(t => t.value)].filter(Boolean).join(' ');
+}
+const NAMED_FIELDS = ['artist', 'title', 'album'];
+
+/* Real title/name suggestions from loaded local and Apple items. Never invents queries or completions. With
+   artist:, album: or title: tags only the items that match them are offered; a year or genre search offers none. */
 export function suggestions(data, raw, limit = 5, source = 'all') {
  const parsed = parseSearchQuery(raw);
- if (parsed.lyrics || parsed.fields.length || !parsed.freeText) return [];
+ if (parsed.lyrics || parsed.fields.some(t => !NAMED_FIELDS.includes(t.field))) return [];
  const q = fold(parsed.freeText), qWords = q.split(' ').filter(Boolean);
- if (!q) return [];
+ if (!q && !parsed.fields.length) return [];
  // What lands after the songs (`scOnly`) adds no suggestion: that row is above the results and would push them down.
  const sourceOk = x => !x.scOnly && (source === 'all' || (x.srcs ? x.srcs.includes(source) : x.src === source));
  const candidates = [];
- const add = (kind, label, pop) => {
+ const add = (kind, item, label, pop) => {
   const text = String(label ?? '').trim();
-  if (text) candidates.push({kind, label: text, pop: Number(pop) || 0});
+  if (text && matchesAllFields(kind, item, parsed.fields)) candidates.push({kind, label: text, pop: Number(pop) || 0});
  };
- for (const x of data?.songs || []) if (sourceOk(x)) add('song', x.title, x.pop);
- for (const x of data?.artists || []) if (sourceOk(x)) add('artist', x.name, x.pop);
- for (const x of data?.albums || []) if (sourceOk(x)) add('album', x.title, x.pop);
- for (const x of data?.playlists || []) if (x.src === 'library' || sourceOk(x)) add('playlist', x.name ?? x.title, x.pop);
+ for (const x of data?.songs || []) if (sourceOk(x)) add('song', x, x.title, x.pop);
+ for (const x of data?.artists || []) if (sourceOk(x)) add('artist', x, x.name, x.pop);
+ for (const x of data?.albums || []) if (sourceOk(x)) add('album', x, x.title, x.pop);
+ for (const x of data?.playlists || []) if (x.src === 'library' || sourceOk(x)) add('playlist', x, x.name ?? x.title, x.pop);
  const seen = new Set(), out = [];
  for (const item of candidates) {
   const key = fold(item.label);
   if (!key || seen.has(key)) continue;
-  const rank = suggestionRank(item.label, q, qWords);
+  const rank = q ? suggestionRank(item.label, q, qWords) : 1;
   if (!rank) continue;
   seen.add(key);
   out.push({...item, rank});

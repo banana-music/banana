@@ -1,3 +1,4 @@
+import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
@@ -31,7 +32,8 @@ const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
 const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
-const SEARCH_DEBOUNCE_MS = 250;
+/* Songs follow the typing at the pace of logic/pace.js. Artists and albums wait for a pause. */
+const CATALOG_PAUSE_MS = 250;
 const SEARCH_TIMEOUT_MS = 15000;
 /* The host sends one request for artists and albums at a time. This one may first wait out the 15 s of the one before it and
    then has 15 s of its own, so the page gives up only after both, with some room for the host's own clock. */
@@ -690,8 +692,18 @@ function clearProviderEntry(entry) {
  if (entry?.found?.timer) clearTimeout(entry.found.timer);
 }
 
+/* By source: the last answered search, shown while a newer one loads, and the text waiting for its turn. */
+const heldSearches = new Map();
+const paces = new Map();
+function paceOf(source) {
+ if (!paces.has(source)) paces.set(source, pacer(term => { if (canProviderSearch(source)) startProviderSearch(source, term); }));
+ return paces.get(source);
+}
+
 export function resetProviderSearch() {
  for (const entry of providerSearches.values()) clearProviderEntry(entry);
+ for (const pace of paces.values()) pace.reset();
+ heldSearches.clear();
  providerSearches.clear();
  evictProviderSearchSongs();
 }
@@ -733,8 +745,18 @@ function askCatalog(entry) {
  found.timer = setTimeout(() => { if (providerSearches.get(entry.source) === entry) failed(); }, CATALOG_TIMEOUT_MS);
 }
 
+/* Skipped while newer text waits for its turn. */
+function catalogAfterPause(entry) {
+ entry.found.timer = setTimeout(() => {
+  entry.found.timer = 0;
+  if (providerSearches.get(entry.source) === entry && !paceOf(entry.source).pending) askCatalog(entry);
+ }, CATALOG_PAUSE_MS);
+}
+
 function startProviderSearch(source, term, fresh = false) {
- clearProviderEntry(providerSearches.get(source));
+ const before = providerSearches.get(source);
+ clearProviderEntry(before);
+ if (before?.state === 'done') heldSearches.set(source, before);
  evictProviderSearchSongs(source);
  const hit = fresh ? null : cachedSearch(source, term);
  if (hit) {
@@ -744,36 +766,39 @@ function startProviderSearch(source, term, fresh = false) {
   if (ask) hit.found = {...newFound(), state: 'loading'};
   const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
-  if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);
+  if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, CATALOG_PAUSE_MS);
   return;
  }
  const entry = {source, term, request: null, tracks: [], found: newFound(), state: 'loading', timer: 0};
  providerSearches.set(source, entry);
- entry.timer = setTimeout(() => {
-  if (providerSearches.get(source) !== entry) return;
-  entry.request = send('providerSearch', {source, query: term});
-  if (entry.request === null) {
-   entry.state = 'failed';
-   if (route.name === 'search') renderView({keepFocus: true});
-   return;
-  }
-  askCatalog(entry);
-  entry.timer = setTimeout(() => {
-   if (providerSearches.get(source) !== entry) return;
-   entry.request = null;
-   entry.state = 'failed';
-   if (route.name === 'search') renderView({keepFocus: true});
-  }, SEARCH_TIMEOUT_MS);
- }, SEARCH_DEBOUNCE_MS);
+ const failed = () => {
+  entry.request = null;
+  entry.state = 'failed';
+  if (entry.found.request === null) { clearTimeout(entry.found.timer); entry.found.state = 'idle'; }
+  paceOf(source).settled();
+  if (route.name === 'search') renderView({keepFocus: true});
+ };
+ entry.request = send('providerSearch', {source, query: term});
+ if (entry.request === null) return failed();
+ entry.timer = setTimeout(() => { if (providerSearches.get(source) === entry) failed(); }, SEARCH_TIMEOUT_MS);
+ if (canCatalogSearch(source)) entry.found.state = 'loading';
+ catalogAfterPause(entry);
 }
 
 export function scheduleProviderSearch(source, raw) {
  if (!canProviderSearch(source)) return;
  const term = String(raw || '').trim();
  if (!term || new TextEncoder().encode(term).length > MAX_QUERY_BYTES) return;
- const cur = providerSearches.get(source);
- if (cur && cur.term === term) return;
- startProviderSearch(source, term);
+ const cur = providerSearches.get(source), pace = paceOf(source);
+ if (cur && cur.term === term) {
+  pace.cancel();
+  // Typed on and back again before the artists were asked for.
+  if (cur.found.state === 'loading' && cur.found.request === null && !cur.found.timer) catalogAfterPause(cur);
+  return;
+ }
+ // A kept answer is shown at once. It replaces the request on the way, so nothing waits for that one any more.
+ if (cachedSearch(source, term)) { pace.cancel(); startProviderSearch(source, term); pace.settled(); return; }
+ pace.push(term);
 }
 
 export function retryProviderSearch(source) {
@@ -806,6 +831,7 @@ export function onProviderSearchResults(payload) {
  entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
+ paceOf(payload.source).settled();
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
@@ -856,7 +882,10 @@ function cleanSearchCollections(source, raw) {
 /* The artists, albums and playlists found for `raw` so far, with the covers that arrived. */
 export function providerSearchCatalog(source, raw) {
  const entry = providerSearches.get(source);
- return entry && entry.term === String(raw || '').trim() ? entry.found : newFound();
+ if (entry && entry.term === String(raw || '').trim() && entry.found.state === 'done') return entry.found;
+ // Until the new artists and albums land, the ones found before stay. The page shows those that match the new text.
+ const older = entry?.found.state === 'done' ? entry.found : heldSearches.get(source)?.found;
+ return older?.state === 'done' ? {...older, stale: true} : entry?.found || newFound();
 }
 
 /* The page's id of a SoundCloud search result. */
@@ -914,8 +943,11 @@ export function onProviderSearchArt(payload) {
 
 export function providerSearchTracks(source, raw) {
  const term = String(raw || '').trim();
- const entry = providerSearches.get(source);
- if (!entry || entry.term !== term || entry.state !== 'done') return [];
+ const cur = providerSearches.get(source);
+ const entry = cur?.state === 'done' ? cur : heldSearches.get(source);
+ if (!term || !entry) return [];
+ // An answer for other text is marked, so that only its songs that match the new text are shown.
+ const stale = entry.term !== term;
  if (source === 'soundcloud') {
   return entry.tracks.flatMap((track, index) => {
    const link = scLink(track?.identity?.soundCloud);
@@ -925,7 +957,7 @@ export function providerSearchTracks(source, raw) {
    const album = typeof track.album === 'string' ? track.album.trim() : '';
    const rawMs = +(track.durationMs ?? track.duration_ms);
    const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
-   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null}];
+   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null, stale}];
   });
  }
  return entry.tracks.flatMap((track, index) => {
@@ -938,7 +970,7 @@ export function providerSearchTracks(source, raw) {
   const identity = track?.identity && typeof track.identity === 'object' && !Array.isArray(track.identity) ? track.identity : null;
   const rawServiceId = identity && typeof identity[source] === 'string' ? identity[source].trim() : '';
   const idKey = rawServiceId || String(index);
-  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), art: entry.art?.[index] || null}];
+  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), art: entry.art?.[index] || null, stale}];
  });
 }
 
@@ -951,6 +983,7 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
   return singleSource ? '<p class="scmsg" role="status">Shorten your search and try again.</p>' : '';
  }
  const entry = providerSearches.get(source);
+ if (paces.get(source)?.pending === term) return '<p class="scmsg" role="status">Searching ' + esc(label) + '...</p>';
  if (!entry || entry.term !== term) return '';
  // With no songs, artists or albums may still come: it is too early to say that nothing was found.
  const more = entry.state === 'done' && !entry.tracks.length && entry.found.state === 'loading';

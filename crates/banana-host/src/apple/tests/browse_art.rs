@@ -15,6 +15,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
             track: apple("701", "Row"),
             availability: AppleRowAvailability::Playable,
             art_key: Some(key("b3c-0")),
+            year: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Library, ResourceKind::Playlist, "d7"),
@@ -44,6 +45,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
                     track: apple("702", "Nested row"),
                     availability: AppleRowAvailability::Playable,
                     art_key: Some(key("b3c-3")),
+                    year: None,
                 }),
             ],
         }),
@@ -283,6 +285,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         track: apple("703", "Refreshed"),
         availability: AppleRowAvailability::Playable,
         art_key: Some(key("b3d-0")),
+        year: None,
     })];
     router.apple_event(AppleEvent::BrowsePage {
         id: 201,
