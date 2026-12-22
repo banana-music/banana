@@ -1,9 +1,9 @@
 //! Keeps the remembered account evidence fresh while one sign-in runs.
 //!
 //! After a restart of the helper the router compares the evidence it remembers with a new read, and anything but an exact match
-//! clears the queue. A song added to the library changes the evidence, so shortly before a planned restart it is read again and
-//! the router remembers the newer one without comparing it. That must never cover for a change of account, so it takes
-//! permission, and every doubt ends it (Security, 22 December 2026):
+//! clears the queue. A song added to the library changes the evidence. So it is read again shortly before a planned restart, and
+//! [`AFTER_CHANGE`] after a change Banana made itself, and the router remembers the newer one without comparing it. That must
+//! never cover for a change of account, so it takes permission, and every doubt ends it (Security, 22 December 2026):
 //!
 //! * permission starts when both reads of a sign-in worked and went to the router, and only if the helper reports its sign-in
 //!   windows and none was open since the sign-in was reported;
@@ -14,6 +14,9 @@
 
 use super::*;
 use banana_apple::protocol::SignInWindow;
+
+/// How long after the last change Banana made the library is read again. Apple needs a moment to show it.
+const AFTER_CHANGE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Permission {
@@ -40,12 +43,15 @@ pub(super) struct Refresh {
     known: Option<AccountEvidence>,
     /// The one read under way.
     read: Option<Read>,
+    /// When the library is read again because Banana changed it in this sign-in. It waits for the permission.
+    changed_due: Option<Duration>,
 }
 
 impl Refresh {
     /// A new account generation: a sign-in, a sign-out, an expiry or a lost helper.
     pub(super) fn new_sign_in(&mut self) {
         self.end();
+        self.changed_due = None;
         self.window_seen = self.window != Some(SignInWindow::Closed);
     }
 
@@ -73,6 +79,11 @@ impl Refresh {
         } else {
             Permission::Given
         };
+    }
+
+    /// Banana changed the library, or Apple left open whether it did. Several changes in a row share one read.
+    pub(super) fn library_changed(&mut self, now: Duration) {
+        self.changed_due = Some(now + AFTER_CHANGE);
     }
 
     pub(super) fn window(&mut self, window: SignInWindow) {
@@ -108,6 +119,21 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Reads the evidence again some time after a change Banana made. A full catalog only delays it.
+    fn refresh_after_change(&mut self, out: &mut Vec<WorkerOut>) {
+        if self.refresh.permission != Permission::Given
+            || self.refresh.changed_due.is_none_or(|at| self.now() < at)
+        {
+            return;
+        }
+        match self.catalog.storefront() {
+            Err(CatalogError::TooManyInFlight) => return,
+            Ok(pending) => self.refresh.read = Some(Read::Storefront(pending)),
+            Err(error) => self.refresh_failed(error_name(&error), out),
+        }
+        self.refresh.changed_due = None;
+    }
+
     fn start_refresh(&mut self, out: &mut Vec<WorkerOut>) {
         match self.catalog.storefront() {
             Ok(pending) => self.refresh.read = Some(Read::Storefront(pending)),
@@ -115,7 +141,8 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Takes the answers of the read, and starts the one that confirms a sign-in once its window is closed.
+    /// Takes the answers of the read, and starts the one that confirms a sign-in once its window is closed, or the one after a
+    /// change.
     pub(super) fn drive_refresh(&mut self, out: &mut Vec<WorkerOut>) {
         let Some(known) = self.refresh.known.clone() else {
             return;
@@ -126,6 +153,8 @@ impl<P: HelperPort> Worker<P> {
                     && self.refresh.window == Some(SignInWindow::Closed)
                 {
                     self.start_refresh(out);
+                } else {
+                    self.refresh_after_change(out);
                 }
             }
             Some(Read::Storefront(pending)) => match pending.try_result() {

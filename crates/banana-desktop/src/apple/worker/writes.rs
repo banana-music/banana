@@ -518,6 +518,8 @@ impl<P: HelperPort> Worker<P> {
 
     /// The lists this change shows up in are read from Apple again the next time the page asks for them.
     fn mark_changed(&mut self, write: &Write) {
+        // Most changes can add songs to the library, some only with a setting in Apple Music that Banana does not know.
+        self.refresh.library_changed(self.now());
         let keys = match write {
             Write::Favorite(_) => Vec::new(),
             // Apple can put a favorite into the library too.
