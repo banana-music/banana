@@ -1,5 +1,6 @@
 import {isSongPlayable} from './providers.js';
 import {addSongsToPlaylist, addedText, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
+import {sendLikes} from './appleFavorites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
 import {route} from './router.js';
@@ -92,11 +93,11 @@ export function likeSelected() {
  const k = selectionInfo();
  if (!k.like.length) return;
  const on = !k.like.every(isLikedSong), was = new Map(k.like.map(id => [id, isLikedSong(id)]));
- let changed = 0;
- for (const id of k.like) if (setLiked(id, on, {render: false})) changed++;
+ const changed = k.like.filter(id => setLiked(id, on, {render: false}));
+ if (on) sendLikes(changed);
  if (route.name === 'liked') renderView({keepFocus: true});
  drawBar();
- const words = plural(changed || k.like.length, 'song', 'songs');
+ const words = plural(changed.length || k.like.length, 'song', 'songs');
  toast((on ? 'Liked ' : 'Unliked ') + words, () => { for (const [id, w] of was) setLiked(id, w, {render: false}); if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); });
 }
 export function addSelectedToPlaylist(plId) {

@@ -11,9 +11,11 @@ import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
+import {likesGoToApple, sendLikes} from './appleFavorites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
+import {streamedLikeLabel} from './views/shared.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
@@ -57,7 +59,7 @@ export function songMenuItems(id, opts = {}) {
     items.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
    }
   }
-  // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
+  // A catalog Apple song can be liked, in Banana and on Apple Music while it is connected (appleFavorites.js); an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
   if (!addon && (!apple || catalog)) {
    items.push(likeItem(id));
@@ -175,9 +177,9 @@ export function likeCurrentShortcut() {
 }
 
 /* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
-   browse songs are keyed by their stable catalog id in store.appleLikes, since the host exposes no rating write and the
-   Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. SoundCloud
-   songs are keyed by their public link in store.scLikes, on the same terms. */
+   browse songs are keyed by their stable catalog id in store.appleLikes, and SoundCloud songs by their public link in
+   store.scLikes. setLiked only changes Banana's own list, whoever calls it. A click that likes an Apple song also hands it to
+   sendLikes (appleFavorites.js), which asks Apple Music for it; nothing else sends a like. */
 /* A song Banana can keep a like for: a local song, an Apple catalog song or a SoundCloud song (an unresolved Apple row and a
    SoundCloud playlist cannot, nor can a song only an add-on can play). */
 export const likeableSong = id => { const s = song(id); return !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !addonSong(s))); };
@@ -216,14 +218,18 @@ export function toggleLike(id) {
  if (!slot && (s.sc || addonSong(s))) return;
  const on = !isLikedSong(id);
  setLiked(id, on);
- if (slot) toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
+ if (!slot) return;
+ // Apple Music's answer brings its own message.
+ const apple = on ? sendLikes([id]) > 0 : likesGoToApple(s);
+ toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
+  : apple ? 'Removed from Liked songs in Banana. Apple Music keeps its own favorite.' : 'Removed from Liked songs');
 }
 function updateLikeControls(id, on) {
  const s = song(id);
  if (!s) return;
  const slot = likeSlot(s);
  const selector = slot ? '.heart[data-like-key="' + CSS.escape(slot.name) + '"]' : '.heart[data-id="' + CSS.escape(id) + '"]';
- const label = slot ? (on ? 'Unlike ' : 'Like ') + s.title + ' in Banana' : (on ? 'Remove ' : 'Like ') + s.title + (on ? ' from liked songs' : '');
+ const label = slot ? streamedLikeLabel(s, on) : (on ? 'Remove ' : 'Like ') + s.title + (on ? ' from liked songs' : '');
  $$(selector).forEach(b => {
   b.setAttribute('aria-pressed', String(on));
   b.setAttribute('aria-label', label);

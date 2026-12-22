@@ -93,11 +93,25 @@ impl Router {
                     request,
                     code: AppleMixFailure::AppleUnavailable,
                 });
+        // A like clicked in this account that is still waiting is not passed to the next one. The request is also taken back
+        // from the worker when it has not left the router yet.
+        self.apple
+            .requests
+            .retain(|request| !matches!(request, AppleRequest::Favorite { .. }));
+        let favorites =
+            self.apple
+                .favorite_requests
+                .drain(..)
+                .map(|request| Outbound::AppleFavorite {
+                    request,
+                    result: AppleFavoriteResult::AppleUnavailable,
+                });
         covers
             .into_iter()
             .chain(searches)
             .chain(artists)
             .chain(mixes)
+            .chain(favorites)
             .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
                 request,
                 tracks: Vec::new(),

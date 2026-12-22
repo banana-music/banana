@@ -2,7 +2,8 @@ import {$, esc} from './dom.js';
 
 /* ---------- Toast ---------- */
 export let toastTimer = 0;
-export function toast(text, undo) {
+/* `undo` puts a button on the message; `label` names it when it does something else than undo. */
+export function toast(text, undo, label = 'Undo') {
  clearTimeout(toastTimer);
  const global = $('#toast');
  const dialog = $('#songInfo');
@@ -10,7 +11,7 @@ export function toast(text, undo) {
  const inline = dialog && dialog.open ? $('#songInfoStatus') : null;
  const t = inline || global;
  if (inline) global.hidden = true;
- t.innerHTML = '<span>' + esc(text) + '</span>' + (undo && !inline ? '<button data-act="toastUndo">Undo</button>' : '');
+ t.innerHTML = '<span>' + esc(text) + '</span>' + (undo && !inline ? '<button data-act="toastUndo">' + esc(label) + '</button>' : '');
  t._undo = undo; t.hidden = false;
  toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 7000 : 4000);
 }

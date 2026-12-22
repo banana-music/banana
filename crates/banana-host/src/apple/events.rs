@@ -312,6 +312,18 @@ impl Router {
                     code: failure,
                 }]
             }
+            AppleEvent::Favorite { request, result } => {
+                let Some(at) = self
+                    .apple
+                    .favorite_requests
+                    .iter()
+                    .position(|waiting| *waiting == request)
+                else {
+                    return Vec::new();
+                };
+                self.apple.favorite_requests.remove(at);
+                vec![Outbound::AppleFavorite { request, result }]
+            }
             AppleEvent::HiResArt {
                 request,
                 path,

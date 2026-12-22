@@ -27,6 +27,7 @@ mod browse_bounds;
 mod browse_meta;
 mod browse_queue;
 mod browse_refs;
+mod favorites;
 mod hires;
 mod mix;
 mod mixed_queue;

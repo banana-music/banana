@@ -41,6 +41,7 @@ mod cache;
 mod catalog_search;
 mod diagnostics;
 mod fake_catalog;
+mod favorites;
 mod hires;
 mod mix;
 mod page_art;
@@ -171,6 +172,14 @@ struct Answers {
     search_all_replies: VecDeque<BrowseReply>,
     /// A catalog search across all four kinds finds nothing.
     search_all_empty: bool,
+    /// The songs of the likes sent, in order, and the scripted answer for each: a status, or nothing for success.
+    favorites_sent: Vec<String>,
+    favorite_replies: VecDeque<Option<u16>>,
+    /// No like is answered.
+    favorite_silent: bool,
+    /// What a read says about `inFavorites`; nothing leaves the attribute out. Counts those reads.
+    in_favorites: Option<bool>,
+    favorite_checks: usize,
 }
 
 /// Artwork of the songs a search returns.

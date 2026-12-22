@@ -708,6 +708,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtistPlay,
         OpName::AppleArtistMotion,
         OpName::AppleMix,
+        OpName::AppleFavorite,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
         OpName::AppleArtDemand,
@@ -1648,7 +1649,27 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             IpcError::NotAllowed
         );
     }
+    assert!(matches!(
+        decode(&request("ui", "appleFavorite", json!({"song": "9001"})), Sender::Ui),
+        Ok((7, Inbound::AppleFavorite { song })) if song.as_str() == "9001"
+    ));
+    for payload in [
+        json!({}),
+        json!({"song": "../bad"}),
+        json!({"song": "1,2"}),
+        json!({"song": 9001}),
+        json!({"song": ["9001"]}),
+        json!({"song": "9001", "type": "albums"}),
+        json!({"song": "9".repeat(65)}),
+        Value::Null,
+    ] {
+        assert!(
+            decode(&request("ui", "appleFavorite", payload.clone()), Sender::Ui).is_err(),
+            "{payload}"
+        );
+    }
     for (op, payload) in [
+        ("appleFavorite", json!({"song": "9001"})),
         ("appleSignIn", json!({"click": 1})),
         ("appleSignOut", json!({})),
         ("appleRetry", json!({})),
@@ -1897,6 +1918,19 @@ fn apple_outbound_messages_have_exact_json() {
             })
             .unwrap(),
             json!({"op": "appleMixFailed", "payload": {"request": 4, "code": wire}})
+        );
+    }
+    for (result, wire) in [
+        (AppleFavoriteResult::Added, "added"),
+        (AppleFavoriteResult::Refused, "refused"),
+        (AppleFavoriteResult::AppleBusy, "appleBusy"),
+        (AppleFavoriteResult::AppleUnavailable, "appleUnavailable"),
+        (AppleFavoriteResult::NotListed, "notListed"),
+        (AppleFavoriteResult::Unconfirmed, "unconfirmed"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleFavorite { request: 4, result }).unwrap(),
+            json!({"op": "appleFavorite", "payload": {"request": 4, "result": wire}})
         );
     }
     // The artist page, its failure and the artist references.

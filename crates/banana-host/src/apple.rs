@@ -21,9 +21,9 @@ use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled,
-    AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleMixFailure,
-    AppleReason, AppleRowAvailability, AppleSearchFailure, AppleSimilarArtist, AppleSongYear,
-    AppleState, AppleTrackArtist, ArtistArtKind, CollectionScope, IpcError,
+    AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleFavoriteResult,
+    AppleMixFailure, AppleReason, AppleRowAvailability, AppleSearchFailure, AppleSimilarArtist,
+    AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind, CollectionScope, IpcError,
     MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR, MAX_APPLE_ARTIST_SONGS,
     MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound,
     ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
@@ -54,6 +54,9 @@ pub const APPLE_ARTIST_REQUESTS: usize = 16;
 
 /// Similar-artists mix requests that may wait for an answer at once. The oldest is forgotten first.
 pub const APPLE_MIX_REQUESTS: usize = 4;
+
+/// Likes that may wait for Apple's answer at once. One more is refused as busy, so none is dropped without an answer.
+pub const APPLE_FAVORITE_REQUESTS: usize = 4;
 
 /// Searches that may wait for an answer at once. The oldest is forgotten first, and its answer is then dropped.
 pub const APPLE_SEARCH_REQUESTS: usize = 16;
@@ -109,6 +112,11 @@ pub enum AppleRequest {
     Mix {
         request: u32,
         artist: CatalogId,
+    },
+    /// Add one song to the listener's Apple Music favorites, for the click behind the `appleFavorite` message with this id.
+    Favorite {
+        request: u32,
+        song: CatalogId,
     },
     /// One read-only Apple Music Home or Library page. `id` is the inbound message id the answer carries.
     Browse {
@@ -203,6 +211,11 @@ pub enum AppleEvent {
     MixFailed {
         request: u32,
         failure: AppleMixFailure,
+    },
+    /// What became of a `Favorite` request.
+    Favorite {
+        request: u32,
+        result: AppleFavoriteResult,
     },
     /// The high-resolution cover for a page request: the path the page showed and the large image's path.
     HiResArt {
@@ -336,6 +349,8 @@ pub(super) struct Apple {
     artist_motion: Option<u32>,
     /// Similar-artists mix requests waiting for an answer, as (request id, seed song, credited artist), oldest first.
     mix_requests: VecDeque<(u32, CatalogId, CatalogId)>,
+    /// Likes waiting for Apple's answer, by request id, oldest first.
+    favorite_requests: VecDeque<u32>,
     /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
     /// first. An answer is passed on only for a request in here, once, and only for the path that was asked for.
     hires_requests: VecDeque<(u32, String)>,

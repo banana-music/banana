@@ -16,6 +16,10 @@ pub(super) enum Waiting {
     ArtistExtras(u32, Instant, Box<AppleArtist>, Pending<AppleArtist>, bool),
     /// One read of the active Similar artists mix: extras first, then the seed artist's songs, then each similar artist's.
     Mix(MixPhase, Pending<AppleArtist>),
+    /// A like sent to Apple, for the `Favorite` request with this id.
+    Favorite(u32, CatalogId, Pending<()>),
+    /// The one look at whether Apple kept a like whose answer never came.
+    FavoriteCheck(u32, Pending<Option<bool>>),
     /// Songs asked for with their artists, to name the artist of search results and browse rows. Holds the ids asked,
     /// so a failed lookup can be asked again later.
     Artists(Vec<CatalogId>, Pending<SongList>),
@@ -138,6 +142,12 @@ impl<P: HelperPort> Worker<P> {
                 }
             }
             Waiting::Mix(phase, pending) => self.settle_mix(phase, pending, out),
+            Waiting::Favorite(request, song, pending) => {
+                self.settle_favorite(request, song, pending, out);
+            }
+            Waiting::FavoriteCheck(request, pending) => {
+                self.settle_favorite_check(request, pending, out);
+            }
             Waiting::ArtistExtras(request, deadline, core, pending, plain) => {
                 match pending.try_result() {
                     // Out of time: the core page goes now, and a late answer of the optional read has no one waiting for it.
@@ -182,6 +192,7 @@ impl<P: HelperPort> Worker<P> {
                                 error,
                                 CatalogError::Forbidden
                                     | CatalogError::InvalidRequest
+                                    | CatalogError::Refused
                                     | CatalogError::Failed
                             )
                             && Instant::now() < deadline

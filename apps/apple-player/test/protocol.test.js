@@ -16,6 +16,7 @@ test('every START-HERE command parses with a valid payload', () => {
     volume: { level: 0.4 },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
+    favoriteAdd: { type: 'songs', id: '1440857781' },
   };
   assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
   for (const [op, payload] of Object.entries(valid)) {
@@ -96,6 +97,26 @@ test('apiRequest is GET-style catalog and library reads only', () => {
   assert.equal(ok('/v1/me/x', { a: 'x\u0000y' }), false);
   assert.equal(ok('/v1/me/x', { a: 'x'.repeat(257) }), false);
   assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
+});
+
+test('favoriteAdd takes one catalog song id and nothing else', () => {
+  const ok = (payload) => P.parseCommand(cmd('favoriteAdd', payload)).ok;
+  assert.equal(ok({ type: 'songs', id: '1440857781' }), true);
+  assert.deepEqual(P.FAVORITE_TYPES, ['songs']);
+  for (const payload of [
+    {}, { type: 'songs' }, { id: '1' }, { type: 'artists', id: '1' }, { type: 'albums', id: '1' }, { type: 'toString', id: '1' },
+    { type: ['songs'], id: '1' }, { type: 'songs', id: 1 }, { type: 'songs', id: ['1'] }, { type: 'songs', id: '' },
+    { type: 'songs', id: '1,2' }, { type: 'songs', id: '..' }, { type: 'songs', id: '../1' }, { type: 'songs', id: '1&ids[albums]=2' },
+    { type: 'songs', id: 'a'.repeat(65) }, { type: 'songs', id: '1', method: 'DELETE' }, { type: 'songs', id: '1', path: '/v1/me/library' },
+    { type: 'songs', id: '1', body: {} }, null, [],
+  ]) assert.equal(ok(payload), false, JSON.stringify(payload));
+});
+
+test('no read command takes a method, a body or fetch options', () => {
+  for (const extra of [{ method: 'POST' }, { body: '{}' }, { fetchOptions: { method: 'POST' } }, { options: {} }]) {
+    assert.equal(P.parseCommand(cmd('apiRequest', { path: '/v1/me/favorites', ...extra })).ok, false);
+    assert.equal(P.parseCommand(cmd('browseRequest', { shape: 'librarySongs', ...extra })).ok, false);
+  }
 });
 
 test('browseRequest accepts exactly the closed Home and Library shapes with endpoint limits and defaults', () => {

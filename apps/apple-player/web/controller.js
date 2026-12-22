@@ -225,6 +225,27 @@
     return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
   }
 
+  // The writes. Each one is a command of its own, and the method, path and query are made here from checked fields. This
+  // mirrors lib/protocol.js, like the reads above.
+  var FAVORITE_TYPES = ['songs'];
+  function favoriteCall(p) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    var keys = Object.keys(p);
+    if (keys.length !== 2 || keys.indexOf('type') === -1 || keys.indexOf('id') === -1) return null;
+    if (FAVORITE_TYPES.indexOf(p.type) === -1 || !browseIdValid(p.id) || p.id.length > 64) return null;
+    var params = {};
+    params['ids[' + p.type + ']'] = p.id;
+    return { method: 'POST', path: '/v1/me/favorites', params: params };
+  }
+
+  // The HTTP status of a failed call. MusicKit keeps the response in the `data` of its error, not in a `status` of its own.
+  function failedStatus(e) {
+    var found = [e && e.status, e && e.data && e.data.status].filter(function (v) {
+      return Number.isInteger(v) && v >= 100 && v <= 599;
+    });
+    return found.length ? found[0] : undefined;
+  }
+
   function createController(deps) {
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
@@ -391,6 +412,21 @@
       }
     }
 
+    // One write. It is sent once and never again from here. Apple's answer body stays in the helper: the host learns only
+    // that Apple took the write (an empty `data`), or the status it refused it with. A failure without a status means nobody
+    // knows whether Apple took it.
+    async function sendApiWrite(id, call) {
+      try {
+        await music.api.music(call.path, call.params, { fetchOptions: { method: call.method } });
+        send('apiResult', { ok: true, data: {} }, id);
+      } catch (e) {
+        var out = { ok: false, code: 'api-failed' };
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
+        send('apiResult', out, id);
+      }
+    }
+
     // Commands that act on the playback queue or the transport run strictly one after another, in the order they arrive, so a
     // `play` never starts while the `seek` before it is still pending and a `pause` sent during a slow seek lands after it.
     // Everything else (sign-in, which waits for the user, API requests, state reads) stays independent so it cannot hold up playback.
@@ -549,6 +585,20 @@
               return;
             }
             await sendApiRead(id, browse.path, browse.params);
+            return;
+          }
+          case 'favoriteAdd': {
+            if (!needMusic(id)) return;
+            var favorite = favoriteCall(p);
+            if (!favorite) {
+              send('error', { code: 'bad-payload', message: 'unsupported favorite' }, id);
+              return;
+            }
+            if (!music.isAuthorized) {
+              send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
+              return;
+            }
+            await sendApiWrite(id, favorite);
             return;
           }
           default:

@@ -13,7 +13,7 @@ use banana_api::apple_json::{
     LIBRARY_ARTISTS_LIMIT, LIBRARY_PLAYLISTS_LIMIT, LIBRARY_SONGS_LIMIT, MAX_BROWSE_OFFSET,
     RECENT_PLAYED_LIMIT, RECENT_TRACKS_MAX_LIMIT, RECENTLY_ADDED_LIMIT,
     RECOMMENDATION_CONTENTS_LIMIT, RECOMMENDATIONS_LIMIT, TRACKS_MAX_LIMIT, clean_text,
-    is_apple_resource_id, is_language_tag, is_storefront_code,
+    is_apple_resource_id, is_catalog_song_id, is_language_tag, is_storefront_code,
 };
 use banana_core::{secret::Secret, track::PlainText};
 use serde::Deserialize;
@@ -281,6 +281,20 @@ impl BrowseRequest {
     }
 }
 
+/// What [`Command::FavoriteAdd`] can add. A closed list, as in the helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FavoriteKind {
+    Song,
+}
+
+impl FavoriteKind {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Song => "songs",
+        }
+    }
+}
+
 /// Host to helper commands, with the exact names of `PROTOCOL.md`.
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -317,6 +331,11 @@ pub enum Command {
     /// A typed Home or Library read; the helper constructs the only path and query it can have.
     BrowseRequest {
         request: BrowseRequest,
+    },
+    /// Add one item to the listener's Apple Music favorites. The helper builds the request; nothing here names one.
+    FavoriteAdd {
+        kind: FavoriteKind,
+        id: String,
     },
     RetryCdm,
 }
@@ -473,6 +492,7 @@ impl Command {
             Self::GetState => "getState",
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
+            Self::FavoriteAdd { .. } => "favoriteAdd",
             Self::RetryCdm => "retryCdm",
         }
     }
@@ -518,6 +538,7 @@ impl Command {
                     })
             }
             Self::BrowseRequest { request } => request.validate(),
+            Self::FavoriteAdd { id, .. } => is_catalog_song_id(id),
             Self::Authorize
             | Self::SignOut
             | Self::Play
@@ -609,6 +630,11 @@ impl Command {
             Self::BrowseRequest { request } => {
                 out.push(b'{');
                 request.encode_fields(&mut out)?;
+                out.push(b'}');
+            }
+            Self::FavoriteAdd { kind, id } => {
+                out.extend_from_slice(format!("{{\"type\":\"{}\",\"id\":", kind.wire()).as_bytes());
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::Authorize
@@ -1219,6 +1245,39 @@ mod browse_protocol_tests {
             assert_eq!(
                 std::str::from_utf8(encoded.as_bytes()).expect("utf8"),
                 format!("{expected}\n")
+            );
+        }
+    }
+
+    /// The only write so far: one song, and no way to name a method, a path or a body.
+    #[test]
+    fn favorite_add_names_one_catalog_song_and_refuses_anything_else() {
+        let favorite = |id: &str| Command::FavoriteAdd {
+            kind: FavoriteKind::Song,
+            id: id.into(),
+        };
+        let command = favorite("1440857781");
+        assert_eq!(command.op(), "favoriteAdd");
+        assert!(!command.needs_cdm());
+        assert!(!command.is_serial());
+        assert!(!command.is_user_transport());
+        assert_eq!(
+            std::str::from_utf8(command.encode(7).expect("valid").as_bytes()).expect("utf8"),
+            "{\"v\":1,\"id\":7,\"op\":\"favoriteAdd\",\"payload\":{\"type\":\"songs\",\"id\":\"1440857781\"}}\n"
+        );
+        for bad in [
+            "",
+            "..",
+            "../1",
+            "1,2",
+            "1&x=2",
+            "a b",
+            "1\n",
+            &"1".repeat(65),
+        ] {
+            assert!(
+                matches!(favorite(bad).encode(1), Err(ProtocolError::InvalidCommand)),
+                "{bad:?}"
             );
         }
     }

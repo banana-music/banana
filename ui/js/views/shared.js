@@ -7,20 +7,23 @@ import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
+import {likesGoToApple} from '../appleFavorites.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 
 /* ---------- Rendering: shared pieces ---------- */
 /* The one like rule for every surface: Banana can like local songs, Apple catalog songs and SoundCloud songs (saved on this
    PC), never a SoundCloud playlist, an Apple upload without a catalog id or a song only an add-on can play. */
 export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !s.providerSearch && !addonSong(s)));
+/* What the heart of a streamed song does, for screen readers. A like stays on this PC, and one of an Apple song also goes to
+   Apple Music while it is connected. An unlike always stays in Banana. */
+export const streamedLikeLabel = (s, on) => (on ? 'Unlike ' : 'Like ') + (s.title || '') + (!on && likesGoToApple(s) ? ' in Banana and on Apple Music' : ' in Banana');
 export function heartBtn(id, extra = '') {
  const s = song(id);
  if (!likeableSong(s)) return '';
  const on = isLikedSong(id);
  const slot = likeSlot(s);
  const key = slot ? ' data-like-key="' + esc(slot.name) + '"' : '';
- // Local songs keep their existing wording. Likes of streamed songs are Banana-owned on this PC, never the service's own.
- const label = slot ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
+ const label = slot ? esc(streamedLikeLabel(s, on)) : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
  return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
 }
 export function overflowBtn(label, extra = '', attrs = '') {

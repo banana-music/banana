@@ -1,4 +1,4 @@
-//! Apple Music catalog reads through the helper: storefront, song search, song lookup and the typed Home/Library browse
+//! Apple Music requests through the helper: storefront, song search, song lookup and the typed Home/Library browse
 //! reads (recommendations, history, library songs, albums, artists, playlists, tracks, genres and charts).
 //!
 //! A request is an `apiRequest` command on the helper link. The helper answers with an `apiResult` (or an `error`) event whose
@@ -17,6 +17,8 @@
 //! * **Only approved reads exist.** The legacy builders make `/v1/me/storefront`, the library fingerprint and
 //!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
+//! * **The one write is [`Catalog::favorite_song`].** It is a command of its own, sent for a click on a heart, and nothing here
+//!   sends it a second time.
 //!
 //! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
 //! [`CatalogError::Stopped`] and drops the link.
@@ -27,7 +29,7 @@ use banana_api::apple_json::{
     SongList, TrackPage, is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::protocol::{
-    ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
+    ApiResult, BrowseRequest, Command, ErrorCode, Event, FavoriteKind, PageRequest, ParamValue,
 };
 use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
 use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId};
@@ -111,6 +113,8 @@ pub enum CatalogError {
     Unauthorized,
     Forbidden,
     NotFound,
+    /// Any other HTTP 4xx answer: Apple read the request and did not do it.
+    Refused,
     /// An HTTP 5xx answer.
     Server,
     /// The request failed without a more specific reason.
@@ -138,6 +142,7 @@ impl fmt::Display for CatalogError {
             Self::Unauthorized => "Apple Music did not authorise the request",
             Self::Forbidden => "Apple Music refused the request",
             Self::NotFound => "Apple Music has no such item",
+            Self::Refused => "Apple Music did not accept the request",
             Self::Server => "Apple Music had a server error",
             Self::Failed => "the request failed",
             Self::Helper(_) => "the helper reported an error",
@@ -408,6 +413,42 @@ impl Catalog {
         ids: &[CatalogId],
     ) -> Result<Pending<SongList>, CatalogError> {
         self.songs_by_id(storefront, ids, true)
+    }
+
+    /// Adds one song to the listener's Apple Music favorites (`POST /v1/me/favorites`). Only ever for a click on a heart.
+    /// Success means that Apple took the request; it leaves out a song it cannot add without saying so. A
+    /// [`CatalogError::Timeout`] does not mean that Apple did not do it: see [`Catalog::song_in_favorites`].
+    pub fn favorite_song(&self, song: &CatalogId) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::FavoriteAdd {
+                kind: FavoriteKind::Song,
+                id: song.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Whether the song is in the listener's Apple Music favorites. `None` when Apple's answer does not say.
+    pub fn song_in_favorites(
+        &self,
+        storefront: &StorefrontId,
+        song: &CatalogId,
+    ) -> Result<Pending<Option<bool>>, CatalogError> {
+        if !is_catalog_song_id(song.as_str()) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, "songs")?;
+        let id = song.as_str().to_owned();
+        let params = BTreeMap::from([
+            ("ids".to_owned(), ParamValue::Text(id.clone())),
+            (
+                "extend".to_owned(),
+                ParamValue::Text("inFavorites".to_owned()),
+            ),
+        ]);
+        self.submit(path, params, move |value| {
+            Ok(apple_json::in_favorites(value, &id))
+        })
     }
 
     fn songs_by_id(
@@ -1189,6 +1230,7 @@ fn api_outcome(result: &ApiResult) -> Result<&Value, CatalogError> {
         (Some(403), _) => CatalogError::Forbidden,
         (Some(404), _) => CatalogError::NotFound,
         (Some(429), _) => CatalogError::RateLimited,
+        (Some(400..=499), _) => CatalogError::Refused,
         (Some(500..=599), _) => CatalogError::Server,
         (_, Some(code)) => error_code(code),
         _ => CatalogError::Failed,

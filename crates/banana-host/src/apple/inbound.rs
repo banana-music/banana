@@ -179,6 +179,35 @@ impl Router {
                 });
                 Vec::new()
             }
+            Inbound::AppleFavorite { song } => {
+                // The one message that changes something in the listener's Apple account: only a song this router gave the
+                // page, only while connected, and never more than a few waiting.
+                let refused = if !matches!(self.apple.state, Some((AppleState::Connected, _))) {
+                    Some(AppleFavoriteResult::AppleUnavailable)
+                } else if !self
+                    .apple
+                    .allowed
+                    .contains_key(&TrackIdentity::Catalog(song.clone()))
+                {
+                    Some(AppleFavoriteResult::NotListed)
+                } else if self.apple.favorite_requests.len() >= APPLE_FAVORITE_REQUESTS {
+                    Some(AppleFavoriteResult::AppleBusy)
+                } else {
+                    None
+                };
+                if let Some(result) = refused {
+                    return Some(vec![Outbound::AppleFavorite {
+                        request: id,
+                        result,
+                    }]);
+                }
+                self.apple.favorite_requests.push_back(id);
+                self.apple.requests.push(AppleRequest::Favorite {
+                    request: id,
+                    song: song.clone(),
+                });
+                Vec::new()
+            }
             Inbound::AppleBrowse(request) => {
                 if let Err(code) = request.validate() {
                     return Some(vec![Outbound::Error { code }]);

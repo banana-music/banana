@@ -87,6 +87,7 @@ pub enum OpName {
     AppleArtistPlay,
     AppleArtistMotion,
     AppleMix,
+    AppleFavorite,
     AppleBrowse,
     AppleHiResArt,
     AppleArtDemand,
@@ -213,6 +214,11 @@ pub enum Inbound {
     AppleMix {
         seed: banana_core::ids::CatalogId,
         artist: banana_core::ids::CatalogId,
+    },
+    /// The listener clicked the heart of an Apple song: add it to their Apple Music favorites. The host takes only a song it
+    /// gave the page, and only while Apple Music is connected.
+    AppleFavorite {
+        song: banana_core::ids::CatalogId,
     },
     /// A read-only Home or Library browse request. `detail` and `cursor` are opaque host-issued handles; no upstream
     /// path, URL, ID or account credential crosses this boundary.
@@ -351,6 +357,9 @@ impl fmt::Debug for Inbound {
                 .field("seed", seed)
                 .field("artist", artist)
                 .finish(),
+            Self::AppleFavorite { song } => {
+                f.debug_struct("AppleFavorite").field("song", song).finish()
+            }
             Self::AppleBrowse(request) => f
                 .debug_struct("AppleBrowse")
                 .field("view", &request.view)
@@ -723,6 +732,11 @@ pub enum Outbound {
     AppleMixFailed {
         request: u32,
         code: AppleMixFailure,
+    },
+    /// What became of an `appleFavorite`: `request` is always the id of that message, and it is told once.
+    AppleFavorite {
+        request: u32,
+        result: AppleFavoriteResult,
     },
     /// An `appleArtist` that gave no page: `request` is always the id of that message.
     AppleArtistFailed {
@@ -1354,6 +1368,24 @@ pub enum AppleMixFailure {
     Empty,
 }
 
+/// What became of a like the page asked Apple Music to keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleFavoriteResult {
+    /// Apple took it, or a later look showed that Apple has it.
+    Added,
+    /// Apple answered that it did not do it.
+    Refused,
+    /// Not done: Apple is limiting requests, or too many likes are waiting. The listener may try again.
+    AppleBusy,
+    /// Not sent: Apple Music is not connected, or its account changed.
+    AppleUnavailable,
+    /// Not sent: the host does not hold this song any more. Finding it again names it.
+    NotListed,
+    /// It was sent and nobody knows whether Apple kept it. Banana does not send it again by itself.
+    Unconfirmed,
+}
+
 /// What a picture on an artist page is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1494,6 +1526,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtistPlay
                 | AppleArtistMotion
                 | AppleMix
+                | AppleFavorite
                 | AppleBrowse
                 | AppleHiResArt
                 | AppleArtDemand
@@ -1666,6 +1699,12 @@ struct AppleArtistMotionPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AppleFavoritePayload {
+    song: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleMixPayload {
     seed: String,
     artist: String,
@@ -1804,6 +1843,14 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let seed = banana_core::ids::CatalogId::new(seed).map_err(|_| IpcError::Bounds)?;
             let artist = banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)?;
             Inbound::AppleMix { seed, artist }
+        }
+        AppleFavorite => {
+            let AppleFavoritePayload { song } = parse(payload)?;
+            if !is_apple_path_id(&song) {
+                return Err(IpcError::Bounds);
+            }
+            let song = banana_core::ids::CatalogId::new(song).map_err(|_| IpcError::Bounds)?;
+            Inbound::AppleFavorite { song }
         }
         AppleBrowse => {
             let request: AppleBrowseRequest = parse(payload)?;

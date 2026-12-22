@@ -413,6 +413,14 @@ impl HelperLink for Link {
                 }
                 return Ok(id);
             }
+            Command::FavoriteAdd { id: song, .. } => {
+                a.favorites_sent.push(song.clone());
+                let status = a.favorite_replies.pop_front().flatten();
+                if !a.favorite_silent {
+                    a.inbox.push_back(answer(id, status, json!({})));
+                }
+                return Ok(id);
+            }
             Command::ApiRequest { .. } => {}
             other => panic!("unexpected command through the link: {}", other.op()),
         }
@@ -420,6 +428,19 @@ impl HelperLink for Link {
             unreachable!();
         };
         a.sent.push(path.clone());
+        if matches!(params.get("extend"), Some(ParamValue::Text(extend)) if extend == "inFavorites")
+        {
+            a.favorite_checks += 1;
+            let Some(ParamValue::Text(song_id)) = params.get("ids") else {
+                panic!("a check names its song");
+            };
+            let mut item = song(song_id);
+            if let Some(kept) = a.in_favorites {
+                item["attributes"]["inFavorites"] = json!(kept);
+            }
+            a.inbox.push_back(answer(id, None, json!({"data": [item]})));
+            return Ok(id);
+        }
         let notice = if path == "/v1/me/storefront" {
             let status = if a.storefront_limited > 0 {
                 a.storefront_limited -= 1;

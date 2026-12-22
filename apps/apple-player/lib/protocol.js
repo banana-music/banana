@@ -166,6 +166,9 @@ function browseId(value) {
   return value;
 }
 
+// The closed list of what `favoriteAdd` can add to the listener's Apple Music favorites. One item per command.
+const FAVORITE_TYPES = ['songs'];
+
 // ---------- commands (host -> helper) ----------
 
 const EMPTY_OPS = ['authorize', 'signOut', 'play', 'pause', 'next', 'previous', 'getState', 'retryCdm'];
@@ -247,6 +250,13 @@ const COMMAND_VALIDATORS = {
     clean.offset = out.offset;
     if (out.language !== undefined) clean.language = out.language;
     return clean;
+  },
+  favoriteAdd(p) {
+    exactKeys(p, ['type', 'id']);
+    const type = oneOf(p.type, FAVORITE_TYPES);
+    const id = browseId(p.id);
+    if (id.length > 64) bad();
+    return { type, id };
   },
 };
 for (const op of EMPTY_OPS) {
@@ -480,6 +490,6 @@ function parsePageEvent(raw) {
 
 module.exports = {
   V, MAX_COMMAND_BYTES, MAX_EVENT_BYTES, MAX_IDS, MAX_QUEUE_ITEMS,
-  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES,
+  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES, FAVORITE_TYPES,
   MAX_BROWSE_OFFSET, parseCommand, peekCommandId, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
 };

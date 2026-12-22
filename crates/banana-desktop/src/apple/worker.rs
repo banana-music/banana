@@ -22,7 +22,7 @@
 //!
 //! This file keeps the messages, the limits and policies, the [`Worker`] state and its request and poll loop. The rest
 //! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
-//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), browse (`browse`, `browse_jobs`, `browse_pages`,
+//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes (`favorites`), browse (`browse`, `browse_jobs`, `browse_pages`,
 //! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
 //! (`settle`).
 
@@ -56,12 +56,12 @@ use banana_host::{AppleAccount, AppleEvent, AppleRequest, QueueArtPlace, QueueAr
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard,
     AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
-    AppleBrowseSongRow, AppleBrowseView, AppleMixFailure, AppleRowAvailability, AppleSimilarArtist,
-    AppleSongYear, ArtPage, ArtRecord, ArtSlot, ArtStatus, ArtTokenText, ArtVisibility,
-    ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
-    MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS, MAX_APPLE_SEARCH_SHELF_ITEMS,
-    MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding, ResourceKind, ResourceNamespace,
-    ResourceProvider, ResourceRef,
+    AppleBrowseSongRow, AppleBrowseView, AppleFavoriteResult, AppleMixFailure,
+    AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtPage, ArtRecord, ArtSlot,
+    ArtStatus, ArtTokenText, ArtVisibility, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
+    MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS,
+    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding,
+    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -75,6 +75,7 @@ mod browse;
 mod browse_jobs;
 mod browse_pages;
 mod browse_state;
+mod favorites;
 mod helper;
 mod hires;
 mod mix;
@@ -87,8 +88,8 @@ mod storefront;
 
 pub(crate) use self::art::ArtPipe;
 use self::{
-    art::*, artist::*, artist_play::*, browse_state::*, mix::*, page_art::*, playlist_counts::*,
-    queue_art::*, settle::*, storefront::*,
+    art::*, artist::*, artist_play::*, browse_state::*, favorites::*, mix::*, page_art::*,
+    playlist_counts::*, queue_art::*, settle::*, storefront::*,
 };
 
 /// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
@@ -279,6 +280,8 @@ pub(crate) struct Worker<P: HelperPort> {
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// The one Similar artists mix being built, cleared with the account.
     mix: Option<MixJob>,
+    /// Likes waiting for their turn, oldest first; cleared with the account.
+    favorites: VecDeque<QueuedFavorite>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
     deferred_lookups: VecDeque<DeferredLookup>,
     /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
@@ -337,6 +340,7 @@ fn error_name(error: &CatalogError) -> &'static str {
         CatalogError::Unauthorized => "unauthorized",
         CatalogError::Forbidden => "forbidden",
         CatalogError::NotFound => "not found",
+        CatalogError::Refused => "refused",
         CatalogError::Server => "server",
         CatalogError::Failed => "failed",
         CatalogError::Helper(_) => "helper error",
@@ -388,6 +392,7 @@ impl<P: HelperPort> Worker<P> {
             waiting: Vec::new(),
             queued_artist_extras: VecDeque::new(),
             mix: None,
+            favorites: VecDeque::new(),
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
@@ -519,6 +524,7 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
+        self.drive_favorites(out);
         self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);
@@ -622,6 +628,7 @@ impl<P: HelperPort> Worker<P> {
                     );
                 }
             }
+            AppleRequest::Favorite { request, song } => self.favorite(request, song, out),
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();
