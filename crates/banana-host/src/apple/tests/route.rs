@@ -64,7 +64,8 @@ fn demo_shows_the_apple_status_but_keeps_the_route_off() {
             [Outbound::AppleStatus {
                 state: AppleState::NotSetUp,
                 reason: None,
-                click: None
+                click: None,
+                ..
             }]
         ),
         "{out:?}"
