@@ -11,6 +11,7 @@ import {onPlayerChange} from './player/nowplaying.js';
 import {Lib, curSong, inPlayer, isLocal, song, songFromMeta} from './state.js';
 import {artArrived, artBroken, settleArt} from './ui/art.js';
 import {dropArtRegistry} from './ui/artRegistry.js';
+import {setAppleStorefront} from './songInfo.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -62,6 +63,7 @@ export function onAppleStatus(p) {
  if (!st) return;
  const was = AP.status && AP.status.state;
  AP.status = st;
+ setAppleStorefront(st.storefront);
  clearWait();
  if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
