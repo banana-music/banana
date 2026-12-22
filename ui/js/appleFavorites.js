@@ -13,9 +13,11 @@
 
 import {isLikedSong, likeSlot, save, song, store} from './state.js';
 import {appleConnected} from './apple.js';
-import {AB} from './browse/collections.js';
+import {rereadLater} from './appleLibraryWrites.js';
+import {AB, colOf} from './browse/collections.js';
 import {setLiked} from './actions.js';
 import {hasOp, send} from './host.js';
+import {route} from './router.js';
 import {WIRE, cleanFavorite} from './logic/appleWire.js';
 import {plural} from './logic/util.js';
 import {toast} from './ui/toast.js';
@@ -139,8 +141,18 @@ export function dropFavorites() {
 /* A song can leave the page while Apple answers. Its like is then changed in the saved list itself. */
 function takeBack(job) { if (!setLiked(job.id, false)) { delete store.appleLikes[job.catalog]; save(); } }
 function keep(job) { if (!isLikedSong(job.id) && !setLiked(job.id, true)) { store.appleLikes[job.catalog] = job.like; save(); } }
+/* Liked songs also lists the favorites Apple Music has. After a change it reads them again: soon while it is open, else the next
+   time it opens. */
+function rereadFavorites(g) {
+ const e = g.session === likeSession() ? colOf('favorites') : null;
+ if (!e) return;
+ e.askedAt = 0;
+ if (route.name === 'liked') rereadLater(() => [colOf('favorites')]);
+}
 function done(job, result) {
  const g = job.group;
+ if (result === 'added' || result === 'removed' || result === 'unconfirmed') g.changed = true;
+ if (g.left === 1 && g.changed) rereadFavorites(g);
  if (!g.on) {
   // Liked again meanwhile: what Apple said about the unlike no longer matters.
   if (result && stillWanted(job)) job.result = UNLIKE_RESULTS.includes(result) ? result : 'unconfirmed';
