@@ -145,7 +145,7 @@ function catalog(q) {
  }
  for (const id of ids) {
   const s = song(id);
-  if (!s || s.apple || s.sc || s.service) continue;
+  if (!s || s.apple || s.sc || s.service || s.unplayable) continue;
   const pop = Math.min(30, Math.max(0, Number(store.songPlays[id]) || 0));
   const al = Lib.albums.get(s.albumId);
   for (const k of ['artist:'+s.artistId,'album:'+s.albumId]) popularity.set(k, Math.max(popularity.get(k)||0,pop));
