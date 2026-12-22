@@ -531,3 +531,44 @@ fn artist_album_pages_skip_other_resources_and_compilations_and_validate_next() 
     }
     assert!(parse_artist_albums(&json!({"data": "bad"}), "us", "10", 100, 0, None).is_err());
 }
+
+#[test]
+fn the_motion_header_takes_the_fullscreen_cut_then_the_wide_one_and_only_from_apples_video_host() {
+    const VIDEO: &str =
+        "https://mvod.itunes.apple.com/itunes-assets/HLSMusic116/v4/a7/P1_default.m3u8";
+    const WIDE: &str =
+        "https://mvod.itunes.apple.com/itunes-assets/HLSMusic126/v4/38/P2_default.m3u8";
+    const STILL: &str = "https://is1-ssl.mzstatic.com/image/thumb/Video116/v4/P.png/{w}x{h}{c}.{f}";
+    let motion = |videos: Value| {
+        parse_artist_page(&json!({"data": [{
+            "id": "464296584", "type": "artists",
+            "attributes": {"name": "Lana Del Rey", "editorialVideo": videos}
+        }]}))
+        .expect("parses artist")
+        .motion
+        .map(|motion| motion.playlist.as_str().to_owned())
+    };
+    let entry =
+        |video: &str| json!({"video": video, "previewFrame": {"url": STILL, "width": 3840}});
+    assert_eq!(
+        motion(
+            json!({"motionArtistWide16x9": entry(WIDE), "motionArtistFullscreen16x9": entry(VIDEO)})
+        )
+        .as_deref(),
+        Some(VIDEO)
+    );
+    assert_eq!(
+        motion(json!({"motionArtistWide16x9": entry(WIDE)})).as_deref(),
+        Some(WIDE)
+    );
+    // The square cut alone, another host, a clip that is not a playlist or one without a still give no header.
+    for videos in [
+        json!({"motionArtistSquare1x1": entry(VIDEO)}),
+        json!({"motionArtistFullscreen16x9": entry("https://evil.example/a.m3u8")}),
+        json!({"motionArtistFullscreen16x9": entry("https://mvod.itunes.apple.com/a.mp4")}),
+        json!({"motionArtistFullscreen16x9": {"video": VIDEO}}),
+        json!("bad"),
+    ] {
+        assert_eq!(motion(videos.clone()), None, "{videos}");
+    }
+}

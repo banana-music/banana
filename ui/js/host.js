@@ -17,6 +17,7 @@ import {onLinkError} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
+import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
@@ -198,6 +199,7 @@ export function onBridge(m) {
    case WIRE.out.artistPage: onAppleArtistPage(m.payload); break;
    case WIRE.out.artistFailed: onAppleArtistFailed(m.payload); break;
    case WIRE.out.artistPlay: onArtistPlay(m.payload); break;
+   case WIRE.out.artistMotion: if (onArtistMotion(m.payload)) renderView({keepFocus: true}); break;
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;

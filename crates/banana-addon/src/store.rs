@@ -254,6 +254,10 @@ pub struct AccountView {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// True while a sign-in waits in Banana's own sign-in window rather than the user's browser. `openAddonSignIn`
+    /// then brings that window to the front. Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub window: bool,
     /// A fixed code for the last thing that did not work: `signInFailed`, `signOutFailed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,

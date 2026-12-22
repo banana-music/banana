@@ -27,7 +27,7 @@ use std::{
 };
 
 use crate::{
-    addons::{AddonEvent, Addons, EventSink},
+    addons::{AddonEvent, Addons, EventSink, SignInWindowCommand},
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
     discord_rpc::{
@@ -153,6 +153,20 @@ pub enum CoreMsg {
     Addons(Box<Addons>),
     /// From an add-on's reader thread.
     Addon(AddonEvent),
+    /// The SoundCloud sign-in window captured a web session for add-on `id`. The token never prints in `Debug`.
+    SoundCloudSignInToken {
+        id: String,
+        token: banana_addon::AccountToken,
+    },
+    /// The SoundCloud sign-in window of add-on `id` closed without a session: the user closed it, or (`failed`) it
+    /// could not open.
+    SoundCloudSignInClosed {
+        id: String,
+        failed: bool,
+    },
+    /// The shell closed the SoundCloud sign-in window after `SignInWindowCommand::Close` and cleared its profile, or
+    /// tried to (nothing was open is fine too).
+    SoundCloudSignInCleared,
     /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
     SignInWindowClosed,
     Stop,
@@ -175,6 +189,8 @@ pub enum CoreEvent {
     },
     /// Open an add-on's sign-in link in the user's browser, on the main thread. Sent only after they asked.
     OpenSignIn(String),
+    /// Open, bring forward or close the SoundCloud sign-in window on the main thread.
+    SoundCloudSignIn(SignInWindowCommand),
     /// Open (Some) or close (None) the Spotify add-on's own sign-in window on the main thread. Sent once per change.
     SignInWindow(Option<SignInWindowInfo>),
     Quit,
@@ -626,6 +642,17 @@ fn deliver(sink: &mut impl FnMut(CoreEvent) -> bool, messages: Vec<Outbound>) ->
     messages.is_empty() || sink(CoreEvent::Deliver(messages))
 }
 
+/// Tells the main thread what to do with the SoundCloud sign-in window, when the supervisor has something new. False
+/// when the sink is gone.
+fn sync_soundcloud_sign_in(
+    supervisor: &mut Addons,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    supervisor
+        .take_sign_in_window()
+        .is_none_or(|command| sink(CoreEvent::SoundCloudSignIn(command)))
+}
+
 /// Tells the main thread when the Spotify sign-in window should open or close, once per change. False when the sink
 /// is gone.
 pub(crate) fn sync_sign_in_window(
@@ -927,7 +954,9 @@ fn run(
                 if let Some(supervisor) = addons.as_mut() {
                     let messages = supervisor.event(event, Instant::now());
                     router.allow_addon_tracks(&messages);
-                    if !deliver(&mut sink, messages) {
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
                         break;
                     }
                     if !sync_sign_in_window(
@@ -935,6 +964,36 @@ fn run(
                         &mut sign_in_window,
                         &mut sink,
                     ) {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SoundCloudSignInToken { id, token }) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.sign_in_token(&id, token, Instant::now());
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SoundCloudSignInClosed { id, failed }) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.sign_in_window_closed(&id, failed, Instant::now());
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SoundCloudSignInCleared) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.sign_in_window_cleared(Instant::now());
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
                         break;
                     }
                 }
@@ -982,6 +1041,10 @@ fn run(
             let mut messages = router.tick(now_ms);
             if let Some(supervisor) = addons.as_mut() {
                 messages.extend(supervisor.tick(now));
+                // A window sign-in that timed out closes its window.
+                if !sync_soundcloud_sign_in(supervisor, &mut sink) {
+                    break;
+                }
             }
             drain_log(&mut router);
             on_tick(now_ms);
@@ -1096,6 +1159,9 @@ fn run(
             if let Some(link) = supervisor.take_sign_in_link()
                 && !sink(CoreEvent::OpenSignIn(link))
             {
+                break;
+            }
+            if !sync_soundcloud_sign_in(supervisor, &mut sink) {
                 break;
             }
         }

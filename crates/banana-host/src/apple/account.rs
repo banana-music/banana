@@ -62,6 +62,8 @@ impl Router {
         self.apple.artist_order.clear();
         self.apple.artist_pictures.clear();
         self.apple.artist_art.clear();
+        // The worker drops the clip itself; a late answer for it is not passed on.
+        self.apple.artist_motion = None;
         self.apple.browse_art.clear();
         // A large cover the old account asked for is never answered: the page keeps the cover it shows.
         self.apple.hires_requests.clear();

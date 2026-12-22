@@ -557,6 +557,17 @@ impl HelperLink for Link {
                     "musicContentColorLogoTrimmed": {"dictionary": {"url": logo}}
                 });
             }
+            if a.artist_motion
+                && params.get("extend").is_some()
+                && let Some(still) = template("motion-still", Art::Own)
+            {
+                attributes["editorialVideo"] = json!({
+                    "motionArtistFullscreen16x9": {
+                        "video": "https://mvod.itunes.apple.com/clip/master.m3u8",
+                        "previewFrame": {"url": still}
+                    }
+                });
+            }
             // Only the views that were asked for come back, as Apple does.
             let asked = match params.get("views") {
                 Some(ParamValue::Text(views)) => views.clone(),
