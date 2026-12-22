@@ -2071,3 +2071,92 @@ fn a_saved_queue_is_deleted_when_resume_is_off_at_start_up() {
     core.shutdown().unwrap();
     worker.join().unwrap();
 }
+
+/// A second of silence as 8 kHz mono 16-bit WAV: the smallest song the scanner takes.
+fn silent_wav() -> Vec<u8> {
+    let data = 16_000u32;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    for field in [1u16, 1] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [8_000u32, 16_000] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    for field in [2u16, 16] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    wav.resize(wav.len() + data as usize, 0);
+    wav
+}
+
+#[test]
+fn the_core_thread_answers_a_lyrics_request_from_the_file_beside_the_song() {
+    let scratch = Scratch::new("lyrics");
+    let music = scratch.0.join("music");
+    fs::create_dir_all(&music).unwrap();
+    fs::write(music.join("Paper boats.wav"), silent_wav()).unwrap();
+    fs::write(music.join("Paper boats.lrc"), "[00:00.50]down the gutter").unwrap();
+    let out = scan(
+        std::slice::from_ref(&music),
+        &ScanCache::default(),
+        &scratch.art_dir(),
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    let song = out.library.songs[0].identity.clone();
+    let (scanner, _started) = FakeScanner::new(vec![], out);
+    let root = music.to_string_lossy().into_owned();
+    let (core, worker, events, _indexes) =
+        start_core(&scratch, &[&root], ScanCache::default(), scanner);
+    wait_settings(&events, |settings| {
+        matches!(settings.scan, ScanStatus::Idle { songs: 1, .. })
+    });
+
+    core.send(ui_frame(
+        "playNow",
+        json!({"track": {"identity": song, "libraryId": null, "title": "t", "artist": "a", "album": null,
+            "durationMs": 1000}, "origin": "pick"}),
+    ))
+    .unwrap();
+    let entry = loop {
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap()
+            && let Some(entry) = messages.iter().find_map(|message| match message {
+                Outbound::Snapshot(banana_core::session::QueueSnapshot::Open {
+                    current: Some(view),
+                    ..
+                }) => Some(view.entry.id),
+                _ => None,
+            })
+        {
+            break entry;
+        }
+    };
+    core.send(ui_frame("requestLyrics", json!({"entry": entry.get()})))
+        .unwrap();
+    let found = loop {
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap()
+            && let Some(found) = messages.into_iter().find_map(|message| match message {
+                Outbound::Lyrics {
+                    entry: answered,
+                    lyrics,
+                    ..
+                } if answered == entry => Some(lyrics),
+                _ => None,
+            })
+        {
+            break found.expect("lyrics");
+        }
+    };
+    assert_eq!(found.source, banana_core::lyrics::LyricsSource::File);
+    assert_eq!(
+        serde_json::to_value(&found).unwrap(),
+        json!({"source": "file", "synced": [{"atMs": 500, "text": "down the gutter"}]})
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}

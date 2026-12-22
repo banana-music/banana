@@ -54,6 +54,8 @@ pub struct Preferences {
     /// value this build does not know, without touching the rest of the file.
     #[serde(deserialize_with = "or_default")]
     pub discord_card: DiscordCard,
+    /// Look up lyrics on LRCLIB for a song with none of its own. Off until the user turns it on.
+    pub online_lyrics: bool,
     /// The user's local playlist genre labels, in oldest-first order.
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub playlist_genres: Vec<(String, String)>,
@@ -77,6 +79,7 @@ impl Default for Preferences {
             watch_folders: false,
             discord: false,
             discord_card: DiscordCard::default(),
+            online_lyrics: false,
             playlist_genres: Vec::new(),
         }
     }

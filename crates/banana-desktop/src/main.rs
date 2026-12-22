@@ -584,6 +584,13 @@ mod desktop {
                             let _ = writeln!(io::stderr().lock(), "media error {error:?}");
                         }
                     }
+                    Outbound::Position { entry, position_ms } => {
+                        if let Some(media) = self.media.as_mut()
+                            && let Some(error) = media.on_position(*entry, *position_ms, now_ms)
+                        {
+                            let _ = writeln!(io::stderr().lock(), "media error {error:?}");
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -592,6 +599,20 @@ mod desktop {
         fn log_shell_error(&mut self, name: &'static str) {
             if self.shell_errors.insert(name) {
                 log(&format!("shell control error {name}"));
+            }
+        }
+
+        /// Tells the page the window went to the tray or came back: a hidden window does not change what the page
+        /// reports of its own visibility.
+        fn tell_page_tray(&self, hidden: bool) {
+            if let Some(webview) = &self.webview {
+                let event = if hidden {
+                    "banana:tray-hidden"
+                } else {
+                    "banana:tray-shown"
+                };
+                let _ = webview
+                    .evaluate_script(&format!("document.dispatchEvent(new Event('{event}'))"));
             }
         }
 
@@ -605,6 +626,7 @@ mod desktop {
             if let Some(webview) = &self.webview {
                 let _ = webview.focus();
             }
+            self.tell_page_tray(false);
             let _ = self.core.activate();
         }
 
@@ -1123,6 +1145,7 @@ mod desktop {
                             view.active_window().set_visible(true);
                         } else {
                             view.set_page_visible(false);
+                            view.tell_page_tray(true);
                         }
                         let _ = view.core.activate();
                         if let Some(supervisor) = addons.take() {
@@ -1338,6 +1361,7 @@ mod desktop {
                             view.mini_taskbar_controls.hidden();
                             view.active_window().set_visible(false);
                             view.set_page_visible(false);
+                            view.tell_page_tray(true);
                         }
                         CloseOutcome::EndSession => {
                             let _ = view.core.quit();

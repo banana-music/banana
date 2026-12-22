@@ -1,10 +1,11 @@
 import {field} from '../logic/util.js';
+import {tickProgress} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {tickSleep} from '../sleepTimer.js';
 import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
-import {onLinkQueued, scSong} from '../soundcloud.js';
+import {onLinkQueued, runPump, scSong} from '../soundcloud.js';
 import {trimScQueueSongs} from '../scQueueSongs.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../apple.js';
 import {onQueueSnapshot} from '../radio.js';
@@ -18,7 +19,7 @@ export function entryOf(v) {
  const e = v && v.entry; if (!e) return null;
  const av = v.availability, state = av && typeof av === 'object' ? av.state : av;
  const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
- return {key: e.id, song: scSong(e) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking', auto: e.origin === 'auto'};
+ return {key: e.id, song: scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking', auto: e.origin === 'auto'};
 }
 /* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
    metadata-only snapshot that repeats the core's last position. */
@@ -34,6 +35,38 @@ function collectionSourceZone(v) {
 function laneZone(v) { const src = collectionSourceZone(v); return src ? 'l:' + src : 'l'; }
 /* A Keep your queue Add all can put collection rows after the Add to queue tail; their own source is their zone there too. */
 function tailZone(v) { const src = collectionSourceZone(v); return src ? 't:' + src : 't'; }
+/* The host names a new place in the song. `was` is what the page showed before: whether it was the same Apple item, playing or
+   still starting, and where its clock stood. */
+function setClock(snapMs, was, now) {
+ // A different position for the same Apple item is a new sample from the core (a seek or a clock correction); an equal one is a
+ // metadata-only snapshot repeating the core's last known position.
+ const freshSample = !(was.apple && appleSample.key === S.cur.key) || appleSample.ms !== snapMs;
+ if (was.apple && S.playing && !S.playPending) {
+  if (was.playing && !was.pending) {
+   // Already running: a new sample moves the clock either way (buffer recovery can correct it down); a repeated
+   // metadata snapshot never rewinds it.
+   if (freshSample) { S.posMs = snapMs; S.at = now; }
+  } else {
+   // First confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
+   S.posMs = Math.max(snapMs, was.pos); S.at = now;
+  }
+ } else {
+  // While Apple Music starts, the clock does not rise before confirmation, and a new occurrence of the same item may start
+  // again from zero.
+  S.posMs = snapMs; S.at = now;
+ }
+ appleSample = S.cur && curSong() && curSong().apple ? {key: S.cur.key, ms: snapMs} : {key: null, ms: null};
+}
+/* Only the place in the song that plays moved: a few times a second while it plays, and as the seek bar is dragged. A message
+   about another song is out of date, since a new song always comes in a snapshot. */
+export function applyPosition(p) {
+ const ms = +field(p || {}, 'positionMs', 'position_ms');
+ if (S.locked || !S.cur || !p || S.cur.key !== p.entry || !(ms >= 0) || seekDrag) return;
+ setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now());
+ tickProgress();
+ // With Repeat one, End of track knows the end only by the place just before it. A minimised page's own timer is too slow for that.
+ tickSleep();
+}
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
@@ -51,6 +84,8 @@ export function applySnapshot(p) {
   (p.lane || []).map(v => upEntry(v, laneZone(v))),
   (p.tail || []).map(v => upEntry(v, tailZone(v)))
  ).filter(Boolean) : [];
+ // One message holds only so many songs. The count is of all of them.
+ S.upMore = open ? Math.max(0, (+field(p, 'upcomingCount', 'upcoming_count') || 0) - S.up.length) : 0;
  // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
  // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
  // that changes the song (those default to Next).
@@ -63,27 +98,7 @@ export function applySnapshot(p) {
  if (!seekDrag) {
   const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;
   const sameApple = !!(open && prevSong && prevSong.apple && S.cur && S.cur.key === prevKey && curSong() && curSong().apple);
-  // A different snapshot position for the same Apple item is a new sample from the core (a seek or a clock
-  // correction); an equal position is a metadata-only snapshot repeating the core's last known position.
-  const freshSample = !(sameApple && appleSample.key === S.cur.key) || appleSample.ms !== snapMs;
-  if (!open) { S.posMs = 0; S.at = now; }
-  else if (sameApple && S.playing && !S.playPending) {
-   if (prevPlaying && !prevPending) {
-    // Already running: a new sample moves the clock either way (buffer recovery can correct it down); a repeated
-    // metadata snapshot never rewinds it.
-    if (freshSample) { S.posMs = snapMs; S.at = now; }
-   } else {
-    // First confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
-    S.posMs = Math.max(snapMs, heldPos); S.at = now;
-   }
-  } else if (sameApple && S.playPending) {
-   // Hold the position while Apple Music starts; the clock does not rise before confirmation, and a new occurrence
-   // of the same item may start again from zero.
-   S.posMs = snapMs; S.at = now;
-  } else {
-   S.posMs = snapMs; S.at = now;
-  }
-  appleSample = open && S.cur && curSong() && curSong().apple ? {key: S.cur.key, ms: snapMs} : {key: null, ms: null};
+  setClock(snapMs, {apple: sameApple, playing: prevPlaying, pending: prevPending, pos: heldPos}, now);
  }
  S.shuffle = open && !!p.shuffle; S.repeat = open ? (p.repeat || 'off') : 'off';
  S.canNext = open && !!field(p, 'canNext', 'can_next'); S.hasHistory = open && !!field(p, 'hasHistory', 'has_history');
@@ -92,6 +107,7 @@ export function applySnapshot(p) {
  if (S.cur && S.cur.key !== prevKey) played(S.cur.song);
  if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
  if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
+ runPump();
  onQueueSnapshot({upKeys: prevUpKeys});
  onPlayerChange();
  trimScQueueSongs();

@@ -95,6 +95,7 @@ fn save_then_load_round_trips() {
             song_button: false,
             ..DiscordCard::default()
         },
+        online_lyrics: true,
         playlist_genres: Vec::new(),
     };
     save_prefs(&mut backend, &prefs).expect("save works");

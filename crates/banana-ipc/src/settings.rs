@@ -29,6 +29,8 @@ pub enum SettingKey {
     WatchFolders,
     /// Show the current song in Discord via the local RPC named pipe.
     Discord,
+    /// Look up lyrics on LRCLIB for a song that has none of its own.
+    OnlineLyrics,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -143,6 +145,8 @@ pub struct SettingsSnapshot {
     pub discord: bool,
     /// What the Discord card shows, whether or not it is on.
     pub discord_card: DiscordCard,
+    /// Look up lyrics on LRCLIB for a song that has none of its own.
+    pub online_lyrics: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

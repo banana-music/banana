@@ -27,6 +27,7 @@ mod apple;
 mod demo_library;
 mod listener;
 mod local;
+mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
@@ -34,6 +35,7 @@ pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
+pub use lyrics::{LyricsRequest, OnlineRequest, STARTED_MS};
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
 pub use startup::StartupRegistration;
@@ -109,6 +111,8 @@ pub struct Router {
     /// True when the build supplies a public Discord application ID for local RPC.
     discord_available: bool,
     addons: addons::Addons,
+    lyrics_request: Option<LyricsRequest>,
+    online: lyrics::Online,
 }
 
 impl std::fmt::Debug for Router {
@@ -217,6 +221,8 @@ impl Router {
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
+            lyrics_request: None,
+            online: lyrics::Online::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -430,10 +436,12 @@ impl Router {
         self.session.snapshot()
     }
 
-    /// [`Router::snapshot`] with the current song's cover, as the page gets it.
-    pub fn snapshot_with_art(&self) -> QueueSnapshot {
-        let mut snapshot = self.session.snapshot();
+    /// The current song with its cover, as the page gets it, and none of the songs after it. For Discord, which is asked
+    /// about four times a second.
+    pub fn current_with_art(&self) -> QueueSnapshot {
+        let mut snapshot = self.session.snapshot_of_current();
         self.apple_art(&mut snapshot);
+        self.addons.soundcloud_art(&mut snapshot);
         snapshot
     }
 
@@ -525,6 +533,7 @@ impl Router {
             watch_folders: self.prefs.watch_folders,
             discord: self.discord_available && self.prefs.discord,
             discord_card: self.prefs.discord_card,
+            online_lyrics: self.prefs.online_lyrics,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -714,6 +723,7 @@ impl Router {
             SettingKey::OpenAtStartup => return self.set_open_at_startup(value),
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
+            SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
             SettingKey::Discord => {
                 if !self.discord_available {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -734,7 +744,11 @@ impl Router {
                 self.shell_requests.push(ShellRequest::RescanArtwork);
             }
         }
-        vec![Outbound::Settings(self.settings_snapshot())]
+        let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
+        if key == SettingKey::OnlineLyrics && !value {
+            outbound.extend(self.drop_online_lyrics());
+        }
+        outbound
     }
 
     fn set_discord_card(
@@ -964,6 +978,7 @@ impl Router {
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
+            Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
@@ -1085,6 +1100,8 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        outbound.extend(self.soundcloud_covers());
+        self.tick_online_lyrics(now_ms);
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;
@@ -1250,8 +1267,17 @@ impl Router {
     }
 
     fn prepare_track(&self, track: TrackMeta) -> Result<TrackMeta, IpcError> {
-        if matches!(track.identity, TrackIdentity::Addon(_)) {
-            // Never the page's metadata: only what an add-on search gave the router.
+        if let TrackIdentity::SoundCloud(_) = &track.identity
+            && !self.soundcloud.enabled
+        {
+            return Err(IpcError::NotAllowed);
+        }
+        if matches!(
+            track.identity,
+            TrackIdentity::Addon(_) | TrackIdentity::SoundCloud(_)
+        ) {
+            // Never the page's metadata: only what an add-on's answer gave the router. For a SoundCloud song that is also
+            // the credit it plays with.
             return self
                 .addons
                 .allowed_track(&track.identity)
@@ -1274,10 +1300,9 @@ impl Router {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
-            // An add-on's track would need the add-on to play it, and its credit from the add-on's own answer.
-            (TrackIdentity::SoundCloud(_), _)
-            | (TrackIdentity::Local(_), HostMode::Demo)
-            | (_, HostMode::Local) => Err(IpcError::NotAllowed),
+            (TrackIdentity::Local(_), HostMode::Demo) | (_, HostMode::Local) => {
+                Err(IpcError::NotAllowed)
+            }
             _ => Ok(track),
         }
     }
@@ -1372,6 +1397,7 @@ impl Router {
 
     fn snapshot_message(&self, mut snapshot: QueueSnapshot) -> Outbound {
         self.apple_art(&mut snapshot);
+        self.addons.soundcloud_art(&mut snapshot);
         if self.mode == HostMode::Local || self.soundcloud.enabled {
             local::snapshot(snapshot)
         } else {
@@ -1429,6 +1455,9 @@ impl Router {
                 Effect::State(snapshot) => {
                     *sent_snapshot = true;
                     self.snapshot_message(snapshot)
+                }
+                Effect::Position { entry, position_ms } => {
+                    Outbound::Position { entry, position_ms }
                 }
                 Effect::Player(command) if embedded => {
                     players.push(command);

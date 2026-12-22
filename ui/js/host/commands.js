@@ -5,7 +5,7 @@ import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {route} from '../router.js';
 import {Lib, S, album, artist, isLocal, metaOf, position, save, scTrackLink, seekMarker, song, store} from '../state.js';
-import {cancelAdds, cancelRun, playLink, playNextLink} from '../soundcloud.js';
+import {cancelAdds, cancelRun, cancelWaiting, playLink, playNextLink} from '../soundcloud.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
@@ -67,7 +67,7 @@ export function onArtistPlay(payload) {
 const LIST_PART_SONGS = 200;
 // Leaves room for the envelope, the source and the number in a 64 KiB frame.
 const LIST_PART_BYTES = 60000;
-const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist'};
+const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist'};
 let listNumber = 0;
 function listParts(tracks) {
  const parts = [], encoder = new TextEncoder();
@@ -158,7 +158,7 @@ const CANCELLED_QUIET_MS = 1500;
    song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
    page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
 export const PLAY = {bounded: false};
-const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'playlist', 'album']);
+const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'scArtist', 'scAlbum', 'scPlaylist', 'playlist', 'album']);
 export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
 
 /* Actions: one surface for the UI, two engines behind it */
@@ -243,6 +243,26 @@ export const A = {
     artistPlay = {request, list, artist: src.id, ids: new Set([...queued, ...ids.map(id => metaOf(id)?.identity?.catalog)])};
     if (route.name === 'appleArtist' && route.id === src.id) renderView({keepFocus: true});
    }
+  }
+ },
+ /* The songs of a SoundCloud page, as the add-on listed them: the host has its own copy of each. They start like any other
+    list, the first one playing. Returns the list's number, for the songs of later pages. */
+ startTracks(tracks, src, shuffle = false) {
+  noteSongDirection('next');
+  PLAY.bounded = isBoundedSource(src);
+  cancelAutoplay();
+  cancelQueueJobs();
+  if (shuffle && !S.shuffle) send('setShuffle', {on: true});
+  return startList(tracks, src);
+ },
+ // Whether the list that plays, or waits behind the listener's own songs, came from `src`.
+ playsFrom(src) { return !!S.source && S.source.id === listSource(src).id; },
+ extendTracks(list, tracks) { queueListParts(list, listParts(tracks)); },
+ /* The same songs at the end of the queue, in one step with one Undo. A later part of a list says nothing. */
+ addTracks(tracks, later = false) {
+  for (const [i, part] of listParts(tracks).entries()) {
+   if (later || i) quiet(1, 'inserted', '');
+   send('insertBefore', {tracks: part, before: null});
   }
  },
  playSong(id, ctx, rowIndex) {
@@ -374,8 +394,8 @@ export const A = {
   }
   return true;
  },
- // A long Play or Add to queue still loading would fill Up next again, so Clear ends both, even while it looks empty.
- clear() { cancelAutoplay(); cancelRun(); cancelAdds(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ // A long Play or Add to queue still loading, or a SoundCloud song still waiting its turn, would fill Up next again, so Clear ends both, even while it looks empty.
+ clear() { cancelAutoplay(); cancelRun(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
@@ -420,5 +440,9 @@ export function onNotice(p) {
   }
   return;
  }
- toast(NOTICE[k.kind](k), p.undo != null ? () => send('undo', {scope: {kind: 'notice', token: p.undo}}) : null);
+ toast(NOTICE[k.kind](k), p.undo != null ? () => {
+  // Songs of a page taken back with Undo are not followed by the ones still loading.
+  if (k.kind === 'inserted') cancelAdds();
+  send('undo', {scope: {kind: 'notice', token: p.undo}});
+ } : null);
 }
