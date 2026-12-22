@@ -68,7 +68,7 @@ export function renderView(opts = {}) {
  // Until the host's library is here, the pages made from it say so instead of looking empty.
  const loading = Lib.data?.loading && ['home', 'library', 'liked'].includes(route.name);
  switch (loading ? 'loading' : route.name) {
-  case 'loading': html = '<p class="libloading" role="status">Loading your library…</p>'; break;
+  case 'loading': html = '<p class="libloading" role="status">' + (Lib.data.failed ? 'Banana could not load your library. Restart Banana to try again.' : 'Loading your library…') + '</p>'; break;
   case 'appleList': html = viewAppleList(route); break;
   case 'appleGenres': html = viewGenreGrid(); break;
   case 'library': html = viewLibrary(route); break;

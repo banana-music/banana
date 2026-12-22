@@ -5,7 +5,7 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, S, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
+import {H, Lib, S, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
@@ -152,6 +152,14 @@ export function onSettings(p) {
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
 }
 
+/* The host refused while the first library was still awaited: say so instead of loading for ever. A library that does
+   arrive later replaces this like the loading state. */
+function libraryFailed() {
+ if (!Lib.data?.loading || LIB.got || PG.gen !== null) return;
+ Lib.data.failed = true;
+ renderView({keepFocus: true});
+}
+
 export function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -221,7 +229,7 @@ export function onBridge(m) {
    case WIRE.out.artBindings: onArtBindings(m.payload); break;
    case WIRE.out.artPage: onArtPage(m.payload); break;
    case WIRE.out.artState: onArtState(m.payload); break;
-   case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
+   case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); else if (recentPull()) libraryFailed(); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
  // Any host message means delivery works now: ask again for what has not come yet.

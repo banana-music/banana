@@ -1025,6 +1025,12 @@ test('pages made from the library say it is loading until it arrives', async () 
    setRoute({ name }); renderView();
    assert.match(env.el('#view').innerHTML, /Loading your library/, name);
   }
+  // The host refusing the first request ends the wait with a plain message.
+  const { requestLibrary, onBridge, LIB } = await import('../../ui/js/host.js');
+  Object.assign(LIB, { got: false, left: 1, at: -Infinity });
+  requestLibrary();
+  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
+  assert.match(env.el('#view').innerHTML, /could not load your library/);
  } finally { resetDemo(); }
  renderView();
  assert.doesNotMatch(env.el('#view').innerHTML, /Loading your library/);
