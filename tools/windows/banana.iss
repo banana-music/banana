@@ -94,7 +94,7 @@ end;
 // Setup closes a running Banana by itself, the uninstaller does not. Ends only the copy in this folder.
 procedure StopInstalledCopy;
 var
-  Service, Found: Variant;
+  Locator, Service, Found, Copy: Variant;
   Path: String;
   I: Integer;
 begin
@@ -102,10 +102,14 @@ begin
   StringChangeEx(Path, '\', '\\', True);
   StringChangeEx(Path, '''', '\''', True);
   try
-    Service := CreateOleObject('WbemScripting.SWbemLocator').ConnectServer('.', 'root\cimv2');
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\cimv2');
     Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE ExecutablePath = ''' + Path + '''');
     for I := 0 to Found.Count - 1 do
-      Found.ItemIndex(I).Terminate();
+    begin
+      Copy := Found.ItemIndex(I);
+      Copy.Terminate();
+    end;
     if Found.Count > 0 then Sleep(1500);
   except
     Log('Could not check for a running copy: ' + GetExceptionMessage);
