@@ -6,13 +6,13 @@
 //! add-on source and id, and only the add-on can play it: without `play` it is left out, so nothing unplayable reaches
 //! the page.
 
-use crate::browse::{AddonCredit, spotify_id};
+use crate::browse::{AddonCredit, clean_date, spotify_id};
 use banana_core::{
     ids::{AddonTrackRef, TrackIdentity},
     soundcloud::Permalink,
     track::{PlainText, TrackMeta},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Text fields, in bytes.
 const MAX_TEXT_BYTES: usize = 512;
@@ -40,6 +40,34 @@ pub struct AddonTrack {
     /// The credited artists, each with the reference that opens their page. Needs `artists` in [`crate::FEATURES`].
     #[serde(default)]
     pub artists: Vec<AddonCredit>,
+    /// The day it came out, as its publisher says: `YYYY-MM-DD`, or only the month or year. Needs `trackDates` in
+    /// [`crate::FEATURES`].
+    #[serde(default)]
+    pub release_date: Option<String>,
+    /// The day it was put on the service, in the same form. Not a release date: an old song can be uploaded today. Needs
+    /// `trackDates` in [`crate::FEATURES`].
+    #[serde(default)]
+    pub upload_date: Option<String>,
+}
+
+/// The day of a track as the page gets it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderDate {
+    /// `YYYY-MM-DD`, `YYYY-MM` or `YYYY`. The host has checked that it exists.
+    pub day: String,
+    /// True when it is only the day of the upload. Left out for a release date.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub uploaded: bool,
+}
+
+/// The release date of a track, or the day of its upload when it has none. A day that does not exist counts as none and
+/// never costs the track.
+pub fn to_date(track: &AddonTrack) -> Option<ProviderDate> {
+    let date = |value: &Option<String>, uploaded| {
+        let day = clean_date(value.as_deref()?)?;
+        Some(ProviderDate { day, uploaded })
+    };
+    date(&track.release_date, false).or_else(|| date(&track.upload_date, true))
 }
 
 fn text(value: &str) -> Option<PlainText> {

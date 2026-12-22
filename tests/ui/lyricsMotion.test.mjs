@@ -158,6 +158,9 @@ test('slides run without the page, and a change during a slide goes on from wher
     assert.ok(y(frames[0]) > 52 && y(frames[0]) < 96, 'the rest of the first slide is still in it');
     assert.equal(y(frames.at(-1)), 8);
     assert.ok(frames.every((f, i) => !i || y(f) <= y(frames[i - 1])), 'it never turns back');
+    slides.length = 0; now += 5000;
+    motion.change(0, 0, true, () => { el.scrollTop = 0; });
+    assert.ok(slides.length && slides.every(s => s.options.delay === 0), 'lines that move down go together');
   } finally { performance.now = real; motion.stop(); }
 });
 
