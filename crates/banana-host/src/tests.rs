@@ -2677,6 +2677,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                     "available": false, "lock": null, "eqOn": false, "preset": "flat",
                     "steps": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                     "custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    "appleEq": "ask",
                     "normalization": "off",
                     "crossfade": false,
                     "crossfadeSecs": 6,

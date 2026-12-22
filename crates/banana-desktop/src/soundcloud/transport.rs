@@ -146,6 +146,7 @@ impl<V: Player> WidgetTransport<V> {
                 {
                     load.rev = window.rev;
                     load.next = next;
+                    self.prepare_next();
                     return None;
                 }
                 self.failed_entry = None;
@@ -470,22 +471,25 @@ impl<V: Player> WidgetTransport<V> {
     }
 
     /// Near the end of a song, loads the player of the next one. When the queue changes after that, the new next song's
-    /// takes its place.
+    /// takes its place, or none when SoundCloud does not play what comes next.
     fn prepare_next(&mut self) {
         let Some(load) = self.current.as_mut() else {
             return;
         };
-        let near_end = load.playing
+        let near_end = load.sent
+            && load.playing
             && load.duration_ms > 0
             && load.position_ms.saturating_add(PREPARE_AHEAD_MS) >= load.duration_ms;
-        if !near_end || load.next.is_none() || load.next == load.prepared {
+        let wanted = load
+            .next
+            .clone()
+            .filter(|next| near_end || load.prepared.as_ref() == Some(next));
+        if wanted == load.prepared {
             return;
         }
-        load.prepared.clone_from(&load.next);
-        if let Some(permalink) = load.next.clone() {
-            // A player that takes nothing any more is noticed by its silence.
-            self.send(&WidgetCommand::Prepare { permalink });
-        }
+        load.prepared.clone_from(&wanted);
+        // A player that takes nothing any more is noticed by its silence.
+        self.send(&WidgetCommand::Prepare { permalink: wanted });
     }
 
     fn send(&self, command: &WidgetCommand) -> bool {
@@ -579,21 +583,23 @@ mod tests {
 
     #[test]
     fn the_player_of_the_next_song_is_loaded_near_the_end_and_once() {
-        let prepared = |views: &Views| -> Vec<String> {
+        let prepared = |views: &Views| -> Vec<Option<String>> {
             let sent = views.last();
             let links = sent.iter().filter_map(|command| match command {
-                WidgetCommand::Prepare { permalink } => Some(permalink.as_str().to_owned()),
+                WidgetCommand::Prepare { permalink } => {
+                    Some(permalink.as_ref().map(|link| link.as_str().to_owned()))
+                }
                 _ => None,
             });
             links.collect()
         };
-        let (one, two) = (
+        let (link_one, link_two) = (
             "https://soundcloud.com/artist/one",
             "https://soundcloud.com/artist/two",
         );
         let (mut t, views) = playing();
         let open = |id| views.open(id);
-        assert_eq!(t.command(followed_by(1, one), open), None);
+        assert_eq!(t.command(followed_by(1, link_one), open), None);
         t.event(1, progress(1, 199_000));
         assert!(prepared(&views).is_empty(), "the length is not known yet");
         t.event(
@@ -607,13 +613,20 @@ mod tests {
         assert!(prepared(&views).is_empty(), "too early");
         t.event(1, progress(1, 185_000));
         t.event(1, progress(1, 186_000));
-        assert_eq!(prepared(&views), [one]);
-        // Another song is next now. A queue that ends here asks for nothing.
-        assert_eq!(t.command(followed_by(1, two), open), None);
-        t.event(1, progress(1, 187_000));
+        let (one, two) = (Some(link_one.to_owned()), Some(link_two.to_owned()));
+        assert_eq!(prepared(&views), std::slice::from_ref(&one));
+        // Another song is next now, then none: the player loaded ahead goes at once, and only once.
+        assert_eq!(t.command(followed_by(1, link_two), open), None);
+        assert_eq!(prepared(&views), [one.clone(), two.clone()]);
         assert_eq!(t.command(window(1, true), open), None);
         t.event(1, progress(1, 188_000));
-        assert_eq!(prepared(&views), [one, two]);
+        assert_eq!(prepared(&views), [one.clone(), two.clone(), None]);
+        // Back to an earlier place: the one that is loaded stays, but another next song waits for the end again.
+        assert_eq!(t.command(followed_by(1, link_one), open), None);
+        t.event(1, progress(1, 60_000));
+        assert_eq!(prepared(&views).len(), 4);
+        assert_eq!(t.command(followed_by(1, link_two), open), None);
+        assert_eq!(prepared(&views), [one.clone(), two, None, one, None]);
     }
 
     fn link() -> Permalink {

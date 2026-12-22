@@ -43,7 +43,8 @@
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
 - See how many more songs follow when Up next is too long to show them all.
-- Spot songs Banana added automatically by the sparkle beside them in Up next.
+- Spot songs Autoplay added by the sparkle beside them in Up next.
+- Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
@@ -103,6 +104,7 @@
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
 - Take an Apple Music favorite back with Unlike or Unfollow.
+- Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
 - Open the original track on SoundCloud.
