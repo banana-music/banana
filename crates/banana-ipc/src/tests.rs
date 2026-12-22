@@ -2115,6 +2115,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::SignedOut,
         reason: None,
         click: Some(9),
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -2124,6 +2125,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::Unavailable,
         reason: Some(AppleReason::HelperFailing),
         click: None,
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -2154,6 +2156,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::Connected,
         reason: Some(AppleReason::TokenExpiring),
         click: None,
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
