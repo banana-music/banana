@@ -1252,3 +1252,11 @@ test('a motion header that cannot be had gives way to the banner', () => withSta
  assert.match(view(), /<div class="arthead wide"><div class="heromedia"/);
  assert.doesNotMatch(view(), /art avatar|motionslot/);
 }));
+
+test('artists named before the page holds the song, or before it knows Apple is on, still link when it arrives', () => {
+  reset();
+  trackArtists([{ id: '8801', artist: '5765', artists: [{ id: '5765', name: 'The Band' }] }]);
+  snapshot(entry(1, '8801'));
+  assert.equal(firstArtist('8801'), '5765');
+  assert.match(artistLinkHtml(songOf('8801')), /data-act="go"[^>]*>The Band</);
+});

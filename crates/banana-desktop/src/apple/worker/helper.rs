@@ -4,6 +4,18 @@ use super::*;
 use banana_apple::supervisor::is_supervisor_id;
 
 impl<P: HelperPort> Worker<P> {
+    /// Asks for the playing song's artists once the catalog has a free request. The song may play for minutes, and nothing
+    /// else would ask again while it does. A request that fails is not repeated until the song plays again.
+    pub(super) fn drive_playing_artists(&mut self) {
+        let Some(id) = self.playing_artists.clone() else {
+            return;
+        };
+        self.ask_artists(vec![id.clone()]);
+        if self.artist_of.contains_key(&id) || self.artist_asked.contains(&id) {
+            self.playing_artists = None;
+        }
+    }
+
     /// Everything the worker holds for the account that is signing out: its storefront, its work in flight and the images that
     /// its searches were waiting for. Run for the page's Sign out and for a sign-out the helper reports, before any answer is
     /// settled.
@@ -69,6 +81,7 @@ impl<P: HelperPort> Worker<P> {
         self.writes.clear();
         self.artist_of.clear();
         self.artist_asked.clear();
+        self.playing_artists = None;
         self.artist_pictures.clear();
         // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
         // running finishes and is dropped by its generation.
@@ -141,6 +154,7 @@ impl<P: HelperPort> Worker<P> {
                         && id == track.id
                         && let Ok(id) = CatalogId::new(id)
                     {
+                        self.playing_artists = Some(id.clone());
                         self.artist_links_for(vec![id], out);
                     }
                 }
