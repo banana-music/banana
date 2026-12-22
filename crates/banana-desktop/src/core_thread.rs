@@ -1214,6 +1214,11 @@ fn run(
         if let Some(worker) = &online_lyrics {
             worker.allow(router.preferences().online_lyrics);
         }
+        // The list goes to the worker before the job does: an idle worker wakes on the job at once and drops one the list
+        // does not name. A song skipped meanwhile is left out, so it is not sent.
+        if let Some(worker) = &online_lyrics {
+            worker.want(router.online_lyrics_wanted());
+        }
         if let Some(request) = router.take_online_lyrics_request() {
             let entry = request.entry;
             match &online_lyrics {
@@ -1232,10 +1237,6 @@ fn run(
                     }
                 }
             }
-        }
-        // After the new request is in, so a song skipped meanwhile is not sent.
-        if let Some(worker) = &online_lyrics {
-            worker.want(router.online_lyrics_wanted());
         }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()

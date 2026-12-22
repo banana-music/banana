@@ -318,8 +318,9 @@ mod wave5_local {
         router.finish_online_lyrics(first, Ok(None));
         let old = read_and_take(&mut router, 1).entry;
         ui(&mut router, "playNext", json!({"track": play(2)}));
-        router.tick(250);
+        // No tick yet: a lookup still waiting in the worker must not be sent for the old next song.
         assert!(!router.online_lyrics_wanted().contains(&old));
+        router.tick(250);
         let new = read_and_take(&mut router, 2).entry;
         assert_eq!(router.online_lyrics_wanted(), [new]);
     }

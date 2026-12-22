@@ -141,7 +141,11 @@ impl Router {
     }
 
     /// The entries a lookup may still be sent for. The shell drops any other one that is still waiting to go.
-    pub fn online_lyrics_wanted(&self) -> Vec<EntryId> {
+    pub fn online_lyrics_wanted(&mut self) -> Vec<EntryId> {
+        // The queue may have moved since the last tick.
+        if let Some(around) = self.around() {
+            self.keep_around(&around);
+        }
         self.lookups
             .songs
             .iter()
