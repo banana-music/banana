@@ -36,6 +36,8 @@ With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to 
 
 The page asks the app once per queue entry, and only while a view is open. Each view keeps one element, so a redraw of the panel does not lose its scroll position or focus. Synced lyrics follow the playback clock, and clicking a line seeks to it. Scrolling by hand stops the following for a few seconds. With Reduce motion on, the view jumps instead of gliding.
 
+In full screen, synced lyrics get a mode of their own: the player leaves and only the line being sung shows (`player/fullscreenLyrics.js`). `logic/fullscreenLyricsMotion.js` is the design's own code and returns every letter's look for a place in the song, so change the motion there and nowhere else. `logic/fullscreenLyricsLines.js` prepares the lines: it splits them into letters, or into whole words where the letters of a script join. Lyrics without times keep the list beside the cover, and so do SoundCloud songs, whose uploader and logo must stay in sight. Esc closes Up next when focus is in it, then this mode, then full screen.
+
 A local song's lyrics come from the file's tags or a `.lrc` file with the same name beside it. With **Find lyrics online** on (Settings, Playback; off by default) other songs are looked up on LRCLIB as soon as they play, and the next song in Up next ahead of time, so lyrics are usually there when the view opens. The view says while it is looking and when LRCLIB cannot be reached, and credits LRCLIB under lyrics from there.
 
 ## Talking to the host

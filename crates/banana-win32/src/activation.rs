@@ -13,7 +13,7 @@ use tao::event_loop::EventLoopBuilder;
 #[cfg(windows)]
 use tao::platform::windows::EventLoopBuilderExtWindows;
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{MSG, RegisterWindowMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{MSG, RegisterWindowMessageW, WM_CLOSE};
 #[cfg(windows)]
 use windows::core::HSTRING;
 
@@ -101,6 +101,11 @@ pub unsafe fn is_message(raw: *const c_void, id: u32) -> bool {
 /// when the message id matches `message_id`. Every other message returns
 /// `false`. An id of `0` never matches, so a failed registration is inert.
 ///
+/// A tao builder holds one message hook, so this one also reports each
+/// `WM_CLOSE` taken from the queue to `on_posted_close` with its window.
+/// Another program posts it; a close button or Alt+F4 sends it to the window,
+/// which never passes here. The message is still dispatched.
+///
 /// This is the supported way for the desktop shell to watch for the
 /// activation message: the raw `MSG` pointer stays inside this crate.
 ///
@@ -115,6 +120,7 @@ pub unsafe fn is_message(raw: *const c_void, id: u32) -> bool {
 ///             let _ = proxy.send_event(UserEvent::Activate);
 ///         }
 ///     },
+///     |window| posted_close.set(Some(window)),
 /// );
 /// let mut event_loop = builder.build();
 /// let _ = slot.set(event_loop.create_proxy());
@@ -125,6 +131,7 @@ pub fn install_activation_hook<T: 'static>(
     builder: &mut EventLoopBuilder<T>,
     message_id: u32,
     mut on_activate: impl FnMut() + 'static,
+    mut on_posted_close: impl FnMut(isize) + 'static,
 ) {
     builder.with_msg_hook(move |raw| {
         // SAFETY: tao calls this hook with a pointer to the stack MSG it is
@@ -133,10 +140,15 @@ pub fn install_activation_hook<T: 'static>(
         // through is_message is sound.
         if unsafe { is_message(raw, message_id) } {
             on_activate();
-            true
-        } else {
-            false
+            return true;
         }
+        // SAFETY: the same pointer, under the same contract as above.
+        if let Some(message) = unsafe { raw.cast::<MSG>().as_ref() }
+            && message.message == WM_CLOSE
+        {
+            on_posted_close(message.hwnd.0 as isize);
+        }
+        false
     });
 }
 
@@ -148,6 +160,7 @@ pub fn install_activation_hook<B>(
     builder: &mut B,
     message_id: u32,
     on_activate: impl FnMut() + 'static,
+    on_posted_close: impl FnMut(isize) + 'static,
 ) {
-    let _ = (builder, message_id, on_activate);
+    let _ = (builder, message_id, on_activate, on_posted_close);
 }

@@ -312,6 +312,108 @@ mod wave5_local {
         assert!(router.take_online_lyrics_request().is_none());
     }
 
+    /// A playing local song with no lyrics of its own, and the three switches of the card's lyrics on.
+    fn card_with_lyrics() -> (Router, banana_core::ids::EntryId) {
+        let (mut router, entry) = playing_without_lyrics(true);
+        router.enable_discord();
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "discord", "value": true}),
+        );
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "discordCard", "value": {"liveLyrics": true}}),
+        );
+        (router, entry)
+    }
+
+    #[test]
+    fn the_card_gets_lyrics_with_no_view_open_and_tells_the_page_nothing() {
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        assert!(router.finish_lyrics(entry, None, names()).is_empty());
+        router.take_online_lyrics_request().expect("due at once");
+        let found = banana_core::lyrics::Lyrics {
+            source: banana_core::lyrics::LyricsSource::Lrclib,
+            text: banana_core::lyrics::LyricsText::Plain(vec!["A made up line".into()]),
+        };
+        assert!(
+            router
+                .finish_online_lyrics(entry, Ok(Some(found)))
+                .is_empty()
+        );
+        assert!(router.card_lyrics().is_some());
+        // Opening lyrics then shows them without a second lookup.
+        let shown = ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        assert_eq!(said(&shown), Some(None));
+        assert!(router.take_lyrics_request().is_none());
+    }
+
+    #[test]
+    fn with_online_lyrics_off_the_card_keeps_only_the_songs_own_lines() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText};
+        let made_up = |source| Lyrics {
+            source,
+            text: LyricsText::Plain(vec!["A made up line".into()]),
+        };
+        let off = |router: &mut Router| {
+            ui(
+                router,
+                "setSetting",
+                json!({"key": "onlineLyrics", "value": false}),
+            );
+        };
+
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        router.finish_lyrics(entry, None, names());
+        router.take_online_lyrics_request().expect("due");
+        router.finish_online_lyrics(entry, Ok(Some(made_up(LyricsSource::Lrclib))));
+        assert!(router.card_lyrics().is_some());
+        off(&mut router);
+        assert!(router.card_lyrics().is_none());
+
+        // With the switch off from the start, the card still has the song's own file read.
+        let (mut router, entry) = card_with_lyrics();
+        off(&mut router);
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file");
+        router.finish_lyrics(entry, Some(made_up(LyricsSource::Tags)), names());
+        assert!(router.card_lyrics().is_some());
+        assert!(router.take_online_lyrics_request().is_none());
+    }
+
+    #[test]
+    fn the_card_shows_nothing_once_discord_or_live_lyrics_is_off() {
+        for (key, value) in [
+            ("discord", json!(false)),
+            ("discordCard", json!({"liveLyrics": false})),
+        ] {
+            let (mut router, entry) = card_with_lyrics();
+            router.tick(0);
+            router.take_lyrics_request().expect("its own file first");
+            router.finish_lyrics(
+                entry,
+                Some(banana_core::lyrics::Lyrics {
+                    source: banana_core::lyrics::LyricsSource::Tags,
+                    text: banana_core::lyrics::LyricsText::Plain(vec!["A made up line".into()]),
+                }),
+                names(),
+            );
+            assert!(router.card_lyrics().is_some(), "{key}");
+            ui(
+                &mut router,
+                "setSetting",
+                json!({"key": key, "value": value}),
+            );
+            assert!(router.card_lyrics().is_none(), "{key}");
+        }
+    }
+
     #[test]
     fn a_changed_up_next_looks_up_the_new_next_song_and_drops_the_old_one() {
         let mut router = playing_a_collection();
@@ -2561,7 +2663,8 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "discord": false,
                 "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
                                 "memberName": "song", "whenPaused": "show", "cover": true,
-                                "bananaButton": true, "songButton": true, "openSongIn": "match"},
+                                "bananaButton": true, "songButton": true, "openSongIn": "match",
+                                "liveLyrics": false},
                 "onlineLyrics": false,
                 "volume": 70,
                 "muted": false,

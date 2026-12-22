@@ -1,7 +1,8 @@
 //! Lyrics for the song playing and, when online lyrics are on, the one after it. The router does no I/O: it queues a
 //! local song for the shell to read, and a song with no lyrics of its own for the shell to look up. The song that starts
 //! is looked up at once, with lyrics open or closed, and the next one as soon as that has its answer. The page gets an
-//! answer only for the current entry, and only once it has asked.
+//! answer only for the current entry, and only once it has asked. The Discord card with live lyrics on reads the same
+//! answers, and has the song's own lyrics read while online lyrics are off.
 
 use super::{HostMode, Router};
 use banana_core::ids::{EntryId, LocalId, TrackIdentity};
@@ -94,6 +95,25 @@ impl Router {
         self.reply(entry)
     }
 
+    /// True while the Discord card shows lyrics: Discord status, Live lyrics and a build that can reach Discord.
+    pub fn card_wants_lyrics(&self) -> bool {
+        self.discord_available
+            && self.prefs.discord
+            && self.prefs.discord_card.live_lyrics
+            && self.mode != HostMode::Demo
+    }
+
+    /// The lyrics the Discord card may show for the current song.
+    pub fn card_lyrics(&self) -> Option<&Lyrics> {
+        if !self.card_wants_lyrics() {
+            return None;
+        }
+        match self.lookups.stage(self.around()?.current.0) {
+            Some(Stage::Ready(lyrics)) => lyrics.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The newest local song whose lyrics are to be read, once.
     pub fn take_lyrics_request(&mut self) -> Option<LyricsRequest> {
         self.lyrics_request.take()
@@ -177,7 +197,8 @@ impl Router {
 
     /// Looks up the current song, and after it the next one. Called on every tick and after every answer.
     pub(super) fn tick_online_lyrics(&mut self) {
-        if !self.prefs.online_lyrics && self.lookups.songs.is_empty() {
+        let card = self.card_wants_lyrics();
+        if !self.prefs.online_lyrics && !card && self.lookups.songs.is_empty() {
             return;
         }
         let Some(around) = self.around() else {
@@ -187,10 +208,14 @@ impl Router {
         };
         self.keep_around(&around);
         // A paused queue, such as one restored at start, sends nothing until it plays or the page asks.
+        let current = around.current.0;
         if !self.prefs.online_lyrics || self.mode == HostMode::Demo || !around.playing {
+            // With online lyrics off nothing can be sent, so the card's song has its own lyrics read all the same.
+            if card && !self.prefs.online_lyrics && self.lookups.stage(current).is_none() {
+                self.start(current, &around.current.1);
+            }
             return;
         }
-        let current = around.current.0;
         match self.lookups.stage(current) {
             None => self.start(current, &around.current.1),
             Some(Stage::Ready(_) | Stage::Failed) => {

@@ -243,7 +243,11 @@ function createView(variant) {
 
 export const panelLyrics = createView('np'), fullLyrics = createView('fs');
 const views = [panelLyrics, fullLyrics];
-function redraw() { for (const view of views) view.update(); }
+/* What the song playing has, for a view that draws it itself (fullscreenLyrics.js). */
+export const lyricsNow = () => ({status: song.status, data: song.data, version: song.version});
+const watchers = new Set();
+export const whenLyricsChange = f => { watchers.add(f); };
+function redraw() { for (const view of views) view.update(); for (const f of watchers) f(); }
 
 let clock = 0;
 /* The clock runs only while a view is open: it moves the highlight to the next line. */
