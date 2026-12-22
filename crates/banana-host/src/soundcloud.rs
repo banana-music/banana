@@ -554,6 +554,7 @@ mod tests {
             source: "soundcloud".into(),
             query_id,
             tracks,
+            dates: Vec::new(),
             next: None,
             partial: false,
             failed: false,
