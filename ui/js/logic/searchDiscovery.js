@@ -1,3 +1,4 @@
+import {plain, plainWords} from './searchText.js';
 /* Search field tags, local genre browsing and real-data suggestions.
    Everything here is derived from fields Banana already has (local library metadata or Apple browse results).
    There is no lyrics source in Banana, so a `lyrics:` tag is reported as unavailable instead of faking matches. */
@@ -8,9 +9,8 @@ export const FIELD_TAGS = [
  {field: 'genre', example: 'genre:Disco'},
  {field: 'year', example: 'year:2013'}
 ];
-export const fold = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
- .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const words = s => fold(s).split(' ').filter(Boolean);
+export const fold = s => plain(s ?? '');
+const words = s => plainWords(s ?? '');
 const wordHit = (word, query) => word === query || word.startsWith(query);
 const TAGS = 'artist|album|title|genre|year|lyrics';
 const NEXT = '(?:' + TAGS + ')\\s*:';
