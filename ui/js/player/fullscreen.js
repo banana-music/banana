@@ -19,7 +19,7 @@ import {curFixButtons} from './bar.js';
 import {fullLyrics} from './lyrics.js';
 import {clearLineMode, lineModeOn, stopLineMode, syncLineMode} from './fullscreenLyrics.js';
 import {bigCoverArt} from './cover.js';
-import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upRowHtml, upScroll, upShown} from './nowplaying.js';
+import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMoreHtml, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
 import {miniActive} from './mini.js';
@@ -133,7 +133,7 @@ export function toolsHtml() {
 export function queueHtml() {
  const up = S.up.slice(0, upShown.fs);
  return '<div class="fs-qhead"><h3 id="fsqh">Up next</h3>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '<button class="iconbtn" data-act="fsQueue" aria-label="Close Up next" title="Close">' + icon('x', 2) + '</button></div>' +
-  '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued. Songs you play next show up here.') + '</div>') + '</div>';
+  '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued. Songs you play next show up here.') + '</div>') + '</div>';
 }
 const fromText = () => S.cur && S.source && S.source.title ? 'Playing from ' + S.source.title : S.cur ? '' : 'Nothing playing';
 
@@ -182,7 +182,7 @@ function drawFullscreen(r) {
  if (q) {
   q.hidden = !queueOpen;
   if (queueOpen) {
-   const qk = JSON.stringify([autoplayNotice(), ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
+   const qk = JSON.stringify([autoplayNotice(), S.upMore, ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
    const covers = S.up.map(e => artKey(songCover(e.song).art)).join('|');
    if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); paintQueue(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
    cache.covers = covers;
