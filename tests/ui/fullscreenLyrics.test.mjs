@@ -189,7 +189,7 @@ test('hidden controls give up the focus to the Lyrics button', () => {
   parts.main.children = [];
 });
 
-test('the top bar rests after 2.5 s, not under focus, Up next or a menu, and a move or a key brings it back', () => {
+test('the top bar rests after 2.5 s, not under focus, Up next or a menu, and a move, a tap or a key brings it back', () => {
   move(10, 10); pass(2400);
   assert.equal(has('fsl-idle'), false);
   pass(200);
@@ -204,8 +204,12 @@ test('the top bar rests after 2.5 s, not under focus, Up next or a menu, and a m
   assert.equal(has('fsl-idle'), false);
   focusInTop = null; pass(600);
   assert.equal(has('fsl-idle'), true);
-  for (const f of handlers.get('keydown')) f({ key: 'Shift' });
-  assert.equal(has('fsl-idle'), false);
+  for (const type of ['keydown', 'pointerdown']) {
+    assert.equal(has('fsl-idle'), true, type);
+    for (const f of handlers.get(type)) f({ key: 'Shift', type, target: root });
+    assert.equal(has('fsl-idle'), false, type);
+    pass(2600);
+  }
   fs.toggleFsLyrics(false); pass(5000);
   assert.equal(has('fsl-idle'), false, 'only while the mode is on');
 });

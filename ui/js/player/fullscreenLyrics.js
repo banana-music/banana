@@ -240,7 +240,7 @@ function watchSize() {
 }
 
 /* ---------- The top bar while the mode is on ----------
-   It and the cursor go after IDLE_MS without a mouse move or a key, and never from under a keyboard focus, an open Up next, a
+   It and the cursor go after IDLE_MS without a mouse move, a press or a key, and never from under a keyboard focus, an open Up next, a
    menu or a dialog. */
 function busy() {
  const top = part('.fs-top'), menu = $('#menu'), queue = part('[data-fs="queue"]');
@@ -264,6 +264,8 @@ document.addEventListener('pointermove', e => {
  seenX = e.screenX; seenY = e.screenY;
  stir();
 }, {passive: true, capture: true});
+// A tap on a touch screen moves nothing.
+document.addEventListener('pointerdown', stir, {passive: true, capture: true});
 document.addEventListener('keydown', stir, true);
 document.addEventListener('focusin', stir, true);
 
