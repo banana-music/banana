@@ -113,9 +113,9 @@ export const BROWSE_LINES = {
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
- sources: {pc: 'On this PC', apple: 'Apple Music'},
+ sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
  sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
- filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music'},
+ filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
  sourceLabel: 'Library source',
  sectionLabel: 'Apple Music library',
  filterLabel: 'Liked songs source',
@@ -149,6 +149,29 @@ export const LIBRARY_LINES = {
  detailsLoading: 'Loading Apple Music',
  playlistSub: 'Apple Music'
 };
+
+/* The signed-in SoundCloud account on Library, Liked songs and the sidebar. */
+export const SC_LIBRARY_LINES = {
+ sectionLabel: 'SoundCloud library',
+ likesNote: 'Your likes on SoundCloud',
+ ownPlaylists: 'Your playlists',
+ likedPlaylists: 'Liked playlists',
+ loading: 'Loading from SoundCloud',
+ loadingMore: 'Loading more...',
+ signedOut: 'SoundCloud isn\'t connected.',
+ noLikes: 'No liked songs on SoundCloud yet.',
+ noPlaylists: 'You have no playlists on SoundCloud yet.',
+ noLikedPlaylists: 'You haven\'t liked a playlist on SoundCloud yet.',
+ noArtists: 'You don\'t follow anyone on SoundCloud yet.'
+};
+/* Why a list of that account could not be loaded. */
+const SC_LIBRARY_WHY = {
+ offline: 'Couldn\'t reach SoundCloud. Check your connection.',
+ rateLimited: 'SoundCloud asked Banana to slow down. Try again in a few minutes.',
+ timedOut: 'SoundCloud didn\'t answer in time.',
+ signedOut: 'SoundCloud no longer accepts this sign-in. Disconnect it in Settings, then sign in again.'
+};
+export const scLibraryWhy = code => Object.hasOwn(SC_LIBRARY_WHY, code) ? SC_LIBRARY_WHY[code] : 'Couldn\'t load this from SoundCloud.';
 
 /* Which failure codes get which line: offline and expired have their own, the rest are a scoped Retry. */
 export const browseError = code => code === 'offline' ? 'offline' : code === 'expired' ? 'expired' : code === 'forbidden' ? 'forbidden' : 'failed';

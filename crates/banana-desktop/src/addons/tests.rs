@@ -249,7 +249,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "browseTracks", "account", "play"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "browseTracks", "account", "play", "library"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -1441,6 +1441,9 @@ mod signin_window_tests;
 
 #[path = "browse_tests.rs"]
 mod browse_tests;
+
+#[path = "library_tests.rs"]
+mod library_tests;
 
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {

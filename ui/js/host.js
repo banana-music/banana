@@ -17,6 +17,7 @@ import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
+import {onProviderLibrary} from './scLibrary.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
@@ -202,6 +203,7 @@ export function onBridge(m) {
    case 'providerBrowseArt': onProviderBrowseArt(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
+   case 'providerLibrary': onProviderLibrary(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',
    //   account?: display name only, never an email or token (max 64 characters),

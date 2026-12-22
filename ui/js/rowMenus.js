@@ -216,18 +216,18 @@ export function runArtistPick(target, pick) {
  if (pick === 'openExternal' && link) return openExternalUrl(link);
  return false;
 }
-export function openScCollectionContextMenu(btn, rawRef, rawArtistRef) {
+export function openScCollectionContextMenu(btn, rawRef, rawArtistRef, at = null, returnTo = btn) {
  const ref = scSetLink(rawRef);
  if (!ref) return false;
  const artistRef = scUserLink(rawArtistRef);
  const items = [];
  if (artistRef && canProviderBrowse('soundcloud')) items.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
  items.push({id: 'copyLink', label: 'Copy SoundCloud link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
- openAt(btn || null, null, items, pick => {
+ openAt(btn || null, at, items, pick => {
   if (pick === 'artist' && artistRef) go({name: 'scArtist', id: artistRef});
   else if (pick === 'copyLink') copyText(ref).then(ok => toast(ok ? 'Copied SoundCloud link' : 'Couldn\'t copy to clipboard.'));
   else if (pick === 'openExternal') openExternalUrl(ref);
- }, btn || null);
+ }, returnTo || null);
  return true;
 }
 /* More on a Spotify album page. */
@@ -293,6 +293,9 @@ export function openContextMenuFor(el, at, opts = {}) {
   const songOpts = {appleRow, playable: !unavailable && (!appleRow || appleRow.item.availability === 'playable'), btn, returnTo: wantedReturn || btn || songEl};
   return openSongContextMenu(id, at, playlistEdit ? {...songOpts, playlistEdit} : songOpts);
  }
+ // A playlist of the signed-in SoundCloud account, in the sidebar.
+ const scRow = typeof el.closest === 'function' ? el.closest('.plrow[data-route="scCollection"]') : null;
+ if (scRow) return openScCollectionContextMenu(null, scRow.dataset.id, null, at, scRow);
  const list = localPlaylistTarget(el);
  if (list) return openLocalPlaylistContextMenu(list.id, at, {btn, returnTo: wantedReturn || btn || list.anchor});
  return false;
