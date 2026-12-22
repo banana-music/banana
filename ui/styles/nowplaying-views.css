@@ -21,6 +21,8 @@
 .fs-breath{position:absolute;inset:0;animation:fsBreathe 4.8s ease-in-out infinite}
 .fs-copy{position:absolute;aspect-ratio:1;overflow:hidden}
 .fs-copy canvas,.fs-copy svg{display:block;width:100%;height:100%}
+/* The old picture over the new one during a crossfade (crossfadeBlend.js), inside the copy: one blur, one drift. */
+.fs-old{position:absolute;inset:0}
 .fs-copy.c1{left:-20%;top:-30%;width:90%;filter:blur(90px) saturate(1.5);opacity:.8;animation:fsDrift1 46s ease-in-out infinite alternate}
 .fs-copy.c2{right:-25%;top:-10%;width:85%;filter:blur(100px) saturate(1.5);opacity:.7;transform:rotate(180deg) scale(1.1);animation:fsDrift2 58s ease-in-out infinite alternate}
 .fs-copy.c3{left:10%;bottom:-60%;width:100%;filter:blur(110px) saturate(1.4);opacity:.6;transform:rotate(90deg);animation:fsDrift3 38s ease-in-out infinite alternate}
@@ -53,9 +55,10 @@
 .fs-art .art,.fs-art .fsart{position:relative;width:100%;height:100%;border-radius:22px;box-shadow:0 40px 100px rgba(0,0,0,.55)}
 /* The glow, in the cover's most saturated colour (--fs-glow), breathes with the background. Its peak is drawn once; the breath
    only fades and grows it (filter and transform). */
-.fs-art::before{content:"";position:absolute;inset:0;border-radius:22px;box-shadow:0 0 90px rgb(var(--fs-glow) / .16);filter:opacity(.375);transform:scale(.985);animation:fsGlow 4.8s ease-in-out infinite;pointer-events:none}
+.fs-art::before,.fs-oldglow::before{content:"";position:absolute;inset:0;border-radius:22px;box-shadow:0 0 90px rgb(var(--fs-glow) / .16);filter:opacity(.375);transform:scale(.985);animation:fsGlow 4.8s ease-in-out infinite;pointer-events:none}
+.fs-oldglow{position:absolute;inset:0;pointer-events:none}
 @keyframes fsGlow{0%,100%{filter:opacity(.375);transform:scale(.985)}50%{filter:opacity(1);transform:scale(1.015)}}
-.fs.fs-live .fs-art::before{animation:none;filter:opacity(calc(.375 + .625 * var(--fs-b,0)));transform:scale(calc(.985 + .03 * var(--fs-b,0)))}
+.fs.fs-live .fs-art::before,.fs.fs-live .fs-oldglow::before{animation:none;filter:opacity(calc(.375 + .625 * var(--fs-b,0)));transform:scale(calc(.985 + .03 * var(--fs-b,0)))}
 .fs-art .blank{display:grid;place-items:center;background:#2A2620}
 .fs-art .blank svg{width:96px;height:58px;opacity:.5}
 .fs-side{width:100%;max-width:620px;display:flex;flex-direction:column;gap:34px;min-width:0}
@@ -163,6 +166,6 @@ html.mini-mode section.mini:not([hidden]){display:flex}
 /* Reduced motion: the background is a still, blurred cover, the breath and glow rest, and the wave mark stands still at full height
    (screen 06), whatever the song had set. */
 .reduce-motion .fs .fs-breath{filter:none!important}
-.reduce-motion .fs .fs-art::before{filter:opacity(.375)!important;transform:none!important}
+.reduce-motion .fs .fs-art::before,.reduce-motion .fs .fs-oldglow::before{filter:opacity(.375)!important;transform:none!important}
 .reduce-motion .fs .fs-wave i{transform:none!important}
 @media (prefers-reduced-motion:reduce){.fs .fs-breath{filter:none!important}.fs .fs-art::before{filter:opacity(.375)!important;transform:none!important}.fs .fs-wave i{transform:none!important}}

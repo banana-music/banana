@@ -800,6 +800,47 @@ fn a_buffered_song_removed_by_listener_is_reconstructed_from_previous_window() {
     );
 }
 
+/// The engine says that a song fades in just before it starts, so the first snapshot of that song already has it.
+#[test]
+fn the_snapshot_says_for_how_long_the_current_song_fades_in() {
+    let fading = |s: &Session| match s.snapshot() {
+        QueueSnapshot::Open { crossfade_ms, .. } => crossfade_ms,
+        QueueSnapshot::Locked { .. } => panic!("open"),
+    };
+    let report = |entry, duration_ms| Input::Player(PlayerReport::Crossfade { entry, duration_ms });
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    let (a, b, c) = (
+        s.queue.current.as_ref().unwrap().id,
+        s.queue.lane[0].id,
+        s.queue.lane[1].id,
+    );
+    s.handle(Input::Player(PlayerReport::Ended { entry: a }));
+    assert!(s.handle(report(b, 6_000)).is_empty(), "not current yet");
+    let effects = s.handle(Input::Player(PlayerReport::Started { entry: b }));
+    assert!(matches!(
+        effects[0],
+        Effect::State(QueueSnapshot::Open {
+            crossfade_ms: Some(6_000),
+            position_ms: 0,
+            ..
+        })
+    ));
+    command(&mut s, Command::TogglePlay);
+    assert_eq!(fading(&s), Some(6_000), "a pause holds it");
+    assert!(s.handle(report(a, 0)).is_empty(), "another song");
+    assert_eq!(s.handle(report(b, 0)).len(), 1);
+    assert_eq!(fading(&s), None, "the mix is over");
+    // A seek ends it at once, and so does another song.
+    s.handle(report(b, 6_000));
+    command(&mut s, Command::SeekCommit { position_ms: 900 });
+    assert_eq!(fading(&s), None);
+    s.handle(report(b, 6_000));
+    command(&mut s, Command::Next);
+    assert_eq!(s.queue.current.as_ref().unwrap().id, c);
+    assert_eq!(fading(&s), None);
+}
+
 #[test]
 fn unexpected_started_leaves_entries_ahead_of_it_in_their_groups() {
     let mut s = session();
