@@ -503,6 +503,10 @@ fn a_missing_folder_keeps_its_songs_until_it_returns_or_is_removed() {
     let again = scan(&roots, &loaded, &art, &cancel, |_| {});
     assert_eq!(again.library, away.library);
 
+    // The artwork cache is cleared before any scan noticed the folder had gone.
+    let cleared = scan(&roots, &first.cache.without_art(), &art, &cancel, |_| {});
+    assert_eq!(cleared.library.songs.len(), 2);
+
     // Removed in Settings: its songs go.
     let removed = scan(
         std::slice::from_ref(&here),

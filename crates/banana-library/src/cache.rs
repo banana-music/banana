@@ -170,29 +170,16 @@ impl ScanCache {
         &self.missing
     }
 
-    /// Only the folders that cannot be reached, for a rebuild that would otherwise forget their songs. Their files are
-    /// read again once they return.
+    /// The songs alone, without their artwork, for a rebuild of the art cache that must not forget a folder that is away,
+    /// whether or not a scan has noticed yet. Every file is read again when it can be.
     #[must_use]
-    pub fn keep_missing(&self) -> Self {
-        let mut kept = Self::default();
-        for listed in &self.missing {
-            if let Some(root) = self.aliases.get(listed) {
-                kept.roots.push(root.clone());
-                kept.aliases.insert(listed.clone(), root.clone());
-            }
+    pub fn without_art(&self) -> Self {
+        let mut kept = self.clone();
+        kept.records.retain(|_, record| record.track.is_ok());
+        for record in kept.records.values_mut() {
+            record.tags_read = 0;
+            record.folder_art = None;
         }
-        kept.roots.sort_unstable();
-        kept.missing = self.missing.clone();
-        kept.records = self
-            .records
-            .iter()
-            .filter(|(path, _)| kept.roots.iter().any(|root| path.starts_with(root)))
-            .map(|(path, record)| {
-                let mut record = record.clone();
-                record.tags_read = 0;
-                (path.clone(), record)
-            })
-            .collect();
         kept
     }
 

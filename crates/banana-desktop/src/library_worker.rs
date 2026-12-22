@@ -756,7 +756,7 @@ impl LibraryRuntime {
     pub fn clear_art(&mut self) -> io::Result<()> {
         let cleared = clear_art_dir(&self.art_dir);
         self.indexes.clear_art();
-        self.cache = self.cache.keep_missing();
+        self.cache = self.cache.without_art();
         self.rescan();
         cleared
     }
