@@ -65,7 +65,7 @@ mod desktop {
     use banana_win32::Win32InstanceGuard;
     use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
-    use banana_win32::window_chrome;
+    use banana_win32::window_chrome::{self, Frame};
     use std::{
         borrow::Cow,
         cell::{Cell, OnceCell},
@@ -102,6 +102,7 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
+        SoundCloudOutput(banana_playback::WebOutput),
         /// From the SoundCloud player view with this number.
         SoundCloudSignal(u32, WidgetSignal),
         SoundCloudList(banana_host::ListRequest),
@@ -131,9 +132,7 @@ mod desktop {
             media_keys: bool,
         },
         /// The page switched between its dark and light theme; paint the native frame and window brush to match.
-        WindowTheme {
-            light: bool,
-        },
+        WindowTheme(Frame),
         /// The page entered or left the compact mini player, or changed whether it stays on top.
         WindowMode(WindowMode),
         /// Open the folder picker; carries the saved folders to check the pick against.
@@ -164,7 +163,7 @@ mod desktop {
         }
     }
 
-    /// Opens a checked SoundCloud link in the user's default browser, never in a
+    /// Opens a checked external link in the user's default browser, never in a
     /// Banana window. At most one a second, so a page cannot flood the browser.
     fn open_link(link: &str, last: &mut Option<Instant>) {
         let Some(link) = config::external_link(link) else {
@@ -173,21 +172,10 @@ mod desktop {
         if !link_allowed_now(last) {
             return;
         }
-        // explorer.exe hands an https URL to the default browser. The path is
-        // absolute so PATH cannot pick another program, and the link is one
-        // argument made of URL-safe ASCII only.
-        let Some(windows) = std::env::var_os("SystemRoot") else {
-            log("link open unavailable");
-            return;
-        };
-        // Rule: any process Banana starts goes through `banana_win32::spawn_in_job` or holds `spawn_guard`, so the helper's pipe
-        // ends are never inheritable while another spawn runs. This is the only other runtime spawn. The rule covers the runtime
-        // code of every crate and the test code of every crate that depends on banana-win32; banana-win32's spawn tests check
-        // it, and the guard must be a named binding (`let _ =` drops it at once).
+        // Hand the checked HTTPS URL straight to the shell (ShellExecuteW), as
+        // `open_sign_in` does, instead of spawning explorer.exe.
         let spawn_guard = banana_win32::spawn_guard();
-        let opened = std::process::Command::new(Path::new(&windows).join("explorer.exe"))
-            .arg(link)
-            .spawn();
+        let opened = banana_win32::open_https_url(link);
         drop(spawn_guard);
         if opened.is_err() {
             log("link open failed");
@@ -290,7 +278,7 @@ mod desktop {
         /// The color themes found at this start.
         themes: InstalledThemes,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
-        light: bool,
+        frame: Frame,
         /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
     }
@@ -338,7 +326,7 @@ mod desktop {
             let saved = self.saved.clone();
             let themes = self.themes.clone();
             let link_proxy = self.proxy.clone();
-            let background = window_chrome::for_theme(self.light).background;
+            let background = window_chrome::for_theme(self.frame).background;
             let window = self.modes.active_window(&self.window);
             let webview = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(background)
@@ -409,7 +397,7 @@ mod desktop {
                             &core,
                             move |frame| {
                                 let _ = local_proxy.send_event(match frame {
-                                    LocalFrame::Theme(light) => UserEvent::WindowTheme { light },
+                                    LocalFrame::Theme(frame) => UserEvent::WindowTheme(frame),
                                     LocalFrame::Window(mode) => UserEvent::WindowMode(mode),
                                 });
                             },
@@ -456,13 +444,13 @@ mod desktop {
 
         /// Paints the native caption/frame, rounded corners and window/webview brush with the page's theme, so no
         /// mismatched strip shows around the edges in either theme.
-        fn apply_window_theme(&mut self, light: bool) {
-            self.light = light;
-            let background = window_chrome::for_theme(light).background;
-            window_chrome::apply(&self.window, light);
+        fn apply_window_theme(&mut self, frame: Frame) {
+            self.frame = frame;
+            let background = window_chrome::for_theme(frame).background;
+            window_chrome::apply(&self.window, frame);
             self.window.set_background_color(Some(background));
             if let Some(mini) = self.modes.mini() {
-                window_chrome::apply(mini, light);
+                window_chrome::apply(mini, frame);
                 mini.set_background_color(Some(background));
             }
             if let Some(webview) = &self.webview {
@@ -497,7 +485,7 @@ mod desktop {
             };
             let result = (|| {
                 if mode.mini {
-                    self.modes.ensure_mini(target, &self.window, self.light)?;
+                    self.modes.ensure_mini(target, &self.window, self.frame)?;
                     if self.mini_taskbar.is_none()
                         && let Some(mini) = self.modes.mini()
                     {
@@ -674,10 +662,11 @@ mod desktop {
         id: u32,
         target: &EventLoopWindowTarget<UserEvent>,
         app_dir: &Path,
+        device: bool,
         proxy: &EventLoopProxy<UserEvent>,
     ) -> Option<WidgetView> {
         let proxy = proxy.clone();
-        WidgetView::new(target, app_dir, move |signal| {
+        WidgetView::new(target, app_dir, device, move |signal| {
             let _ = proxy.send_event(UserEvent::SoundCloudSignal(id, signal));
         })
         .ok()
@@ -817,6 +806,7 @@ mod desktop {
         let mut keep_in_tray = prefs.close_to_tray;
         let start_media_keys = prefs.media_keys;
         let mut soundcloud = WidgetTransport::new(prefs.volume, prefs.muted);
+        banana_desktop::soundcloud::windows::clear_device_profiles(&app_dir);
 
         let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
         let slot: Rc<OnceCell<EventLoopProxy<UserEvent>>> = Rc::default();
@@ -850,7 +840,7 @@ mod desktop {
             .map_err(|_| StartupError::Setup("window"))?;
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
-        window_chrome::apply(&window, false);
+        window_chrome::apply(&window, Frame::Dark);
         app_icon::apply(&window, window.scale_factor());
 
         let taskbar = attach_taskbar(&window, &proxy, false);
@@ -875,6 +865,7 @@ mod desktop {
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
+                        CoreEvent::SoundCloudOutput(output) => UserEvent::SoundCloudOutput(output),
                         CoreEvent::SoundCloudList(request) => UserEvent::SoundCloudList(request),
                         CoreEvent::Settings {
                             keep_in_tray,
@@ -970,7 +961,7 @@ mod desktop {
             art: Arc::new(art),
             saved,
             themes: InstalledThemes::new(&themes::read(&app_dir)),
-            light: false,
+            frame: Frame::Dark,
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1003,7 +994,8 @@ mod desktop {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
                     let now = Instant::now();
                     let now_ms = elapsed_ms(clock);
-                    let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                    let device = soundcloud.wants_device();
+                    let open = |id| open_soundcloud(id, target, &app_dir, device, &view.proxy);
                     if let Some(report) = soundcloud.tick(now, open) {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
@@ -1101,7 +1093,8 @@ mod desktop {
                 }
                 Event::UserEvent(UserEvent::SoundCloud(commands)) => {
                     for command in commands {
-                        let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                        let device = soundcloud.wants_device();
+                        let open = |id| open_soundcloud(id, target, &app_dir, device, &view.proxy);
                         if let Some(report) = soundcloud.command(command, open) {
                             let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                         }
@@ -1111,14 +1104,23 @@ mod desktop {
                     }
                 }
                 Event::UserEvent(UserEvent::SoundCloudList(request)) => {
+                    let device = soundcloud.wants_device();
                     soundcloud.list(request, |id| {
-                        open_soundcloud(id, target, &app_dir, &view.proxy)
+                        open_soundcloud(id, target, &app_dir, device, &view.proxy)
                     });
                     if let Some(listing) = soundcloud.take_listing() {
                         let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
                     }
                 }
+                Event::UserEvent(UserEvent::SoundCloudOutput(output)) => {
+                    let device = output.device.is_some();
+                    let open = |id| open_soundcloud(id, target, &app_dir, device, &view.proxy);
+                    if let Some(report) = soundcloud.set_output(output, open) {
+                        let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                    }
+                }
                 Event::UserEvent(UserEvent::SoundCloudSignal(id, signal)) => {
+                    let device = soundcloud.wants_device();
                     let report = match signal {
                         WidgetSignal::Event(event) => soundcloud.event(id, event),
                         WidgetSignal::Lost(kind) => {
@@ -1128,10 +1130,14 @@ mod desktop {
                                 hidden,
                                 &format!("soundcloud player process failed kind={kind}"),
                             );
-                            soundcloud
-                                .lost(id, |id| open_soundcloud(id, target, &app_dir, &view.proxy))
+                            soundcloud.lost(id, |id| {
+                                open_soundcloud(id, target, &app_dir, device, &view.proxy)
+                            })
                         }
                     };
+                    if let Some((seq, ok)) = soundcloud.take_output_status() {
+                        let _ = view.core.send(CoreMsg::SoundCloudOutput { seq, ok });
+                    }
                     if let Some(report) = report {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
@@ -1229,8 +1235,8 @@ mod desktop {
                         media.set_keys_enabled(media_keys);
                     }
                 }
-                Event::UserEvent(UserEvent::WindowTheme { light }) => {
-                    view.apply_window_theme(light);
+                Event::UserEvent(UserEvent::WindowTheme(frame)) => {
+                    view.apply_window_theme(frame);
                 }
                 Event::UserEvent(UserEvent::WindowMode(mode)) => {
                     view.apply_window_mode(target, mode, !hidden);

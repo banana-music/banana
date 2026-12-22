@@ -222,10 +222,13 @@ test('navigation: the player stays on its own pages, the popup stays on auth hos
   assert.equal(nav('banana-apple://player/index.html', 'popup'), false);
 });
 
-test('permissions: only mediaKeySystem, only for the player page', () => {
+test('permissions: only mediaKeySystem and speaker-selection, only for the player page', () => {
   const perm = (permission, requestingUrl) => A.decidePermission({ permission, requestingUrl }).allow;
   assert.equal(perm('mediaKeySystem', 'banana-apple://player/index.html'), true);
   assert.equal(perm('mediaKeySystem', 'https://authorize.music.apple.com/'), false);
+  assert.equal(perm('speaker-selection', 'banana-apple://player/index.html'), true);
+  assert.equal(perm('speaker-selection', 'https://authorize.music.apple.com/'), false);
+  // The microphone and camera are `media`, and stay refused.
   for (const p of ['media', 'geolocation', 'notifications', 'clipboard-read', 'midi', 'hid', 'usb', 'fullscreen', 'openExternal', 'pointerLock']) {
     assert.equal(perm(p, 'banana-apple://player/index.html'), false, p);
   }
@@ -264,6 +267,6 @@ test('CSP media-src carries the media hosts the network table allows, and nothin
 });
 
 test('player files map is explicit and local', () => {
-  assert.deepEqual(Object.keys(A.PLAYER_FILES).sort(), ['/controller.js', '/index.html', '/player.js']);
+  assert.deepEqual(Object.keys(A.PLAYER_FILES).sort(), ['/controller.js', '/equalizer.js', '/index.html', '/output.js', '/player.js']);
   for (const f of Object.values(A.PLAYER_FILES)) assert.ok(!f.name.includes('/') && !f.name.includes('..'));
 });

@@ -1,6 +1,7 @@
 import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
 import {PLAYLIST_SORTS, SERVICES, SERVICE_NAMES, applyShownOrder, filterByService, groupPlaylists, joinWords, playlistMatch, playlistServices, playlistSource, rowSrLabel, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
-import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
+import {scLibraryWhy} from '../logic/appleText.js';
+import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, liveSoundCloudRows, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
@@ -32,14 +33,14 @@ export function sortedPlaylists() {
  return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed, store.plOrder);
 }
 /* The sidebar list: the library's playlists plus, while a real Apple Music account is connected, one row per playlist of
-   that account's library. Apple rows are views of the live account only: they are never written to Lib.playlists, save()
+   that account's library, and the same for the signed-in SoundCloud account. These rows are views of the live account only: they are never written to Lib.playlists, save()
    or localStorage, and their Recently played order lives in memory with the account (appleBrowse.js). */
 function sidebarPlaylists() {
- const apple = liveAppleRows().concat(savedAppleRows());
- if (!apple.length) return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed, store.plOrder);
+ const live = liveAppleRows().concat(savedAppleRows(), liveSoundCloudRows());
+ if (!live.length) return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed, store.plOrder);
  const played = {...store.plPlayed};
- for (const r of apple) if (r.played) played[r.id] = r.played;
- return sortPlaylists([...Lib.playlists.values(), ...apple], store.plSort, played, store.plOrder);
+ for (const r of live) if (r.played) played[r.id] = r.played;
+ return sortPlaylists([...Lib.playlists.values(), ...live], store.plSort, played, store.plOrder);
 }
 /* Apple's library playlists are still on their way and none from an earlier read can be shown yet. */
 const appleLoading = () => {
@@ -50,6 +51,9 @@ const appleFailed = () => {
  const a = SIDEBAR.apple;
  return a.on && a.connected && !!a.enabled && a.enabled.libraryPlaylists === true && a.state === 'failed';
 };
+/* The same two for SoundCloud's playlists. Rows that did load stay while a further page loads or after it failed. */
+const scLoading = () => SIDEBAR.soundcloud.on && SIDEBAR.soundcloud.state === 'loading' && !SIDEBAR.soundcloud.rows.length;
+const scFailed = () => SIDEBAR.soundcloud.on && SIDEBAR.soundcloud.state === 'failed';
 const lookup = id => Lib.songs.get(id);
 
 export function effectiveServiceFilter() {
@@ -119,6 +123,7 @@ function providerVisible(p) {
    the line says Playlist: a count is never made up. */
 function playlistRow(p, opts) {
  const apple = playlistSource(p) === 'apple' && (!!p.ref || isSavedAppleId(p.id));
+ const sc = playlistSource(p) === 'soundcloud' && !!p.ref;
  const count = songCountLabel(p);
  const fullServices = playlistServices(p, lookup);
  // Every provider row carries its tiny grey logo even with one connected service; mixed playlists keep the stack and
@@ -140,14 +145,14 @@ function playlistRow(p, opts) {
    : '<span class="cnt">' + esc(count) + '</span>';
   body = '<span class="s plsub">' + mark + countHtml + '</span>';
  }
- const current = apple ? appleRowOpen(route, p) : route.name === 'playlist' && route.id === p.id;
- const act = apple ? 'data-act="appleSidebarOpen"' : 'data-act="go" data-route="playlist"';
+ const current = apple ? appleRowOpen(route, p) : sc ? route.name === 'scCollection' && route.id === p.ref : route.name === 'playlist' && route.id === p.id;
+ const act = apple ? 'data-act="appleSidebarOpen"' : 'data-act="go" data-route="' + (sc ? 'scCollection' : 'playlist') + '"';
  // The row sits in two wrappers that let it fold away while a search filters it out (sidebar-motion.css): .plr animates its
  // grid row from 1fr to 0fr, .plr-in clips it. A folded row is inert and out of the tab order. Every wrapper carries a data-mk
  // key, so the list is patched in place (sidebarMotion.js morphList) and each row keeps its element across redraws.
  const gone = !!(opts.query && !(opts.marks && opts.marks.has(p.id)));
  const hit = opts.marks ? opts.marks.get(p.id) : null;
- const button = '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + (gone ? ' tabindex="-1"' : '') + ' aria-roledescription="' + (opts.query ? 'playlist' : 'playlist, draggable') + '" data-mk="b">' + artHtml({cover: p.cover, art: p.art, token: p.artToken}) + '<span class="ellipsis"><span class="t ellipsis db">' + titleHtml(p.title, hit) + '</span>' + body + '</span></button>';
+ const button = '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(sc ? p.ref : p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + (gone ? ' tabindex="-1"' : '') + ' aria-roledescription="' + (opts.query ? 'playlist' : 'playlist, draggable') + '" data-mk="b">' + artHtml({cover: p.cover, art: p.art, token: p.artToken}) + '<span class="ellipsis"><span class="t ellipsis db">' + titleHtml(p.title, hit) + '</span>' + body + '</span></button>';
  return '<div class="plr' + (gone ? ' gone' : '') + '" data-mk="r:' + esc(p.id) + '" data-id="' + esc(p.id) + '"' + (gone ? ' inert' : '') + '><div class="plr-in" data-mk="i">' + button + '</div></div>';
 }
 /* A playlist title with the letters that match the search wrapped in <mark> (yellow text, no background). */
@@ -183,7 +188,13 @@ function appleFailedCard() {
  const retry = expired ? '' : '<button class="plsyncbtn primary" data-act="appleSidebarRetry" data-fk="pl:apple:retry">Retry</button>';
  return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon('apple', 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc(line) + '</p><div class="plsyncacts">' + retry + '<button class="plsyncbtn' + (expired ? ' primary' : '') + '" data-act="appleSettings" data-fk="pl:apple:signin">Sign in again</button></div></div>';
 }
-/* Rows that hold the list's shape while Apple's playlists load: static, hidden from assistive tech. */
+/* SoundCloud's playlists could not be read, or not all of them. */
+function scFailedCard() {
+ const {problem, rows} = SIDEBAR.soundcloud, name = SERVICE_NAMES.soundcloud, expired = problem === 'signedOut';
+ const line = (rows.length ? 'Some of your ' + name + ' playlists are missing. ' : '') + scLibraryWhy(problem);
+ return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon('soundcloud', 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc(line) + '</p><div class="plsyncacts"><button class="plsyncbtn primary" data-act="' + (expired ? 'appleSettings' : 'scSidebarRetry') + '" data-fk="pl:sc:retry">' + (expired ? 'Open Settings' : 'Retry') + '</button></div></div>';
+}
+/* Rows that hold the list's shape while a service's playlists load: static, hidden from assistive tech. */
 const appleSkeleton = (n = 4) => '<div class="plskelrows" aria-hidden="true">' + Array.from({length: n}, () => '<div class="plskelrow"><span class="art"></span><span class="ln"><span class="t"></span><span class="s"></span></span></div>').join('') + '</div>';
 
 function emptyConnectCard() {
@@ -203,6 +214,7 @@ export function renderPlaylists(opts) {
  const chosen = effectiveServiceFilter(), grouped = multi && store.plGroup === true;
  // The live Apple Music read has its own card; a provider account state for Apple would only say the same thing twice.
  const appleFail = appleFailed() && (chosen === 'all' || chosen === 'apple');
+ const scFail = scFailed() && (chosen === 'all' || chosen === 'soundcloud');
  const failed = failedServices().filter(s => !(s === 'apple' && appleFail));
  let list = sidebarPlaylists().filter(providerVisible);
  list = filterByService(list, chosen, lookup);
@@ -215,12 +227,13 @@ export function renderPlaylists(opts) {
  const nothingConnected = providerActive() && connected.length === 0;
  // While Apple's playlists load the list keeps the local rows and holds the Apple rows' place with static rows.
  const appleWait = !hasQuery && appleLoading() && (chosen === 'all' || chosen === 'apple');
+ const scWait = !hasQuery && scLoading() && (chosen === 'all' || chosen === 'soundcloud');
  let html = '';
  if (nothingConnected) html = emptyConnectCard();
  else if (grouped) {
   const sections = groupPlaylists(list, {connected, lookup});
   const order = ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'];
-  for (const service of [...failed, ...(appleFail || appleWait ? ['apple'] : [])]) {
+  for (const service of [...failed, ...(appleFail || appleWait ? ['apple'] : []), ...(scFail || scWait ? ['soundcloud'] : [])]) {
    if (connected.includes(service) && !sections.some(g => g.id === service)) {
     sections.push({id: service, label: SERVICE_NAMES[service], services: [service], playlists: []});
    }
@@ -230,8 +243,8 @@ export function renderPlaylists(opts) {
    const collapsed = store.plCollapsed[g.id] === true;
    const mark = g.id === 'mixed' ? serviceStack(g.services, 'lg') : g.id === 'banana' ? '<span class="plgroup-ic">' + icon('library') + '</span>' : serviceIcon(g.id, 'lg muted');
    const fail = g.id !== 'mixed' && g.id !== 'banana' && failed.includes(g.id);
-   const card = g.id === 'apple' && appleFail ? appleFailedCard() : fail ? syncFailedCard(g.id) : '';
-   const wait = g.id === 'apple' && appleWait;
+   const card = g.id === 'apple' && appleFail ? appleFailedCard() : g.id === 'soundcloud' && scFail ? scFailedCard() : fail ? syncFailedCard(g.id) : '';
+   const wait = (g.id === 'apple' && appleWait) || (g.id === 'soundcloud' && scWait);
    const rows = g.playlists.map(p => playlistRow(p, {...rowOpts, showLogo: g.id === 'mixed'})).join('') + (wait ? appleSkeleton(3) : '');
    const hits = hasQuery ? g.playlists.filter(p => marks.has(p.id)).length : g.playlists.length;
    // A group whose playlists all stop matching folds away with them.
@@ -241,6 +254,7 @@ export function renderPlaylists(opts) {
   if (hasQuery) html += noMatchHtml(PLS.filter.trim(), shown === 0);
  } else {
   if (appleFail) html += appleFailedCard();
+  if (scFail) html += scFailedCard();
   if (failed.length) html += failed.map(syncFailedCard).join('');
   const folderList = !grouped && !hasQuery && Array.isArray(store.plFolders) ? store.plFolders : [];
   const folderRows = folderList.map(f => ({folder: f, rows: list.filter(p => p.local && p.folderId === f.id)})).filter(x => x.rows.length);
@@ -255,15 +269,15 @@ export function renderPlaylists(opts) {
     return '<div class="plr plg plfolder" data-mk="f:' + esc(folder.id) + '"><div class="plr-in" data-mk="i"><section class="plgroup plfolder" aria-label="' + esc(folder.title) + '" data-mk="s">' + head + rowsHtml + '</section></div></div>';
    }).join('');
    if (rest.length) html += rest.map(p => playlistRow(p, rowOpts)).join('');
-   if (appleWait) html += appleSkeleton(rest.length ? 2 : 4);
+   if (appleWait || scWait) html += appleSkeleton(rest.length ? 2 : 4);
   } else {
    if (list.length) html += list.map(p => playlistRow(p, rowOpts)).join('');
-   if (appleWait) html += appleSkeleton(list.length ? 2 : 4);
-   else if (!list.length && !hasQuery && !failed.length && !appleFail && !Lib.data?.loading) html += '<div class="plempty">No playlists yet.</div>';
+   if (appleWait || scWait) html += appleSkeleton(list.length ? 2 : 4);
+   else if (!list.length && !hasQuery && !failed.length && !appleFail && !scFail && !Lib.data?.loading) html += '<div class="plempty">No playlists yet.</div>';
   }
   if (hasQuery) html += noMatchHtml(PLS.filter.trim(), shown === 0);
  }
- drawList(html, appleWait, !!(opts && opts.flip));
+ drawList(html, appleWait || scWait, !!(opts && opts.flip));
  markListEdges();
  filterPill(multi, chosen);
  const sb = $('#plSortBtn'); sb.classList.toggle('on', playlistSortIsActive());
@@ -350,7 +364,7 @@ export function moveRowBy(row, delta) {
  reorderShown(ids, {flip: true});
  const again = $('#pllist .plr[data-id="' + CSS.escape(id) + '"] .plrow');
  if (again) again.focus();
- const note = $('#announce'), pl = Lib.playlists.get(id) || SIDEBAR.apple.rows.concat(SIDEBAR.apple.saved).find(x => x.id === id);
+ const note = $('#announce'), pl = Lib.playlists.get(id) || SIDEBAR.apple.rows.concat(SIDEBAR.apple.saved, SIDEBAR.soundcloud.rows).find(x => x.id === id);
  if (note) note.textContent = (pl ? pl.title : 'Playlist') + ' moved to position ' + (j + 1) + ' of ' + ids.length;
  return true;
 }

@@ -18,6 +18,7 @@ use banana_core::account::{AccountEvidence, AccountMatch};
 use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot};
 use banana_core::session::{AccountEvent, Input, QueueSnapshot};
+use banana_core::sound::Steps;
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled,
@@ -40,7 +41,7 @@ mod pages;
 use self::pages::*;
 
 /// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
-pub const APPLE_ALLOWLIST_CAP: usize = 4_096;
+pub const APPLE_ALLOWLIST_CAP: usize = 6_144;
 
 /// How many of the latest searches may still receive covers. The page keeps the same number of searches.
 pub const SEARCH_ART_QUERIES: usize = 8;
@@ -81,6 +82,10 @@ pub enum AppleRequest {
     /// For the Apple engine. A `LoadWindow` carries only Apple slots: `current` when it is an Apple item, and the Apple
     /// items among `next` (other slots are `None`).
     Player(PlayerCommand),
+    /// The output device the Apple player should use.
+    Output(banana_playback::WebOutput),
+    /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
+    Equalizer(Steps),
     /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.
     SignIn,
     SignOut,
@@ -163,6 +168,11 @@ pub enum AppleEvent {
     AccountRefreshed(AccountEvidence),
     /// From the Apple engine, about an item it was given.
     Report(PlayerReport),
+    /// Whether the Apple player plays on the output it was given as number `seq`.
+    Output {
+        seq: u32,
+        ok: bool,
+    },
     Status {
         state: AppleState,
         reason: Option<AppleReason>,
@@ -270,6 +280,8 @@ pub enum AppleEvent {
     TrackArtists(Vec<(CatalogId, Vec<AppleArtistCredit>)>),
     /// The public address of a picture of the first artist of some songs, as `(song, address)`.
     ArtistPictures(Vec<(CatalogId, String)>),
+    /// The reference that opens the album of some songs. It reaches the page with their artists.
+    SongAlbums(Vec<(CatalogId, ResourceRef)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
@@ -344,6 +356,8 @@ pub(super) struct Apple {
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
     handed: HashSet<EntryId>,
     pub(super) requests: Vec<AppleRequest>,
+    /// The equalizer curve the Apple engine has.
+    equalizer: Steps,
     /// The queue's covers: what the worker and the page were told.
     pub(super) queue_art: QueueArt,
     /// Tracks this route trusts, from search, lookup or a browse page. `scope` is `Some` only for rows that entered
@@ -358,6 +372,7 @@ pub(super) struct Apple {
     artist_order: VecDeque<CatalogId>,
     /// The address of a picture of each song's first artist (see `Router::artist_picture`).
     pub(super) artist_pictures: HashMap<CatalogId, String>,
+    pub(super) song_albums: HashMap<CatalogId, ResourceRef>,
     /// Searches the page made that no answer has settled yet, oldest first. Results or a failure are accepted only for a search
     /// in here, once, so a search an earlier account started cannot name songs or artists to the next one.
     search_requests: VecDeque<u32>,
@@ -485,6 +500,7 @@ impl Router {
     pub fn enable_apple(&mut self) -> bool {
         self.apple.enabled = self.mode == super::HostMode::Local;
         self.apple.status_only = !self.apple.enabled;
+        self.sync_apple_equalizer();
         self.apple.enabled
     }
 
@@ -499,6 +515,15 @@ impl Router {
         self.apple.enabled
     }
 
+    /// Queues the equalizer curve for the Apple engine, when it is not the one it has.
+    pub(super) fn sync_apple_equalizer(&mut self) {
+        let steps = self.prefs.sound.applied_to_apple();
+        if self.apple.enabled && self.apple.equalizer != steps {
+            self.apple.equalizer = steps;
+            self.apple.requests.push(AppleRequest::Equalizer(steps));
+        }
+    }
+
     /// Queues the saved volume and mute for the Apple engine once the route is on, so the first Apple play uses the
     /// same level the local engine already has. The base engine keeps its own copy of both preferences.
     pub fn sync_apple_volume(&mut self) {
@@ -510,6 +535,7 @@ impl Router {
                     muted: self.prefs.muted,
                 }));
         }
+        self.send_apple_output();
     }
 
     /// Work for the Apple worker since the last call, in order.
@@ -555,6 +581,7 @@ impl Router {
                 self.apple.handed.contains(entry)
             }
             PlayerReport::Started { entry }
+            | PlayerReport::Loading { entry }
             | PlayerReport::Paused { entry, .. }
             | PlayerReport::Position { entry, .. }
             | PlayerReport::Ended { entry }

@@ -304,7 +304,8 @@ export function createPanelMotion({element, visible}) {
  function slide(row, k, by, height, now) {
   // A long jump is not slid.
   if (typeof row.node.animate !== 'function' || Math.abs(by) < .5 || Math.abs(by) > height) return;
-  const gap = gapOf(k), delay = lineStyle(Math.max(0, k - Math.max(0, last))).delayMs, end = m => m.at + m.delay + M.lineMoveMs;
+  // Lines moving down, after a seek back, go together: with a stagger each would run over the slower one under it.
+  const gap = gapOf(k), delay = by < 0 ? 0 : lineStyle(Math.max(0, k - Math.max(0, last))).delayMs, end = m => m.at + m.delay + M.lineMoveMs;
   const going = row.moves.filter(m => end(m) > now);
   row.moves = [...going, {by, delay, at: now}];
   if (row.slide) row.slide.cancel();

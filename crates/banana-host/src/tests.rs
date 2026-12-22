@@ -1274,6 +1274,7 @@ mod wave5_local {
             current: current.map(song_id),
             position_ms,
             up_next: up_next.iter().copied().map(song_id).collect(),
+            auto: Vec::new(),
             shuffle: true,
             repeat: banana_core::queue::RepeatMode::All,
         }
@@ -2677,6 +2678,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                     "available": false, "lock": null, "eqOn": false, "preset": "flat",
                     "steps": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                     "custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    "appleEq": "ask",
                     "normalization": "off",
                     "crossfade": false,
                     "crossfadeSecs": 6,
@@ -3345,6 +3347,7 @@ fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
         query_id: 1,
         tracks: vec![found.clone()],
         credits: Vec::new(),
+        dates: Vec::new(),
         failed: false,
     }]);
     router.relay(play(&claimed));

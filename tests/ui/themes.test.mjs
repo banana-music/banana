@@ -9,6 +9,7 @@ const env = installEnv();
 const vars = new Map();
 document.documentElement.style = { setProperty: (k, v) => vars.set(k, v), removeProperty: k => vars.delete(k) };
 const { cleanThemes, themeChoices, themesNote } = await import('../../ui/js/logic/themes.js');
+const { BLACKOUT, BLACKOUT_FILE } = await import('../../ui/js/logic/blackout.js');
 const { activeTheme, lookForThemes, themeKey } = await import('../../ui/js/themes.js');
 const { applySettings } = await import('../../ui/js/appearance.js');
 const { onBridge } = await import('../../ui/js/host.js');
@@ -114,7 +115,7 @@ test('a theme that goes away or breaks gives way to Banana\'s own colors, says w
 test('the picker names every theme once and tells about folders that cannot be used', () => {
  const found = cleanThemes({ themes: [theme('a', {}, { name: 'Sea' }), theme('b', {}, { name: 'Sea' }), theme('c', {}, { name: 'Banana' }), theme('d', {}, { name: '<b>' })],
   refused: ['1', '2', '3', '4', '5'].map(folder => ({ folder, problem: folder === '1' ? 'somethingNew' : 'badId' })), more: true });
- assert.deepEqual(themeChoices(found, ''), [['', 'Banana'], ['a', 'Sea (a)'], ['b', 'Sea (b)'], ['c', 'Banana (c)'], ['d', '<b>']]);
+ assert.deepEqual(themeChoices(found, ''), [['', 'Banana'], ['banana:blackout', 'Blackout'], ['a', 'Sea (a)'], ['b', 'Sea (b)'], ['c', 'Banana (c)'], ['d', '<b>']]);
  const note = themesNote(found, '');
  assert.equal(note[1], 'Can\'t use "1": Banana can\'t use it.');
  assert.deepEqual(note.slice(-2), ['And 2 more that can\'t be used.', 'Only the first 24 folders are read.']);
@@ -127,6 +128,45 @@ test('the picker names every theme once and tells about folders that cannot be u
  const names = [...body.matchAll(/^    ([A-Z]\w+),/gm)].map(m => m[1][0].toLowerCase() + m[1].slice(1));
  assert.equal(names.length, 9);
  for (const problem of names) assert.notEqual(themesNote(cleanThemes({ refused: [{ folder: 'x', problem }] }), '')[1], note[1].replace('"1"', '"x"'), problem);
+});
+
+test('Blackout is there without a folder, blackens the frame and leaves nothing behind', () => {
+ arrive([]);
+ env.take();
+ assert.match(sectionHtml('appearance'), /<option value="banana:blackout">Blackout<\/option>/);
+ setSetting('themePack', BLACKOUT.id);
+ assert.equal(vars.get('--bg'), '#000000');
+ assert.deepEqual(own(), Object.entries(BLACKOUT_FILE.colors).sort());
+ assert.equal(env.classes.has('blackout'), true);
+ assert.deepEqual(env.take().filter(([op]) => op === 'windowTheme').map(([, p]) => p), [{ light: false, black: true }]);
+ assert.doesNotMatch(sectionHtml('appearance'), /not in that folder|not available/);
+ // The folder changing has nothing to do with it.
+ arrive([SEA]);
+ assert.equal(vars.get('--bg'), '#000000');
+ setSetting('themePack', 'sea');
+ assert.equal(env.classes.has('blackout'), false);
+ assert.deepEqual(own(), Object.entries(SEA.colors).sort());
+ assert.deepEqual(env.take().filter(([op]) => op === 'windowTheme').map(([, p]) => p), [{ light: false }]);
+});
+
+test('a theme from the folder cannot pass for Blackout or get more than colors', () => {
+ const same = theme('blackout', BLACKOUT_FILE.colors, { black: true });
+ const found = cleanThemes({ themes: [same, { ...same, id: BLACKOUT.id }], refused: [] });
+ assert.deepEqual(found.themes.map(t => [t.id, 'black' in t]), [['blackout', false]]);
+ assert.deepEqual(themeChoices(found, '').slice(1), [[BLACKOUT.id, 'Blackout'], ['blackout', 'Blackout (blackout)']]);
+ arrive([same]);
+ setSetting('themePack', BLACKOUT.id);
+ const key = themeKey();
+ setSetting('themePack', 'blackout');
+ assert.equal(env.classes.has('blackout'), false);
+ assert.notEqual(themeKey(), key, 'the same colors, but not the same theme');
+});
+
+test('a reason the page does not know gets the plain answer, whatever it is called', () => {
+ for (const problem of ['__proto__', 'constructor', 'toString', 'new', '']) {
+  const note = themesNote(cleanThemes({ refused: [{ folder: 'x', problem }] }), '');
+  assert.equal(note[1], 'Can\'t use "x": Banana can\'t use it.', problem);
+ }
 });
 
 test('the page looks in the folder again when Banana gets the focus, not more than once a second', t => {

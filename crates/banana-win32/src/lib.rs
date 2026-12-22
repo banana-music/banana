@@ -54,6 +54,8 @@ mod startup;
 #[cfg(windows)]
 pub mod taskbar;
 #[cfg(windows)]
+pub mod webview_audio;
+#[cfg(windows)]
 pub mod webview_failure;
 #[cfg(windows)]
 pub mod window_chrome;

@@ -180,6 +180,12 @@ impl PlaybackEngine for NativeEngine {
         }
     }
 
+    fn web_output_device(&mut self, id: &str) -> Option<banana_playback::WebDevice> {
+        self.output_settings.as_ref()?;
+        let device = banana_playback::web_device(&output::devices(), id)?;
+        output::takes_shared_stream(id).then_some(device)
+    }
+
     fn set_output_quality(&mut self, quality: OutputQuality) {
         if let Some(settings) = &self.output_settings {
             let mut settings = settings.lock().unwrap();

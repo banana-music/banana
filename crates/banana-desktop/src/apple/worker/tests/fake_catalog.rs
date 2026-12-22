@@ -177,7 +177,7 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
                 with_browse_art(lib_song("i.upload", "Upload Only", None), "browse-i.upload", art)
             ]
         }),
-        BrowseRequest::LibrarySongs(page) if page.offset < 200 => {
+        BrowseRequest::LibrarySongs(page) if page.offset < 2000 => {
             let next = page.offset + 25;
             json!({
                 "next": format!("/v1/me/library/songs?offset={next}&limit=25"),
@@ -815,7 +815,7 @@ impl HelperLink for Link {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
             };
-            let found: Vec<Value> = ids
+            let mut found: Vec<Value> = ids
                 .split(',')
                 .filter(|id| a.playable.contains(id))
                 .map(|id| {
@@ -829,6 +829,7 @@ impl HelperLink for Link {
                     item
                 })
                 .collect();
+            found.extend(a.lookup_extra.iter().cloned());
             answer(id, a.lookup_status, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))

@@ -136,7 +136,9 @@ pub fn scan_with(
     }
     media::configure_tags();
     let mut cache = ScanCache::default();
-    cache.roots = canonical_roots(roots, &mut cache.skipped);
+    let gone;
+    (cache.roots, cache.aliases, gone) = resolve_roots(roots, previous, &mut cache.skipped);
+    cache.missing = gone;
     cache.folder_art_first = !options.prefer_embedded;
     let mut entries = 0;
     let mut tracks = 0;
@@ -147,7 +149,12 @@ pub fn scan_with(
         let _ = art_store.make_room(0);
     }
     let old_art = ArtIndex::open(art_dir);
-    'roots: for root in &cache.roots {
+    'roots: for root in &cache.roots.clone() {
+        if cache.is_missing(root) {
+            keep_records(root, previous, &mut cache, &mut tracks);
+            progress(tracks);
+            continue;
+        }
         let mut walk = WalkDir::new(root)
             .follow_links(false)
             .follow_root_links(false)
@@ -272,6 +279,16 @@ pub fn scan_with(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        // A drive pulled out during the walk must not take the songs it had not listed yet.
+        if fs::symlink_metadata(root).is_err() {
+            keep_records(root, previous, &mut cache, &mut tracks);
+            let lost: Vec<_> = roots
+                .iter()
+                .filter(|listed| cache.aliases.get(*listed) == Some(root))
+                .cloned()
+                .collect();
+            cache.missing.extend(lost);
+        }
     }
     let cancelled = cancel.load(Ordering::Relaxed);
     let (library, paths, art) = snapshot::build(&cache, art_dir);
@@ -286,20 +303,56 @@ pub fn scan_with(
     }
 }
 
-fn canonical_roots(roots: &[PathBuf], skipped: &mut Skipped) -> Vec<PathBuf> {
-    let mut roots: Vec<_> = roots
-        .iter()
-        .filter_map(|path| {
-            let validated = fs::symlink_metadata(path)
-                .ok()
-                .filter(|meta| meta.is_dir())
-                .and_then(|_| fs::canonicalize(path).ok());
-            if validated.is_none() {
-                Failure::Unreadable.count(skipped);
+/// The songs of a folder that cannot be reached, as the last scan that saw it left them.
+fn keep_records(root: &Path, previous: &ScanCache, cache: &mut ScanCache, tracks: &mut u32) {
+    for (path, record) in &previous.records {
+        if !path.starts_with(root) || cache.records.get(path).is_some_and(|new| new.track.is_ok()) {
+            continue;
+        }
+        if record.track.is_ok() {
+            if *tracks == MAX_TRACKS {
+                continue;
             }
-            validated
-        })
-        .collect();
+            *tracks += 1;
+        }
+        cache.records.insert(path.clone(), record.clone());
+    }
+}
+
+/// The folders a scan covers, how each listed folder is written on disk, and the listed folders that cannot be reached.
+/// A folder that cannot be reached is still covered when an earlier scan saw it; one that was never seen is skipped.
+type Roots = (Vec<PathBuf>, BTreeMap<PathBuf, PathBuf>, Vec<PathBuf>);
+
+fn resolve_roots(listed: &[PathBuf], previous: &ScanCache, skipped: &mut Skipped) -> Roots {
+    let mut present = Vec::new();
+    let mut away = Vec::new();
+    let mut aliases = BTreeMap::new();
+    for path in listed {
+        let found = fs::symlink_metadata(path);
+        let canonical = match &found {
+            Ok(meta) if meta.is_dir() => fs::canonicalize(path).ok(),
+            _ => None,
+        };
+        if let Some(canonical) = canonical {
+            aliases.insert(path.clone(), canonical.clone());
+            present.push(canonical);
+            continue;
+        }
+        // A file or a link now at that path is not a folder that went away.
+        let seen = found.is_err().then(|| previous.seen_as(path)).flatten();
+        match seen {
+            Some(canonical) => {
+                aliases.insert(path.clone(), canonical.clone());
+                away.push((path.clone(), canonical));
+            }
+            None => Failure::Unreadable.count(skipped),
+        }
+    }
+    // Inside a folder that is there, what is not on disk was deleted.
+    away.retain(|(_, gone)| !present.iter().any(|parent| gone.starts_with(parent)));
+    let mut roots = present;
+    let missing = away.iter().map(|(listed, _)| listed.clone()).collect();
+    roots.extend(away.into_iter().map(|(_, canonical)| canonical));
     roots.sort_by_cached_key(|path| path.components().count());
     let mut unique: Vec<PathBuf> = Vec::new();
     for root in roots {
@@ -308,7 +361,7 @@ fn canonical_roots(roots: &[PathBuf], skipped: &mut Skipped) -> Vec<PathBuf> {
         }
     }
     unique.sort_unstable();
-    unique
+    (unique, aliases, missing)
 }
 
 fn allowed_extension(path: &Path) -> bool {

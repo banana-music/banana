@@ -6,7 +6,7 @@
 powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1
 ```
 
-Run it from a checkout with no uncommitted changes. You need Git, Rust with the MSVC tools, Node.js 22 and internet access. The script downloads the rest into `target\` and checks it: Inno Setup against a pinned hash, castLabs Electron against the pins in `apps/apple-player/lib/pins.js`, and Microsoft's WebView2 bootstrapper by its Microsoft signature. If the build should offer Discord status, set `BANANA_DISCORD_CLIENT_ID` first.
+Run it from a checkout with no uncommitted changes. You need Git, Rust with the MSVC tools, Node.js 22 and internet access. The script downloads the rest into `target\` and checks it: Inno Setup against a pinned hash, castLabs Electron and `rcedit` against the pins in `apps/apple-player/lib/pins.js`, and Microsoft's WebView2 bootstrapper by its Microsoft signature. If the build should offer Discord status, set `BANANA_DISCORD_CLIENT_ID` first.
 
 The version is set only in `[workspace.package]` in `Cargo.toml`. Settings, the file properties of `banana.exe`, the installer and the uninstall entry all read it from there.
 
@@ -30,6 +30,10 @@ Banana has no automatic updater.
 
 The installer puts the helper in `apple-player\` beside `banana.exe`. `scripts/stage.mjs` copies the Electron build, compares it with the pinned manifest and adds only the files the helper loads. It refuses anything named like MusicKit JS or the Widevine component, because the helper gets those from Apple and Google while it runs.
 
+The packaged copy of `electron.exe` is then renamed to `BananaMusicPlayer.exe` and gets the name "Banana Music Player" and Banana's icon, because Task Manager and Windows' own messages read them from the file. `stage.mjs brand` does this with Electron's `rcedit` and only accepts the pinned `electron.exe`. Electron's version and copyright lines stay in the file. The development copy keeps its name.
+
+Volume and mute from the Windows Volume mixer are saved per program path, so they start at 100 % once after an update from a version that still had `electron.exe`.
+
 Before it compiles Banana, `package.ps1` writes the SHA-256 of every helper file to a list that becomes part of `banana.exe`. Banana compares the folder with that list before each start of the helper (`crates/banana-apple/src/integrity.rs`). If a file is missing, changed or added, the helper doesn't start and the Apple Music card says that it couldn't finish starting up. Installing Banana again repairs it.
 
 A release build made without `package.ps1` has no list and refuses a helper placed next to it. Debug builds with `apple-dev` use the development copy and skip this check.
@@ -45,9 +49,9 @@ An unsigned build works for testing. A release needs two signatures, and the scr
 | Code signature on `banana.exe`, the helper, setup and the uninstaller | `-SignCommand 'signtool sign /fd sha256 /tr <timestamp address> /td sha256 $f'` | Windows SmartScreen warns about an unknown publisher |
 | castLabs EVS signature on the helper | `-EvsSign`, with `castlabs-evs` installed and an EVS account signed in | Apple refuses the licence for full songs. Search, library and sign-in don't need it |
 
-An EVS signature is a small file, `electron.exe.sig`, that fits one exact `electron.exe`. If you already have one for the pinned build, pass it with `-VmpSignature <path>`. You can't combine that with `-SignCommand`, because a code signature changes `electron.exe`. A new icon or name would change it too. The script can't tell whether the signature is valid, so play a full Apple song to find out. Keep the file out of Git and out of `node_modules`, where `verify-dist` reports it as an extra file.
+An EVS signature is a small file, `BananaMusicPlayer.exe.sig`, that fits one exact `BananaMusicPlayer.exe`. The same Electron build, `rcedit` and icon gave the same file twice on one PC, so a signature can be used again: pass it with `-VmpSignature <path>`. Compare the SHA-256 of the program with the one that was signed first. You can't combine `-VmpSignature` with `-SignCommand`, because a code signature changes the program. A new Electron version, icon or name changes it too, and so a signature made for `electron.exe` no longer fits. The script can't tell whether the signature is valid, so play a full Apple song to find out. Keep the file out of Git and out of `node_modules`, where `verify-dist` reports it as an extra file.
 
-The script signs in a fixed order. The helper gets its code signature first and its EVS signature second. Then the script writes the hash list, builds Banana, signs `banana.exe` and packs setup.
+The script signs in a fixed order. The helper gets its name and icon first, then its code signature, then its EVS signature. Then the script writes the hash list, builds Banana, signs `banana.exe` and packs setup.
 
 ## Testing an installer
 

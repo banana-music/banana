@@ -18,6 +18,8 @@ pub struct AppleSong {
     /// Every credited artist in Apple's order (`relationships.artists`), at most [`MAX_SONG_ARTISTS`], each id once, with
     /// its name when the response included the artist (`include=artists`).
     pub artists: Vec<SongArtist>,
+    /// The catalog id of the song's album (`relationships.albums`, which Apple sends with a song by default).
+    pub album_id: Option<CatalogId>,
     /// The release year, from the song's `releaseDate`, when Apple sent a usable one.
     pub year: Option<u16>,
 }
@@ -43,6 +45,8 @@ pub struct SongList {
     pub songs: Vec<AppleSong>,
     /// Items without `playParams`: Apple lists them but cannot play them. They are never turned into tracks.
     pub unplayable: usize,
+    /// The catalog ids of those items, so a lookup can tell a song Apple lists from one it does not have.
+    pub unplayable_ids: Vec<String>,
     /// Items that were not usable songs (wrong type, missing or oversized fields). Kept out of `songs`.
     pub malformed: usize,
     /// The offset of the next page, when Apple sent a `next` link that is a read path the helper accepts (plain segments, no
@@ -78,6 +82,7 @@ pub fn parse_search_songs(value: &Value) -> Result<SongList, AppleJsonError> {
         None => Ok(SongList {
             songs: Vec::new(),
             unplayable: 0,
+            unplayable_ids: Vec::new(),
             malformed: 0,
             next_offset: None,
         }),
@@ -113,13 +118,19 @@ pub(super) fn song_list(container: &Map<String, Value>) -> Result<SongList, Appl
     let mut list = SongList {
         songs: Vec::new(),
         unplayable: 0,
+        unplayable_ids: Vec::new(),
         malformed: 0,
         next_offset: None,
     };
     for item in data {
         match song(item) {
             Item::Playable(song) => list.songs.push(song),
-            Item::Unplayable => list.unplayable += 1,
+            Item::Unplayable => {
+                list.unplayable += 1;
+                // `song` has checked the id of an item it calls unplayable.
+                list.unplayable_ids
+                    .extend(item.get("id").and_then(Value::as_str).map(str::to_owned));
+            }
             Item::Malformed => list.malformed += 1,
         }
     }
@@ -214,6 +225,7 @@ pub(super) fn song(item: &Value) -> Item {
         artwork,
         artist: artist_id,
         artists,
+        album_id: song_album(obj),
         year: release_of(attrs).0,
     })
 }
@@ -289,6 +301,23 @@ pub(super) fn song_artists(obj: &serde_json::Map<String, Value>) -> Vec<SongArti
         out.push(SongArtist { id, name, artwork });
     }
     out
+}
+
+/// The first album of a song resource (`relationships.albums.data`), when it has a catalog id.
+fn song_album(obj: &serde_json::Map<String, Value>) -> Option<CatalogId> {
+    let first = obj
+        .get("relationships")?
+        .get("albums")?
+        .get("data")?
+        .get(0)?;
+    if first.get("type")?.as_str()? != "albums" {
+        return None;
+    }
+    let id = first
+        .get("id")?
+        .as_str()
+        .filter(|s| is_catalog_song_id(s))?;
+    CatalogId::new(id).ok()
 }
 
 /// A catalog song's `playParams` names the same id as the resource and is not a library item: the id that plays is the id that

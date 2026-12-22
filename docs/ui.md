@@ -24,6 +24,10 @@ Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. Fr
 
 `selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only. Liked songs reads them when you open it, at most once a minute, and lists a favorite that is also a Banana like only once under All.
 
+With Apple Music picked, Liked songs has a switch between Favorites and Library. Library is the same list as Library > Songs > Apple Music (`appleLibraryBody`), and the two lists are never mixed. `likedAppleList` in the listener's data keeps the last choice. The library reads 100 songs, then 25 more each time the listener comes within 1,500 px of the end, up to 2,000. `drawMoreSongs` adds only the new rows, because drawing a long table again takes most of a second. Sort, filter, Play and Shuffle cover the loaded songs. While a filter or a sort is on, only Load more reads further.
+
+A heart in the library list is also filled for a song that is only a favorite at Apple. `AB.favorites` holds the catalog ids of the favorites list, which the library page reads once if nothing has read it yet. While it is not known, the heart shows the like in Banana alone. A click on a heart that is filled only by Apple sends `unfavoriteSong`, never a library change, and any answer but `removed` fills it again. `drawLibraryHearts` changes the hearts in place.
+
 ## Dragging songs
 
 Drag a song, selection, album or playlist card onto a local playlist, the New playlist button or the line in Up next. Drag a queue or local playlist row vertically to reorder it. Drag it sideways out of the list to copy songs elsewhere. Sorted playlists need Original order for reordering.
@@ -57,6 +61,8 @@ The message format is shared with the Rust side. See [ipc.md](ipc.md) before you
 ## Color themes
 
 A color theme from the listener's PC ([themes.md](themes.md)) is a set of values for the color variables in `tokens.css`. `ui/js/themes.js` sets them on `<html>` with `style.setProperty`, as `appearance.js` does for the accent from the album cover, and turns on the `light` class when the theme's base is light. A new color in `tokens.css` has to be added to `VARIABLES` in `crates/banana-desktop/src/themes.rs` or left out there on purpose; a test compares the two. Use a variable for every color in the shell. A plain color stays as it is when a theme changes the rest, so the ones that exist are listed in `ui/styles/themes.css`, which applies only while a theme is on.
+
+Blackout is built in: `ui/js/logic/blackout.js` holds its colors in the format of a theme file, and a Rust test puts them through the same checks. Its id, `banana:blackout`, can't be a folder name. It alone puts the class `blackout` on `<html>`, for the rules at the end of `themes.css`, and sends `black` with `windowTheme` for a black window frame.
 
 ## Styles and the CSP
 

@@ -3,7 +3,7 @@
 //! The Apple Music player and the SoundCloud widget make their sound in processes of their own, so the mixer lists them by the
 //! names in those programs' files: "Electron" and "Microsoft Edge WebView2". An audio session has a display name and an icon of
 //! its own that the mixer shows instead, and any program of the same user can set them. The files stay exactly as they are,
-//! which matters for the Apple player: its signature covers every byte of `electron.exe`.
+//! which matters for the Apple player: its signature covers every byte of its program.
 //!
 //! Only sessions of processes that this process started, directly or through another one, are named. Volume and mute are never
 //! read or changed. Windows says when a session or a device appears, so nothing runs in between.
@@ -39,7 +39,7 @@ const MAX_DEPTH: usize = 8;
 /// The name the mixer shows for a helper program.
 #[derive(Clone, Copy, Debug)]
 pub struct HelperName {
-    /// The file name of the program, such as `electron.exe`.
+    /// The file name of the program, such as `BananaMusicPlayer.exe`.
     pub program: &'static str,
     pub name: &'static str,
 }

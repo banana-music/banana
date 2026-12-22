@@ -59,7 +59,7 @@ function cleanPath(p) {
 function cleanAudioOutput(raw) {
  if (!raw || !Array.isArray(raw.devices)) return null;
  const devices = raw.devices.filter(d => d && typeof d.id === 'string' && d.id.length && d.id.length <= 512 && typeof d.name === 'string').slice(0, 32);
- return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path: cleanPath(raw.path), switchFailed: raw.switchFailed === true, quality: cleanQuality(raw.quality)};
+ return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path: cleanPath(raw.path), switchFailed: raw.switchFailed === true, webFallback: Array.isArray(raw.webFallback) ? ['appleMusic', 'soundcloud'].filter(k => raw.webFallback.includes(k)) : [], quality: cleanQuality(raw.quality)};
 }
 export function cleanSettings(p) {
  if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean' || !Number.isFinite(p.volume) || typeof p.muted !== 'boolean') return null;
@@ -68,7 +68,7 @@ export function cleanSettings(p) {
  const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
  const volume = clamp(Math.round(p.volume), 0, 100);
  // openAtStartup is kept only when the host sends it as a boolean, so an older host leaves the switch locked.
- return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, ...(typeof p.openAtStartup === 'boolean' ? {openAtStartup: p.openAtStartup} : {}), volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan, sound: cleanSound(p.sound), ...(p.audioOutput ? {audioOutput: cleanAudioOutput(p.audioOutput)} : {}), ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {}), ...(typeof p.watchFolders === 'boolean' ? {watchFolders: p.watchFolders} : {}), ...(typeof p.discord === 'boolean' ? {discord: p.discord, discordCard: cleanDiscordCard(p.discordCard)} : {}), ...(typeof p.resume === 'boolean' ? {resume: p.resume} : {}), ...(typeof p.onlineLyrics === 'boolean' ? {onlineLyrics: p.onlineLyrics} : {}), ...(Number.isInteger(p.libraryRev) ? {libraryRev: p.libraryRev} : {})};
+ return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, ...(typeof p.openAtStartup === 'boolean' ? {openAtStartup: p.openAtStartup} : {}), volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), ...(strs(p.missing).length ? {missing: strs(p.missing)} : {}), scan, sound: cleanSound(p.sound), ...(p.audioOutput ? {audioOutput: cleanAudioOutput(p.audioOutput)} : {}), ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {}), ...(typeof p.watchFolders === 'boolean' ? {watchFolders: p.watchFolders} : {}), ...(typeof p.discord === 'boolean' ? {discord: p.discord, discordCard: cleanDiscordCard(p.discordCard)} : {}), ...(typeof p.resume === 'boolean' ? {resume: p.resume} : {}), ...(typeof p.onlineLyrics === 'boolean' ? {onlineLyrics: p.onlineLyrics} : {}), ...(Number.isInteger(p.libraryRev) ? {libraryRev: p.libraryRev} : {})};
 }
 /* Plain-text status lines; the caller escapes them. */
 export function scanLines(sc) {

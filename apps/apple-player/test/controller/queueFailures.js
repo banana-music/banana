@@ -64,3 +64,19 @@ test('a restricted queue reports MusicKit reason and web restrictions flag, and 
   t.fire('mediaPlaybackError', Object.assign(new Error('x'), { errorCode: 'not a code' }));
   assert.deepEqual(t.sent.map((e) => e.payload.message), ['unknown', 'CONTENT_UNAVAILABLE: unknown', 'unknown']);
 });
+
+test('only a sentence about the listener\'s country counts as the wrong region', async () => {
+  for (const [message, label] of [
+    ['This song is not available in your country or region', 'storefront'],
+    ['The item is not available in this storefront.', 'storefront'],
+    ['play() is not available in this context', 'unknown'],
+    ['Could not read the storefront', 'unknown'],
+    ['invalid buffer region', 'unknown'],
+  ]) {
+    const t = setup({ async setQueue() { throw new Error(message); } });
+    await configure(t.ctl);
+    t.sent.length = 0;
+    await t.ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['1'] } });
+    assert.equal(t.sent.find((e) => e.replyTo === 2).payload.message, label, message);
+  }
+});

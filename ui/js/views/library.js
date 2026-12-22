@@ -1,14 +1,17 @@
 import {AP, appleConnected, appleOn} from '../apple.js';
-import {ensureLiked} from '../appleBrowse.js';
-import {likedState, libState} from '../logic/appleLibrary.js';
-import {LIBRARY_LINES as L} from '../logic/appleText.js';
+import {colOf, ensureLiked, likedLibraryOn, viewOn} from '../appleBrowse.js';
+import {SC_LIB_SECTIONS, libRoute, likedState, libState, sectionLabel} from '../logic/appleLibrary.js';
+import {LIBRARY_LINES as L, SC_LIBRARY_LINES} from '../logic/appleText.js';
 import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {providerLikedIds} from '../providers.js';
 import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
-import {esc} from '../ui/dom.js';
+import {route} from '../router.js';
+import {$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
-import {appleFavoritesActionButtons, appleFavoritesBody, appleFavoritesMeta, appleLibraryBody, appleLibraryMeta, appleSections, activeLibSection, favoritesInfo, likedFilterHtml, sectionTabsHtml, sourceTabsHtml} from './appleLibrary.js';
+import {appleListActionButtons, appleFavoritesBody, appleFavoritesMeta, appleLibraryBody, appleLibraryMeta, appleSections, activeLibSection, favoritesInfo, likedFilterHtml, likedListHtml, sectionTabsHtml, sourceTabsHtml} from './appleLibrary.js';
+import {appendAppleRows} from './appleBrowse.js';
+import {scLibraryBody, scLibraryMeta, scLikesActs, scLikesBody, scLikesMeta, scSourceShown} from './scLibrary.js';
 import {listPage, setTint, trackTable} from './shared.js';
 
 export function libraryIds() {
@@ -26,16 +29,27 @@ export function localLikedIds() {
    left to do. A host that never sent a status, or whose Apple player is not set up, leaves both pages purely local. */
 const appleLibraryAvailable = () => appleOn() && (appleConnected() || (!!AP.status && AP.status.state === 'signedOut'));
 
-/* Library. With Apple Music not available here the view is exactly the local list it always was: one heading, the
-   song count and length, Play all and Shuffle, the track table. With Apple Music available the heading gains the source
-   links On this PC / Apple Music; Apple Music adds its section control and reads each section from appleBrowse. */
+/* The sources a page offers, in order: this PC always, then Apple Music and SoundCloud where each has an account to show. `open` is
+   the source the page is on. */
+const sourcesFor = open => ['pc', ...(appleLibraryAvailable() ? ['apple'] : []), ...(scSourceShown(open === 'soundcloud') ? ['soundcloud'] : [])];
+
+/* Library. With no other source available here the view is exactly the local list it always was: one heading, the
+   song count and length, Play all and Shuffle, the track table. With another source the heading gains the source
+   links; Apple Music and SoundCloud add a section control and read each section from appleBrowse or scLibrary. */
 export function viewLibrary(r) {
  const ids = libraryIds();
  const empty = isLocal() ? 'No songs yet. Banana lists the music it finds in your folders here.' : 'Songs you add to your library show up here.';
- if (!appleLibraryAvailable()) return listPage('Library', ids, 'library', {kind: 'library', id: 'library', title: 'Library'}, empty);
+ const st = libState(r), sources = sourcesFor(st.source);
+ if (sources.length === 1) return listPage('Library', ids, 'library', {kind: 'library', id: 'library', title: 'Library'}, empty);
  setTint(null);
- const st = libState(r);
- const apple = st.source === 'apple';
+ const source = sources.includes(st.source) ? st.source : 'pc';
+ const tabs = sourceTabsHtml(source, sources);
+ if (source === 'soundcloud') {
+  const meta = scLibraryMeta(st.section);
+  return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div></div>' +
+   sectionTabsHtml(st.section, SC_LIB_SECTIONS, SC_LIBRARY_LINES.sectionLabel) + scLibraryBody(st.section);
+ }
+ const apple = source === 'apple';
  const sections = appleSections();
  const sec = activeLibSection(r, sections);
  const meta = apple ? appleLibraryMeta(r) : plural(ids.length, 'song', 'songs') + (ids.length ? ' · ' + fmtTotal(totalMs(ids)) : '');
@@ -44,13 +58,25 @@ export function viewLibrary(r) {
  let body;
  if (apple) body = appleLibraryBody(r);
  else body = ids.length ? trackTable(ids, {key: 'library', ids, src: {kind: 'library', id: 'library', title: 'Library'}}, {label: 'Library'}) : '<div class="empty"><p>' + esc(empty) + '</p></div>';
- return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + sourceTabsHtml(st.source) + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + acts + '</div>' +
+ return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + acts + '</div>' +
   (apple && sections.length ? sectionTabsHtml(sec, sections) : '') + body;
 }
 
-/* Liked songs. Gated off it is the one local list as before. With Apple Music available it gains the source filter All /
-   On this PC / Apple Music. In All two source headings keep the local likes first and Apple Music Favorites second;
+const LIBRARY_SONGS = libRoute('apple', 'songs');
+const likedLibraryMeta = () => { const count = appleLibraryMeta(LIBRARY_SONGS); return count && L.librarySongs + ' · ' + count; };
+/* The next songs of the Apple Music library, on whichever page shows them. False when the page has to be drawn. */
+export function appendLibrarySongs(entry, from) {
+ const v = $('#view'), meta = v.querySelector?.('.pagehead .meta');
+ if (!meta || !appendAppleRows(entry, from, sectionLabel('songs'))) return false;
+ meta.textContent = route.name === 'liked' ? likedLibraryMeta() : appleLibraryMeta(route);
+ return true;
+}
+
+/* Liked songs. Gated off it is the one local list as before. With another source it gains the source filter All /
+   On this PC / Apple Music / SoundCloud. In All each source has a heading, the local likes first, then Apple Music Favorites, then
+   the signed-in SoundCloud account's own likes;
    host Apple rows are read-only (no local heart, no local menu) and Favorites is never invented or collapsed by title.
+   Apple Music also has a switch from Favorites to Library, which is the Songs list of the Library page. The two are never mixed.
    In All, a favorite with the same catalog id as a Banana like is listed once, with the likes.
    A Banana-owned like on an Apple search song lives in the local likes list, clearly labelled in Banana, not as a
    synced Apple favorite. */
@@ -58,33 +84,45 @@ export function viewLiked(r) {
  const local = localLikedIds();
  const liked = new Set(local.map(id => song(id)).filter(s => s && s.apple && s.identity).map(s => s.identity.catalog));
  const likedHere = it => { const s = it.sid ? song(it.sid) : null; return !!(s && s.identity && liked.has(s.identity.catalog)); };
- if (!appleLibraryAvailable()) return listPage('Liked songs', local, 'liked', {kind: 'liked', id: 'liked', title: 'Liked songs'}, 'Tap the heart on a song to keep it here.');
+ const st = likedState(r), sources = sourcesFor(st.filter);
+ if (sources.length === 1) return listPage('Liked songs', local, 'liked', {kind: 'liked', id: 'liked', title: 'Liked songs'}, 'Tap the heart on a song to keep it here.');
  setTint(null);
- const st = likedState(r);
- const filter = st.filter;
- ensureLiked(filter);
+ const filter = st.filter === 'all' || sources.includes(st.filter) ? st.filter : 'all';
+ const withApple = sources.includes('apple'), withSc = sources.includes('soundcloud');
+ const inLibrary = filter === 'apple' && likedLibraryOn(r);
+ if (withApple && !inLibrary) ensureLiked(filter);
  const metaFor = n => plural(n, 'song', 'songs') + (n ? ' · ' + fmtTotal(totalMs(local)) : '');
  const localTable = (label) => trackTable(local, {key: 'liked:pc', ids: local, src: {kind: 'liked', id: 'liked', title: 'Liked songs'}}, {label});
  const localActs = (group) => group
   ? '<button class="linkbtn" data-act="playCtx" data-ctx="liked:pc" data-fk="liked:g:pc:play">Play all</button><button class="linkbtn" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:g:pc:shuffle">Shuffle</button>'
   : '<button class="btn primary" data-act="playCtx" data-ctx="liked:pc" data-fk="liked:top:play">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:top:shuffle">' + icon('shuffle') + 'Shuffle</button>';
- let meta = '', acts = '', body = '';
+ let meta = '', acts = '', body = '', lists = '';
  if (filter === 'pc') {
   if (local.length) { acts = localActs(false); meta = metaFor(local.length); body = localTable('Liked songs on this PC'); }
   else body = '<div class="empty"><p>' + esc('Tap the heart on a song to keep it here.') + '</p></div>';
+ } else if (inLibrary) {
+  meta = likedLibraryMeta();
+  body = appleLibraryBody(LIBRARY_SONGS);
+  acts = appleListActionButtons(colOf('librarySongs'), false, L.librarySongs);
+ } else if (filter === 'soundcloud') {
+  body = scLikesBody();
+  meta = scLikesMeta();
+  acts = scLikesActs();
  } else if (filter === 'apple') {
-  const info = favoritesInfo();
-  meta = appleFavoritesMeta();
-  const topActs = appleFavoritesActionButtons(info.entry, false);
+  const info = favoritesInfo(), count = appleFavoritesMeta();
+  meta = count && L.favorites + ' · ' + count;
+  const topActs = appleListActionButtons(info.entry, false);
   if (topActs) acts = topActs;
   body = appleFavoritesBody();
  } else {
   const ctxTable = local.length ? localTable('On this PC liked songs') : '';
   const pcActs = local.length ? localActs(true) : '';
-  const info = favoritesInfo();
-  const favActs = appleFavoritesActionButtons(info.entry, true);
+  const favActs = withApple ? appleListActionButtons(favoritesInfo().entry, true) : '';
+  const scBody = withSc ? scLikesBody() : '', scActs = withSc ? scLikesActs(true) : '';
   body = '<section class="likesrc" aria-labelledby="like-pc"><div class="sechead"><h2 id="like-pc">' + esc(L.sources.pc) + '</h2>' + (pcActs ? '<span class="groupacts">' + pcActs + '</span>' : '') + '</div>' + (local.length ? ctxTable : '<p class="scmsg">' + esc(L.localEmpty) + '</p>') + '</section>' +
-   '<section class="likesrc" aria-labelledby="like-apple"><div class="sechead"><h2 id="like-apple">' + esc(L.sources.apple) + '<span class="srcsub">' + esc(L.favoritesNote) + '</span></h2>' + (favActs ? '<span class="groupacts">' + favActs + '</span>' : '') + '</div>' + appleFavoritesBody(likedHere) + '</section>';
+   (withApple ? '<section class="likesrc" aria-labelledby="like-apple"><div class="sechead"><h2 id="like-apple">' + esc(L.sources.apple) + '<span class="srcsub">' + esc(L.favoritesNote) + '</span></h2>' + (favActs ? '<span class="groupacts">' + favActs + '</span>' : '') + '</div>' + appleFavoritesBody(likedHere) + '</section>' : '') +
+   (withSc ? '<section class="likesrc" aria-labelledby="like-sc"><div class="sechead"><h2 id="like-sc">' + esc(L.sources.soundcloud) + '<span class="srcsub">' + esc(SC_LIBRARY_LINES.likesNote) + '</span></h2>' + (scActs ? '<span class="groupacts">' + scActs + '</span>' : '') + '</div>' + scBody + '</section>' : '');
  }
- return '<div class="pagehead"><div><div class="titleline"><h1>Liked songs</h1>' + likedFilterHtml(filter) + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>' + body;
+ if (filter === 'apple' && viewOn('librarySongs')) lists = likedListHtml(inLibrary ? 'library' : 'favorites');
+ return '<div class="pagehead"><div><div class="titleline"><h1>Liked songs</h1>' + likedFilterHtml(filter, sources) + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>' + lists + body;
 }

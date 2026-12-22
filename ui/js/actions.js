@@ -1,8 +1,10 @@
+import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {A} from './host.js';
 import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, albumTitle, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {openList} from './browse/collections.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits, spotifyCredits} from './ui/links.js';
@@ -12,12 +14,12 @@ import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
-import {sendLikes, sendUnlikes} from './appleFavorites.js';
+import {isAppleFavorite, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {appleRowRemovable, appleWritable, openApplePlaylistMenu, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
-import {streamedLikeLabel} from './views/shared.js';
+import {libraryHeart, streamedLikeLabel} from './views/shared.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
@@ -27,7 +29,8 @@ import {renderPlaylists} from './views/sidebar.js';
    PC, and offers Song info, copy, share and Open on SoundCloud, never library, local playlists or radio. */
 const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
 const addBlock = (items, block) => { if (!block.length) return; if (items.length) items.push('-'); items.push(...block); };
-const likeItem = id => isLikedSong(id)
+const inAppleLibrary = opts => opts.appleRow?.entry.view === 'librarySongs';
+const likeItem = (id, library = false) => isLikedSong(id) || (library && isAppleFavorite(song(id)))
  ? {id: 'like', label: 'Unlike song', icon: icon('heart').replace('fill="none"', 'fill="currentColor"')}
  : {id: 'like', label: 'Like song', icon: icon('heart')};
 export function songMenuItems(id, opts = {}) {
@@ -64,7 +67,7 @@ export function songMenuItems(id, opts = {}) {
   // A catalog Apple song can be liked, in Banana and on Apple Music while it is connected (appleFavorites.js); an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
   if (!addon && (!apple || catalog)) {
-   items.push(likeItem(id));
+   items.push(likeItem(id, inAppleLibrary(opts)));
   }
   if (!apple && !addon && !isLocal()) {
    const inLib = store.library.has(id);
@@ -78,7 +81,7 @@ export function songMenuItems(id, opts = {}) {
    for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
   }
   const nav = [];
-  if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
+  if (s.albumId || s.appleAlbum) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
   if (s.artistId || (apple && appleCredits(s).length > 0) || spotifyCredits(s).length > 0) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
   if (nav.length) items.push('-', ...nav);
  }
@@ -102,7 +105,6 @@ export function songMenuItems(id, opts = {}) {
  if (!s.sc) extra.push({id: 'copyInfo', label: 'Copy song info', icon: icon('copy')});
  extra.push({id: 'copyTitle', label: 'Copy title', icon: icon('copy')}, {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')});
  if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path', icon: icon('copy')});
- if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link', icon: icon('copy')});
  extra.push({id: 'share', label: 'Share', icon: icon('share')});
  addBlock(items, extra);
  // SoundCloud, Apple Music and Spotify songs open their own page in the default browser, never inside Banana.
@@ -121,7 +123,7 @@ export function runSongPick(id, pick, opts = {}) {
  }
  if (pick === 'open') return openProviderLink(id);
  if (pick === 'info') return openSongInfo(id);
- if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath' || pick === 'copyLink') { copySongField(id, pick); return true; }
+ if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath') { copySongField(id, pick); return true; }
  if (pick === 'share') { shareSong(id); return true; }
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }
@@ -132,7 +134,7 @@ export function runSongPick(id, pick, opts = {}) {
   if (e.canReorder === false) return false;
   return movePlaylistTrack(e.id, e.index, e.index + (pick === 'plmoveup' ? -1 : 1)).ok;
  }
- if (pick === 'like') { toggleLike(id); return true; }
+ if (pick === 'like') { toggleLike(id, {library: inAppleLibrary(opts)}); return true; }
  if (pick === 'applePl') return appleWritable(id) && openApplePlaylistMenu([id], opts);
  if (pick === 'appleSave') return saveToAppleLibrary([id]);
  if (pick === 'appleUp' || pick === 'appleDown') return stepAppleRow(opts.appleRow, pick === 'appleUp' ? -1 : 1);
@@ -145,6 +147,7 @@ export function runSongPick(id, pick, opts = {}) {
   return true;
  }
  if (pick === 'album' && s.albumId) { go({name: 'album', id: s.albumId}); return true; }
+ if (pick === 'album' && s.appleAlbum) { openList('albumTracks', s.appleAlbum, albumTitle(s)); return true; }
  if (pick === 'artist') {
   if (s.artistId) go({name: 'artist', id: s.artistId});
   else if (s.sc && canProviderBrowse('soundcloud')) {
@@ -222,19 +225,29 @@ export function setLiked(id, on, {render = true} = {}) {
  }
  save();
  updateLikeControls(id, on);
- if (render && route.name === 'liked') renderView({keepFocus: true});
+ // The library list keeps its rows, and their hearts have just changed in place.
+ if (render && route.name === 'liked' && !showsLikedLibrary(route)) renderView({keepFocus: true});
  return true;
 }
-export function toggleLike(id) {
+/* `library`: the click was on a row of the Apple Music library, whose heart also shows a song that is only a favorite at Apple. */
+export function toggleLike(id, {library = false} = {}) {
  const s = song(id);
  if (!s) return;
  const slot = likeSlot(s);
  if (!slot && (s.sc || addonSong(s))) return;
+ if (library && !isLikedSong(id) && isAppleFavorite(s)) {
+  updateLikeControls(id, false);
+  const asked = sendUnlikes([id], {favoritesOnly: true});
+  if (!asked) { drawLibraryHearts(); toast('Nothing was changed. Apple Music is still busy with your last likes.'); }
+  // A request that could not leave has said so already.
+  else if (asked.left) toast('Asking Apple Music to remove it from your favorites');
+  return;
+ }
  const on = !isLikedSong(id);
  setLiked(id, on);
  if (!slot) return;
  // Apple Music's answer brings its own message.
- const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: () => { if (route.name === 'liked') renderView({keepFocus: true}); }});
+ const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: () => { if (route.name === 'liked' && !showsLikedLibrary(route)) renderView({keepFocus: true}); }});
  toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
   : 'Removed from Liked songs' + (apple ? '. Asking Apple Music too.' : ''));
 }
@@ -251,6 +264,16 @@ function updateLikeControls(id, on) {
   // song. Reduced motion removes the animation in CSS and keeps the instant fill.
   popHeart(b, on);
  });
+}
+/* Puts the hearts of the Apple Music library rows right without drawing the rows again: all of them, or those of one song. */
+export function drawLibraryHearts(catalog = null) {
+ for (const b of $$('.heart[data-library]' + (catalog ? '[data-like-key="' + CSS.escape('apple:' + catalog) + '"]' : ''))) {
+  const s = song(b.dataset.id);
+  if (!s) continue;
+  const {on, label} = libraryHeart(s);
+  if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
+  if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
+ }
 }
 /* The songs a local playlist can hold: local library songs. A SoundCloud item and an Apple Music song cannot be added (their
    rows have no stable id Banana may keep). */
