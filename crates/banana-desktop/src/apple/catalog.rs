@@ -1115,6 +1115,7 @@ impl Shared {
                 }
                 false
             }
+            Notice::RestartSoon => false,
         };
         if !answered {
             forward(notice);

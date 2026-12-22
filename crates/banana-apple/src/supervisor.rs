@@ -107,7 +107,12 @@ pub enum DropReason {
 pub enum Notice {
     Status(Status),
     Event(Received),
-    Dropped { id: u32, reason: DropReason },
+    Dropped {
+        id: u32,
+        reason: DropReason,
+    },
+    /// The helper is restarted soon to renew its token. What still has to be read from this one is asked for now.
+    RestartSoon,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -885,6 +890,7 @@ impl<T: TokenSource> Core<T> {
                         }
                         queue.push_back(Input::Exited(None));
                     }
+                    Action::RestartSoon => self.notify(Notice::RestartSoon),
                     Action::Status(s) => {
                         if s != Status::Ready {
                             // A new helper run or page starts with an empty command queue and no play waiting for volume.

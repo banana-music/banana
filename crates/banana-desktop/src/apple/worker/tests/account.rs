@@ -725,6 +725,8 @@ fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_brow
 fn an_evidence_read_that_fails_in_passing_is_asked_again() {
     for library in [false, true] {
         let mut rig = new_rig(&[]);
+        // The tries are counted from the sign-in, not from the start of Banana.
+        rig.worker.clock -= Duration::from_secs(600);
         {
             let mut a = rig.link.0.lock().unwrap();
             a.library = vec!["i.one"];
