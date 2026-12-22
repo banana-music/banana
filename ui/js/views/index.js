@@ -157,4 +157,4 @@ export function artFailed() {
 }
 
 export let resizeRaf = 0, lastCols = '';
-export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }
+export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card:not(.pick) .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }

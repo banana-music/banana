@@ -209,13 +209,13 @@ export function onArtPage(p) {
 function lay(tokens, named = false) {
  const changed = new Set(tokens);
  let redraw = named;
- for (const el of $$('#view .art[data-art], #pllist .art[data-art]')) {
-  const token = el.getAttribute('data-art');
+ for (const el of $$('#view .art[data-art], #view .art[data-art-copy], #pllist .art[data-art]')) {
+  const copy = el.getAttribute('data-art-copy'), token = copy || el.getAttribute('data-art');
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
   if (!path || artBroken(path) || now === path) continue;
-  // A genre tile cover is a small picture that takes no tint, so it is not sampled.
-  const plain = el.classList.contains('gcart');
+  // A genre tile cover is a small picture that takes no tint, so it is not sampled, and neither is a Top picks copy.
+  const plain = !!copy || el.classList.contains('gcart');
   if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}, '', {tint: !plain}))) { redraw = true; continue; }
   if (!plain) watchCover(base(el));
  }

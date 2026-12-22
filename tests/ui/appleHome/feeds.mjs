@@ -98,7 +98,9 @@ test('a confirmed account puts Apple Music first, asks each feed once and shows 
   const html = view();
   assert.match(html, /^<h1 class="sr">Home<\/h1><section class="src applesrc" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">[^]*?<\/svg><span class="amword" aria-hidden="true">music<\/span><\/h2><\/div>/);
   assert.ok(html.indexOf('src-apple') < html.indexOf('src-local'), 'Apple Music before On this PC');
-  assert.equal((html.match(/class="card skel"/g) || []).length, 12, 'two shelves of six placeholders');
+  assert.equal((html.match(/class="card pick skel"/g) || []).length, 5, 'five tall placeholders for Top picks');
+  assert.equal((html.match(/class="card skel"/g) || []).length, 6, 'six square ones for Recently played');
+  assert.match(html, /<div class="shelf" data-cols="5" aria-hidden="true">/);
   assert.match(html, /<div class="shelf" data-cols="6" aria-hidden="true">/);
   assert.equal(env.el('#announce').textContent, W.loading, 'loading is said once');
   env.el('#announce').textContent = 'other';
