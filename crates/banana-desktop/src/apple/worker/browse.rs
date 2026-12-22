@@ -556,6 +556,7 @@ impl<P: HelperPort> Worker<P> {
                 query: None,
             },
             total: page.total,
+            playlist_genre_key: browse_pages::playlist_genre_key(key),
             items: page.items.clone(),
             next_cursor,
         }));

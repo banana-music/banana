@@ -16,8 +16,17 @@ export function watchDialogs() {
  const watch = new MutationObserver(() => { if (node && !node.hidden) seat(); });
  for (const d of $$('dialog')) watch.observe(d, {attributes: true, attributeFilter: ['open'], childList: true});
 }
-export function toast(text, undo) {
+let dismissCallback;
+
+function dismiss() {
+ const callback = dismissCallback;
+ dismissCallback = undefined;
+ callback?.();
+}
+
+export function toast(text, undo, dismissed) {
  clearTimeout(toastTimer);
+ dismiss();
  node = node || $('#toast');
  const dialog = $('#songInfo');
  // Song info has a status line of its own for plain messages. One with Undo uses the toast, so the button can be pressed.
@@ -25,6 +34,16 @@ export function toast(text, undo) {
  const t = inline || node;
  if (inline) node.hidden = true; else seat();
  t.innerHTML = '<span>' + esc(text) + '</span>' + (undo ? '<button data-act="toastUndo">Undo</button>' : '');
- t._undo = undo; t.hidden = false;
- toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 7000 : 4000);
+ dismissCallback = dismissed;
+ t._undo = undo ? () => {
+  t._undo = undefined;
+  dismissCallback = undefined;
+  undo();
+ } : undefined;
+ t.hidden = false;
+ toastTimer = setTimeout(() => {
+  t.hidden = true;
+  t._undo = undefined;
+  dismiss();
+ }, undo ? 7000 : 4000);
 }
