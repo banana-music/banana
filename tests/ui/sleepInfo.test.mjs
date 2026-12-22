@@ -496,3 +496,11 @@ test('sleep timer persistence restores only a valid active timer and clears expi
   assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
  } finally { Date.now = realNow; }
 });
+
+test('an Apple song takes the account\'s store country for its link', () => {
+ const s = { id: 'a1', apple: true, identity: { catalog: '7011' } };
+ info.setAppleStorefront('br');
+ assert.deepEqual(info.providerLink(s), { service: 'Apple Music', url: 'https://music.apple.com/br/song/7011' });
+ info.setAppleStorefront(undefined);
+ assert.equal(info.providerLink(s), null);
+});
