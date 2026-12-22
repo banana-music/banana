@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
-const { onBridge } = await import('../../ui/js/host.js');
-const { Lib, S, H, store, loadLibrary } = await import('../../ui/js/state.js');
+const { onBridge, played } = await import('../../ui/js/host.js');
+const { Lib, S, H, store, loadLibrary, songPlays } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { viewHome } = await import('../../ui/js/views/home.js');
 const { viewLibrary, viewLiked } = await import('../../ui/js/views/library.js');
@@ -858,4 +858,43 @@ test('resume needs a local host that sends the saved choice', () => {
   assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: true }]]);
   settings({ resume: 'yes' });
   assert.equal(isLocked('resume'), true);
+});
+
+test('local songs start at zero plays, the first play saves 1, and Top songs tie-break by title', () => {
+  const lib = localLibrary([{ id: 'al.a', size: 6, title: 'Album A' }]);
+  ['Zebra', 'Alpha', 'Delta', 'Charlie', 'Bravo', 'Echo'].forEach((title, i) => { lib.songs[i].title = title; });
+  loadLibrary(lib);
+  store.songPlays = {};
+  const ids = lib.songs.map(s => s.id);
+  assert.deepEqual(ids.map(songPlays), [0, 0, 0, 0, 0, 0], 'no made-up counts outside the demo');
+  const top = () => [...viewArtist('ar.one').matchAll(/data-act="playTop"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(top(), [ids[1], ids[4], ids[3], ids[2], ids[5], ids[0]], 'equal counts use title order');
+  played(ids[0]);
+  assert.equal(songPlays(ids[0]), 1, 'the first play counts once');
+  assert.equal(store.songPlays[ids[0]], 1, 'the first real play saves 1');
+  assert.equal(top()[0], ids[0], 'the played song leads Top songs');
+  assert.equal(store.songPlays[ids[1]], undefined, 'playing one song does not invent counts for the others');
+});
+
+test('the demo library keeps its sample play counts', () => {
+  loadLibrary(DEMO);
+  store.songPlays = {};
+  assert.deepEqual(['c001', 'd101', 'c002', 'd131'].map(songPlays), [1, 3, 2, 46]);
+  played('d131');
+  assert.equal(store.songPlays.d131, 47, 'a demo play adds to its sample count');
+});
+
+test('search reads the real play count for tied local results', () => {
+  const lib = localLibrary([{ id: 'al.b', size: 2, title: 'Album B' }]);
+  lib.songs[0].title = 'Echo Zebra';
+  lib.songs[1].title = 'Echo Alpha';
+  loadLibrary(lib);
+  store.songPlays = {};
+  setRoute({ name: 'search', q: 'Echo' });
+  const order = html => ['Echo Zebra', 'Echo Alpha'].map(t => [t, html.indexOf(t)]).sort((a, b) => a[1] - b[1]).map(([t]) => t);
+  assert.deepEqual(order(viewSearch('Echo')), ['Echo Zebra', 'Echo Alpha'], 'unplayed ties keep library order');
+  played(lib.songs[1].id);
+  assert.equal(store.songPlays[lib.songs[1].id], 1);
+  assert.deepEqual(order(viewSearch('Echo')), ['Echo Alpha', 'Echo Zebra'], 'one real play moves it ahead of an unplayed tie');
+  setRoute({ name: 'home' });
 });

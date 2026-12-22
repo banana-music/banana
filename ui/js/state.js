@@ -68,7 +68,11 @@ export function metaOf(id) {
 }
 export function artistSongs(aid) { return [...Lib.songs.values()].filter(s => s.artistId === aid); }
 export function artistAlbums(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).sort((a, b) => String(b.released).localeCompare(String(a.released))); }
-export function songPlays(id) { return store.songPlays[id] ?? (hashHue(id) % 50); }
+/* Only the demo keeps sample play counts. Other libraries start at zero, so a first play saves 1. */
+export function songPlays(id) {
+ const demo = Lib.data && Lib.data.demo === true && Lib.data.local !== true;
+ return store.songPlays[id] ?? (demo ? hashHue(id) % 50 : 0);
+}
 
 /* ---------- Persistent state ---------- */
 export const KEY = 'banana.ui.v1';
