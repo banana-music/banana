@@ -3,13 +3,15 @@ import {keyOk} from '../logic/availability.js';
 import {motionReduced} from '../motion.js';
 import {S, curSong, position} from '../state.js';
 import {esc} from '../ui/dom.js';
+import {createPanelMotion, FOCUS} from './lyricsPanel.js';
 
 /* ---------- Lyrics ----------
    One component draws the lyrics of the song playing, in the Now playing panel and in the full-screen view (lyrics.css sizes
    each). The desktop reads them; the page asks only while a view shows them, once per queue entry.
    Each view keeps its element for good: a panel redraw moves it back into place with its scroll, focus and following state,
    and a new line only moves classes, never the list.
-   Synced lyrics follow the clock (position()), so seek, pause and Repeat one need nothing of their own. A scroll by hand
+   Synced lyrics follow the clock (position()), so seek, pause and Repeat one need nothing of their own. In the panel the
+   lines also slide, fill and wave (lyricsPanel.js). A scroll by hand
    pauses following for a few seconds, or until the current line is scrolled back into reach or a line is clicked. */
 export const LYRIC_LINES = 2000, LYRIC_CHARS = 500, ASKS = 3, RETRY_MS = 1500, PING_MS = 1000, FOLLOW_AFTER_MS = 4000, TICK_MS = 150;
 /* Where the current line rests, as a share of the view's height, and the band in which a scroll by hand counts as back. */
@@ -70,9 +72,11 @@ function ask() {
 
 /* A window hidden in the tray still counts as visible to the page, so the desktop says when it goes there and comes back. */
 let inTray = false;
-export const setInTray = value => { inTray = !!value; };
+export const setInTray = value => { inTray = !!value; for (const view of views) view.sync(); };
 document.addEventListener('banana:tray-hidden', () => setInTray(true));
 document.addEventListener('banana:tray-shown', () => setInTray(false));
+// A hidden window stops the panel's frame loop, and coming back starts it.
+document.addEventListener('visibilitychange', () => { for (const view of views) view.sync(); });
 
 /* The app sends a lookup only when asked again after the song has started, so ask while lyrics are on screen and not
    otherwise: closed or hidden lyrics send nothing. */
@@ -114,6 +118,9 @@ export function onLyrics(p) {
 function createView(variant) {
  let el = null, on = false, drawn = -1, current = -2, following = true, away = false, resume = 0, kept = null;
  const synced = () => !!(song.data && song.data.synced);
+ // Only the panel's synced lines move (lyricsPanel.js); full screen keeps its own look.
+ const motion = variant === 'np' ? createPanelMotion({element: () => el, visible: () => view.visible()}) : null;
+ let moves = false;
  const lineNodes = () => typeof el.querySelectorAll === 'function' ? el.querySelectorAll('.lyr-line') : [];
  const nodeAt = i => i >= 0 && typeof el.querySelector === 'function' ? el.querySelector('[data-i="' + i + '"]') : null;
  const focusInside = () => typeof el.contains === 'function' && typeof document !== 'undefined' && el.contains(document.activeElement);
@@ -121,18 +128,23 @@ function createView(variant) {
  function scroll(smooth) {
   if (!el) return;
   const node = nodeAt(current);
-  const top = node ? Math.max(0, node.offsetTop - el.clientHeight * REST + node.offsetHeight / 2) : 0;
-  if (typeof el.scrollTo === 'function') el.scrollTo({top, behavior: smooth && !motionReduced() ? 'smooth' : 'auto'});
+  const top = node ? Math.max(0, node.offsetTop - el.clientHeight * (moves ? FOCUS : REST) + (moves ? 0 : node.offsetHeight / 2)) : 0;
+  // The panel's lines slide by themselves, so its scroll is immediate.
+  if (typeof el.scrollTo === 'function') el.scrollTo({top, behavior: smooth && !moves && !motionReduced() ? 'smooth' : 'auto'});
   else el.scrollTop = top;
  }
  function follow(smooth = true) {
   clearTimeout(resume); resume = 0;
   following = true; away = false;
-  scroll(smooth);
+  browsing(false);
+  if (moves) { current = -2; sync(smooth); } else scroll(smooth);
  }
+ /* While scrolled by hand, the panel's far lines stay readable. */
+ function browsing(value) { if (moves) el.classList.toggle('is-browsing', value); }
  function pause() {
   if (!synced()) return;
   following = false;
+  browsing(true);
   clearTimeout(resume);
   resume = setTimeout(follow, FOLLOW_AFTER_MS);
   if (resume && typeof resume.unref === 'function') resume.unref();
@@ -176,15 +188,22 @@ function createView(variant) {
   // Synced lines are the tab stop themselves; plain text takes focus so the keyboard can scroll it.
   el.tabIndex = synced() ? -1 : 0;
   el.classList.toggle('is-synced', synced());
+  if (motion) {
+   const nodes = synced() ? [...lineNodes()] : [];
+   moves = nodes.length > 0 && nodes.length === song.data.synced.length;
+   el.classList.toggle('is-moving', moves);
+   el.classList.toggle('is-browsing', false);
+   if (moves) motion.prepare(nodes, song.data.synced); else motion.clear();
+  }
   current = -2; following = true; away = false;
   clearTimeout(resume); resume = 0;
   el.scrollTop = 0;
   if (focused && typeof el.focus === 'function') el.focus({preventScroll: true});
  }
  function sync(smooth = true) {
-  if (!on || !synced()) return;
+  if (!on || !synced()) { if (motion) motion.stop(); return; }
   const lines = song.data.synced, i = lineAt(lines, position());
-  if (i === current) return;
+  if (i === current) { if (moves) motion.update(); return; }
   current = i;
   const focused = focusInside(), at = i >= 0 ? lines[i].atMs : -1;
   // Lines that share a time, such as a line and its translation, light up together.
@@ -194,16 +213,21 @@ function createView(variant) {
    if (hit) node.setAttribute('aria-current', 'true'); else node.removeAttribute('aria-current');
    if (!focused) node.tabIndex = k === Math.max(0, i) ? 0 : -1;
   });
-  if (following) scroll(smooth);
+  if (!moves) { if (following) scroll(smooth); return; }
+  let from = i;
+  while (from > 0 && lines[from - 1].atMs === at) from--;
+  motion.change(from, i, smooth, following ? () => scroll(false) : null);
  }
 
- return {
+ const view = {
   get element() { return el; },
   get on() { return on; },
   get following() { return following; },
-  /* On screen: open, and not in a hidden panel or window. */
+  /* On screen: open, and not in a hidden panel or window, or behind the full screen view. */
   visible() {
    if (inTray || !on || !el || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return false;
+   // Full screen leaves the panel laid out underneath it and makes it inert.
+   if (typeof el.closest === 'function' && el.closest('[inert]')) return false;
    return typeof el.getClientRects !== 'function' || el.getClientRects().length > 0;
   },
   /* Before the host's markup is replaced: remember the scroll and focus the move would lose. */
@@ -233,13 +257,15 @@ function createView(variant) {
   },
   hide() {
    on = false; kept = null;
+   if (motion) motion.stop();
    clearTimeout(resume); resume = 0; following = true;
    tick();
   },
   update() { if (on && el) { draw(); sync(); } },
   sync,
-  follow() { if (on) { current = -2; following = true; away = false; clearTimeout(resume); sync(); } }
+  follow() { if (on) { current = -2; following = true; away = false; clearTimeout(resume); if (el) browsing(false); sync(); } }
  };
+ return view;
 }
 
 export const panelLyrics = createView('np'), fullLyrics = createView('fs');
