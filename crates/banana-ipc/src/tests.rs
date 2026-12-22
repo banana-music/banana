@@ -2365,6 +2365,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             },
             availability: AppleRowAvailability::Playable,
             art_key: key(&format!("b9-{position}")),
+            year: None,
         })
     };
     let card = |kind,
@@ -2792,6 +2793,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new("b7-0"),
+                year: None,
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
                 popular: false,
@@ -2801,6 +2803,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
+                year: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Library, ResourceKind::Playlist, "d9"),
@@ -3023,6 +3026,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 },
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new(format!("b7-{n}")),
+                year: Some(2999),
             })
         })
         .collect();

@@ -64,7 +64,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `views/` | One file per screen: home, library, album, artist, playlist, search, settings, sidebar, Apple pages |
 | `player/` | Player bar, Now playing, mini and fullscreen players, sliders |
 | `logic/` | Pure functions with no DOM: cleaning host data, search ranking, playlists, colors. Easiest place to test |
-| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers |
+| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers, `titleAlign.js` lines big titles up with the text around them |
 | `browse/` | Apple browse requests, responses and page updates |
 
 Styles live in `ui/styles/`: `tokens.css` holds the design tokens, then one stylesheet per area. `ui/index.html` links each one and preloads every module.

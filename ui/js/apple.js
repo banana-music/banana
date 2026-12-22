@@ -4,7 +4,7 @@ import {live, send} from './host.js';
 import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
 import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, STATE_LINES, describeStatus} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
-import {parseSearchQuery} from './logic/searchDiscovery.js';
+import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {Lib, curSong, inPlayer, isLocal, song, songFromMeta} from './state.js';
@@ -136,11 +136,8 @@ function remember(entry) {
   retire(AP.cache.get(oldest)); AP.cache.delete(oldest);
  }
 }
-/* The card and Apple search show only the free-text part of a field-tag query; `lyrics:` stays unavailable. */
-const searchTerm = term => {
- const p = parseSearchQuery(String(term ?? ''));
- return p.lyrics ? '' : p.freeText;
-};
+/* Apple is asked for the text and the name tags of a query (see appleText); `lyrics:` stays unavailable. */
+const searchTerm = term => appleText(String(term ?? ''));
 export const searchOf = q => AP.cache.get(clipQuery(searchTerm(q))) || null;
 
 /* Sends one search for `term` and starts its entry. Asking again for the same text starts it over; other queries are left as
