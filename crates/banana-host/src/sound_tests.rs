@@ -4,7 +4,7 @@
 use super::*;
 use banana_core::ids::EntryId;
 use banana_core::player::PlayerReport;
-use banana_core::sound::{EqPreset, LoudnessSource, Normalization, SoundSettings};
+use banana_core::sound::{AppleEqualizer, EqPreset, LoudnessSource, Normalization, SoundSettings};
 use banana_playback::{EngineError, EngineKind};
 use std::sync::{Arc, Mutex};
 
@@ -169,6 +169,7 @@ fn saved_choices_reach_the_engine_at_startup_without_being_saved_again() {
         eq_on: true,
         preset: EqPreset::Custom,
         custom: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        apple_eq: AppleEqualizer::On,
         normalization: Normalization::Track,
         crossfade: true,
         crossfade_secs: 9,
@@ -622,7 +623,6 @@ fn curves(router: &mut Router) -> Vec<banana_core::sound::Steps> {
 
 #[test]
 fn apple_music_gets_the_equalizer_only_after_the_listener_said_yes_and_the_answer_is_saved() {
-    use banana_core::sound::{AppleEqualizer, EqPreset};
     let bass = EqPreset::BassBoost.steps().unwrap();
     let (mut router, _) = router();
     assert!(router.enable_apple());
