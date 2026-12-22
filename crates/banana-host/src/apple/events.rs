@@ -6,7 +6,15 @@ impl Router {
     /// Feeds one report from the Apple worker.
     pub fn apple_event(&mut self, event: AppleEvent) -> Vec<Outbound> {
         if !self.apple.enabled {
-            return Vec::new();
+            // Status only: the card's state, never a Sign in value; everything else stays off.
+            return match event {
+                AppleEvent::Status { state, reason } if self.apple.status_only => {
+                    self.apple.state = Some((state, reason));
+                    self.apple.click = None;
+                    self.apple_status().into_iter().collect()
+                }
+                _ => Vec::new(),
+            };
         }
         match event {
             AppleEvent::Report(report) => self.report_apple(report),
