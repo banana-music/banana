@@ -343,6 +343,7 @@ impl<P: HelperPort> Worker<P> {
         let occurrence_key = format!("w{}-{}-{n}", job.generation, job.scope);
         let art_key = art.record(artwork, &occurrence_key, item);
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key,
             position: job.offset.saturating_add(n as u32),
@@ -662,6 +663,7 @@ impl<P: HelperPort> Worker<P> {
                     BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(_))
                 );
                 for track in page.tracks.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
+                    let popular = matches!(&track, BrowseTrack::Catalog(song) if song.popular);
                     let (track, artwork, availability, genre_names) = match track {
                         BrowseTrack::Catalog(song) => (
                             song.track,
@@ -684,6 +686,9 @@ impl<P: HelperPort> Worker<P> {
                     );
                     if include_genres && let AppleBrowseItem::Song(song) = &mut row {
                         song.genre_names = genre_names;
+                    }
+                    if let AppleBrowseItem::Song(song) = &mut row {
+                        song.popular = popular;
                     }
                     items.push(row);
                 }

@@ -211,7 +211,9 @@ test('local autoplay fires only when a new last entry starts, appends through ap
  assert.ok(S.up.every(e => isAutoplayPick(e.key)));
  renderNP();
  assert.equal((npEl.innerHTML.match(/class="uprow autoplay"/g) || []).length, 3);
- assert.equal((npEl.innerHTML.match(/<span class="autotag" title="Added by autoplay">Autoplay<\/span>/g) || []).length, 3);
+ assert.equal((npEl.innerHTML.match(/<span class="arname ellipsis">[^<]*<\/span><svg class="autospark" width="12"/g) || []).length, 3);
+ assert.equal((npEl.innerHTML.match(/aria-description="Added by autoplay"/g) || []).length, 3);
+ assert.doesNotMatch(npEl.innerHTML, /autotag|title="Added by autoplay"/);
  assert.match(npEl.innerHTML, /data-act="removeQ"/);
 });
 
@@ -353,8 +355,8 @@ test('a song picked in search plays on its own, then related songs follow, even 
  snapshot({ current: localEntry(1001, 2), tail: related.map(([, p], i) => entry(1100 + i, p.track, 'auto')) });
  assert.deepEqual(env.take(), [], 'no second batch for the same song');
  renderNP();
- assert.match(npEl.innerHTML, /<span class="autotag" title="Related to the song you picked in search">Related<\/span>/);
- assert.doesNotMatch(npEl.innerHTML, />Autoplay<\/span>/);
+ assert.match(npEl.innerHTML, /aria-description="Added by autoplay"/);
+ assert.match(npEl.innerHTML, /class="autospark"/);
  // The wish is used once: the next song to start does not ask again.
  snapshot({ current: localEntry(1002, 3) });
  assert.deepEqual(env.take(), [], 'with Autoplay off nothing else is added');

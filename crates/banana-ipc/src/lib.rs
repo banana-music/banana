@@ -1245,6 +1245,9 @@ pub enum AppleRowAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseSongRow {
+    /// Apple marks this song as popular on its album.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popular: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genre_names: Vec<banana_core::track::PlainText>,
     pub occurrence_key: String,

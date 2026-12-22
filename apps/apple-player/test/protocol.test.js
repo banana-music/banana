@@ -229,6 +229,7 @@ test('every START-HERE event encodes, and unknown ops do not', () => {
     ready: { cdm: 'ready', helperVersion: '0.1.0', electron: '45.5.0', musickit: 'loaded', cdmVersion: '4.10.3112.0', musickitVersion: '3.2646.0' },
     authStatus: { configured: true, state: 'signedIn' },
     token: { source: 'web', expiresInS: 4567000 },
+    signInWindow: { state: 'open' },
     state: { playback: 'playing', volume: 0.5, index: 2 },
     nowPlaying: { id: '1', title: 'T', artist: 'A', album: 'B', durationMs: 1000, artworkUrl: 'https://is1-ssl.mzstatic.com/image/x/300x300.jpg' },
     time: { s: 1.5, durationS: 200 },
@@ -377,4 +378,10 @@ test('rate limiter: burst, then refill', () => {
   assert.equal(rl.take(0), false);
   assert.equal(rl.take(400), false);
   assert.equal(rl.take(600), true);
+});
+
+test('signInWindow carries one of two words, and the page cannot send it', () => {
+  for (const state of ['open', 'closed']) assert.equal(P.encodeEvent('signInWindow', { state }).ok, true);
+  for (const bad of [{}, { state: 'other' }, { state: 'open', url: 'https://idmsa.apple.com/' }]) assert.equal(P.encodeEvent('signInWindow', bad).ok, false);
+  assert.equal(P.parsePageEvent(JSON.stringify({ op: 'signInWindow', payload: { state: 'closed' } })).ok, false);
 });

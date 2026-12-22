@@ -12,7 +12,7 @@ import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
 import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -26,6 +26,7 @@ import {keyboardFocus} from './player/cover.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
+import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
 import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
@@ -45,6 +46,7 @@ import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
+import {initAutoTip} from './ui/autoMark.js';
 import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
@@ -415,6 +417,7 @@ document.addEventListener('keydown', e => {
  }
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  if (e.key === 'End') drawAllRows();
   const rows = $$('.tt tbody tr', t.closest('.tt'));
   if (moveRowFocus(rows, t, e.key)) { e.preventDefault(); return; }
  }
@@ -441,7 +444,13 @@ document.addEventListener('keydown', e => {
  }
  if (rowTypeAheadKey(t, e)) return;
 });
-document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
+document.addEventListener('mouseup', e => {
+ if (e.button !== 3 && e.button !== 4) return;
+ e.preventDefault();
+ // Like Back and Forward on the keyboard, these leave the page alone while a dialog, full screen or the mini player covers it.
+ if (document.querySelector('dialog[open]') || fsOpen() || miniActive()) return;
+ if (e.button === 3) back(); else fwd();
+});
 bindSettingsDialog();
 bindShortcutSheet();
 initSliders();
@@ -465,6 +474,7 @@ initMotion();
 initSlingshot();
 initHover();
 initScrollbars();
+initAutoTip();
 initShellResize();
 initShellZoom();
 installHiRes(document);
@@ -491,13 +501,15 @@ $('#qSuggest').addEventListener('mousedown', e => e.preventDefault());
 $('#q').addEventListener('blur', e => { if (!e.relatedTarget || typeof e.relatedTarget.closest !== 'function' || !e.relatedTarget.closest('.search')) closeSuggest(); });
 $('#searchIcon').outerHTML = icon('search');
 renderSourcePill();
-loadLibrary(DEMO);
+// A desktop host sends the library, demo or real, so the made-up one is only for a page that has no host to ask.
+loadLibrary(servesLibrary ? {loading: true, local: true, artists: [], albums: [], songs: [], playlists: []} : DEMO);
 renderDemoNote();
 renderPlSearch();
 if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
  S.cur = Sim.entry(store.resume.song); S.posMs = Math.min(+store.resume.posMs || 0, song(store.resume.song).durationMs || 0); S.up = (store.resume.up || []).filter(id => song(id)).map(id => Sim.entry(id)); S.canNext = S.up.length > 0;
 }
 applySettings();
+initListRows();
 if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
