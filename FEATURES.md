@@ -43,6 +43,7 @@
 - Focus Up next with Alt+Shift+Q.
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
+- Keep listening when a song can't play. Banana skips it, tells you why and leaves it in Up next so you can try again.
 - See how many more songs follow when Up next is too long to show them all.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
@@ -54,11 +55,11 @@
 - Choose whether to use artwork inside music files before folder images in Settings under Library.
 - Filter a song list and sort it by column.
 - Follow artists from pages with a Follow button.
-- Play FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis files.
+- Play FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus files.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
 - See an artist's singles and EPs apart from their albums when the files carry a release type tag.
-- See Opus files greyed out in your library. Banana can't play them yet.
+- See Opus files with surround sound greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
 ## Playlists and likes
