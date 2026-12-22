@@ -645,3 +645,22 @@ test('See all says so when Apple Music is off, while it loads and when the genre
  assert.match(tiles.viewGenreGrid(), /Couldn&#39;t load genres\./);
  router.setRoute({ name: 'home' });
 });
+
+test('See all opened before the Home feeds are in reads its covers once they are, without another draw', () => {
+ const { feeds, genres } = connect();
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ router.setRoute({ name: 'appleGenres' });
+ const cells = Array.from({ length: 7 }, (_, i) => {
+  const t = { dataset: { gi: String(i), gid: 'g' + i }, covers: null };
+  t.querySelector = sel => sel === '.gcovers' ? t.covers : null;
+  t.insertAdjacentHTML = () => { t.covers = {}; };
+  return t;
+ });
+ tiles.viewGenreGrid();
+ const grid = { querySelectorAll: sel => sel === '.gtile[data-gid]' ? cells : [] };
+ tiles.afterGenreRender({ querySelectorAll: () => [], querySelector: sel => sel === '[data-ggrid]' ? grid : null });
+ assert.deepEqual(reads(), [], 'the feeds are still loading');
+ settleFeeds(feeds);
+ assert.deepEqual(reads(), ['g0', 'g1']);
+ router.setRoute({ name: 'home' });
+});
