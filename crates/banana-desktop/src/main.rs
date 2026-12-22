@@ -92,6 +92,8 @@ mod desktop {
 
     const BACKGROUND: (u8, u8, u8, u8) = window_chrome::DARK_BACKGROUND;
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
+    /// How long the last save may take. Windows gives a program about five seconds at sign out.
+    const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
     /// The desktop app runs the demo engine until the live slice lands.
     const MODE: HostMode = HostMode::Demo;
 
@@ -1341,13 +1343,21 @@ mod desktop {
                         }
                     }
                 }
+                // The one place for the last save. Tao sends this once on every way out: on a normal quit, and when
+                // Windows signs out or an update closes Banana. Then tao ends the process right after this, so
+                // nothing below `run_return` runs.
+                Event::LoopDestroyed => {
+                    if view.modes.is_mini() {
+                        view.modes.remember();
+                    }
+                    if !view.core.save_and_stop(LAST_SAVE_LIMIT) {
+                        log("the last save did not finish in time");
+                    }
+                }
                 _ => {}
             }
         });
 
-        if view.modes.is_mini() {
-            view.modes.remember();
-        }
         // A sign-in window still open at exit closes and takes its own profile folder with it.
         if let Some(open) = sc_sign_in.take() {
             close_sign_in(open);
@@ -1355,7 +1365,6 @@ mod desktop {
         if let Some(opened) = sign_in_window.take() {
             let _ = opened.close_and_clear_profile();
         }
-        let _ = view.core.shutdown();
         let _ = worker.join();
         // Release native controls while the window exists, then the webview and
         // window, and the instance mutex last.
