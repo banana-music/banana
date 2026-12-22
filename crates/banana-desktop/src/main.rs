@@ -742,6 +742,9 @@ mod desktop {
             Err(_) => return Err(StartupError::Setup("single instance check")),
         }
 
+        // The Volume mixer would list these two by the names in their files. Without it Banana works the same.
+        let _ = banana_win32::audio_sessions::name_helper_sessions(&config::MIXER_NAMES);
+
         let local_app_data = std::env::var_os("LOCALAPPDATA")
             .filter(|path| Path::new(path).is_absolute())
             .ok_or(StartupError::Setup("local app data folder"))?;
