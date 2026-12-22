@@ -5,7 +5,7 @@ import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
-import {sampleImage} from '../ui/art.js';
+import {paleCovers, sampleImage} from '../ui/art.js';
 import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
 import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
@@ -140,6 +140,8 @@ export function renderView(opts = {}) {
    anything listened is reported like any other (ui/artRegistry.js). */
 function sampled(img) {
  sampleImage(img);
+ const cover = img.closest?.('.pickart > .art');
+ if (cover) cover.closest('.card').classList.toggle('pale', paleCovers.has(img.getAttribute('src')));
  if (route.name === 'appleArtist') tintAppleArtist(route.id);
  else if (route.name === 'appleList') tintAppleList(route);
  else if (route.name === 'scArtist') tintScArtist(route.id);

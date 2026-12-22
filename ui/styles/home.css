@@ -52,7 +52,12 @@
 .card.pick .pickinfo .r{font-size:13px;line-height:18px;color:rgba(255,255,255,.84)}
 .card.pick .pickinfo .t{font-size:15px;font-weight:600;line-height:20px}
 .card.pick .pickinfo .s{font-size:13px;line-height:18px}
-.card.pick .pickinfo>.mixline{white-space:normal;-webkit-line-clamp:2;line-clamp:2}
+/* A personal mix's cover already says its name in large letters, so its card gives the room to Apple's text. */
+.card.pick:has(.pickart>.art>img) .pickinfo>.mixname{position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)}
+.card.pick .pickinfo>.mixline{white-space:normal;-webkit-line-clamp:3;line-clamp:3}
+.card.pick.pale .pickart::after{background:linear-gradient(to top,rgba(255,255,255,.86),rgba(255,255,255,.82) 50px,rgba(255,255,255,.74) 66px,rgba(255,255,255,.66) 82px,rgba(255,255,255,.4) 96px,rgba(255,255,255,.14) 112px,transparent 126px);box-shadow:inset 0 0 0 1px rgba(0,0,0,.14)}
+.card.pick.pale .pickinfo>span{color:#141414}
+.card.pick.pale .pickinfo>.r{color:rgba(0,0,0,.74)}
 .card.pick .hoverplay{top:calc(75% - 60px)}
 .card.pick.skel .art{aspect-ratio:3/4;border-radius:18px}
 @media (prefers-reduced-motion:reduce){.card.pick{transition:none}}

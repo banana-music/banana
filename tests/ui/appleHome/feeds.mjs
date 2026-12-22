@@ -304,5 +304,5 @@ test('a tall Top picks mix carries the same first sentence, with all of it as th
   page(connect().rec, 'recommendations', [shelf('tp', 'Top Picks for You', [{ kind: 'card', reference: ref('playlist', 'm'), title: 'Essentials', subtitle: 'Apple Music', trackCount: null, mixLine: whole }])]);
   const html = view();
   assert.ok(html.includes('<button class="open" title="' + whole + '" data-act="appleOpen"'), 'the words let the pointer through to the card');
-  assert.match(html, /<span class="pickinfo"><span class="t">Essentials<\/span><span class="s mixline" title="[^"]+">Your must-hear songs\.<span class="sr">/);
+  assert.match(html, /<span class="pickinfo"><span class="t mixname">Essentials<\/span><span class="s mixline" title="[^"]+">Your must-hear songs\.<span class="sr">/);
 });

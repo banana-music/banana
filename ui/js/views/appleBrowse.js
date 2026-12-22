@@ -74,7 +74,7 @@ export function appleCard(it, entry, fk, pick = null) {
  const cls = pick ? ' pick' : '';
  const art = () => pick ? pickArt(it) : artOf(it);
  const words = (extra = '', under = '<span class="s">' + sub + '</span>') => {
-  const lines = '<span class="t">' + t + '</span>' + under + extra;
+  const lines = '<span class="t' + (pick && it.mixLine ? ' mixname' : '') + '">' + t + '</span>' + under + extra;
   return pick ? '<span class="pickinfo">' + (pick.line && !extra ? '<span class="r">' + esc(pick.line) + '</span>' : '') + lines + '</span>' : lines;
  };
  if (it.kind === 'song' && it.availability !== 'playable') {
