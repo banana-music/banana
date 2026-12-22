@@ -568,7 +568,7 @@ test('Now playing shows the song, its heart and the real queue', () => {
   renderNP();
   const np = env.el('#np').innerHTML;
   assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns"><button class="iconbtn" data-act="openMini"[^>]*>.*?<\/button><button class="iconbtn" data-act="openFS"[^>]*>.*?<\/button><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
-  assert.match(np, /<h3 class="ellipsis">Song 1<\/h3>/);
+  assert.match(np, /<h3 class="ellipsis" tabindex="0">Song 1<\/h3>/);
   assert.doesNotMatch(np, /class="heart|data-act="like"/, 'the panel has no heart');
   assert.match(nowHtml(Lib.songs.get(S.cur.song)), /<button class="heart " data-act="like" data-id="l\.0{31}1" aria-pressed="false" aria-label="Like Song 1">/, 'the play bar heart is the one like button for the current song');
   assert.match(np, /<h2 id="uph">Up next<\/h2><button class="linkbtn" data-act="clearQ">Clear<\/button>/);

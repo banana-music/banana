@@ -85,7 +85,7 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.deepEqual(hrefs(bar), [], 'the bar logo is non-clickable');
   // The logo lives inside the text column, after the title and uploader, never as a sibling that
   // takes the column's width (live testing found the title and uploader rendered at 0px).
-  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis"><span data-artist-name="[^"]*" data-artist-source="soundcloud">[^<]*<\/span><\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
+  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis" tabindex="0">[^<]*<\/div><div class="ar ellipsis"><span data-artist-name="[^"]*" data-artist-source="soundcloud">[^<]*<\/span><\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
 });
 
 test('a SoundCloud Up next row puts the cloud mark and uploader under the title and keeps the duration at the right', () => {

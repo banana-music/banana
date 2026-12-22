@@ -278,6 +278,9 @@ export function openContextMenuFor(el, at, opts = {}) {
  // An artist's name inside a song row or card has its own menu: the click is about the artist, not the song.
  const artist = artistMenuTarget(el);
  if (artist) return openArtistContextMenu(artist, at, {btn, returnTo: wantedReturn || btn || artist.anchor});
+ // The playing song's cover, title and artist line (play bar, big cover, Now playing, full screen) open its song menu.
+ const now = typeof el.closest === 'function' ? el.closest('#barNow .barcover, #barNow .tl, #barNow .ar, #sideCover, #np .nptitle, #np .bigart, #fs .fs-art, #fs .fs-ti') : null;
+ if (now && S.cur && song(S.cur.song)) return openSongContextMenu(S.cur.song, at, {playable: !S.cur.unavailable, btn, returnTo: wantedReturn || btn || el});
  const songEl = typeof el.closest === 'function' ? el.closest('[data-song]') : null;
  if (songEl) {
   const id = songEl.dataset.song;

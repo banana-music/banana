@@ -13,6 +13,7 @@ mod failures;
 mod items;
 mod lookups;
 mod sign_in;
+mod sign_out;
 mod starts;
 
 /// Records what the engine asks of the helper, in order: commands by short name and restore targets.
