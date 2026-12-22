@@ -1,0 +1,98 @@
+// The host's small `position` message moves the clock without the queue, and Up next tells how many songs it does not hold.
+// All data here is synthetic.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installEnv} from './env.mjs';
+
+const env = installEnv();
+globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
+const {onBridge} = await import('../../ui/js/host.js');
+const {S, curSong, position, setSeekDrag, upTotal} = await import('../../ui/js/state.js');
+const {UP_NEXT_CAP, upMoreHtml} = await import('../../ui/js/player/nowplaying.js');
+const {initSleepTimer, setSleepEndOfTrack, sleepStatus} = await import('../../ui/js/sleepTimer.js');
+
+let now = 1000;
+const realNow = performance.now;
+performance.now = () => now;
+test.after(() => { performance.now = realNow; });
+
+const entry = (id, identity = {local: 'l.' + String(id).padStart(32, '0')}) => ({entry: {id, track: {identity, title: 'Song ' + id, artist: 'Band', album: null, durationMs: 200000}, origin: 'pick'}, availability: {state: 'confirmed'}});
+const snapshot = extra => onBridge({op: 'snapshot', payload: {state: 'open', rev: 1, current: entry(1), picks: [], lane: [], tail: [], playing: true, playPending: false, positionMs: 0, upcomingCount: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, ...extra}});
+const at = (id, ms) => onBridge({op: 'position', payload: {entry: id, position_ms: ms}});
+
+test('a position moves the clock of the current song and leaves the queue alone', () => {
+ snapshot({lane: [entry(2), entry(3)], upcomingCount: 2});
+ const {cur, up} = S;
+ now += 250;
+ at(1, 400);
+ assert.equal(position(), 400);
+ now += 100;
+ assert.equal(position(), 500, 'it runs on from there');
+ assert.equal(S.cur, cur); assert.equal(S.up, up);
+ at(1, 90000);
+ assert.equal(position(), 90000);
+});
+
+test('a position of another song, of nothing or during a drag is ignored', () => {
+ snapshot({positionMs: 5000});
+ for (const bad of [() => at(2, 70), () => at(1, 'x'), () => at(1, -5), () => onBridge({op: 'position'}), () => onBridge({op: 'position', payload: {entry: 1}})]) {
+  bad();
+  assert.equal(position(), 5000);
+ }
+ setSeekDrag(true);
+ at(1, 60000);
+ setSeekDrag(false);
+ assert.equal(position(), 5000);
+ at(1, 5100);
+ assert.equal(position(), 5100, 'after the drag it counts again');
+ onBridge({op: 'snapshot', payload: {state: 'locked', rev: 2}});
+ at(1, 7000);
+ assert.equal(position(), 0);
+});
+
+test('an Apple song keeps its rules: a repeated place never rewinds the clock, a new one moves it either way', () => {
+ onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 55, muted: false}});
+ onBridge({op: 'appleStatus', payload: {state: 'connected'}});
+ const apple = entry(4, {catalog: '101'});
+ snapshot({current: apple, playing: false, playPending: true, positionMs: 3000});
+ now += 500;
+ assert.equal(curSong().apple, true);
+ assert.equal(position(), 3000, 'the clock waits for the start');
+ snapshot({current: apple, positionMs: 3000});
+ now += 1000;
+ at(4, 3000);
+ assert.equal(position(), 4000, 'the same place again is no news');
+ at(4, 3700);
+ assert.equal(position(), 3700, 'a correction goes back');
+ now += 200;
+ at(4, 4200);
+ assert.equal(position(), 4200);
+});
+
+test('End of track sees Repeat one start the song again when only positions came before it', () => {
+ snapshot({positionMs: 100000, repeat: 'one'});
+ let paused = 0;
+ initSleepTimer({pause: () => { paused++; }});
+ assert.equal(setSleepEndOfTrack(), true);
+ now += 99500;
+ at(1, 199500);
+ snapshot({positionMs: 0, repeat: 'one'});
+ assert.equal(paused, 1);
+ assert.equal(sleepStatus().active, false);
+});
+
+test('Up next says how many songs it does not hold, after the last row it draws', () => {
+ snapshot({lane: [entry(2)], upcomingCount: 4999});
+ assert.equal(S.upMore, 4998);
+ assert.equal(upTotal(), 4999);
+ assert.match(env.el('#np').innerHTML, /<div class="upmore" role="listitem">and 4998 more songs<\/div><\/div>$/);
+ const lane = Array.from({length: UP_NEXT_CAP + 5}, (_, i) => entry(10 + i));
+ snapshot({lane, upcomingCount: lane.length + 1});
+ assert.ok(!env.el('#np').innerHTML.includes('upmore'), 'not while known songs are still to be drawn');
+ assert.equal(upMoreHtml(UP_NEXT_CAP), '');
+ assert.match(upMoreHtml(lane.length), /and 1 more song</);
+ snapshot({lane, upcomingCount: lane.length});
+ assert.equal(upMoreHtml(lane.length), '');
+ snapshot({lane: [entry(2)]});
+ assert.equal(S.upMore, 0, 'an older host without the count');
+});

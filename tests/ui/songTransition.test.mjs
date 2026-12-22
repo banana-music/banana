@@ -16,11 +16,13 @@ const animations = [];
 class FakeAnim {
  constructor(el, frames, options) {
   this.el = el; this.frames = frames; this.options = options;
-  this.cancelled = false; this.currentTime = null;
+  this.cancelled = false; this.currentTime = null; this.playState = 'running';
   this.finished = new Promise(resolve => { this._resolve = resolve; });
  }
  cancel() { this.cancelled = true; }
- finish() { if (!this.cancelled) this._resolve(); }
+ finish() { if (!this.cancelled) { this.playState = 'finished'; this._resolve(); } }
+ pause() { this.playState = 'paused'; }
+ play() { this.playState = 'running'; }
 }
 class FakeEl {
  constructor(tag = 'div', cls = '') {
@@ -48,6 +50,8 @@ class FakeEl {
  removeAttribute(k) { delete this.attributes[k]; }
  getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; }
  appendChild(child) { if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.push(child); return child; }
+ append(...all) { all.forEach(child => this.appendChild(child)); }
+ prepend(child) { this.appendChild(child); this.children.unshift(this.children.pop()); }
  removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); child.parentNode = null; }
  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
  addEventListener() {} focus() {} showModal() { this.open = true; } close() { this.open = false; }
@@ -73,7 +77,8 @@ const resetAnims = () => { animations.length = 0; };
 
 // ---------- the three app places: fresh cover/title/artist nodes whenever markup is replaced ----------
 const ui = { np: {node: null, cover: null, title: null, artist: null}, bar: {root: null, slot: null, cover: null, title: null, artist: null}, side: {node: null, cover: null} };
-function freshCover(cls, rect) { const c = new FakeEl('span', cls); c.rect = rect; c._html = '<svg viewBox="0 0 100 100"></svg>'; return c; }
+let covers = 0;
+function freshCover(cls, rect) { const c = new FakeEl('span', cls); c.rect = rect; c._html = '<svg viewBox="0 0 100 100" data-n="' + ++covers + '"></svg>'; return c; }
 function setupNp() {
  const node = new FakeEl('aside', 'np');
  node.rect = { left: 0, top: 0, width: 340, height: 700, right: 340, bottom: 700 };
@@ -83,6 +88,7 @@ function setupNp() {
   ui.np.cover = /class="art bigart"/.test(html) && !blank ? freshCover('art bigart', { left: 24, top: 100, width: 292, height: 292, right: 316, bottom: 392 }) : null;
   const hasTitle = /class="nptitle"/.test(html);
   ui.np.title = hasTitle ? new FakeEl('h3', 'ellipsis') : null;
+  if (hasTitle) { ui.np.title._html = /<h3[^>]*>(.*?)<\/h3>/.exec(html)[1]; new FakeEl().appendChild(ui.np.title); }
   ui.np.artist = hasTitle ? new FakeEl('div', 'sub ellipsis') : null;
  };
  ui.np.node = node;
@@ -134,6 +140,7 @@ const state = await import('../../ui/js/state.js');
 const { S, store, loadLibrary, curSong } = state;
 const { DEMO } = await import('../../ui/js/demo.js');
 const transition = await import('../../ui/js/player/songTransition.js');
+const { BLEND, refitBlend, useBackdrop } = await import('../../ui/js/player/crossfadeBlend.js');
 const { onPlayerChange, toggleCoverInSidebar, resetNPKey } = await import('../../ui/js/player/nowplaying.js');
 const { applySettings } = await import('../../ui/js/appearance.js');
 const { applyMotion, initMotion } = await import('../../ui/js/motion.js');
@@ -501,6 +508,126 @@ test('a repeated song under another queue entry stays Next; only the old queue e
  assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(-14%\) scale\(0\.88\)/);
  assert.match(animWith(ghostsIn(ui.np.node)[0], 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(8%\) scale\(0\.94\)/);
  transition.settleSongTransitions();
+});
+
+test('a crossfade fades the old cover for as long as the sound does and changes the text once in the middle', async () => {
+ const track = n => ({ identity: { local: localId(970 + n) }, title: 'Fade ' + n, durationMs: 180000 });
+ const snap = (n, over = {}) => onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 60 + n, track: track(n) }, availability: { state: 'confirmed' } }, lane: [], picks: [], playing: true, position_ms: 0, ...over } });
+ const oldCover = () => ghostsIn(ui.np.cover)[0];
+ const fade = n => { snap(n); transition.settleSongTransitions(); resetAnims(); snap(n + 1, { crossfade_ms: 6000 }); };
+ const running = () => active().filter(a => a.playState === 'running').length;
+ const oldTitleNow = () => ghostsIn(ui.np.title.parentNode)[0];
+ fade(1);
+ const [cover] = animsOn(oldCover());
+ assert.deepEqual([cover.frames, cover.options.easing], [[{ opacity: 1 }, { opacity: 0 }], 'linear']);
+ assert.ok(Math.abs(cover.options.duration - 6000) < 100, 'as long as the mix: ' + cover.options.duration);
+ assert.equal(ghostsIn(ui.bar.cover).length, 1, 'the player bar fades too');
+ assert.equal(animsOn(ui.np.cover).length, 0, 'the new cover does not rise or spring');
+ const oldTitle = ghostsIn(ui.np.title.parentNode)[0];
+ assert.equal(oldTitle.innerHTML, 'Fade 1');
+ assert.equal(oldTitle.attributes['aria-hidden'], 'true');
+ for (const a of [...animsOn(oldTitle), ...animsOn(ui.np.title)]) {
+  assert.ok(a.options.delay > 2700 && a.options.delay + a.options.duration < 3400, 'around the middle, in under a second');
+ }
+ // Pause holds it, Play goes on, and the song's own position corrects the clock.
+ snap(2, { crossfade_ms: 6000, playing: false, position_ms: 2000 });
+ assert.equal(running(), 0);
+ assert.ok(Math.abs(cover.currentTime - 2000) < 100);
+ snap(2, { crossfade_ms: 6000, position_ms: 2000 });
+ assert.equal(cover.playState, 'running');
+ // A redraw of the panel gets the copy back, still the same fade.
+ const copy = oldCover();
+ resetNPKey(); snap(2, { crossfade_ms: 6000, position_ms: 2100 });
+ assert.equal(oldCover(), copy);
+ assert.equal(cover.cancelled, false);
+ // The clock is corrected to before the text change, after the old title had already gone: both lines go back.
+ const [out] = animsOn(oldTitleNow()), [into] = animsOn(ui.np.title);
+ out.playState = 'finished'; out.currentTime = 3025; into.currentTime = 3060;
+ snap(2, { crossfade_ms: 6000, position_ms: 2100 });
+ assert.ok(Math.abs(out.currentTime - 2100) < 100 && Math.abs(into.currentTime - 2100) < 100);
+ // A position alone corrects it too.
+ onBridge({ op: 'position', payload: { entry: 62, position_ms: 1500 } });
+ assert.ok(Math.abs(into.currentTime - 1500) < 100);
+ // Past its end it is left alone.
+ out.playState = 'finished'; out.currentTime = 3025;
+ snap(2, { crossfade_ms: 6000, position_ms: 4000 });
+ assert.equal(out.currentTime, 3025);
+ // The host says the mix is over (a seek, or Crossfade switched off): what is left goes at once.
+ snap(2, { position_ms: 90000 });
+ assert.equal(cover.cancelled, true);
+ assert.equal(animsOn(copy).at(-1).options.duration, 220);
+ for (const a of active()) a.finish();
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(ghostsIn(ui.np.cover).length + ghostsIn(ui.bar.cover).length + ghostsIn(ui.np.title.parentNode).length, 0);
+ // Another song in the middle, and reduced motion, leave nothing of it behind.
+ fade(3); snap(5);
+ assert.ok(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)'), 'a skip keeps the ordinary song change');
+ assert.equal(ghostsIn(ui.np.cover).length, 0);
+ fade(6);
+ env.os.set('(prefers-reduced-motion: reduce)', true); applyMotion();
+ assert.equal(active().length, 0);
+ resetAnims(); snap(8, { crossfade_ms: 6000 });
+ assert.equal(animations.length, 0, 'a plain change');
+ env.os.set('(prefers-reduced-motion: reduce)', false); applyMotion(); snap(8);
+});
+
+test('the blurred background of full screen fades with the cover, inside its own copies', async () => {
+ const track = n => ({ identity: { local: localId(980 + n) }, title: 'Back ' + n, durationMs: 180000 });
+ const snap = (n, over = {}) => onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 80 + n, track: track(n) }, availability: { state: 'confirmed' } }, lane: [], picks: [], playing: true, position_ms: 0, ...over } });
+ const create = document.createElement;
+ document.createElement = tag => new FakeEl(tag);
+ const art = new FakeEl('div', 'fs-art'), copies = [1, 2, 3].map(() => new FakeEl('div', 'fs-copy'));
+ // What fullscreenMotion.js does: a new picture goes under the old one that still fades, and replaces the rest.
+ const paint = () => { for (const c of copies) { for (const x of [...c.children]) if (!x.className.includes('song-ghost')) x.remove(); c.prepend(new FakeEl('canvas')); } refitBlend(); };
+ useBackdrop(() => ({ cover: ui.np.title.innerHTML, copies, art, glow: '1 2 3' }));
+ const held = () => copies[0].children.filter(c => c.className.includes('fs-held'));
+ const settled = () => copies.every(c => c.children.length === 1 && !ghostsIn(c).length && !held().length) && !art.children.length;
+ const fade = (n, over) => { snap(n); transition.settleSongTransitions(); paint(); resetAnims(); snap(n + 1, { crossfade_ms: 6000, ...over }); };
+ try {
+  fade(1);
+  // The new picture is still loading: the old one stays whole, and the new glow waits with it.
+  assert.equal(copies[0].children.length, 1);
+  assert.equal(animsOn(ghostsIn(copies[0])[0]).length, 0);
+  assert.deepEqual(animsOn(art).map(a => [a.frames[1].opacity, a.playState]), [[0, 'paused']]);
+  snap(2, { crossfade_ms: 6000, position_ms: 2000 }); paint();
+  for (const c of copies) {
+   const [a] = animsOn(ghostsIn(c)[0]);
+   assert.deepEqual([a.frames, a.options.easing], [[{ opacity: 1 }, { opacity: 0 }], 'linear']);
+   assert.ok(Math.abs(a.options.duration - 4000) < 100, 'the rest of the mix: ' + a.options.duration);
+   assert.equal(c.anims.length, 0, 'the copy itself, with its blur and drift, is left alone');
+  }
+  const old = ghostsIn(copies[0])[0], [a] = animsOn(old);
+  assert.deepEqual(animsOn(art).map(x => [x.options.pseudoElement, x.frames[0].opacity, x.frames[1].opacity]), [['::before', 0, 1]]);
+  assert.equal(animsOn(art.children[0]).length, 1, 'the old glow leaves as the new one comes');
+  // The same clock as the cover.
+  snap(2, { crossfade_ms: 6000, playing: false, position_ms: 3000 });
+  assert.equal(a.playState, 'paused');
+  assert.ok(Math.abs(a.currentTime - 1000) < 100);
+  snap(2, { crossfade_ms: 6000, position_ms: 3000 });
+  assert.equal(a.playState, 'running');
+  // Another view inside full screen ends the cover and the text there, not the background behind it.
+  transition.settleSongPlace('fs');
+  assert.equal(a.cancelled, false);
+  // A seek.
+  snap(2, { position_ms: 90000 });
+  assert.equal(animsOn(old).at(-1).options.duration, BLEND.endMs);
+  for (const x of active()) x.finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(settled(), 'nothing is left of it');
+  // A skip keeps the mix as it looks until the next picture is there.
+  fade(3); paint(); snap(5);
+  assert.equal(held().length, 1);
+  assert.equal(ghostsIn(copies[0]).length + art.children.length, 0);
+  paint();
+  assert.ok(settled());
+  // Reduced motion in the middle: the new picture at once.
+  fade(6); paint();
+  env.os.set('(prefers-reduced-motion: reduce)', true); applyMotion();
+  assert.ok(settled());
+  env.os.set('(prefers-reduced-motion: reduce)', false); applyMotion();
+ } finally {
+  useBackdrop(() => null); document.createElement = create; snap(8); transition.settleSongTransitions();
+ }
 });
 
 test('a song change while Now playing is layout-hidden leaves no animation or old-cover copy waiting on reopen', () => {

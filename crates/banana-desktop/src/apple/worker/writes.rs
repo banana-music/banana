@@ -377,10 +377,12 @@ fn failed(request: u32, write: &Write, error: &CatalogError) -> [WorkerOut; 2] {
 /// What a failed change means for the listener. Only an answer that shows Apple did not do it counts as a refusal.
 fn outcome(error: &CatalogError) -> AppleFavoriteResult {
     match error {
+        // Apple gave up waiting for the request, which does not show that it did nothing.
+        CatalogError::Status(408) => AppleFavoriteResult::Unconfirmed,
         CatalogError::Unauthorized
         | CatalogError::Forbidden
         | CatalogError::NotFound
-        | CatalogError::Refused
+        | CatalogError::Status(_)
         | CatalogError::InvalidRequest => AppleFavoriteResult::Refused,
         CatalogError::TooManyInFlight | CatalogError::Busy | CatalogError::RateLimited => {
             AppleFavoriteResult::AppleBusy

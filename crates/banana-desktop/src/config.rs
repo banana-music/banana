@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 pub const CUSTOM_SCHEME: &str = "banana";
 pub const INITIAL_URL: &str = "banana://localhost/";
@@ -49,7 +52,7 @@ macro_rules! ui_headers {
 }
 
 const HTML_HEADERS: UiHeaders = ui_headers!(MIME_HTML);
-const JS_HEADERS: UiHeaders = ui_headers!(MIME_JS);
+pub const JS_HEADERS: UiHeaders = ui_headers!(MIME_JS);
 const CSS_HEADERS: UiHeaders = ui_headers!(MIME_CSS);
 const WOFF2_HEADERS: UiHeaders = ui_headers!(MIME_WOFF2);
 const SVG_HEADERS: UiHeaders = ui_headers!(MIME_SVG);
@@ -179,6 +182,19 @@ pub fn app_data_directory(
     match override_dir.map(Path::new) {
         Some(dir) if allow_override && dir.is_absolute() => dir.to_path_buf(),
         _ => local_app_data.join("Banana"),
+    }
+}
+
+/// The name of the single-instance lock. A test run with its own data folder (see [`app_data_directory`]) gets its own
+/// lock, so it can run beside the listener's Banana and never brings that one forward.
+pub fn instance_id(
+    app_id: &'static str,
+    override_dir: Option<&std::ffi::OsStr>,
+    allow_override: bool,
+) -> Cow<'static, str> {
+    match override_dir.map(Path::new) {
+        Some(dir) if allow_override && dir.is_absolute() => Cow::Owned(format!("{app_id}.Test")),
+        _ => Cow::Borrowed(app_id),
     }
 }
 
