@@ -107,7 +107,7 @@ export function viewScArtist(rawRef) {
 
  const a = entry.artist;
  const list = entry.tracks || [];
- const rows = list.map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i]), at: 1 + i})).filter(row => row.s);
+ const rows = list.map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i], entry.dates?.[i]), at: 1 + i})).filter(row => row.s);
  const collections = (entry.collections || []).map((col, i) => ({...col, at: 1 + list.length + i, art: entry.art?.[1 + list.length + i]}));
  const releases = collections.filter(c => c.kind !== 'playlist').sort((x, y) => (+y.releaseYear || 0) - (+x.releaseYear || 0));
  const playlists = collections.filter(c => c.kind === 'playlist');

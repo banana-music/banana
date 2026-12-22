@@ -3,7 +3,9 @@ import {scLink} from './logic/clean.js';
 import {filterListItems, listQueryOf} from './logic/listTools.js';
 import {playRun, queueRun} from './soundcloud.js';
 import {SC_ARTIST_TOP_ROWS} from './views/scArtist.js';
+import {moreOf, scItems, scList, scListMore} from './scLibrary.js';
 import {songFilterText} from './views/scCollection.js';
+import {SC_LIKES_KEY} from './views/scLibrary.js';
 
 /* What Play and Shuffle on a SoundCloud artist or release page queue. The page is read when the button is pressed and
    again whenever the run asks for more, so songs that were still loading when it started are queued too. */
@@ -82,10 +84,25 @@ function pagedRunSource({ref, query, entryOf, ownerOf, pagedOf, headOf}) {
 export function queuePage(ref) {
  if (ref) queueRun(collectionRunSource(ref, listQueryOf('scCollection:' + ref)));
 }
+
+/* The signed-in account's liked songs, newest first, a page at a time while the run needs more. */
+export function likedRunSource(query = '') {
+ return (wantMore = true) => {
+  const tracks = songsOf(keeping(query, null)(scItems('likes').map(({item}) => item)));
+  const {state} = scList('likes');
+  if (state === 'loading') return {tracks, state: 'wait'};
+  if (state === 'failed') return {tracks, state: 'failed'};
+  if (!scListMore('likes')) return {tracks, state: 'end'};
+  if (!wantMore) return {tracks, state: 'more'};
+  return {tracks, state: moreOf('likes') && scList('likes').state === 'loading' ? 'wait' : 'failed'};
+ };
+}
+
 /* Play and Shuffle play what the page lists: with words in its filter box that is the songs that match them, as of the moment
    the button was pressed. */
 export function playPage(kind, ref, shuffle) {
  if (!ref) return false;
+ if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {kind: 'scLiked', id: 'soundcloud-likes', title: 'Liked songs'}, {shuffle: !!shuffle});
  const artist = kind === 'artist';
  const query = listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
  const entry = artist ? providerArtistState('soundcloud', ref) : providerCollectionState('soundcloud', ref);

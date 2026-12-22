@@ -10,6 +10,7 @@
 .pilltab[aria-pressed="true"]{background:var(--s5);color:var(--accent-text);font-weight:600}
 .titleline .pilltabs{margin-top:0}
 .pagehead+.pilltabs{margin-top:-8px;margin-bottom:20px}
+.pilltabs+.sec{margin-top:4px}
 .sechead h2 .srcsub{font:500 13px/1 var(--ui);color:var(--text2);margin-left:8px}
 .groupacts{display:flex;align-items:center;gap:2px;margin-left:12px}
 .likesrc+.likesrc{margin-top:36px}

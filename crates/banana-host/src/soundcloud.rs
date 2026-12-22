@@ -555,6 +555,7 @@ mod tests {
             source: "soundcloud".into(),
             query_id,
             tracks,
+            dates: Vec::new(),
             next: None,
             partial: false,
             failed: false,
@@ -636,6 +637,35 @@ mod tests {
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].current.as_ref().unwrap().track, songs[0]);
         assert_eq!(windows[0].next, [None, None]);
+    }
+
+    #[test]
+    fn the_accounts_liked_songs_are_queued_with_their_covers() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        router.enable_addons();
+        let songs = vec![song("one"), song("two")];
+        router.allow_addon_tracks(&[
+            Outbound::ProviderLibrary {
+                source: "soundcloud".into(),
+                query_id: 7,
+                list: banana_ipc::LibraryList::Likes,
+                tracks: songs.clone(),
+                collections: Vec::new(),
+                artists: Vec::new(),
+                next: None,
+                partial: false,
+                failed: false,
+                problem: None,
+            },
+            cover(7, 2, LOCAL_ART),
+        ]);
+        router.relay(start_list(songs.clone()));
+        assert_eq!(current(&router).unwrap().0.entry.track, songs[0]);
+        let waiting = lane(&router);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].entry.track, songs[1]);
+        assert_eq!(waiting[0].art_url.as_deref(), Some(LOCAL_ART));
     }
 
     #[test]
