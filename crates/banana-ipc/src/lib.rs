@@ -44,6 +44,8 @@ pub enum OpName {
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
+    StartList,
+    ExtendList,
     ResolveKeepQueue,
     Move,
     MoveTo,
@@ -1454,6 +1456,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
+                | StartList
+                | ExtendList
                 | ResolveKeepQueue
                 | Move
                 | MoveTo
@@ -2156,9 +2160,11 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
             return Err(IpcError::Schema);
         }
     }
-    if let Some(source) = payload
+    for source in payload
         .get("origin")
         .and_then(|origin| origin.pointer("/source/source"))
+        .into_iter()
+        .chain(payload.get("source"))
     {
         parse::<StrictSource>(source.clone())?;
     }

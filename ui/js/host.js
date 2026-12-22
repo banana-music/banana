@@ -37,7 +37,7 @@ export const live = typeof window.banana === 'object' && window.banana !== null 
 /* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
    commands that start a song count, the same ones the host counts. */
-const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
+const SONG_STARTS = new Set(['playNow', 'startCollection', 'startList', 'jump', 'next', 'previous']);
 export const songStarts = {n: 0};
 export function send(op, payload) {
  if (SONG_STARTS.has(op) || (op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead')) songStarts.n++;

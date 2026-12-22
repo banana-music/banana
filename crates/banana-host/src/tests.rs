@@ -1453,6 +1453,47 @@ fn play_next_run_joins_behind_the_run_and_ahead_of_older_picks_over_the_wire() {
 }
 
 #[test]
+fn a_page_list_becomes_the_lane_and_leaves_out_songs_the_host_refuses() {
+    let mut router = Router::new(HostMode::Demo);
+    let local = TRACK_B.replace(
+        r#""catalog":"102""#,
+        r#""local":"l.00000000000000000000000000000001""#,
+    );
+    assert_ne!(local, TRACK_B);
+    let source = r#"{"kind":"playlist","id":"p1","title":"Mine"}"#;
+    let start = format!(r#"{{"list":1,"source":{source},"tracks":[{TRACK_A},{local},{TRACK_B}]}}"#);
+    let outbound = router.handle(Sender::Ui, &wire("ui", 1, "startList", &start));
+    assert_eq!(error_code(&outbound), None);
+    let more = format!(r#"{{"list":1,"tracks":[{TRACK_A}]}}"#);
+    router.handle(Sender::Ui, &wire("ui", 2, "extendList", &more));
+    let QueueSnapshot::Open {
+        current,
+        picks,
+        lane,
+        lane_source,
+        ..
+    } = router.snapshot()
+    else {
+        panic!("open snapshot");
+    };
+    assert_eq!(current.unwrap().entry.track.title.as_str(), "Alpha");
+    assert!(picks.is_empty());
+    assert_eq!(
+        lane.iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Bravo", "Alpha"]
+    );
+    assert_eq!(lane_source.unwrap().title.as_str(), "Mine");
+
+    let refused = format!(r#"{{"list":2,"source":{source},"tracks":[{local}]}}"#);
+    assert_eq!(
+        error_code(&router.handle(Sender::Ui, &wire("ui", 3, "startList", &refused))),
+        Some(IpcError::NotAllowed)
+    );
+}
+
+#[test]
 fn a_drop_inside_a_collection_keeps_the_anchor_and_rejects_an_invalid_batch() {
     let mut router = Router::new(HostMode::Demo);
     router.handle(Sender::Ui, &wire("ui", 1, "startCollection", GOLDEN_HOUR));

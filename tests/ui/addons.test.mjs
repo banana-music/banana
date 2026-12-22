@@ -702,7 +702,7 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
  loadLibrary({artists: [], albums: [], songs: [1, 2].map(n => ({id: 's' + n, title: 'Local ' + n, artistName: 'L', durationMs: 1000, identity: {local: 'l.' + String(n).repeat(32)}})), playlists: []});
  Lib.songs.set(id, {id, transient: true, providerSearch: true, providerSource: 'soundcloud', title: 'Kept', artistName: 'Up & Co', albumName: '', durationMs: 90000, art: '/art/' + 'a'.repeat(32) + '.jpg', identity: {soundCloud: link}, sc: {link, sound: null}});
  try {
-  await withBridge({addSoundCloudLink: p => { sent.push(['link', p.permalink]); return 1; }, playNow: p => { sent.push(['playNow', p.track.title]); return 1; }, playNext: p => { sent.push(['playNext', p.track.title]); return 1; }}, () => {
+  await withBridge({addSoundCloudLink: p => { sent.push(['link', p.permalink]); return 1; }, startList: p => { sent.push(['list', ...p.tracks.map(t => t.title)]); return 1; }}, () => {
    toggleLike(id);
    assert.equal(isLikedSong(id), true);
    assert.deepEqual({...store.scLikes[link], likedAt: 0}, {title: 'Kept', artist: 'Up & Co', durationMs: 90000, likedAt: 0});
@@ -716,7 +716,7 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
    const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
    A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
    A.playList([likedId, local[0].id, local[1].id], 0, null);
-   assert.deepEqual(sent, [['link', link], ['playNow', local[0].title], ['playNext', local[1].title]]);
+   assert.deepEqual(sent, [['link', link], ['list', local[0].title, local[1].title]]);
    onLinkQueued([{id: 77, track: {identity: {soundCloud: link}}}]);
    // The row shows as playing though the queue has its own id for the song.
    Lib.songs.set('sc.77', {id: 'sc.77', title: 'Kept', artistName: 'Up & Co', sc: {link, sound: null}});

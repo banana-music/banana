@@ -273,11 +273,13 @@ test('a live snapshot without a tail still renders every lane row and moves with
 
 // A model of what the host does with the queue commands, so the tests can say what Next would play.
 const hostQueue = () => {
- const q = { picks: [], now: null, tail: null };
+ const q = { picks: [], now: null, tail: null, lane: [], list: 0 };
  q.apply = calls => {
   for (const [op, p] of calls) {
    const id = p.track && p.track.identity.local;
-   if (op === 'playNow') q.now = id;
+   if (op === 'startList') { const [now, ...lane] = p.tracks.map(t => t.identity.local); Object.assign(q, { now, lane, list: p.list }); }
+   else if (op === 'extendList') { if (p.list === q.list) q.lane.push(...p.tracks.map(t => t.identity.local)); }
+   else if (op === 'playNow') q.now = id;
    else if (op === 'playNext') q.picks.unshift(id);
    else if (op === 'playNextRun') {
     const at = p.join ? q.picks.indexOf(q.tail) + 1 : 0;
@@ -286,26 +288,27 @@ const hostQueue = () => {
    }
   }
  };
- q.next = () => { q.now = q.picks.shift(); return q.now; };
+ q.next = () => { q.now = (q.picks.length ? q.picks : q.lane).shift(); return q.now; };
  return q;
 };
 const bigIds = n => Array.from({ length: n }, (_, i) => localId(i + 1));
 const useBig = n => { onBridge({ op: 'library', payload: localLibrary([{ id: 'al.big', size: n }]) }); env.take(); return bigIds(n); };
 
-test('while a long list loads, the nearest songs are queued first and Next plays them in order', async () => {
+test('a long list plays in order behind the songs the listener queued', () => {
  reset();
- const all = useBig(150);
+ const all = useBig(450);
  const q = hostQueue();
  q.picks = ['old'];
  A.playList(all, 0, { kind: 'search', id: 'q', title: 'Long list' });
  q.apply(env.take());
  assert.equal(q.now, all[0]);
- assert.deepEqual(q.picks.slice(0, 3), [all[1], all[2], all[3]], 'after the first batch the queue starts with songs 2, 3 and 4');
- assert.equal(q.next(), all[1], 'Next plays song 2');
- assert.equal(q.next(), all[2], 'then song 3');
- await waitForCalls(89, ['playNextRun']);
+ assert.equal(q.next(), 'old', 'a Play next pick still comes first');
+ assert.equal(q.next(), all[1]);
+ assert.deepEqual(q.lane, all.slice(2), 'every message of the list is in order');
+ // Another song of the list takes the place of what was left.
+ A.playList(all, 440, { kind: 'search', id: 'q', title: 'Long list' }, false, true);
  q.apply(env.take());
- assert.deepEqual(q.picks, [...all.slice(3), 'old'], 'the later batches follow the ones already sent and stay ahead of the older queue');
+ assert.deepEqual([q.now, ...q.lane], all.slice(440), 'no song is queued twice');
  reset();
 });
 
@@ -335,9 +338,9 @@ test('a cancelled long list leaves no folded toast behind: a later Play next and
  const all = useBig(150);
  const toastEl = env.el('#toast');
  const added = n => onNotice({ kind: { kind: 'added', title: 'Song' }, undo: n });
- A.playList(all, 0, { kind: 'search', id: 'q', title: 'Long list' });
+ A.queueNext(all);
  const sent = env.take();
- assert.equal(sent.length, 61, 'the pick and one batch went out before the cancel');
+ assert.equal(sent.length, 60, 'one batch went out before the cancel');
  A.playSong(all[120]);
  env.take();
  // The host answers the 60 queued songs of the cancelled action: they fold into nothing, not into a toast.
