@@ -272,9 +272,17 @@ impl<T: TokenSource> TokenSource for ReportingTokens<T> {
     }
 }
 
-/// The worker lines written to the log file. They are made of fixed words and numbers, never a title, id or address.
+/// The worker lines written to the log file. They are made of fixed words, numbers and MusicKit's short reason codes, never a
+/// title, id or address.
 fn kept_in_the_log(line: &str) -> bool {
-    line.starts_with("apple browse ") || line.starts_with("apple cover lookup failed")
+    [
+        "apple browse ",
+        "apple cover lookup failed",
+        "apple playback fail",
+        "apple play refused",
+    ]
+    .iter()
+    .any(|start| line.starts_with(start))
 }
 
 /// Starts the supervisor, the catalog and the worker thread.
