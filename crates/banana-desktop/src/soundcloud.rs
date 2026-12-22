@@ -9,7 +9,7 @@ mod state;
 #[cfg(windows)]
 mod transport;
 #[cfg(windows)]
-pub use transport::WidgetTransport;
+pub use transport::{Player, WidgetTransport};
 
 pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundcloud.com/player/api.js; frame-src https://w.soundcloud.com/player/; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 #[cfg(any(windows, test))]
@@ -109,6 +109,14 @@ pub enum WidgetEvent {
     },
 }
 
+/// What a widget view tells the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WidgetSignal {
+    Event(WidgetEvent),
+    /// A process the player needs ended, so it says nothing more. Carries the name for the log.
+    Lost(String),
+}
+
 fn public_permalink<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Permalink>, D::Error> {
@@ -182,6 +190,7 @@ fn asset(method: &str, url: &str) -> Option<(&'static str, &'static [u8])> {
 #[cfg(windows)]
 pub mod windows {
     use super::state::BridgeState;
+    use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
     use std::{
         borrow::Cow,
         cell::{Cell, RefCell},
@@ -193,9 +202,14 @@ pub mod windows {
         event_loop::EventLoopWindowTarget,
         window::{Window, WindowBuilder},
     };
-    use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+    use wry::{
+        NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+        WebViewExtWindows as _,
+    };
 
-    use super::{PLAYER_CSP, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand, WidgetEvent, asset};
+    use super::{
+        PLAYER_CSP, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand, WidgetEvent, WidgetSignal, asset,
+    };
 
     pub struct WidgetView {
         webview: WebView,
@@ -214,8 +228,10 @@ pub mod windows {
         pub fn new<T>(
             target: &EventLoopWindowTarget<T>,
             app_data: &Path,
-            deliver: impl Fn(WidgetEvent) + 'static,
+            deliver: impl Fn(WidgetSignal) + 'static,
         ) -> Result<Self, WidgetViewError> {
+            let deliver = Rc::new(deliver);
+            let lost = Rc::clone(&deliver);
             let profile = app_data.join("WebView2").join("soundcloud");
             std::fs::create_dir_all(&profile).map_err(|_| WidgetViewError::Profile)?;
             let window = WindowBuilder::new()
@@ -279,7 +295,7 @@ pub mod windows {
                         }
                         rate.set((start, count + 1));
                         if receive_state.borrow_mut().admits_event(&event) {
-                            deliver(event);
+                            deliver(WidgetSignal::Event(event));
                         }
                     }
                 })
@@ -289,6 +305,13 @@ pub mod windows {
                 .with_url(format!("{}/", super::PLAYER_ORIGIN))
                 .build(&window)
                 .map_err(|_| WidgetViewError::WebView)?;
+            // Without the hook the transport still notices a player that went quiet, only later.
+            let _ = on_process_failed(&webview.webview(), move |failure, _| {
+                // The embed runs in a frame, often with a process of its own.
+                if failure.page_lost() || failure == WebViewFailure::FrameExited {
+                    lost(WidgetSignal::Lost(failure.name()));
+                }
+            });
 
             Ok(Self {
                 webview,

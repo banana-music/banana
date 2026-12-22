@@ -29,7 +29,7 @@ use desktop::run;
 #[cfg(windows)]
 mod desktop {
     use banana_core::player::PlayerCommand;
-    use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
+    use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
     use banana_desktop::{
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
@@ -77,7 +77,7 @@ mod desktop {
     use tao::{
         dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
         event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+        event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
         platform::{
             run_return::EventLoopExtRunReturn,
             windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
@@ -97,7 +97,8 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
-        SoundCloudEvent(WidgetEvent),
+        /// From the SoundCloud player view with this number.
+        SoundCloudSignal(u32, WidgetSignal),
         Quit,
         PageLoad {
             generation: u64,
@@ -526,6 +527,20 @@ mod desktop {
         }
     }
 
+    /// The hidden SoundCloud player with number `id`; what it says comes back as `SoundCloudSignal`.
+    fn open_soundcloud(
+        id: u32,
+        target: &EventLoopWindowTarget<UserEvent>,
+        app_dir: &Path,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> Option<WidgetView> {
+        let proxy = proxy.clone();
+        WidgetView::new(target, app_dir, move |signal| {
+            let _ = proxy.send_event(UserEvent::SoundCloudSignal(id, signal));
+        })
+        .ok()
+    }
+
     fn is_ui_page(url: &str) -> bool {
         url.strip_suffix('/') == Some(UI_ORIGIN)
     }
@@ -825,7 +840,8 @@ mod desktop {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
                     let now = Instant::now();
                     let now_ms = elapsed_ms(clock);
-                    if let Some(report) = soundcloud.tick(now) {
+                    let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                    if let Some(report) = soundcloud.tick(now, open) {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
                     // The sign-in window is read on this beat. A new session goes to the core thread, which hands it
@@ -913,18 +929,27 @@ mod desktop {
                 }
                 Event::UserEvent(UserEvent::SoundCloud(commands)) => {
                     for command in commands {
-                        let proxy = view.proxy.clone();
-                        if let Some(report) =
-                            soundcloud.command(command, target, &app_dir, move |event| {
-                                let _ = proxy.send_event(UserEvent::SoundCloudEvent(event));
-                            })
-                        {
+                        let open = |id| open_soundcloud(id, target, &app_dir, &view.proxy);
+                        if let Some(report) = soundcloud.command(command, open) {
                             let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                         }
                     }
                 }
-                Event::UserEvent(UserEvent::SoundCloudEvent(event)) => {
-                    if let Some(report) = soundcloud.event(event) {
+                Event::UserEvent(UserEvent::SoundCloudSignal(id, signal)) => {
+                    let report = match signal {
+                        WidgetSignal::Event(event) => soundcloud.event(id, event),
+                        WidgetSignal::Lost(kind) => {
+                            note(
+                                &diag,
+                                &view.window,
+                                hidden,
+                                &format!("soundcloud player process failed kind={kind}"),
+                            );
+                            soundcloud
+                                .lost(id, |id| open_soundcloud(id, target, &app_dir, &view.proxy))
+                        }
+                    };
+                    if let Some(report) = report {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
                 }
