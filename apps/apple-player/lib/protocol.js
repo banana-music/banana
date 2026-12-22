@@ -132,6 +132,16 @@ function artworkUrl(value) {
   return u.href;
 }
 
+// The song playing keeps its event when its picture address is refused: only the picture is dropped. A whole refused
+// nowPlaying would leave a playing song reported as never started.
+function pictureOrNone(value) {
+  try {
+    return artworkUrl(value);
+  } catch (_) {
+    return null;
+  }
+}
+
 // The closed Home/Library browse list. Every shape names one GET endpoint; the helper builds its path and query from
 // these validated fields, so no path, URL, arbitrary query parameter or credential can cross the bridge.
 const BROWSE_COMMON_OPTIONAL = ['limit', 'offset', 'language'];
@@ -323,7 +333,7 @@ function itemShape(item, withAlbum) {
   };
   if (withAlbum) {
     out.album = cleanText(item.album, 300);
-    out.artworkUrl = artworkUrl(item.artworkUrl);
+    out.artworkUrl = pictureOrNone(item.artworkUrl);
   }
   return out;
 }
