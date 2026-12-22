@@ -520,7 +520,7 @@ test('a request for artists that gets lost ends after a time limit and can be tr
     resetProviderSearch();
     viewSearch(q);
     t.mock.timers.tick(250);
-   t.mock.timers.tick(150);
+    t.mock.timers.tick(150);
     songs(tracks);
     // A healthy request can wait 15 s for the one before it and then take 15 s of its own.
     t.mock.timers.tick(31999);
@@ -564,7 +564,7 @@ test('going back to a query without songs says it is searching until its artists
     setRoute({name: 'search', q});
     viewSearch(q);
     t.mock.timers.tick(250);
-   t.mock.timers.tick(150);
+    t.mock.timers.tick(150);
     songs();
     before();
     setRoute({name: 'search', q: 'other'});
@@ -610,7 +610,7 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
     setRoute({name: 'search', q});
     viewSearch(q);
     t.mock.timers.tick(250);
-   t.mock.timers.tick(150);
+    t.mock.timers.tick(150);
     songs(tracks);
     // The answer is final at once: nothing more is on its way, and no time limit for artists runs out later.
     const done = viewSearch(q);
@@ -1163,27 +1163,29 @@ test('typing quickly sends no request for artists and albums until it pauses', a
  resetAddons();
  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  const asked = [];
- let nextId = 1200;
+ let nextId = 1200, songsId = 0;
+ // A millisecond at a time, so a timer set by another one starts at the right moment.
+ const pass = ms => { while (ms--) t.mock.timers.tick(1); };
  try {
   await withBridge({
-   providerSearch: payload => { asked.push('songs ' + payload.query); return ++nextId; },
-   providerSearchCatalog: payload => { asked.push('found ' + payload.query); return ++nextId; }
+   providerSearch: () => songsId = ++nextId,
+   providerSearchCatalog: payload => { asked.push(payload.query); return ++nextId; }
   }, async () => {
    onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
    selectSource('all');
-   // A key every 300 ms: slow enough for each song search to go out, too fast for the rest.
+   // A key every 300 ms: slow enough for song searches to go out and be answered, too fast for the rest.
    for (const q of ['lov', 'love', 'lover', 'lovers']) {
     setRoute({name: 'search', q});
     viewSearch(q);
-    // In two steps, as the clock runs: the song search goes out at 250 ms and only then is the rest timed.
-    t.mock.timers.tick(250);
-    t.mock.timers.tick(50);
+    pass(250);
+    onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks: []}});
+    pass(50);
    }
-   assert.deepEqual(asked, ['songs lov', 'songs love', 'songs lover', 'songs lovers']);
-   t.mock.timers.tick(99);
-   assert.equal(asked.length, 4);
-   t.mock.timers.tick(1);
-   assert.deepEqual(asked.slice(4), ['found lovers']);
+   // The last key was 300 ms ago, and its songs were asked for later than that: only the key counts.
+   pass(99);
+   assert.deepEqual(asked, []);
+   pass(1);
+   assert.deepEqual(asked, ['lovers']);
   });
  } finally {
   resetAddons();
