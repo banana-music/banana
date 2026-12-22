@@ -232,10 +232,11 @@ pub fn scan_with(
             match &track {
                 Ok(track) => {
                     tracks += 1;
-                    let has_embedded = track
-                        .embedded_art
-                        .as_deref()
-                        .is_some_and(|route| current.is_none() || old_art.get(route).is_some());
+                    let has_embedded = track.embedded_art.as_deref().is_some_and(|route| {
+                        // Only a cover read just now is known to be in the art folder.
+                        let fresh = current.is_none() && tags_read == cache::TAGS_READ;
+                        fresh || old_art.get(route).is_some()
+                    });
                     // With embedded artwork preferred, the folder picture is only read for a song with no cover of its
                     // own; otherwise it is read for every folder, because it comes first.
                     if (!has_embedded || !options.prefer_embedded)

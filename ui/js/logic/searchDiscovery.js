@@ -96,7 +96,7 @@ export function parseYearFilter(value) {
 
 function textFields(kind, item, field) {
  if (field === 'title') return kind === 'artist' ? [] : [kind === 'playlist' ? item.name : item.title];
- if (field === 'artist') return kind === 'artist' ? [item.name] : kind === 'song' || kind === 'album' ? [item.artist] : [];
+ if (field === 'artist') return kind === 'artist' ? [item.name] : kind === 'song' || kind === 'album' ? [item.artist, item.albumArtist] : [];
  if (field === 'album') return kind === 'song' ? [item.album] : kind === 'album' ? [item.title] : [];
  if (field === 'genre') return [item.genre, ...(Array.isArray(item.genres) ? item.genres : [])];
  return [];

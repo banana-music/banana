@@ -421,3 +421,55 @@ fn a_compilation_song_keeps_its_performer_and_an_older_cache_is_read_again() {
         first.library
     );
 }
+
+// The old record is kept while the file cannot be read, and its cover may be gone from the art folder by then.
+#[cfg(windows)]
+#[test]
+fn a_song_that_cannot_be_read_again_still_gets_the_folder_cover() {
+    use lofty::{
+        config::WriteOptions,
+        picture::{MimeType, Picture, PictureType},
+        tag::{Tag, TagExt, TagType},
+    };
+    use std::os::windows::fs::OpenOptionsExt;
+    let jpeg = b"\xff\xd8\xff\xe0\0\x04xx\xff\xc0\0\x0b\x08\0\x02\0\x02\x01\x01\x11\0";
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    let file = music.join("01.wav");
+    fs::write(&file, wav()).unwrap();
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.push_picture(
+        Picture::unchecked(jpeg.to_vec())
+            .pic_type(PictureType::CoverFront)
+            .mime_type(MimeType::Jpeg)
+            .build(),
+    );
+    tag.save_to_path(&file, WriteOptions::default()).unwrap();
+    fs::write(music.join("cover.jpg"), jpeg).unwrap();
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let mut old = scan(
+        std::slice::from_ref(&music),
+        &ScanCache::default(),
+        &art,
+        &cancel,
+        |_| {},
+    )
+    .cache;
+    for record in old.records.values_mut() {
+        assert!(record.track.as_ref().unwrap().embedded_art.is_some());
+        assert_eq!(record.folder_art, None);
+        record.tags_read = 0;
+    }
+    fs::remove_dir_all(&art).unwrap();
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    let locked = scan(&[music], &old, &art, &cancel, |_| {});
+    let record = locked.cache.records.values().next().unwrap();
+    assert_eq!(record.tags_read, 0);
+    assert!(record.folder_art.is_some());
+}

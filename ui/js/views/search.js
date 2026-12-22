@@ -5,12 +5,12 @@ import {fieldTag, fold, localGenres, parseSearchQuery, removeFieldTag, suggestio
 import {PILLS, PILL_MIN_VALUES, emptyPills, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
-import {Lib, addonSong, albumTitle, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
+import {Lib, addonSong, albumTitle, artist, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
 import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {creditSegments} from '../logic/artistCredits.js';
-import {appleCredits, artistLinkHtml} from '../ui/links.js';
+import {appleCredits, artistLinkHtml, localCredit} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
@@ -148,7 +148,7 @@ function catalog(q) {
   const pop = Math.min(30, Math.max(0, Number(store.songPlays[id]) || 0));
   const al = Lib.albums.get(s.albumId);
   for (const k of ['artist:'+s.artistId,'album:'+s.albumId]) popularity.set(k, Math.max(popularity.get(k)||0,pop));
-  songs.push({id, title:s.title, artist:artistName(s), album:albumTitle(s), time:fmt(s.durationMs), len:lenOf(s), src:'local', pop,
+  songs.push({id, title:s.title, artist:artistName(s), albumArtist:s.performer ? artist(s.artistId)?.name : '', album:albumTitle(s), time:fmt(s.durationMs), len:lenOf(s), src:'local', pop,
    genre:al && typeof al.genre === 'string' ? al.genre.trim() : '', year:al ? yearOf(al) : ''});
  }
  for (const a of Lib.albums.values()) albums.push({...a, artist:artistName(a), year:yearOf(a), src:'local', pop:popularity.get('album:'+a.id)||0});
@@ -424,7 +424,11 @@ export function preferredArtistSource(pages) {
 export function artistPage(src, s, canBrowse = canProviderBrowse) {
  const name = artistName(s);
  if (!name) return null;
- if (src === 'local' && s.artistId && !s.performer) return {name, route:'artist', id:s.artistId};
+ const local = src === 'local' ? localCredit(s) : null;
+ if (local) {
+  const [main, guests] = local, id = s.artistId;
+  return {name:main, route:'artist', id, parts:guests ? [{text:main, id}, {text:guests, id:null}] : undefined};
+ }
  if (src === 'apple' || (src === 'spotify' && canBrowse(src))) {
   const spotify = src === 'spotify';
   const credits = spotify ? s.addonArtists : appleCredits(s);
