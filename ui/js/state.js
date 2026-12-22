@@ -89,7 +89,9 @@ export const KEY = 'banana.ui.v1';
    privacy rule wins over keeping the order, so after a restart the Apple Music rows return to Apple's own order. */
 export const PL_ORDER_MAX = 500;
 const APPLE_ROW = /^apple:/;
-export const persistentOrder = ids => ids.filter(id => !APPLE_ROW.test(id) && !SAVED_APPLE_ROW.test(id));
+/* So does a row of the signed-in SoundCloud account (scLibrary.js): nothing of that account is saved. */
+const SC_ACCOUNT_ROW = /^scl:/;
+export const persistentOrder = ids => ids.filter(id => !APPLE_ROW.test(id) && !SAVED_APPLE_ROW.test(id) && !SC_ACCOUNT_ROW.test(id));
 function readPlaylistOrder(raw) {
  if (!Array.isArray(raw)) return [];
  const out = [], seen = new Set();
