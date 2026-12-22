@@ -1,9 +1,22 @@
-//! Window pieces shared by Banana's service sign-in windows: the app icon, and a size that fits the monitor.
+//! Pieces shared by Banana's service sign-in windows: the app icon, a size that fits the monitor, and whether a left
+//! behind profile is free to delete.
 
 use crate::shell::APP_ICON_ORDINAL;
+use std::io;
+use std::path::Path;
 use tao::dpi::PhysicalSize;
 use tao::platform::windows::IconExtWindows;
 use tao::window::{Icon, Window};
+
+/// Removes `EBWebView\lockfile` from a sign-in profile before the profile is deleted. The browser process holds that
+/// file open while it uses the profile, so an error means: leave the whole folder alone. That covers a second Banana in
+/// another Windows session of the same account, which the single instance check does not see.
+pub fn remove_leftover_lock(profile: &Path) -> io::Result<()> {
+    match std::fs::remove_file(profile.join("EBWebView").join("lockfile")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
 
 /// Banana's app icon, the same one as the main window. A build without the embedded icon gets `None` and keeps the
 /// default.

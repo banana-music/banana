@@ -599,8 +599,8 @@ mod desktop {
         let diag = DiagLog::new(&app_dir);
         diag.write(SystemTime::now(), "banana started");
         // A crash or a cleanup that failed can leave the SoundCloud sign-in profile behind, still signed in. It goes
-        // before any window opens. This is the only Banana running, so nothing uses the folder.
-        if let Err(error) = soundcloud_signin::clear_profile_dir(&app_dir) {
+        // before any window opens. One a web view is using, in another Windows session, stays.
+        if let Err(error) = soundcloud_signin::clear_leftover_at_start(&app_dir) {
             log(&format!(
                 "soundcloud sign-in leftover cleanup failed kind={:?}",
                 error.kind()

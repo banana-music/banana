@@ -531,6 +531,13 @@ pub fn clear_profile_dir(app_data: &Path) -> io::Result<()> {
     remove_profile_dir(&profile_dir(app_data))
 }
 
+/// Deletes at start-up a profile that a crash or a failed cleanup left, unless a web view is using it
+/// ([`signin_window::remove_leftover_lock`]).
+pub fn clear_leftover_at_start(app_data: &Path) -> io::Result<()> {
+    signin_window::remove_leftover_lock(&profile_dir(app_data))?;
+    clear_profile_dir(app_data)
+}
+
 /// Saves the SoundCloud session in Windows Credential Manager under [`SESSION_TARGET`].
 pub fn save_session(token: &SessionToken) -> io::Result<()> {
     banana_win32::write_generic_credential(
@@ -724,6 +731,36 @@ mod tests {
         clear_profile_dir(&app_data).unwrap();
         assert!(!profile_dir(&app_data).exists());
         assert!(widget.exists());
+        std::fs::remove_dir_all(&app_data).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_start_up_cleanup_leaves_a_profile_in_use_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let app_data =
+            std::env::temp_dir().join(format!("banana-sc-signin-in-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app_data);
+        let web_view = profile_dir(&app_data).join("EBWebView");
+        let cookies = web_view.join("Default").join("Cookies");
+        std::fs::create_dir_all(web_view.join("Default")).unwrap();
+        std::fs::write(&cookies, b"session").unwrap();
+        // As the browser process holds it: open, and shared with nobody.
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(web_view.join("lockfile"))
+            .unwrap();
+        assert!(clear_leftover_at_start(&app_data).is_err());
+        assert!(cookies.exists(), "nothing of a profile in use is removed");
+
+        // The same folder once its process is gone, as after a crash.
+        drop(lock);
+        clear_leftover_at_start(&app_data).unwrap();
+        assert!(!profile_dir(&app_data).exists());
         std::fs::remove_dir_all(&app_data).unwrap();
     }
 

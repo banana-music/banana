@@ -103,15 +103,11 @@ pub fn clear_profile_dir(app_data: &Path) -> io::Result<()> {
     remove_profile_dir(&profile_dir(app_data))
 }
 
-/// Deletes at start-up a profile that a crash or a failed cleanup left. A profile a web view is using is left alone:
-/// its browser process holds `EBWebView\lockfile` open, so that file cannot be removed. That covers a second Banana in
-/// another Windows session of the same account, which the single instance check does not see.
+/// Deletes at start-up a profile that a crash or a failed cleanup left, unless a web view is using it
+/// ([`signin_window::remove_leftover_lock`]).
 pub fn clear_leftover_at_start(app_data: &Path) -> io::Result<()> {
-    let lock = profile_dir(app_data).join("EBWebView").join("lockfile");
-    match std::fs::remove_file(lock) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => clear_profile_dir(app_data),
-    }
+    signin_window::remove_leftover_lock(&profile_dir(app_data))?;
+    clear_profile_dir(app_data)
 }
 
 /// Makes room for a fresh sign-in profile. A missing folder needs nothing. A leftover folder must be removed, and a
