@@ -124,7 +124,7 @@ Nothing from an add-on runs in the page. The page only gets tracks and states th
 
 - Banana starts each add-on that is on after the main window's page has loaded, one at a time.
 - Banana sends `hello`. The add-on must answer `hello` within 5 seconds, with `protocol: 1` and capabilities that its manifest also lists. Otherwise Banana stops it, and Settings says it did not start.
-- If the process ends or breaks the protocol (a bad or oversized frame, an unknown message, an answer to a request Banana never sent, a second answer to one request, an answer of the wrong kind), Banana stops it. Banana does not restart it on its own. The user turns it off and on again.
+- If the process ends or breaks the protocol (a bad or oversized frame, an unknown message, an answer to a request Banana never sent, a second answer to one request, an answer of the wrong kind), Banana stops it. When the process of a running add-on ends on its own, Banana starts it again after 2 seconds, and once more after 15 seconds if it ends again. After that it stays off and Settings offers **Restart**; an add-on that then ran for 10 minutes gets both tries back. A protocol break is not restarted: the user clicks **Restart**.
 - Banana reads standard error and throws it away.
 - When Banana quits it sends `shutdown`, waits up to one second, then ends the process.
 

@@ -65,6 +65,11 @@ const MAX_ARTIST_PICTURES: usize = 256;
 pub const SIGN_IN_POLL: Duration = Duration::from_secs(3);
 /// The longest a sign-in waits for the user.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The pause before each try to start an add-on again after its process ended on its own. After the last one it stays
+/// off and Settings offers Restart.
+pub const RESTART_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(15)];
+/// An add-on that ran this long since its last restart gets all its tries back.
+pub const RESTART_FORGET: Duration = Duration::from_secs(10 * 60);
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
@@ -239,6 +244,10 @@ struct Slot {
     /// The state while no process runs. A running one is `starting` until its `hello`, then `on`.
     state: SlotState,
     running: Option<Running>,
+    /// Restarts used since the user turned it on or it last ran for [`RESTART_FORGET`].
+    restarts: usize,
+    restarted: Option<Instant>,
+    restart_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1166,7 +1175,11 @@ impl Addons {
                 } else {
                     DID_NOT_START
                 };
-                return self.stop_failed(&id, problem, now);
+                return if matches!(kind, EventKind::Ended) {
+                    self.ended(&id, problem, now)
+                } else {
+                    self.stop_failed(&id, problem, now)
+                };
             }
             // Handled in `event`.
             EventKind::Installed(_)
@@ -1295,7 +1308,7 @@ impl Addons {
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
         self.tick_play(now);
         let mut out = Vec::new();
-        let mut changed = false;
+        let mut changed = self.restart_due(now);
         let ids: Vec<String> = self.slots.keys().cloned().collect();
         for id in ids {
             let Some(running) = self.slots.get_mut(&id).and_then(|s| s.running.as_mut()) else {
@@ -1311,7 +1324,7 @@ impl Addons {
                 } else {
                     DID_NOT_START
                 };
-                out.extend(self.stop_failed(&id, problem, now));
+                out.extend(self.ended(&id, problem, now));
                 continue;
             }
             let late: Vec<u32> = running
@@ -1929,6 +1942,56 @@ impl Addons {
         })
     }
 
+    /// Stops an add-on whose process ended on its own and, if it had been running, plans to start it again.
+    fn ended(&mut self, id: &str, problem: &'static str, now: Instant) -> Vec<Outbound> {
+        let was_ready = self
+            .slots
+            .get(id)
+            .and_then(|slot| slot.running.as_ref())
+            .is_some_and(Running::ready);
+        let out = self.stop_failed(id, problem, now);
+        if let Some(slot) = self.slots.get_mut(id) {
+            if slot
+                .restarted
+                .is_some_and(|at| now.saturating_duration_since(at) >= RESTART_FORGET)
+            {
+                slot.restarts = 0;
+            }
+            // One that never answered `hello` is only tried again when it is itself a restart.
+            if was_ready || slot.restarts > 0 {
+                slot.restart_at = RESTART_PAUSES.get(slot.restarts).map(|&pause| now + pause);
+            }
+        }
+        out
+    }
+
+    /// Starts the add-ons whose pause is over. True when one was tried.
+    fn restart_due(&mut self, now: Instant) -> bool {
+        let due: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.restart_at.is_some_and(|at| now >= at))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut tried = false;
+        for id in due {
+            let wanted = self.enabled.pinned(&id).is_some() && !self.installing.contains(&id);
+            let Some(slot) = self.slots.get_mut(&id) else {
+                continue;
+            };
+            slot.restart_at = None;
+            if !wanted || slot.running.is_some() || slot.state.state != Some(AddonState::Failed) {
+                continue;
+            }
+            slot.restarts += 1;
+            slot.restarted = Some(now);
+            // Checked like any start: a program file that changed meanwhile does not run.
+            self.try_start(&id, None, now);
+            tried = true;
+        }
+        tried
+    }
+
     /// Stops a running add-on that broke, answers its open requests as failed, and starts one that waited for its source.
     fn stop_failed(&mut self, id: &str, problem: &'static str, now: Instant) -> Vec<Outbound> {
         let Some(slot) = self.slots.get_mut(id) else {
@@ -1957,6 +2020,11 @@ impl Addons {
             out.extend(self.views());
             return out;
         };
+        // The user's own switch or Restart starts the count of tries again.
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.restarts = 0;
+            slot.restart_at = None;
+        }
         if on {
             let running = self
                 .slots
