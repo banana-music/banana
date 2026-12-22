@@ -584,6 +584,13 @@ mod desktop {
                             let _ = writeln!(io::stderr().lock(), "media error {error:?}");
                         }
                     }
+                    Outbound::Position { entry, position_ms } => {
+                        if let Some(media) = self.media.as_mut()
+                            && let Some(error) = media.on_position(*entry, *position_ms, now_ms)
+                        {
+                            let _ = writeln!(io::stderr().lock(), "media error {error:?}");
+                        }
+                    }
                     _ => {}
                 }
             }

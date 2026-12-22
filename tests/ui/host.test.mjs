@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installEnv, localLibrary, localId, eachSong, earlierSongs } from './env.mjs';
 
-const env = installEnv();
+const env = installEnv({retried: true});
 const host = await import('../../ui/js/host.js');
 const { A, entryOf, onBridge, live } = host;
 const { Lib, S, H, loadLibrary } = await import('../../ui/js/state.js');

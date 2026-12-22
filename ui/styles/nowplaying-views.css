@@ -11,7 +11,7 @@
 /* ---------- Full screen ---------- */
 /* Design handoff "Drift and pulse" (21 December): a dark stage over three blurred, drifting copies of the cover. The stage is dark
    in both themes; the queue drawer keeps the theme's panel colours. */
-.fs{--fs-cover:clamp(200px,calc(var(--ui-view-h) - 460px),620px);--fs-glow:255 210 63;position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:#0E0D0B;color:#FFFFFF;overflow:hidden;opacity:0;transform:translateY(24px);transition:opacity .26s var(--ease),transform .26s var(--ease)}
+.fs{--fs-cover:clamp(200px,calc(var(--ui-view-h) - 460px),620px);--fs-glow:255 210 63;position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:#0E0D0B;color:#FFFFFF;color-scheme:dark;overflow:hidden;opacity:0;transform:translateY(24px);transition:opacity .26s var(--ease),transform .26s var(--ease)}
 .fs[hidden]{display:none}
 .fs:not(.in){pointer-events:none}
 .fs.in{opacity:1;transform:none}
