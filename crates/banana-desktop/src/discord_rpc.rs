@@ -1562,6 +1562,7 @@ mod tests {
 
     #[test]
     fn an_apple_song_leaves_the_preview_when_it_leaves_the_queue() {
+        use banana_core::ids::CatalogId;
         let card = DiscordCard::default();
         for apple in [true, false] {
             let mut snapshot = sample_snapshot("Song", "Artist", None, true, 1_000, Some(200_000));
