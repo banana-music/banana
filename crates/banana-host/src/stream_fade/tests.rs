@@ -16,7 +16,7 @@ fn slot(entry: u64, service: Option<Service>) -> WindowSlot {
         Some(Service::SoundCloud) => TrackIdentity::SoundCloud(
             Permalink::parse(&format!("https://soundcloud.com/artist/track-{entry}")).unwrap(),
         ),
-        None => TrackIdentity::Local(
+        Some(Service::Pc) | None => TrackIdentity::Local(
             banana_core::ids::LocalId::parse(&format!("l.{entry:032x}")).unwrap(),
         ),
     };
@@ -39,7 +39,12 @@ struct Test {
     now: u64,
     length: u32,
     continues: bool,
+    /// Apple Music, SoundCloud.
     gains: [u16; 2],
+    pc: u16,
+    /// The SoundCloud song before.
+    tail: u16,
+    stopped: Option<Service>,
 }
 
 impl Test {
@@ -50,13 +55,56 @@ impl Test {
             length: LENGTH,
             continues: true,
             gains: [FULL_GAIN; 2],
+            pc: FULL_GAIN,
+            tail: FULL_GAIN,
+            stopped: None,
         }
     }
 
     fn advance(&mut self) {
-        let gains = self.fade.advance(self.now, self.length, self.continues);
-        self.gains[0] = gains.apple.unwrap_or(self.gains[0]);
-        self.gains[1] = gains.soundcloud.unwrap_or(self.gains[1]);
+        let step = self.fade.advance(self.now, self.length, self.continues);
+        self.gains[0] = step.gains[Service::Apple as usize].unwrap_or(self.gains[0]);
+        self.gains[1] = step.gains[Service::SoundCloud as usize].unwrap_or(self.gains[1]);
+        self.pc = step.gains[Service::Pc as usize].unwrap_or(self.pc);
+        self.tail = step.soundcloud_tail.unwrap_or(self.tail);
+        self.stopped = step.stop.or(self.stopped);
+    }
+
+    fn gain(&self, service: Service) -> u16 {
+        match service {
+            Service::Pc => self.pc,
+            Service::Apple => self.gains[0],
+            Service::SoundCloud => self.gains[1],
+        }
+    }
+
+    /// The song before, while it plays on.
+    fn tail(&self, service: Service) -> u16 {
+        if service == Service::SoundCloud {
+            self.tail
+        } else {
+            self.gain(service)
+        }
+    }
+
+    /// Starts the blend into `entry` when it is time, as the router does.
+    fn begin(&mut self, entry: u64, service: Service) -> Option<Blend> {
+        let slot = slot(entry, Some(service));
+        let next = Next {
+            entry: slot.entry,
+            track: &slot.track.identity,
+            duration_ms: slot.track.duration_ms,
+        };
+        let blend = self.fade.begin(self.now, self.length, Some(&next));
+        if blend.is_some() {
+            if service == Service::Pc {
+                self.pc = 0;
+            } else {
+                self.gains[service as usize - 1] = 0;
+            }
+            self.load(entry, Some(service), 0);
+        }
+        blend
     }
 
     fn command(&mut self, command: PlayerCommand) {
@@ -106,7 +154,7 @@ impl Test {
                 );
             }
             self.advance();
-            heard.push(self.gains[service as usize]);
+            heard.push(self.gain(service));
             self.now += 50;
         }
         heard
@@ -162,7 +210,7 @@ fn one_song_fades_out_and_the_next_one_in_with_half_of_the_length_each() {
         // The song takes its time to load.
         t.now += 9_000;
         t.advance();
-        assert_eq!(t.gains[second as usize], 0);
+        assert_eq!(t.gain(second), 0);
         t.started(2);
         let rise = t.play(2, second, 0, 3_400);
         assert!(rises(&rise), "{rise:?}");
@@ -458,7 +506,228 @@ fn a_short_song_keeps_most_of_itself_and_only_the_playing_service_gets_the_steps
     for _ in 0..40 {
         t.now += 50;
         let gains = t.fade.advance(t.now, t.length, true);
-        apple.extend(gains.apple);
+        apple.extend(gains.gains[Service::Apple as usize]);
     }
     assert!(apple.iter().all(|gain| *gain == 0), "{apple:?}");
+}
+
+const PAIRS: [(Service, Service); 8] = [
+    (Service::SoundCloud, Service::SoundCloud),
+    (Service::SoundCloud, Service::Pc),
+    (Service::SoundCloud, Service::Apple),
+    (Service::Pc, Service::SoundCloud),
+    (Service::Pc, Service::Apple),
+    (Service::Apple, Service::SoundCloud),
+    (Service::Apple, Service::Pc),
+    (Service::Apple, Service::Apple),
+];
+
+/// `first` plays and the blend into `second` has just begun.
+fn blending(first: Service, second: Service) -> Test {
+    let mut t = Test::new();
+    t.load(1, Some(first), 0);
+    t.started(1);
+    let last = DURATION - END_MARGIN_MS - LENGTH - second.start_ms();
+    t.play(1, first, 100_000, 110_000);
+    assert_eq!(t.begin(2, second), None, "too early");
+    t.play(1, first, last - 2_000, last);
+    let blend = t.begin(2, second).expect("its time has come");
+    assert_eq!((blend.from, blend.to), (first, second));
+    assert_eq!(blend.length_ms, LENGTH);
+    t
+}
+
+#[test]
+fn two_songs_with_a_player_each_sound_together_at_the_same_loudness_and_the_first_one_stops() {
+    for (first, second) in PAIRS {
+        if first == second && first == Service::Apple {
+            continue;
+        }
+        let mut t = blending(first, second);
+        assert_eq!(t.gain(second), 0);
+        assert_eq!(t.tail(first), FULL_GAIN);
+        assert!(t.fade.moving());
+        // The next song needs a moment for its first sound. The first one does not get quieter in that time.
+        t.now += u64::from(second.start_ms());
+        t.started(2);
+        let mut before = Vec::new();
+        let mut loudness = Vec::new();
+        for position_ms in (0..=LENGTH + 500).step_by(50) {
+            t.report(PlayerReport::Position {
+                entry: EntryId::from_raw(2),
+                position_ms,
+            });
+            if t.stopped.is_none() {
+                before.push(t.tail(first));
+                let level = |gain: u16| (f32::from(gain) / 1_000.0).powi(2);
+                loudness.push(level(t.tail(first)) + level(t.gain(second)));
+            }
+            t.now += 50;
+        }
+        assert!(before[0] > 990 && falls(&before), "{before:?}");
+        assert!(jump(&before) <= 20, "{before:?}");
+        assert!(
+            loudness.iter().all(|sum| (0.9..1.1).contains(sum)),
+            "{first:?} {second:?} {loudness:?}"
+        );
+        assert_eq!(t.stopped, Some(first), "never two songs left playing");
+        assert_eq!(t.gain(second), FULL_GAIN);
+        assert_eq!(t.gain(first), FULL_GAIN, "ready for its next song");
+        assert!(!t.fade.moving());
+    }
+}
+
+#[test]
+fn songs_that_cannot_sound_together_do_not_blend() {
+    let end = DURATION - 3_000;
+    let late = |t: &mut Test, service| {
+        t.started(1);
+        t.play(1, service, end - 1_000, end);
+    };
+    for (service, next) in [
+        (Service::Apple, Service::Apple),
+        // The engine mixes these itself.
+        (Service::Pc, Service::Pc),
+    ] {
+        let mut t = Test::new();
+        t.load(1, Some(service), 0);
+        late(&mut t, service);
+        assert_eq!(t.begin(2, next), None);
+    }
+    let mut off = Test::new();
+    off.length = 0;
+    off.load(1, Some(Service::SoundCloud), 0);
+    late(&mut off, Service::SoundCloud);
+    assert_eq!(off.begin(2, Service::SoundCloud), None);
+    // The length its player gives is the one of a single song in the playlist.
+    let mut set = Test::new();
+    let mut playlist = slot(1, Some(Service::SoundCloud));
+    playlist.track.identity = TrackIdentity::SoundCloud(
+        Permalink::parse("https://soundcloud.com/artist/sets/playlist").unwrap(),
+    );
+    set.command(PlayerCommand::LoadWindow(PlayerWindow {
+        rev: WindowRev(1),
+        current: Some(playlist),
+        next: [None, None],
+        playing: true,
+        position_ms: 0,
+    }));
+    late(&mut set, Service::SoundCloud);
+    assert_eq!(set.begin(2, Service::SoundCloud), None);
+    assert_eq!(set.gains, [FULL_GAIN; 2]);
+}
+
+#[test]
+fn whatever_interrupts_a_blend_ends_the_song_before_at_once() {
+    type Interrupt = fn(&mut Test);
+    let interrupts: [Interrupt; 7] = [
+        |t| t.command(PlayerCommand::Pause),
+        |t| t.command(PlayerCommand::Seek { position_ms: 9_000 }),
+        |t| t.command(PlayerCommand::ResetSession),
+        |t| t.report(PlayerReport::EngineRestarted),
+        // Next, and Previous back to the song that fades out.
+        |t| t.load(3, Some(Service::SoundCloud), 0),
+        |t| t.load(1, Some(Service::SoundCloud), 0),
+        |t| {
+            t.length = 0;
+            t.advance();
+        },
+    ];
+    for (index, interrupt) in interrupts.into_iter().enumerate() {
+        let mut t = blending(Service::SoundCloud, Service::SoundCloud);
+        t.started(2);
+        t.play(2, Service::SoundCloud, 0, 1_500);
+        assert_eq!(t.stopped, None);
+        interrupt(&mut t);
+        assert_eq!(t.stopped, Some(Service::SoundCloud), "{index}");
+        assert!(t.fade.tail().is_none());
+        if index > 0 {
+            assert_eq!(t.gains[1], FULL_GAIN, "{index}");
+        }
+    }
+    // After a pause the fade in goes on where it was, alone.
+    let mut t = blending(Service::Pc, Service::SoundCloud);
+    t.started(2);
+    t.play(2, Service::SoundCloud, 0, 1_500);
+    t.command(PlayerCommand::Pause);
+    let held = t.gains[1];
+    assert!(held > 0 && held < FULL_GAIN);
+    t.command(PlayerCommand::Play);
+    t.started(2);
+    let rise = t.play(2, Service::SoundCloud, 1_550, 7_000);
+    assert!(rise[0] >= held && rises(&rise), "{rise:?}");
+}
+
+#[test]
+fn a_jump_into_the_last_seconds_blends_what_is_left_and_the_very_end_does_not() {
+    let mut t = Test::new();
+    t.load(1, Some(Service::Pc), 0);
+    t.started(1);
+    t.play(1, Service::Pc, 0, 5_000);
+    t.command(PlayerCommand::Seek {
+        position_ms: DURATION - 3_000,
+    });
+    assert_eq!(
+        t.begin(2, Service::SoundCloud),
+        None,
+        "not before it plays there"
+    );
+    t.play(1, Service::Pc, DURATION - 2_950, DURATION - 2_650);
+    let blend = t.begin(2, Service::SoundCloud).expect("a short one");
+    assert!((2_000..3_000).contains(&blend.length_ms), "{blend:?}");
+
+    let mut t = Test::new();
+    t.load(1, Some(Service::Pc), 0);
+    t.started(1);
+    t.play(1, Service::Pc, DURATION - 1_050, DURATION - 800);
+    assert_eq!(t.begin(2, Service::SoundCloud), None);
+}
+
+#[test]
+fn a_next_song_that_loads_late_or_fails_lets_the_first_one_fade_to_its_end() {
+    let mut t = blending(Service::SoundCloud, Service::SoundCloud);
+    t.report(PlayerReport::Failed {
+        entry: EntryId::from_raw(2),
+        reason: UnavailableReason::SoundCloudUnavailable,
+    });
+    assert_eq!(t.stopped, None);
+    t.load(3, Some(Service::SoundCloud), 0);
+    assert_eq!(t.stopped, None, "the one after it takes its place");
+    let mut heard = Vec::new();
+    for _ in 0..200 {
+        t.now += 50;
+        t.advance();
+        assert_eq!(t.gains[1], 0, "still loading");
+        heard.push(t.tail);
+    }
+    assert!(falls(&heard));
+    assert_eq!(t.stopped, Some(Service::SoundCloud));
+    t.started(3);
+    let rise = t.play(3, Service::SoundCloud, 0, 7_000);
+    assert!(rises(&rise));
+    assert_eq!(rise.last(), Some(&FULL_GAIN));
+}
+
+#[test]
+fn a_soundcloud_player_is_loaded_ahead_behind_a_song_of_another_player_once() {
+    let mut t = Test::new();
+    let next = slot(2, Some(Service::SoundCloud));
+    let mut ask = |t: &mut Test| {
+        let next = Next {
+            entry: next.entry,
+            track: &next.track.identity,
+            duration_ms: None,
+        };
+        t.fade.prepare(t.now, t.length, Some(&next))
+    };
+    t.load(1, Some(Service::Pc), 0);
+    t.started(1);
+    t.play(1, Service::Pc, 180_000, 184_500);
+    assert_eq!(ask(&mut t), None);
+    t.play(1, Service::Pc, 184_550, 185_100);
+    assert!(ask(&mut t).is_some());
+    assert_eq!(ask(&mut t), None);
+    // A long fade needs it earlier.
+    assert_eq!(prepare_ahead_ms(LENGTH), 15_000);
+    assert_eq!(prepare_ahead_ms(12_000), 20_000);
 }

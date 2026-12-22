@@ -208,6 +208,11 @@ impl PlaybackEngine for NativeEngine {
         self.controls.sound.set(&sound.sanitized());
     }
 
+    fn set_gain(&mut self, gain: u16) {
+        let gain = f32::from(gain.min(1_000)) / 1_000.0;
+        self.controls.blend.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
     fn shapes_sound(&self) -> bool {
         true
     }

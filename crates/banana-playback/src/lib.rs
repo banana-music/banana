@@ -108,6 +108,9 @@ pub trait PlaybackEngine {
     /// Hands the engine the listener's equalizer and loudness choices. An engine that does
     /// not shape its own audio ignores them.
     fn set_sound(&mut self, _sound: &SoundSettings) {}
+    /// How much of the listener's volume it plays at, in thousandths. Less than all of it only while a song from another
+    /// player blends with its own. An engine without its own output ignores it.
+    fn set_gain(&mut self, _gain: u16) {}
     /// Whether this engine shapes the audio it plays. Only then do the sound choices mean anything.
     fn shapes_sound(&self) -> bool {
         false

@@ -1,14 +1,18 @@
-//! Crossfade for songs that Banana does not play itself. Apple Music and SoundCloud each have one player, so two of their
-//! songs cannot overlap: the song that ends fades out, and the one after it fades in, with the player's own volume.
+//! Crossfade for changes that Banana's own engine does not mix. Where the two songs have a player each, they play at the same
+//! time: the queue moves on to the next song before the old one ends, and the old one fades out behind it as the tail. Apple
+//! Music has one player with one song, so from one of its songs to the next the first fades out and the second fades in.
 //!
-//! This only works out how much of the listener's volume the players get. The volume itself is never changed here, so it is
-//! always there to go back to. The song's own position drives a fade, so a pause holds it and a song that waits for the
-//! network does not run through it in silence.
+//! This only works out how much of the listener's volume each player gets, and when a blend starts. The volume itself is never
+//! changed here, so it is always there to go back to. The song's own position drives its fade, so a pause holds it and a song
+//! that waits for the network does not run through it in silence. A tail is never paused: whatever interrupts it ends it.
 
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow},
+    queue::Entry,
+    soundcloud::Permalink,
 };
+use std::f32::consts::FRAC_PI_2;
 
 /// The whole of the listener's volume, in thousandths.
 pub const FULL_GAIN: u16 = 1_000;
@@ -23,10 +27,84 @@ const NO_POSITION_MS: u64 = 3_000;
 /// A position this far before the start of a fade out is a jump back, not a late report.
 const JUMP_MS: u32 = 1_000;
 
+/// A blend shorter than this is not worth starting.
+const MIN_BLEND_MS: u32 = 1_000;
+/// How long before the end of a song the player of a SoundCloud song after it is loaded, without a blend.
+const PREPARE_AHEAD_MS: u32 = 15_000;
+/// What a SoundCloud player needs to load, in front of a blend.
+const LOAD_MS: u32 = 8_000;
+
+/// How long before the end of a song the SoundCloud player of the next one is loaded, with this crossfade.
+pub fn prepare_ahead_ms(length_ms: u32) -> u32 {
+    PREPARE_AHEAD_MS.max(length_ms + LOAD_MS)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Service {
+pub(super) enum Service {
+    /// Banana's own engine, for songs on this PC.
+    Pc,
     Apple,
     SoundCloud,
+}
+
+impl Service {
+    /// Both songs can sound at once. The engine blends two songs from this PC by itself.
+    fn blends_into(self, next: Self) -> bool {
+        self != next || self == Self::SoundCloud
+    }
+
+    /// About how long a player needs from Play to the first sound. The queue moves on this much before the fade.
+    fn start_ms(self) -> u32 {
+        match self {
+            Self::Pc => 300,
+            Self::Apple => 2_500,
+            Self::SoundCloud => 800,
+        }
+    }
+}
+
+/// The song that follows the current one by itself.
+pub(super) struct Next<'a> {
+    entry: EntryId,
+    track: &'a TrackIdentity,
+    duration_ms: Option<u32>,
+}
+
+impl<'a> From<&'a Entry> for Next<'a> {
+    fn from(entry: &'a Entry) -> Self {
+        Self {
+            entry: entry.id,
+            track: &entry.track.identity,
+            duration_ms: entry.track.duration_ms,
+        }
+    }
+}
+
+/// The two songs start to play together: the queue has to move on to `next`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Blend {
+    pub(super) from: Service,
+    pub(super) to: Service,
+    pub(super) next: EntryId,
+    pub(super) length_ms: u32,
+}
+
+/// The end of the song before, which plays on behind the current one.
+#[derive(Clone, Copy, Debug)]
+struct Tail {
+    service: Service,
+    /// Its level when the blend began.
+    level: f32,
+    fades_at_ms: u64,
+    ends_at_ms: u64,
+}
+
+impl Tail {
+    fn gain(&self, now_ms: u64) -> f32 {
+        let length = self.ends_at_ms.saturating_sub(self.fades_at_ms).max(1);
+        let done = now_ms.saturating_sub(self.fades_at_ms) as f32 / length as f32;
+        self.level * (done.min(1.0) * FRAC_PI_2).cos().max(0.0)
+    }
 }
 
 /// A fade that runs from this position. `gain` only ever moves one way, whatever a late position says.
@@ -34,12 +112,16 @@ enum Service {
 struct Ramp {
     from_ms: u32,
     gain: f32,
+    /// The length of a fade in that belongs to a blend.
+    blend_ms: Option<u32>,
 }
 
 #[derive(Debug)]
 struct Song {
     entry: EntryId,
     service: Service,
+    /// A playlist behind one link. Its player gives the length of each song in it, so its end is not known.
+    set: bool,
     duration_ms: Option<u32>,
     position_ms: u32,
     /// When `position_ms` was true. `None` until the next [`StreamFade::advance`].
@@ -65,8 +147,18 @@ pub(super) struct StreamFade {
     /// The song after the current one is a streaming one.
     next_streams: bool,
     now_ms: u64,
-    /// The gain the players were last given: Apple Music, SoundCloud.
-    sent: [u16; 2],
+    /// The gain the players were last given, by [`Service`], and the one of a SoundCloud tail.
+    sent: [u16; 3],
+    sent_tail: u16,
+    tail: Option<Tail>,
+    /// The player that has a tail, until the router was told that it is over.
+    tail_of: Option<Service>,
+    /// The song a blend moves on to, until its window comes, and the length.
+    blending: Option<(EntryId, u32)>,
+    /// The song that fades in over a tail, until the router was told that the blend is over.
+    mixing: Option<EntryId>,
+    /// The entry whose SoundCloud player was loaded early.
+    prepared: Option<EntryId>,
 }
 
 impl Default for StreamFade {
@@ -76,24 +168,40 @@ impl Default for StreamFade {
             handover: false,
             next_streams: false,
             now_ms: 0,
-            sent: [FULL_GAIN; 2],
+            sent: [FULL_GAIN; 3],
+            sent_tail: FULL_GAIN,
+            tail: None,
+            tail_of: None,
+            blending: None,
+            mixing: None,
+            prepared: None,
         }
     }
 }
 
-/// New gains for the two players, where they changed.
+/// What the players have to be told, where it changed.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Gains {
-    pub(super) apple: Option<u16>,
-    pub(super) soundcloud: Option<u16>,
+pub(super) struct Step {
+    /// The tail in this player is over and has to stop. This comes before the gains.
+    pub(super) stop: Option<Service>,
+    /// By [`Service`].
+    pub(super) gains: [Option<u16>; 3],
+    pub(super) soundcloud_tail: Option<u16>,
+    /// The blend into this song is over.
+    pub(super) mixed: Option<EntryId>,
 }
 
 fn service(track: &TrackIdentity) -> Option<Service> {
     match track {
+        TrackIdentity::Local(_) => Some(Service::Pc),
         TrackIdentity::Catalog(_) => Some(Service::Apple),
         TrackIdentity::SoundCloud(_) => Some(Service::SoundCloud),
         _ => None,
     }
+}
+
+fn thousandths(gain: f32) -> u16 {
+    (gain * f32::from(FULL_GAIN)).round() as u16
 }
 
 impl Song {
@@ -104,6 +212,12 @@ impl Song {
         };
         self.position_ms
             .saturating_add(u32::try_from(carried).unwrap_or(0))
+    }
+
+    fn resume(&mut self) {
+        self.playing = true;
+        // The other players say again that they play. Banana's own does not.
+        self.started |= self.service == Service::Pc;
     }
 
     fn move_to(&mut self, position_ms: u32) {
@@ -119,11 +233,12 @@ impl StreamFade {
             PlayerCommand::LoadWindow(window) => self.window(window),
             PlayerCommand::Play => {
                 if let Some(song) = &mut self.song {
-                    song.playing = true;
+                    song.resume();
                 }
             }
             PlayerCommand::Pause => self.stop(),
             PlayerCommand::Seek { position_ms } => {
+                self.tail = None;
                 if let Some(song) = &mut self.song {
                     let again = std::mem::take(&mut song.ended) && self.handover;
                     self.handover = false;
@@ -131,13 +246,15 @@ impl StreamFade {
                     song.moved = false;
                     song.fade_out = None;
                     // Repeat one starts the song again with a seek. Any other seek is the listener's, who wants to hear it.
-                    song.fade_in = again.then_some(Ramp {
+                    song.fade_in = (again && song.service != Service::Pc).then_some(Ramp {
                         from_ms: *position_ms,
                         gain: 0.0,
+                        blend_ms: None,
                     });
                 }
             }
             PlayerCommand::ResetSession => {
+                self.tail = None;
                 self.song = None;
                 self.handover = false;
             }
@@ -148,8 +265,10 @@ impl StreamFade {
     fn window(&mut self, window: &PlayerWindow) {
         self.next_streams = window.next[0]
             .as_ref()
-            .is_some_and(|slot| service(&slot.track.identity).is_some());
+            .and_then(|slot| service(&slot.track.identity))
+            .is_some_and(|service| service != Service::Pc);
         let Some(slot) = &window.current else {
+            self.tail = None;
             self.song = None;
             self.handover = false;
             return;
@@ -159,16 +278,25 @@ impl StreamFade {
         {
             song.duration_ms = slot.track.duration_ms.or(song.duration_ms);
             if window.playing {
-                song.playing = true;
+                song.resume();
             } else {
                 self.stop();
             }
             return;
         }
         let handover = std::mem::take(&mut self.handover);
+        let blend_ms = self
+            .blending
+            .take()
+            .and_then(|(entry, length_ms)| (entry == slot.entry).then_some(length_ms));
+        // Another song than the one that was to follow. One that takes the place of a song that failed may keep the tail.
+        if blend_ms.is_none() && !handover {
+            self.tail = None;
+        }
         self.song = service(&slot.track.identity).map(|service| Song {
             entry: slot.entry,
             service,
+            set: matches!(&slot.track.identity, TrackIdentity::SoundCloud(link) if link.is_playlist()),
             duration_ms: slot.track.duration_ms,
             position_ms: window.position_ms,
             at_ms: None,
@@ -177,16 +305,18 @@ impl StreamFade {
             heard: false,
             moved: false,
             ended: false,
-            fade_in: handover.then_some(Ramp {
+            fade_in: (blend_ms.is_some() || handover && service != Service::Pc).then_some(Ramp {
                 from_ms: window.position_ms,
                 gain: 0.0,
+                blend_ms,
             }),
             fade_out: None,
         });
     }
 
-    /// The song stands still where it is, and so does its fade.
+    /// The song stands still where it is, and so does its fade. A tail does not come back after a pause.
     fn stop(&mut self) {
+        self.tail = None;
         let now_ms = self.now_ms;
         if let Some(song) = &mut self.song {
             song.position_ms = song.position(now_ms);
@@ -201,6 +331,7 @@ impl StreamFade {
     /// one follows by itself.
     pub(super) fn report(&mut self, report: &PlayerReport, current: bool, continues: bool) {
         if let PlayerReport::EngineRestarted = report {
+            self.tail = None;
             self.song = None;
             self.handover = false;
             return;
@@ -236,6 +367,7 @@ impl StreamFade {
                 song.duration_ms = Some(*duration_ms);
             }
             PlayerReport::Paused { entry, position_ms } if *entry == song.entry => {
+                self.tail = None;
                 song.move_to(*position_ms);
                 song.playing = false;
                 song.started = false;
@@ -257,49 +389,173 @@ impl StreamFade {
         }
     }
 
-    /// The time is `now_ms`. `length_ms` is the listener's crossfade, zero when it is off. Gives the gains that changed.
-    pub(super) fn advance(&mut self, now_ms: u64, length_ms: u32, continues: bool) -> Gains {
-        self.now_ms = now_ms;
-        let gain = (self.gain(length_ms, continues) * f32::from(FULL_GAIN)).round() as u16;
-        let service = self.song.as_ref().map(|song| song.service);
-        let end = gain == 0 || gain == FULL_GAIN;
-        let mut change = |index: usize, plays: bool| {
-            // The player that does not play needs only the ends of a fade, not the steps.
-            let new = (end || plays) && self.sent[index] != gain;
-            new.then(|| {
-                self.sent[index] = gain;
-                gain
-            })
+    /// A SoundCloud song follows a song of another player soon, so its own can be loaded. Given once for each entry. After a
+    /// SoundCloud song its transport does this itself.
+    pub(super) fn prepare(
+        &mut self,
+        now_ms: u64,
+        length_ms: u32,
+        next: Option<&Next>,
+    ) -> Option<Permalink> {
+        let song = self.song.as_ref()?;
+        let next = next?;
+        let TrackIdentity::SoundCloud(link) = next.track else {
+            return None;
         };
-        Gains {
-            apple: change(0, service == Some(Service::Apple)),
-            soundcloud: change(1, service == Some(Service::SoundCloud)),
-        }
+        let near = song
+            .position(now_ms)
+            .saturating_add(prepare_ahead_ms(length_ms))
+            >= song.duration_ms.unwrap_or(u32::MAX);
+        let due = length_ms > 0
+            && song.playing
+            && song.started
+            && song.service != Service::SoundCloud
+            && self.prepared != Some(next.entry)
+            && near;
+        due.then(|| {
+            self.prepared = Some(next.entry);
+            link.clone()
+        })
     }
 
-    fn gain(&mut self, length_ms: u32, continues: bool) -> f32 {
+    /// Starts the blend into `next` when its time has come. The router then moves the queue on, and the window with `next`
+    /// comes back here through [`Self::command`].
+    pub(super) fn begin(
+        &mut self,
+        now_ms: u64,
+        length_ms: u32,
+        next: Option<&Next>,
+    ) -> Option<Blend> {
+        let song = self.song.as_ref()?;
+        let next = next?;
+        let to = service(next.track)?;
+        let ready = length_ms > 0
+            && self.tail.is_none()
+            && song.playing
+            && song.started
+            && song.moved
+            && !song.ended
+            && !song.set
+            && song.service.blends_into(to);
+        let end = song.duration_ms.filter(|_| ready)?;
+        // A short song is not faded over its whole length.
+        let wanted = length_ms
+            .min(end / 2)
+            .min(next.duration_ms.map_or(u32::MAX, |length| length / 2));
+        let left = end
+            .saturating_sub(END_MARGIN_MS)
+            .saturating_sub(song.position(now_ms));
+        if left > wanted.saturating_add(to.start_ms()) || left.min(wanted) < MIN_BLEND_MS {
+            return None;
+        }
+        let length_ms = left.min(wanted);
+        let ends_at_ms = now_ms + u64::from(left);
+        let from = song.service;
+        let level = f32::from(self.sent[from as usize]) / f32::from(FULL_GAIN);
+        self.tail = Some(Tail {
+            service: from,
+            level,
+            fades_at_ms: ends_at_ms - u64::from(length_ms),
+            ends_at_ms,
+        });
+        self.tail_of = Some(from);
+        self.sent_tail = self.sent[from as usize];
+        self.blending = Some((next.entry, length_ms));
+        self.mixing = Some(next.entry);
+        // The player of the next song is silent before it gets its song.
+        self.sent[to as usize] = 0;
+        Some(Blend {
+            from,
+            to,
+            next: next.entry,
+            length_ms,
+        })
+    }
+
+    /// The song before plays on in this player until its fade is over.
+    pub(super) fn tail(&self) -> Option<Service> {
+        self.tail.map(|tail| tail.service)
+    }
+
+    /// The time is `now_ms`. `length_ms` is the listener's crossfade, zero when it is off.
+    pub(super) fn advance(&mut self, now_ms: u64, length_ms: u32, continues: bool) -> Step {
+        self.now_ms = now_ms;
+        if length_ms == 0 || self.tail.is_some_and(|tail| now_ms >= tail.ends_at_ms) {
+            self.tail = None;
+        }
+        let (own, others) = self.gain(length_ms, continues);
+        let (own, others) = (thousandths(own), thousandths(others));
+        let mut step = Step::default();
+        if self.tail.is_none() {
+            step.stop = self.tail_of.take();
+        }
+        let plays = self.song.as_ref().map(|song| song.service);
+        for player in [Service::Pc, Service::Apple, Service::SoundCloud] {
+            let tail = self
+                .tail
+                .filter(|tail| tail.service == player && player != Service::SoundCloud);
+            let sent = &mut self.sent[player as usize];
+            let gain = if plays == Some(player) {
+                own
+            } else if let Some(tail) = tail {
+                thousandths(tail.gain(now_ms))
+            } else if player == Service::Pc {
+                FULL_GAIN
+            } else if others == 0 || others == FULL_GAIN {
+                others
+            } else {
+                // The player that does not play needs only the ends of a fade, not the steps.
+                *sent
+            };
+            if *sent != gain {
+                *sent = gain;
+                step.gains[player as usize] = Some(gain);
+            }
+        }
+        if let Some(tail) = self.tail.filter(|tail| tail.service == Service::SoundCloud) {
+            let gain = thousandths(tail.gain(now_ms));
+            step.soundcloud_tail = (self.sent_tail != gain).then_some(gain);
+            self.sent_tail = gain;
+        }
+        let fades_in = |entry| {
+            self.song
+                .as_ref()
+                .is_some_and(|song| song.entry == entry && song.fade_in.is_some())
+        };
+        step.mixed = self.mixing.take_if(|entry| !fades_in(*entry));
+        step
+    }
+
+    /// The gain of the player that has the song, and of the other streaming players.
+    fn gain(&mut self, length_ms: u32, continues: bool) -> (f32, f32) {
         let now_ms = self.now_ms;
         if length_ms == 0 {
             self.handover = false;
         }
+        // A song from the PC ended. A streaming one that follows has to start silent.
+        let others = if self.handover && self.next_streams {
+            0.0
+        } else {
+            1.0
+        };
         let Some(song) = &mut self.song else {
-            // A song from the PC ended. A streaming one that follows has to start silent.
-            return if self.handover && self.next_streams {
-                0.0
-            } else {
-                1.0
-            };
+            return (others, others);
         };
         let since = now_ms.saturating_sub(*song.at_ms.get_or_insert(now_ms));
         if length_ms == 0 {
             song.fade_in = None;
             song.fade_out = None;
-            return 1.0;
+            return (1.0, 1.0);
         }
+        let streams = song.service != Service::Pc;
         if song.ended {
-            return if self.handover { 0.0 } else { 1.0 };
+            return if streams && self.handover {
+                (0.0, 0.0)
+            } else {
+                (1.0, others)
+            };
         }
-        // Each side takes half of the length, and at most a quarter of a short song.
+        // Without a blend each side takes half of the length, and at most a quarter of a short song.
         let side = song
             .duration_ms
             .map_or(length_ms / 2, |duration| (length_ms / 2).min(duration / 4))
@@ -310,22 +566,28 @@ impl StreamFade {
         }
         let mut gain = 1.0;
         if let Some(ramp) = &mut song.fade_in {
-            let done = position.saturating_sub(ramp.from_ms) as f32 / side as f32;
+            let done = position.saturating_sub(ramp.from_ms) as f32
+                / ramp.blend_ms.unwrap_or(side).max(1) as f32;
             if done >= 1.0 {
                 song.fade_in = None;
             } else {
-                // Quick at first, so the start of the song is not lost.
-                ramp.gain = ramp.gain.max(1.0 - (1.0 - done).powi(2));
+                ramp.gain = ramp.gain.max(if ramp.blend_ms.is_some() {
+                    // Equal power with the tail, like two songs from the PC.
+                    (done * FRAC_PI_2).sin()
+                } else {
+                    // Quick at first, so the start of the song is not lost.
+                    1.0 - (1.0 - done).powi(2)
+                });
                 gain = ramp.gain;
             }
         }
         let Some(end) = song
             .duration_ms
             .map(|duration| duration.saturating_sub(END_MARGIN_MS))
-            .filter(|_| continues)
+            .filter(|_| continues && streams && !song.set)
         else {
             song.fade_out = None;
-            return gain;
+            return (gain, others);
         };
         if song
             .fade_out
@@ -338,6 +600,7 @@ impl StreamFade {
             song.fade_out = Some(Ramp {
                 from_ms: position,
                 gain: 1.0,
+                blend_ms: None,
             });
         }
         if let Some(ramp) = &mut song.fade_out {
@@ -346,14 +609,15 @@ impl StreamFade {
             ramp.gain = ramp.gain.min(left.min(1.0).powi(2));
             gain *= ramp.gain;
         }
-        gain
+        (gain, gain)
     }
 
     /// A fade is on its way, so the volume has to move before the next slow tick.
     pub(super) fn moving(&self) -> bool {
-        self.song.as_ref().is_some_and(|song| {
-            song.playing && song.started && (song.fade_in.is_some() || song.fade_out.is_some())
-        })
+        self.tail.is_some()
+            || self.song.as_ref().is_some_and(|song| {
+                song.playing && song.started && (song.fade_in.is_some() || song.fade_out.is_some())
+            })
     }
 }
 

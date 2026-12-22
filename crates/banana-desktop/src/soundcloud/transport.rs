@@ -6,7 +6,7 @@ use banana_core::{
     soundcloud::Permalink,
     track::PlainText,
 };
-use banana_host::{Access, FULL_GAIN, ListRequest, Listing, Member};
+use banana_host::{Access, FULL_GAIN, ListRequest, Listing, Member, SoundCloudFade};
 use std::time::{Duration, Instant};
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -21,7 +21,8 @@ const QUIET_TICKS: u8 = 10;
 /// go on by itself.
 const SILENT_TICKS: u8 = 150;
 
-/// How long before the end of a song the player of the next one is loaded. SoundCloud's player takes one to three seconds.
+/// How long before the end of a song the player of the next one is loaded, until the host asks for more time. SoundCloud's
+/// player takes one to three seconds.
 const PREPARE_AHEAD_MS: u32 = 15_000;
 
 /// The hidden view that plays, as far as the transport needs it.
@@ -97,6 +98,11 @@ pub struct WidgetTransport<V = WidgetView> {
     /// The listener's volume in percent, zero when muted, and how much of it the player gets, in thousandths.
     volume: u8,
     gain: u16,
+    /// The song before still plays behind the current one, with this much of the volume.
+    tail: Option<u16>,
+    prepare_ahead_ms: u32,
+    /// The player to load once the view is up, for a song that follows one of another player.
+    wanted: Option<Permalink>,
     /// The playlist being read, and the answer waiting to be taken ([`Self::take_listing`]).
     listing: Option<ListLoad>,
     listed: Option<Listing>,
@@ -116,6 +122,9 @@ impl<V: Player> WidgetTransport<V> {
             failed_entry: None,
             volume: if muted { 0 } else { volume.min(100) },
             gain: FULL_GAIN,
+            tail: None,
+            prepare_ahead_ms: PREPARE_AHEAD_MS,
+            wanted: None,
             listing: None,
             listed: None,
         }
@@ -191,8 +200,9 @@ impl<V: Player> WidgetTransport<V> {
             }
             PlayerCommand::SetVolume { percent, muted } => {
                 self.volume = if muted { 0 } else { percent.min(100) };
+                self.send_tail();
                 WidgetCommand::Volume {
-                    permille: self.permille(),
+                    permille: self.permille(self.gain),
                 }
             }
             PlayerCommand::Play => {
@@ -220,20 +230,71 @@ impl<V: Player> WidgetTransport<V> {
         None
     }
 
-    /// The player gets this much of the listener's volume, in thousandths. A player that does not take it is noticed by
-    /// the next command or [`Self::tick`]; one that is not there yet gets it with its song.
-    pub fn set_gain(&mut self, gain: u16) {
-        self.gain = gain.min(FULL_GAIN);
-        if self.current.as_ref().is_some_and(|load| load.sent) {
-            let _ = self.send(&WidgetCommand::Volume {
-                permille: self.permille(),
+    /// A step of a crossfade. A player that does not take it is noticed by the next command or [`Self::tick`]; one that is
+    /// not there yet gets its volume with its song.
+    pub fn fade(
+        &mut self,
+        step: SoundCloudFade,
+        open: impl FnOnce(u32) -> Option<V>,
+    ) -> Option<PlayerReport> {
+        match step {
+            SoundCloudFade::PrepareAhead(ms) => self.prepare_ahead_ms = ms,
+            SoundCloudFade::Prepare(permalink) => {
+                self.wanted = Some(permalink);
+                if self.view.is_none() {
+                    return self.open_view(open);
+                }
+                self.send_wanted();
+            }
+            SoundCloudFade::Tail => {
+                if self.current.take_if(|load| load.sent).is_some()
+                    && self.send(&WidgetCommand::Tail)
+                {
+                    self.tail = Some(self.gain);
+                }
+            }
+            SoundCloudFade::Gain(gain) => {
+                self.gain = gain.min(FULL_GAIN);
+                if self.current.as_ref().is_some_and(|load| load.sent) {
+                    let _ = self.send(&WidgetCommand::Volume {
+                        permille: self.permille(self.gain),
+                    });
+                }
+            }
+            SoundCloudFade::TailGain(gain) => {
+                if let Some(tail) = &mut self.tail {
+                    *tail = gain.min(FULL_GAIN);
+                    self.send_tail();
+                }
+            }
+            SoundCloudFade::TailEnd => {
+                if self.tail.take().is_some() {
+                    let _ = self.send(&WidgetCommand::TailEnd);
+                }
+            }
+        }
+        None
+    }
+
+    fn send_tail(&self) {
+        if let Some(gain) = self.tail {
+            let _ = self.send(&WidgetCommand::TailVolume {
+                permille: self.permille(gain),
             });
         }
     }
 
-    /// The volume the player plays at. With the whole gain it is the listener's percent exactly.
-    fn permille(&self) -> u16 {
-        let whole = u32::from(self.volume) * u32::from(self.gain);
+    fn send_wanted(&mut self) {
+        if self.bridge_ready
+            && let Some(permalink) = self.wanted.take()
+        {
+            let _ = self.send(&WidgetCommand::Prepare { permalink });
+        }
+    }
+
+    /// The volume a player with this gain plays at. With the whole gain it is the listener's percent exactly.
+    fn permille(&self, gain: u16) -> u16 {
+        let whole = u32::from(self.volume) * u32::from(gain);
         u16::try_from((whole * 10 + u32::from(FULL_GAIN) / 2) / u32::from(FULL_GAIN))
             .unwrap_or(1_000)
     }
@@ -285,6 +346,7 @@ impl<V: Player> WidgetTransport<V> {
             self.bridge_ready = true;
             self.bridge_deadline = None;
             self.send_list();
+            self.send_wanted();
             return if self.send_load() { None } else { self.fail() };
         }
         match &event {
@@ -476,7 +538,7 @@ impl<V: Player> WidgetTransport<V> {
         let loaded = self.send(&WidgetCommand::Load {
             load_id: load.id,
             permalink: load.permalink.clone(),
-            volume: self.permille(),
+            volume: self.permille(self.gain),
         }) && (load.position_ms == 0
             || self.send(&WidgetCommand::Seek {
                 position_ms: load.position_ms,
@@ -498,7 +560,7 @@ impl<V: Player> WidgetTransport<V> {
         };
         let near_end = load.playing
             && load.duration_ms > 0
-            && load.position_ms.saturating_add(PREPARE_AHEAD_MS) >= load.duration_ms;
+            && load.position_ms.saturating_add(self.prepare_ahead_ms) >= load.duration_ms;
         if !near_end || load.next.is_none() || load.next == load.prepared {
             return;
         }
@@ -519,6 +581,8 @@ impl<V: Player> WidgetTransport<V> {
         self.view = None;
         self.bridge_deadline = None;
         self.bridge_ready = false;
+        self.tail = None;
+        self.wanted = None;
     }
 
     fn fail(&mut self) -> Option<PlayerReport> {
@@ -845,9 +909,9 @@ mod tests {
             Some(WidgetCommand::Volume { permille }) => *permille,
             other => panic!("{other:?}"),
         };
-        t.set_gain(500);
+        t.fade(SoundCloudFade::Gain(500), |id| views.open(id));
         assert_eq!(last(&views), 200);
-        t.set_gain(3);
+        t.fade(SoundCloudFade::Gain(3), |id| views.open(id));
         assert_eq!(last(&views), 1, "fine enough for the quiet end");
         // The listener turns it up, mutes and unmutes while the song fades.
         let set = |t: &mut Transport, percent, muted| {
@@ -855,19 +919,19 @@ mod tests {
                 views.open(id)
             });
         };
-        t.set_gain(250);
+        t.fade(SoundCloudFade::Gain(250), |id| views.open(id));
         set(&mut t, 80, false);
         assert_eq!(last(&views), 200);
         set(&mut t, 80, true);
         assert_eq!(last(&views), 0);
-        t.set_gain(1_000);
+        t.fade(SoundCloudFade::Gain(1_000), |id| views.open(id));
         assert_eq!(last(&views), 0);
         for percent in 0..=100 {
             set(&mut t, percent, false);
             assert_eq!(last(&views), u16::from(percent) * 10);
         }
         // The next song is loaded silent, and so is a player that had to be started again.
-        t.set_gain(0);
+        t.fade(SoundCloudFade::Gain(0), |id| views.open(id));
         t.command(window(2, true), |id| views.open(id));
         assert!(matches!(
             views.last()[..],
@@ -886,7 +950,7 @@ mod tests {
         // Without a song there is nothing to send, only something to remember.
         t.command(PlayerCommand::ResetSession, |id| views.open(id));
         let sent = views.last().len();
-        t.set_gain(1_000);
+        t.fade(SoundCloudFade::Gain(1_000), |id| views.open(id));
         assert_eq!(views.last().len(), sent);
     }
 

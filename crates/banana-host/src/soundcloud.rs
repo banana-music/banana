@@ -102,13 +102,31 @@ fn keep_the_later_choice(command: &mut Command) {
     }
 }
 
+/// What a crossfade asks of the SoundCloud player, next to the [`PlayerCommand`]s. Gains are thousandths of the listener's
+/// volume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoundCloudFade {
+    /// How long before the end of a song the player of the next one is loaded.
+    PrepareAhead(u32),
+    /// Loads the player of a song that follows one of another player.
+    Prepare(Permalink),
+    /// The song plays on as the tail, and the next command is for another one.
+    Tail,
+    Gain(u16),
+    TailGain(u16),
+    TailEnd,
+}
+
 #[derive(Default)]
 pub(super) struct SoundCloud {
     pub(super) enabled: bool,
     pub(super) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,
-    /// How much of the listener's volume the player gets, when that changed.
-    pub(super) gain: Option<u16>,
+    /// The steps of a crossfade for the player, for before the commands and for after them.
+    pub(super) lead: Vec<SoundCloudFade>,
+    pub(super) fade: Vec<SoundCloudFade>,
+    /// The crossfade length the player knows.
+    pub(super) fade_ms: Option<u32>,
     /// The link waiting for the shell's lookup, where it goes, and the play count when it was asked for.
     request: Option<(Permalink, SoundCloudPlacement, u64)>,
     /// A playlist link waiting for the shell to list it (see [`playlist`]), with the same two.
@@ -252,10 +270,14 @@ impl Router {
         std::mem::take(&mut self.soundcloud.commands)
     }
 
-    /// How much of the listener's volume the player gets from now on, in thousandths, when that changed. Less than all of it
-    /// only during a fade. It is for after the commands of [`Self::take_soundcloud_commands`].
-    pub fn take_soundcloud_gain(&mut self) -> Option<u16> {
-        self.soundcloud.gain.take()
+    /// The steps of a crossfade for before the commands of [`Self::take_soundcloud_commands`].
+    pub fn take_soundcloud_lead(&mut self) -> Vec<SoundCloudFade> {
+        std::mem::take(&mut self.soundcloud.lead)
+    }
+
+    /// The steps of a crossfade for after those commands.
+    pub fn take_soundcloud_fade(&mut self) -> Vec<SoundCloudFade> {
+        std::mem::take(&mut self.soundcloud.fade)
     }
 
     pub fn report_soundcloud(&mut self, report: PlayerReport) -> Vec<Outbound> {

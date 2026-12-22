@@ -46,6 +46,13 @@ pub enum WidgetCommand {
     Volume {
         permille: u16,
     },
+    /// The song that plays goes on behind the next one, and reports nothing any more. Its page ends it by itself when
+    /// nobody else does.
+    Tail,
+    TailVolume {
+        permille: u16,
+    },
+    TailEnd,
     /// Asks the player for an [`WidgetEvent::Alive`].
     Check,
     Clear,

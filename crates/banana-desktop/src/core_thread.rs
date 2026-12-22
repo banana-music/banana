@@ -9,7 +9,8 @@ use banana_core::{
 };
 use banana_host::{
     AppleEvent, AppleRequest, FADE_STEP_MS, HostMode, LinkRequest, ListRequest, Listed, Listing,
-    ResolvedLink, ResolvedPlaylist, Router, StartupRegistration, resolve_link, resolve_playlist,
+    ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, StartupRegistration, resolve_link,
+    resolve_playlist,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
@@ -237,8 +238,8 @@ pub enum CoreMsg {
 pub enum CoreEvent {
     Deliver(Vec<Outbound>),
     SoundCloud(Vec<PlayerCommand>),
-    /// How much of the listener's volume the SoundCloud player gets, in thousandths.
-    SoundCloudGain(u16),
+    /// The steps of a crossfade for the SoundCloud player, in order with its commands.
+    SoundCloudFade(Vec<SoundCloudFade>),
     /// A SoundCloud playlist for the shell to read in its hidden widget. It answers with
     /// [`CoreMsg::SoundCloudListing`], once.
     SoundCloudList(ListRequest),
@@ -1485,22 +1486,28 @@ fn run(
         if !deliver(&mut sink, saved) {
             break;
         }
-        router.advance_stream_fade(
+        let moved_on = router.advance_stream_fade(
             now.duration_since(clock)
                 .as_millis()
                 .try_into()
                 .unwrap_or(u64::MAX),
         );
+        if !deliver(&mut sink, moved_on) {
+            break;
+        }
         fade_step = router
             .stream_fading()
             .then(|| now + Duration::from_millis(FADE_STEP_MS));
+        let lead = router.take_soundcloud_lead();
+        if !lead.is_empty() && !sink(CoreEvent::SoundCloudFade(lead)) {
+            break;
+        }
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
             break;
         }
-        if let Some(gain) = router.take_soundcloud_gain()
-            && !sink(CoreEvent::SoundCloudGain(gain))
-        {
+        let fade = router.take_soundcloud_fade();
+        if !fade.is_empty() && !sink(CoreEvent::SoundCloudFade(fade)) {
             break;
         }
         if let Some((art, tx)) = &soundcloud

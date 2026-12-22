@@ -25,7 +25,9 @@ impl BridgeState {
                 WidgetCommand::Play
                 | WidgetCommand::Pause
                 | WidgetCommand::Check
-                | WidgetCommand::Prepare { .. } => self.current.is_some(),
+                | WidgetCommand::Tail => self.current.is_some(),
+                WidgetCommand::TailVolume { permille } => *permille <= 1_000,
+                WidgetCommand::Prepare { .. } | WidgetCommand::TailEnd => true,
                 WidgetCommand::Clear => true,
                 WidgetCommand::List { list_id, .. } => *list_id > self.last_list_id,
             }
@@ -37,7 +39,7 @@ impl BridgeState {
                 self.last_load_id = *load_id;
                 self.current = Some(*load_id);
             }
-            WidgetCommand::Clear => self.current = None,
+            WidgetCommand::Clear | WidgetCommand::Tail => self.current = None,
             WidgetCommand::List { list_id, .. } => {
                 self.last_list_id = *list_id;
                 self.listing = Some(*list_id);

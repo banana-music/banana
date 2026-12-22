@@ -646,6 +646,15 @@ impl Session {
             && (self.repeat == RepeatMode::One || self.queue.upcoming().next().is_some())
     }
 
+    /// The entry after the current one that a blend can start early. None with Repeat one, and none that cannot be played.
+    pub fn follower(&self) -> Option<&Entry> {
+        if self.queue.current.is_none() || self.repeat == RepeatMode::One {
+            return None;
+        }
+        let next = self.queue.upcoming().next()?;
+        (!self.unavailable.contains_key(&next.track.identity)).then_some(next)
+    }
+
     /// What is worth keeping across a restart, and what the host needs to decide when to keep it: the current entry, whether
     /// it plays, and the local part of the queue. Apple Music, SoundCloud and add-on entries are left out. Songs are kept only while
     /// the current song is a local one: with an Apple Music, SoundCloud or add-on song current, or none, only Shuffle and Repeat
