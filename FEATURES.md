@@ -126,7 +126,7 @@ Banana can't install this add-on because it has no published release. If you alr
 ## Appearance and player windows
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
-- Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. Press Esc to bring the player back.
+- Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
 - Hide or show the Now playing panel in Settings under Appearance.
 - Keep the mini player above other windows with Keep on top.
 - Open the mini player from Now playing or full screen. Press Esc to return.

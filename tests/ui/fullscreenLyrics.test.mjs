@@ -61,6 +61,8 @@ const timed = { synced: [{ atMs: 0, text: 'Paper boats on a roof' }, { atMs: 400
 const plain = { plain: ['No times here', 'None at all'] };
 const play = (entry, position = 0, playing = true) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: entry, playing, position_ms: position, shuffle: false, repeat: 'off', can_next: false, has_history: false,
   current: { entry: { id: entry, track: { identity: { local: localId(1) }, title: 'Local Song', artist: 'Artist One', album: 'Quiet Album', durationMs: 180000 }, origin: 'pick' }, availability: { state: 'confirmed' } }, picks: [], lane: [] } });
+const playSoundCloud = (entry, position = 0) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: entry, playing: true, position_ms: position, shuffle: false, repeat: 'off', can_next: false, has_history: false,
+  current: { entry: { id: entry, track: { identity: { soundCloud: 'https://soundcloud.com/made-up/tape-loop' }, title: 'Tape Loop', artist: 'Made Up', durationMs: 180000 }, origin: 'pick' }, availability: { state: 'confirmed' } }, picks: [], lane: [] } });
 const answer = (entry, lyrics) => onBridge({ op: 'lyrics', payload: { entry, lyrics } });
 const shown = () => parts.linestage.children.map(l => l.children[0].getAttribute('aria-label'));
 const key = (k, inQueue = false) => ({ key: k, preventDefault() {}, target: { closest: s => inQueue && s === '#fsQueue' ? {} : null } });
@@ -181,6 +183,25 @@ test('the next song: timed lines follow without the player, other lyrics bring b
   assert.equal(mode.lineModeState().view, 'list');
 });
 
+test('a SoundCloud song keeps the list, with its uploader and logo, and the songs around it keep the mode', () => {
+  play(10, 0); answer(10, timed); pass(1200);
+  assert.equal(has('fsl'), true);
+  playSoundCloud(11, 0);
+  assert.deepEqual([has('fsl'), has('lyr'), parts.main.getAttribute('inert')], [false, true, null], 'at once, not after the lyrics');
+  assert.match(parts.head.innerHTML, /Made Up/);
+  assert.match(parts.slots.innerHTML, /class="sccredit"/);
+  answer(11, timed); pass(900);
+  assert.deepEqual([mode.lineModeState().view, shown()], ['list', []], 'timed lines do not turn the mode on');
+  play(12, 0); pass(300);
+  assert.deepEqual([has('fsl'), has('lyr')], [false, true], 'the list stays until the next lyrics are there');
+  answer(12, timed);
+  assert.deepEqual([has('fsl'), has('lyr')], [true, true]);
+  pass(1200);
+  assert.deepEqual([has('lyr'), shown()], [false, ['Paper boats on a roof']]);
+  play(13, 0); answer(13, null); pass(700);
+  assert.equal(mode.lineModeState().view, 'list');
+});
+
 test('hidden controls give up the focus to the Lyrics button', () => {
   const heart = parts.main.appendChild(page());
   heart.focus();
@@ -242,5 +263,6 @@ test('the styles carry the board\'s numbers', () => {
   for (const part of ['translateX(28px) scale(.94)', 'translateX(-28px) scale(.94)', 'blur(14px)', 'opacity 320ms cubic-bezier(.4,0,1,1),transform 520ms cubic-bezier(.4,0,.2,1),filter 360ms cubic-bezier(.4,0,1,1),visibility 0ms linear 560ms',
     'transition-delay:40ms,40ms,40ms,600ms', 'opacity 380ms cubic-bezier(.4,0,.2,1) 120ms,transform 620ms cubic-bezier(.22,1,.36,1) 120ms,filter 460ms cubic-bezier(.4,0,.2,1) 120ms', 'transition-delay:170ms',
     'transform:scale(1.06)', 'transform 1400ms cubic-bezier(.22,1,.36,1)', 'rgba(10,9,8,.24)', 'opacity 900ms ease', 'rgba(255,210,63,.14)', 'translateY(-8px)', '700 76px/1.14 var(--display)', 'max-width:1360px', 'text-wrap:balance']) assert.ok(css.includes(part), part);
+  assert.ok(css.includes('.fs.lyr .fs-slots:has(.sccredit){display:block}'), 'the list keeps the SoundCloud logo');
   assert.match(css, /\.fs-bg\{isolation:isolate\}/, 'the extra dark layer stays behind the line');
 });

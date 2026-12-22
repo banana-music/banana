@@ -9,7 +9,8 @@ import {lyricsNow, whenLyricsChange} from './lyrics.js';
    For a song with timed lines the Lyrics button turns this mode on: the cover and the player column part and melt away
    (fullscreen-lyrics.css), and only the line being sung shows, large and centred. fullscreenLyricsMotion.js is the board's own
    motion, a pure function of the song's clock; this module feeds it and writes what it returns.
-   Lyrics without times, or none, keep the view of lyrics.js beside the cover, because one line at a time needs times.
+   Lyrics without times, or none, keep the view of lyrics.js beside the cover, because one line at a time needs times. So do
+   SoundCloud songs, whose uploader and logo must stay in sight.
    While the next song's lyrics are on their way the view stays as it is for HOLD_MS, so two songs with timed lines follow each
    other without the player showing in between. */
 export const HOLD_MS = 1000, IDLE_MS = 2500;
@@ -46,8 +47,9 @@ export function syncLineMode(root, wanted) {
 }
 function choose() {
  if (!V.root) return;
- const {status, data, version} = lyricsNow();
+ const {status, data, version} = lyricsNow(), song = curSong();
  if (!V.wanted) { release(); show('player'); return; }
+ if (song && song.sc) { release(); show('list'); return; }
  if (data && data.synced) { release(); show('line'); play(data.synced, version); return; }
  leave();
  if (status === 'loading' && !V.waited) {

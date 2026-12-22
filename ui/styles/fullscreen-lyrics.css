@@ -21,6 +21,12 @@
 .fs.fsl-ready .fs-bg::before{transition:opacity 900ms ease}
 .fs.fsl .fs-bg::before{opacity:1}
 
+/* The list beside the cover hides the cards, but a SoundCloud song's logo stays, without its card. */
+.fs.lyr .fs-slots:has(.sccredit){display:block}
+.fs.lyr .fs-slot:not(:has(.sccredit)),.fs.lyr .fs-slot>:not(.sccredit){display:none}
+.fs.lyr .fs-slot:has(.sccredit){padding:0;border:0;background:none;backdrop-filter:none}
+.fs.lyr .fs-slot .sccredit{margin:0}
+
 /* The button, over its hover look. */
 .fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"],.fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"]:hover:not(:disabled){color:#FFD23F;background:rgba(255,210,63,.14)}
 
