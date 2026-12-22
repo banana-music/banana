@@ -1337,6 +1337,9 @@ pub struct AppleBrowseCard {
     /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple's description of a personal mix, at most [`MAX_APPLE_CARD_TEXT_BYTES`]. Catalog playlist cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_line: Option<String>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most

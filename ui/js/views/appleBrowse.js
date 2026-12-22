@@ -40,6 +40,17 @@ const subOf = it => {
 };
 let noteN = 0;
 
+/* A personal mix shows where Apple's text first makes sense: its first sentence, on up to three lines (home.css). A very
+   short start is an abbreviation as often as a sentence, so the next one joins it. The rest is read out and shown on hover. */
+const SENTENCES = new Intl.Segmenter(undefined, {granularity: 'sentence'});
+const MIN_SENTENCE = 15;
+function mixLineHtml(text) {
+ let shown = '';
+ for (const part of SENTENCES.segment(text)) { shown += part.segment; if (shown.trim().length >= MIN_SENTENCE) break; }
+ const rest = text.slice(shown.length);
+ return '<span class="s mixline" title="' + esc(text) + '">' + esc(shown.trimEnd()) + (rest ? '<span class="sr"> ' + esc(rest) + '</span>' : '') + '</span>';
+}
+
 /* One card. A song has one main action, Play (there is no verified album link for it); an album or playlist opens its page from
    the cover and has a separate Play button; both have a More menu with Add to queue. An upload or unavailable song keeps its
    card, with Play turned off and the reason next to it. */
@@ -60,7 +71,7 @@ export function appleCard(it, entry, fk) {
  if (it.kind === 'song') {
   return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
  }
- return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artOf(it) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+ return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artOf(it) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span>' + (it.mixLine ? mixLineHtml(it.mixLine) : '<span class="s">' + sub + '</span>') + '</div>';
 }
 
 /* A library playlist as a row tile in the .plcards grid: the row opens its page; Play and More sit over it, shown on hover,

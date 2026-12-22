@@ -28,6 +28,7 @@
 .acard.off .open{cursor:default}
 .acard.off .hoverplay{opacity:1;transform:none;background:var(--s5);color:var(--text2);box-shadow:none}
 .card .s.note{color:var(--text-soft)}
+.card .s.mixline{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;white-space:normal;overflow-wrap:anywhere}
 .skel .art{aspect-ratio:1;border-radius:10px;width:100%;background:var(--s4)}
 .skel .t,.skel .s{height:12px;border-radius:6px;background:var(--s4);margin-top:13px;width:72%}
 .skel .s{margin-top:8px;width:46%;height:10px}

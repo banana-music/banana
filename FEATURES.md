@@ -84,6 +84,7 @@
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
+- Read Apple's own description under each of your personal mixes on Home.
 - Search the catalog and play songs, albums and playlists.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
