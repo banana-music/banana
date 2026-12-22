@@ -1025,11 +1025,7 @@ impl Session {
                     picked,
                 };
                 // Songs that get no turn, and Autoplay's, are no reason to ask.
-                if self
-                    .queue
-                    .waiting()
-                    .all(|entry| entry.origin.is_banana())
-                {
+                if self.queue.waiting().all(|entry| entry.origin.is_banana()) {
                     self.pending = None;
                     self.start_collection(pending, false, changes);
                 } else {
