@@ -51,7 +51,7 @@ test('main window and popup keep the required web preferences', () => {
 test('the sign in popup wears the 32 px yellow Banana icon, falls back cleanly, and no other window sets an icon', () => {
   const main = read('main.js');
   const code = main.replace(/^\s*\/\/.*$/gm, '');
-  // Banana's window icon is banana.rc resource 1 at its default size, which Windows resolves to the 32 px frame of icon-yellow.ico.
+  // The 32 px picture has the simple logo, like the small sizes of icon-yellow.ico that Banana's own windows use.
   const file = /path\.join\(__dirname, '\.\.', '\.\.', ((?:'[^']+',? ?)+)\)/.exec(code.slice(code.indexOf('const POPUP_ICON')));
   assert.ok(file, 'the icon path is built from the repo layout');
   const parts = [...file[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
