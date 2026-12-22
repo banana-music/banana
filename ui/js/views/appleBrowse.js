@@ -331,11 +331,19 @@ function rowArtist(it, playable) {
  const s = playable && it.sid ? song(it.sid) : null;
  return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
 }
-/* The host names the artists of songs after their page. Their rows on Library and Liked songs get the links in place. */
+/* The album cell links the same way, once the host has named the album. */
+function rowAlbum(it, playable) {
+ const s = playable && it.sid ? song(it.sid) : null, name = it.track.album || '';
+ return name && s && s.apple && s.appleAlbum ? '<button class="textlink" data-act="appleAlbum" data-id="' + esc(it.sid) + '">' + esc(name) + '</button>' : esc(name);
+}
+/* The host names the artists and albums of songs after their page. Their rows on Library and Liked songs get the links in
+   place. */
 export function linkRowArtists(ids) {
  for (const row of $('#view').querySelectorAll?.('.atable tr[data-ai]') || []) {
   const item = ids.has(row.dataset.song) ? regOf(row)?.item : null, line = item && row.querySelector('.ar');
   if (line && !line.contains(document.activeElement)) line.innerHTML = rowArtist(item, item.availability === 'playable');
+  const cell = item && song(row.dataset.song)?.appleAlbum && row.querySelector('.al .ellipsis');
+  if (cell && !cell.contains(document.activeElement)) cell.innerHTML = rowAlbum(item, item.availability === 'playable');
  }
 }
 export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) {
@@ -349,7 +357,7 @@ export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) 
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (moves ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
-  '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
+  '<td class="al"><div class="ellipsis">' + rowAlbum(it, playable) + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
   '<td class="lk">' + (heart || more ? '<span class="appleacts">' + heart + more + '</span>' : '') + '</td></tr>';
 }

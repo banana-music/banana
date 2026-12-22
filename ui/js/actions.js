@@ -3,7 +3,8 @@ import {A} from './host.js';
 import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, albumTitle, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {openList} from './browse/collections.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits, spotifyCredits} from './ui/links.js';
@@ -79,7 +80,7 @@ export function songMenuItems(id, opts = {}) {
    for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
   }
   const nav = [];
-  if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
+  if (s.albumId || s.appleAlbum) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
   if (s.artistId || (apple && appleCredits(s).length > 0) || spotifyCredits(s).length > 0) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
   if (nav.length) items.push('-', ...nav);
  }
@@ -146,6 +147,7 @@ export function runSongPick(id, pick, opts = {}) {
   return true;
  }
  if (pick === 'album' && s.albumId) { go({name: 'album', id: s.albumId}); return true; }
+ if (pick === 'album' && s.appleAlbum) { openList('albumTracks', s.appleAlbum, albumTitle(s)); return true; }
  if (pick === 'artist') {
   if (s.artistId) go({name: 'artist', id: s.artistId});
   else if (s.sc && canProviderBrowse('soundcloud')) {

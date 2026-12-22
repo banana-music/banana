@@ -270,6 +270,8 @@ pub enum AppleEvent {
     TrackArtists(Vec<(CatalogId, Vec<AppleArtistCredit>)>),
     /// The public address of a picture of the first artist of some songs, as `(song, address)`.
     ArtistPictures(Vec<(CatalogId, String)>),
+    /// The reference that opens the album of some songs. It reaches the page with their artists.
+    SongAlbums(Vec<(CatalogId, ResourceRef)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
@@ -358,6 +360,7 @@ pub(super) struct Apple {
     artist_order: VecDeque<CatalogId>,
     /// The address of a picture of each song's first artist (see `Router::artist_picture`).
     pub(super) artist_pictures: HashMap<CatalogId, String>,
+    pub(super) song_albums: HashMap<CatalogId, ResourceRef>,
     /// Searches the page made that no answer has settled yet, oldest first. Results or a failure are accepted only for a search
     /// in here, once, so a search an earlier account started cannot name songs or artists to the next one.
     search_requests: VecDeque<u32>,

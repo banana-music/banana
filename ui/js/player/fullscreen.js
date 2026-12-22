@@ -1,7 +1,7 @@
 import {onLeavingForPage} from '../router.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {S, album, albumTitle, artistName, curSong, song} from '../state.js';
+import {S, albumTitle, artistName, curSong, song} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
 import {settleSongPlace} from './songTransition.js';
@@ -12,7 +12,7 @@ import {$, $$, esc} from '../ui/dom.js';
 import {keepFocus} from '../ui/focus.js';
 import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
-import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
+import {albumLinkHtml, appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {scCredit} from '../soundcloud.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {autoplayNotice} from '../radio.js';
@@ -92,9 +92,8 @@ function redrawHooks() { if (open) { cache.slots = cache.tools = undefined; rend
 const sourceLabel = s => s.sc ? 'SoundCloud' : s.apple ? 'Apple Music' : serviceName(s.service) || 'This PC';
 /* The built-in card: what Banana itself knows about the song. Only rows with a value are drawn. */
 export function creditsHtml(s) {
- const al = album(s.albumId), albumName = albumTitle(s);
  const rows = [['Artist', artistLinkHtml(s)],
-  ['Album', albumName ? (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumName)) : ''],
+  ['Album', albumLinkHtml(s)],
   ['Length', s.durationMs ? fmt(s.durationMs) : ''], ['From', esc(sourceLabel(s))]].filter(r => r[1]);
  return '<dl class="fs-dl">' + rows.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' + (s.sc ? scCredit(s) : '');
 }
@@ -124,8 +123,7 @@ export function artHtml(s, shown = true) {
 export function headHtml(s) {
  if (!s) return '<div class="fs-ti"><h2 class="fs-title">Nothing playing</h2><div class="fs-by">Pick a song to start listening.</div></div>';
  const warn = S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
- const al = album(s.albumId), name = albumTitle(s);
- const albumPart = !name ? '' : ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(name));
+ const albumPart = albumTitle(s) ? ' · ' + albumLinkHtml(s) : '';
  return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + albumPart + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
 }
 export function toolsHtml() {

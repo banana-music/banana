@@ -326,6 +326,8 @@ pub(crate) struct Worker<P: HelperPort> {
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
     /// the page dropped its songs) names its artists without another lookup. Cleared with the account.
     artist_of: HashMap<CatalogId, Vec<AppleArtistCredit>>,
+    /// The album of each of those songs, where an answer named it.
+    album_of: HashMap<CatalogId, CatalogId>,
     /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
     artist_asked: HashSet<CatalogId>,
     /// The playing song while its artists still have to be asked for, because the catalog had no free request.
@@ -445,6 +447,7 @@ impl<P: HelperPort> Worker<P> {
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
+            album_of: HashMap::new(),
             artist_asked: HashSet::new(),
             playing_artists: None,
             artist_backlog: Vec::new(),

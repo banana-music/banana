@@ -75,6 +75,7 @@ impl<P: HelperPort> Worker<P> {
                     let pictures = self.song_pictures(&list.songs);
                     self.tell_pictures(ArtPage::Search { query: query_id }, pictures, out);
                     // The artists the results came with, and the ones learned before, go out now; the rest are asked.
+                    self.remember_albums(&list.songs);
                     self.remember_artists(&artist_pairs(&list.songs));
                     let pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)> = list
                         .songs
@@ -206,6 +207,7 @@ impl<P: HelperPort> Worker<P> {
                 None => self.waiting.push(Waiting::Artists(asked, pending)),
                 Some(Ok(list)) => {
                     self.register_songs(&list.songs);
+                    self.remember_albums(&list.songs);
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
                     if !pairs.is_empty() {
@@ -267,6 +269,7 @@ impl<P: HelperPort> Worker<P> {
                         }
                     };
                     // The playable ones may be queued from the page as well: the router learns them first.
+                    self.remember_albums(&list.songs);
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
                     // A plain lookup names no artists for most songs: those are asked below, so a queued song links to its

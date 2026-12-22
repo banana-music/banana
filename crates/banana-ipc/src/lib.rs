@@ -1922,6 +1922,9 @@ pub struct AppleTrackArtist {
     pub artist: banana_core::ids::CatalogId,
     /// Every credited artist in Apple's order, at most [`MAX_APPLE_SONG_ARTISTS`], each id once.
     pub artists: Vec<AppleArtistCredit>,
+    /// Opens the song's album page, when Apple named the album.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<ResourceRef>,
 }
 
 impl fmt::Debug for RawEnvelope {

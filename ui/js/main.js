@@ -44,7 +44,8 @@ import {playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
-import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
+import {openList} from './browse/collections.js';
+import {Lib, S, album, albumTitle, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -105,6 +106,7 @@ document.addEventListener('click', e => {
  if (genreAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
+  case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) openList('albumTracks', s.appleAlbum, albumTitle(s)); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
   // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
   case 'libSource': go(libRoute(cleanLibSource(b.dataset.source))); break;
