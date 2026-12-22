@@ -219,7 +219,7 @@ document.addEventListener('click', e => {
   case 'miniPin': setMiniPinned(!miniPinned()); break;
   case 'songInfo': openSongInfo(id || (S.cur && S.cur.song)); break;
   case 'closeInfo': closeSongInfo(); break;
-  case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
+  case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
   case 'lyrics': toggleNPLyrics(); break;

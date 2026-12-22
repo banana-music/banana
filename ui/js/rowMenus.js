@@ -176,7 +176,7 @@ export function artistMenuItems(target) {
  if (target.source === 'spotify') {
   if (canProviderBrowse('spotify') && !(route.name === 'spotifyArtist' && route.id === target.id)) items.push({id: 'open', label: 'Go to artist', icon: icon('artist')});
   items.push({id: 'copyName', label: 'Copy artist name', icon: icon('copy')}, {id: 'search', label: 'Search for artist', icon: icon('search')},
-   {id: 'copyLink', label: 'Copy Spotify link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on Spotify', icon: icon('external')});
+   {id: 'copyLink', label: 'Share', icon: icon('share')}, '-', {id: 'openExternal', label: 'Open on Spotify', icon: icon('external')});
   return items;
  }
  const samePage = route.name === 'scArtist' && target.ref && route.id === target.ref;
@@ -186,7 +186,7 @@ export function artistMenuItems(target) {
  }
  items.push({id: 'copyName', label: 'Copy artist name', icon: icon('copy')}, {id: 'search', label: 'Search for artist', icon: icon('search')});
  if (browseOn) {
-  items.push({id: 'copyLink', label: 'Copy SoundCloud link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
+  items.push({id: 'copyLink', label: 'Share', icon: icon('share')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
  }
  return items;
 }
@@ -201,7 +201,7 @@ export function searchForArtist(name) {
 }
 export function runArtistPick(target, pick) {
  if (!target || !target.name) return false;
- const link = target.source === 'spotify' ? spotifyLink('artist', target.id) : target.ref, service = target.source === 'spotify' ? 'Spotify' : 'SoundCloud';
+ const link = target.source === 'spotify' ? spotifyLink('artist', target.id) : target.ref;
  if (pick === 'open' && target.source === 'spotify') { go({name: 'spotifyArtist', id: target.id}); return true; }
  if (pick === 'open' && target.ref && canProviderBrowse('soundcloud')) { go({name: 'scArtist', id: target.ref}); return true; }
  if (pick === 'search') return searchForArtist(target.name);
@@ -210,7 +210,7 @@ export function runArtistPick(target, pick) {
   return true;
  }
  if (pick === 'copyLink' && link) {
-  copyText(link).then(ok => toast(ok ? 'Copied ' + service + ' link' : 'Couldn\'t copy to clipboard.'));
+  copyText(link).then(ok => toast(ok ? 'Link copied' : 'Couldn\'t copy to clipboard.'));
   return true;
  }
  if (pick === 'openExternal' && link) return openExternalUrl(link);
@@ -222,10 +222,10 @@ export function openScCollectionContextMenu(btn, rawRef, rawArtistRef) {
  const artistRef = scUserLink(rawArtistRef);
  const items = [];
  if (artistRef && canProviderBrowse('soundcloud')) items.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
- items.push({id: 'copyLink', label: 'Copy SoundCloud link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
+ items.push({id: 'copyLink', label: 'Share', icon: icon('share')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
  openAt(btn || null, null, items, pick => {
   if (pick === 'artist' && artistRef) go({name: 'scArtist', id: artistRef});
-  else if (pick === 'copyLink') copyText(ref).then(ok => toast(ok ? 'Copied SoundCloud link' : 'Couldn\'t copy to clipboard.'));
+  else if (pick === 'copyLink') copyText(ref).then(ok => toast(ok ? 'Link copied' : 'Couldn\'t copy to clipboard.'));
   else if (pick === 'openExternal') openExternalUrl(ref);
  }, btn || null);
  return true;
@@ -239,12 +239,12 @@ export function openSpotifyAlbumMenu(btn, id) {
  if (ids.length) items.push({id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
  if (artist) items.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
  if (items.length) items.push('-');
- items.push({id: 'copyLink', label: 'Copy Spotify link', icon: icon('copy')}, {id: 'openExternal', label: 'Open on Spotify', icon: icon('external')});
+ items.push({id: 'copyLink', label: 'Share', icon: icon('share')}, {id: 'openExternal', label: 'Open on Spotify', icon: icon('external')});
  openAt(btn, null, items, pick => {
   if (pick === 'next') A.queueNext(ids);
   else if (pick === 'queue') A.addToQueue(ids);
   else if (pick === 'artist') go({name: 'spotifyArtist', id: artist.id});
-  else if (pick === 'copyLink') copyText(link).then(ok => toast(ok ? 'Copied Spotify link' : 'Couldn\'t copy to clipboard.'));
+  else if (pick === 'copyLink') copyText(link).then(ok => toast(ok ? 'Link copied' : 'Couldn\'t copy to clipboard.'));
   else if (pick === 'openExternal') openExternalUrl(link);
  }, btn);
  return true;
