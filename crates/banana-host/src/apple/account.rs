@@ -1,6 +1,7 @@
 //! Apple account changes: sign in, a different account, sign out and expiry.
 
 use super::*;
+use banana_core::account::WipeReason;
 
 impl Router {
     pub(super) fn apple_account(&mut self, account: AppleAccount) -> Vec<Outbound> {
@@ -24,10 +25,17 @@ impl Router {
                     Vec::new()
                 };
                 self.apple.evidence = evidence;
-                outbound.extend(
-                    self.apply(Input::Account(AccountEvent::Reauthorized { result }))
-                        .0,
-                );
+                // Another account, or one that cannot be confirmed, takes the Apple songs away as a sign-out does.
+                let event = match result {
+                    AccountMatch::Confirmed => AccountEvent::AppleConfirmed,
+                    AccountMatch::Different => AccountEvent::AppleRemoved {
+                        reason: WipeReason::AccountChanged,
+                    },
+                    AccountMatch::Unknown => AccountEvent::AppleRemoved {
+                        reason: WipeReason::AccountUnmatched,
+                    },
+                };
+                outbound.extend(self.apply(Input::Account(event)).0);
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
@@ -41,7 +49,7 @@ impl Router {
                 if !self.apple.signed_in {
                     return Vec::new();
                 }
-                let mut outbound = self.apply(Input::Account(AccountEvent::Suspended)).0;
+                let mut outbound = self.apply(Input::Account(AccountEvent::AppleExpired)).0;
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
@@ -49,9 +57,11 @@ impl Router {
     }
 
     /// Swaps the remembered evidence and does nothing else: no compare, no resume, no wipe. Without a sign-in, or without
-    /// complete evidence of the same storefront to replace, it is ignored.
+    /// complete evidence of the same storefront to replace, it is ignored. Also while songs are set aside: they come back only
+    /// for the account they were taken from.
     pub(super) fn refresh_apple_evidence(&mut self, newer: AccountEvidence) {
         if self.apple.signed_in
+            && !self.session.apple_set_aside()
             && newer.library_fingerprint.is_some()
             && let Some(known) = &mut self.apple.evidence
             && known.library_fingerprint.is_some()
@@ -119,15 +129,14 @@ impl Router {
             .collect()
     }
 
-    /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
+    /// A sign-out: the route forgets the account, then its songs leave the queue. The songs of other sources stay.
     pub(super) fn apple_wipe(&mut self) -> Vec<Outbound> {
         let mut outbound = self.forget_apple_account();
         self.apple.signed_in = false;
         self.apple.evidence = None;
-        outbound.extend(self.apply(Input::Account(AccountEvent::SignedOut)).0);
         outbound.extend(
-            self.apply(Input::Account(AccountEvent::Reauthorized {
-                result: AccountMatch::Confirmed,
+            self.apply(Input::Account(AccountEvent::AppleRemoved {
+                reason: WipeReason::SignOut,
             }))
             .0,
         );

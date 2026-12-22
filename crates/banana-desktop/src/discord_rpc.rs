@@ -283,6 +283,8 @@ pub(crate) struct Preview {
     artist_art: Option<String>,
     /// A sample song, shown before anything has been played.
     sample: bool,
+    /// A song of the Apple Music account, which must not stay here after that account is gone.
+    apple: bool,
 }
 
 /// The artist's picture for the preview. The page may draw only Banana's own art, so the desktop downloads the picture
@@ -356,10 +358,26 @@ pub(crate) fn preview_from_snapshot(
         art: art_path_of(entry).map(str::to_owned),
         artist_art: None,
         sample: false,
+        apple: is_apple(entry),
     })
 }
 
+fn is_apple(view: &EntryView) -> bool {
+    matches!(
+        view.entry.track.identity,
+        TrackIdentity::Catalog(_) | TrackIdentity::LibraryUpload(_)
+    )
+}
+
 impl Preview {
+    /// What stays in the preview when `snapshot` has no song to show: the last one, stopped. An Apple song stays only while one
+    /// is current, since it leaves the queue when its account does.
+    pub(crate) fn kept_after(self, snapshot: &QueueSnapshot, card: DiscordCard) -> Option<Self> {
+        let current =
+            matches!(snapshot, QueueSnapshot::Open { current: Some(view), .. } if is_apple(view));
+        (!self.apple || current).then(|| self.stopped(card))
+    }
+
     /// The address of the artist picture the card shows in its corner, when it shows one.
     pub(crate) fn artist_address(&self) -> Option<&str> {
         match self.track.card.small_image {
@@ -389,6 +407,7 @@ impl Preview {
             art: None,
             artist_art: None,
             sample: true,
+            apple: false,
         }
     }
 
@@ -1679,6 +1698,31 @@ mod tests {
         let real = preview_from_snapshot(&snapshot, card, no_art, |_| None).expect("a song");
         assert!(real.differs_from(&sample, 0));
         assert_eq!(preview_payload(Some(&real), 0)["sample"], false);
+    }
+
+    #[test]
+    fn an_apple_song_leaves_the_preview_when_it_leaves_the_queue() {
+        use banana_core::ids::CatalogId;
+        let card = DiscordCard::default();
+        for apple in [true, false] {
+            let mut snapshot = sample_snapshot("Song", "Artist", None, true, 1_000, Some(200_000));
+            if apple
+                && let QueueSnapshot::Open {
+                    current: Some(view),
+                    ..
+                } = &mut snapshot
+            {
+                view.entry.track.identity =
+                    TrackIdentity::Catalog(CatalogId::new("1487438787").expect("id"));
+            }
+            let kept = preview_from_snapshot(&snapshot, card, no_art, |_| None).expect("a song");
+            assert!(kept.clone().kept_after(&snapshot, card).is_some());
+            let mut empty = snapshot;
+            if let QueueSnapshot::Open { current, .. } = &mut empty {
+                *current = None;
+            }
+            assert_eq!(kept.kept_after(&empty, card).is_some(), !apple);
+        }
     }
 
     #[test]
