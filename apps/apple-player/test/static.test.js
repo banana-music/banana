@@ -174,7 +174,7 @@ test('a rate limited command is refused with its own id, read without parsing th
   assert.ok(main.indexOf("emitError('rate-limited'") < main.indexOf('proto.parseCommand(line)'), 'the refusal comes before the parse');
 });
 
-test('a configure only reaches the page through the token keeper, and only a sign out clears Apple cookies and storage', () => {
+test('a configure only reaches the page through the token keeper, and only a sign out clears Apple cookies and storage', async () => {
   const source = read('main.js');
   const main = source.replace(/\/\/.*$/gm, '');
   assert.match(main, /if \(cmd\.op === 'configure'\) \{\s*configurePlayer\(cmd\)/);
@@ -182,31 +182,37 @@ test('a configure only reaches the page through the token keeper, and only a sig
   const body = /async function configurePlayer\(cmd\) \{[^]*?\n\}\n/.exec(main)[0];
   assert.ok(body.indexOf('seq !== configureSeq') < body.indexOf('webContents.send'), 'a page that went away gets nothing');
   assert.ok(body.indexOf("emit('token'") < body.indexOf('webContents.send'), 'the host knows the token source before the answer');
-  assert.match(main, /if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{\s*signingOut = false;\s*forgetOtherSignIns\(\);\s*\}/);
-  assert.equal((main.match(/forgetOtherSignIns\(\);/g) || []).length, 1, 'one sign-out clear call');
+  assert.equal((main.match(/forgetOtherSignIns\(\)\.then/g) || []).length, 1, 'one sign-out clear call');
   assert.equal((main.match(/clearStorageData\(/g) || []).length, 1, 'the sign-out clear is the only storage clear');
   assert.equal((main.match(/cmd\.op === 'signOut'/g) || []).length, 1, 'the signOut command alone sets the flag');
   assert.match(main, /if \(cmd\.op === 'signOut'\) \{\s*signingOut = true;\s*signOutId = cmd\.id;\s*\}/);
-  assert.equal((main.match(/signingOut\s*=(?!=)/g) || []).length, 4, 'the flag starts false, is armed by signOut, and is cleared by authStatus, signed out or refused');
+  assert.equal((main.match(/signingOut\s*=(?!=)/g) || []).length, 5, 'the flag starts false, is armed by signOut or a failed clear, and is cleared by authStatus, signed out or refused');
   for (const startup of [main.slice(main.indexOf('function createPlayerWindow'), main.indexOf('function senderIsPlayer')), main.slice(main.indexOf('app.whenReady()'))]) {
     assert.ok(!/forgetOtherSignIns|clearStorageData/.test(startup), 'startup leaves the saved session alone');
   }
-  // Run the real authStatus gates: only the signOut's own answer disarms on a refusal.
-  const gate = /if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{[^]*?signedIn'\) signingOut = false;/.exec(main)[0];
-  const runGate = (events) => {
+  // Run the real authStatus gates: only the signOut's own answer disarms on a refusal, and signed out waits for the clear.
+  const gate = /  if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{[^]*?return emit\(r\.op, r\.payload, r\.replyTo\);/.exec(main)[0];
+  const runGate = async (events, clearFails = 0) => {
     let cleared = 0;
-    const ctx = vm.createContext({ signingOut: true, signOutId: 6, r: null, forgetOtherSignIns: () => { cleared += 1; } });
-    for (const [state, replyTo] of events) {
-      ctx.r = { op: 'authStatus', replyTo, payload: { state } };
-      vm.runInContext(gate, ctx);
-    }
-    return { cleared, signingOut: ctx.signingOut };
+    const sent = [];
+    const ctx = vm.createContext({
+      signingOut: true, signOutId: 6, clearing: undefined, slog: () => {},
+      emit: (op, payload, replyTo) => { sent.push([payload.state, replyTo]); },
+      forgetOtherSignIns: () => { cleared += 1; return cleared <= clearFails ? Promise.reject(new Error('locked')) : Promise.resolve(); },
+    });
+    const handle = vm.runInContext('(function (r) {' + gate + '})', ctx);
+    for (const [state, replyTo] of events) await handle({ op: 'authStatus', replyTo, payload: { state } });
+    return { cleared, signingOut: ctx.signingOut, sent: sent.map(([state, replyTo]) => replyTo === undefined ? state : state + ' ' + replyTo) };
   };
-  assert.deepEqual(runGate([['signedIn'], ['signedOut']]), { cleared: 1, signingOut: false });
-  assert.deepEqual(runGate([['signedIn', 7], ['signedOut', 6]]), { cleared: 1, signingOut: false }, 'a sign in answered first');
-  assert.deepEqual(runGate([['signedIn', 6], ['signedOut']]), { cleared: 0, signingOut: false }, 'refused');
-  assert.deepEqual(runGate([['authorizing'], ['failed', 7], ['signedOut']]), { cleared: 1, signingOut: false });
-  assert.deepEqual(runGate([['failed']]), { cleared: 0, signingOut: true });
+  const done = async (events, fails) => { const { cleared, signingOut } = await runGate(events, fails); return { cleared, signingOut }; };
+  assert.deepEqual(await done([['signedIn'], ['signedOut']]), { cleared: 1, signingOut: false });
+  assert.deepEqual(await done([['signedIn', 7], ['signedOut', 6]]), { cleared: 1, signingOut: false }, 'a sign in answered first');
+  assert.deepEqual(await done([['signedIn', 6], ['signedOut']]), { cleared: 0, signingOut: false }, 'refused');
+  assert.deepEqual(await done([['authorizing'], ['failed', 7], ['signedOut']]), { cleared: 1, signingOut: false });
+  assert.deepEqual(await done([['failed']]), { cleared: 0, signingOut: true });
+  assert.deepEqual((await runGate([['signedOut'], ['signedOut', 6]])).sent, ['signedOut', 'signedOut 6']);
+  assert.deepEqual(await runGate([['signedOut', 6]], 1), { cleared: 1, signingOut: true, sent: [] }, 'a failed clear is not a sign out');
+  assert.deepEqual(await runGate([['signedOut'], ['signedOut', 6]], 1), { cleared: 2, signingOut: false, sent: ['signedOut 6'] }, 'and is tried again');
   // Run the real clear function: it wipes cookies and local storage for every origin in the shared session.
   const fn = /function forgetOtherSignIns\(\) \{[^]*?\n\}/.exec(source)[0];
   const calls = [];

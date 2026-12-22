@@ -85,6 +85,7 @@ let tokens = null; // the TokenKeeper, once the app is ready
 let configureSeq = 0;
 let signingOut = false;
 let signOutId; // the newest signOut command
+let clearing; // the sign out's storage clear, under way or done
 const blockedSeen = new Set();
 
 function emitReady() {
@@ -162,7 +163,7 @@ function watchTokenRefusals(s) {
 // MusicKit files the sign in under the issuer of the developer token, so a sign in made with the other token can be left over.
 // A sign out clears cookies and local storage for every origin in the shared player and popup session.
 function forgetOtherSignIns() {
-  ses.clearStorageData({ storages: ['cookies', 'localstorage'] }).catch(() => slog('storage not cleared'));
+  return ses.clearStorageData({ storages: ['cookies', 'localstorage'] });
 }
 
 // ---------- web player origin ----------
@@ -396,10 +397,19 @@ ipcMain.on('banana:event', (event, json) => {
   }
   if (signingOut && r.op === 'authStatus' && r.payload && r.payload.state === 'signedOut') {
     signingOut = false;
-    forgetOtherSignIns();
+    clearing = forgetOtherSignIns().then(() => true, () => {
+      slog('storage not cleared');
+      signingOut = true; // the next signed out report tries again
+      clearing = undefined;
+      return false;
+    });
   }
   // Still signed in after the command: the sign out was refused, so a later signed out report is not its doing.
   if (r.op === 'authStatus' && r.replyTo === signOutId && r.payload && r.payload.state === 'signedIn') signingOut = false;
+  // Signed out ends the host's sign out, so it waits for the clear. A failed clear holds it back and the sign out stays owed.
+  if (clearing && r.op === 'authStatus' && r.payload && r.payload.state === 'signedOut') {
+    return clearing.then((cleared) => { if (cleared) emit(r.op, r.payload, r.replyTo); });
+  }
   return emit(r.op, r.payload, r.replyTo);
 });
 
