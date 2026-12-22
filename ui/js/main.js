@@ -12,6 +12,7 @@ import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
+import {lookForThemes} from './themes.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
@@ -537,6 +538,8 @@ if (live) {
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();
  [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
+ // The first list is from Banana's own start. A page that is built again later may have missed a change.
+ setTimeout(lookForThemes, 1500);
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
 setInterval(() => tickSleep(), 250);

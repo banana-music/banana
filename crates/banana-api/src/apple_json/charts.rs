@@ -115,6 +115,7 @@ pub fn parse_charts(
         unsupported: 0,
         malformed: 0,
         next_offset: None,
+        total: None,
     };
     let mut next: Option<u32> = None;
     let mut ambiguous_next = false;

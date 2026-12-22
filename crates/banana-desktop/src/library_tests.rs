@@ -663,6 +663,40 @@ fn wait_settings(
     }
 }
 
+#[test]
+fn the_page_gets_the_color_themes_of_the_data_folder() {
+    let scratch = Scratch::new("themes");
+    let dir = scratch.0.join(crate::themes::THEMES_DIR).join("sea");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("theme.json"),
+        r##"{"id":"sea","name":"Sea","author":"A","version":"1","base":"light","colors":{"--accent":"#5FD3C4"}}"##,
+    )
+    .unwrap();
+    let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) = start_core(&scratch, &[], ScanCache::default(), scanner);
+    let ask = || loop {
+        core.send(ui_frame("requestThemes", json!({}))).unwrap();
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap()
+            && let Some(message) = messages
+                .iter()
+                .find(|message| matches!(message, Outbound::Themes(_)))
+        {
+            return serde_json::to_value(message).unwrap();
+        }
+    };
+    assert_eq!(
+        ask(),
+        json!({"op": "themes", "payload": {
+            "themes": [{"id": "sea", "name": "Sea", "author": "A", "version": "1", "base": "light",
+                "colors": {"--accent": "#5fd3c4"}}],
+            "refused": [], "more": false
+        }})
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
 fn count_picks(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> usize {
     let deadline = Instant::now() + window;
     let mut picks = 0;

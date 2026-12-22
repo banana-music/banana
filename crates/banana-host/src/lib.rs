@@ -37,7 +37,7 @@ pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
-pub use lyrics::{LyricsRequest, OnlineRequest, STARTED_MS};
+pub use lyrics::{LyricsRequest, OnlineRequest};
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{
     Access, LinkRequest, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS,
@@ -109,6 +109,8 @@ pub struct Router {
     watching_levels: bool,
     /// When the sleep timer pauses, in milliseconds since 1970.
     sleep_at: Option<u64>,
+    /// The page asked for the color themes; the shell reads the folder.
+    themes_asked: bool,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -120,8 +122,7 @@ pub struct Router {
     /// Crossfade for the songs that Apple Music and SoundCloud play.
     stream_fade: stream_fade::StreamFade,
     lyrics_request: Option<LyricsRequest>,
-    online: lyrics::Online,
-    wanted: lyrics::Wanted,
+    lookups: lyrics::Lookups,
 }
 
 impl std::fmt::Debug for Router {
@@ -224,6 +225,7 @@ impl Router {
             levels_seen: None,
             watching_levels: false,
             sleep_at: None,
+            themes_asked: false,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -232,8 +234,7 @@ impl Router {
             addons: addons::Addons::default(),
             stream_fade: stream_fade::StreamFade::default(),
             lyrics_request: None,
-            online: lyrics::Online::default(),
-            wanted: lyrics::Wanted::default(),
+            lookups: lyrics::Lookups::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -528,6 +529,11 @@ impl Router {
         self.listener.take()
     }
 
+    /// Whether the page asked for the color themes since the last call. The shell answers with `Outbound::Themes`.
+    pub fn take_themes_request(&mut self) -> bool {
+        std::mem::take(&mut self.themes_asked)
+    }
+
     /// The authoritative settings the page renders. Both modes persist the two
     /// shell settings. Local scan state and folder labels come from the shell.
     pub fn settings_snapshot(&self) -> SettingsSnapshot {
@@ -784,11 +790,7 @@ impl Router {
         }
         let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
         if key == SettingKey::OnlineLyrics {
-            if value {
-                self.ask_card_lyrics_again();
-            } else {
-                outbound.extend(self.drop_online_lyrics());
-            }
+            outbound.extend(self.online_lyrics_switched());
         }
         outbound
     }
@@ -888,6 +890,8 @@ impl Router {
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
+                // A page that has just loaded missed every status sent before, and a refused helper sends no second one.
+                outbound.extend(self.apple_status());
                 outbound.extend(self.queue_art_messages());
                 return outbound;
             }
@@ -1022,6 +1026,10 @@ impl Router {
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
             Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
+            Inbound::RequestThemes => {
+                self.themes_asked = true;
+                return Vec::new();
+            }
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
@@ -1146,8 +1154,7 @@ impl Router {
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
         outbound.extend(self.soundcloud_covers());
-        self.tick_card_lyrics();
-        self.tick_online_lyrics(now_ms);
+        self.tick_online_lyrics();
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;

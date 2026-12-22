@@ -983,6 +983,26 @@ impl Catalog {
         })
     }
 
+    /// One page of the songs in the account's Favorite Songs playlist.
+    pub fn favorite_tracks(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
+        let request = BrowseRequest::FavoriteTracks(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_favorite_tracks(value, limit, offset, language.as_deref())
+        })
+    }
+
     /// One page of a library album's tracks (`GET /v1/me/library/albums/<id>/tracks`).
     pub fn library_album_tracks(
         &self,
@@ -1055,6 +1075,28 @@ impl Catalog {
         };
         self.submit_command(Command::BrowseRequest { request }, move |value| {
             apple_json::parse_artist_albums(value, &storefront, &id, limit, offset, None)
+        })
+    }
+
+    /// One page of the catalog artist's singles and EPs.
+    pub fn catalog_artist_singles(
+        &self,
+        storefront: &StorefrontId,
+        artist: &CatalogId,
+        limit: u8,
+        offset: u32,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, None)?;
+        resource_id(artist.as_str())?;
+        let (code, id) = (storefront.as_str().to_owned(), artist.as_str().to_owned());
+        let path = catalog_path(storefront, &format!("artists/{id}/view/singles"))?;
+        let mut params =
+            BTreeMap::from([("limit".to_owned(), ParamValue::Number(f64::from(limit)))]);
+        if offset > 0 {
+            params.insert("offset".to_owned(), ParamValue::Number(f64::from(offset)));
+        }
+        self.submit(path, params, move |value| {
+            apple_json::parse_artist_singles(value, &code, &id, limit, offset)
         })
     }
 
