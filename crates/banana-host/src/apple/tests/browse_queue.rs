@@ -184,6 +184,7 @@ fn duplicate_browse_occurrences_keep_their_positions_and_both_queue_in_order() {
             track: apple("201", "Same recording"),
             availability: AppleRowAvailability::Playable,
             art_key: None,
+            year: None,
         })
     };
     let items = vec![

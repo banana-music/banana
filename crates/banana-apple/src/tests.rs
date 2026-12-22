@@ -636,14 +636,6 @@ fn malformed_events_are_rejected() {
         line("error", r#"{"code":"internal","message":"m","stack":"x"}"#),
         line(
             "nowPlaying",
-            r#"{"id":"1","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":"https://evil.example/a.jpg"}"#,
-        ),
-        line(
-            "nowPlaying",
-            r#"{"id":"1","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":"http://is1-ssl.mzstatic.com/a.jpg"}"#,
-        ),
-        line(
-            "nowPlaying",
             r#"{"id":"bad id","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":null}"#,
         ),
         line(
@@ -4063,6 +4055,26 @@ fn a_helper_that_ends_by_itself_with_code_zero_is_still_recorded() {
         ]
     );
     handle.shutdown();
+}
+
+#[test]
+fn a_refused_picture_address_costs_the_picture_and_not_the_song() {
+    let long = format!("https://is1-ssl.mzstatic.com/{}a.jpg", "x/".repeat(260));
+    for url in [
+        "https://evil.example/a.jpg",
+        "http://is1-ssl.mzstatic.com/a.jpg",
+        "https://mzstatic.com.evil.example/a.jpg",
+        long.as_str(),
+    ] {
+        let payload = format!(
+            r#"{{"id":"1","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":"{url}"}}"#
+        );
+        let n = parse_event(&line("nowPlaying", &payload)).expect("the song is kept");
+        assert!(
+            matches!(n.event, Event::NowPlaying(NowPlaying::Item(ref t)) if t.artwork.is_none()),
+            "{url}"
+        );
+    }
 }
 
 // ---------- the announced planned restart ----------

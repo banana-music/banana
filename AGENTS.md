@@ -65,7 +65,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `views/` | One file per screen: home, library, album, artist, playlist, search, settings, sidebar, Apple pages |
 | `player/` | Player bar, Now playing, mini and fullscreen players, sliders |
 | `logic/` | Pure functions with no DOM: cleaning host data, search ranking, playlists, colors. Easiest place to test |
-| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers |
+| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers, `titleAlign.js` lines big titles up with the text around them |
 | `browse/` | Apple browse requests, responses and page updates |
 
 Styles live in `ui/styles/`: `tokens.css` holds the design tokens, then one stylesheet per area. `ui/index.html` links each one and preloads every module.
@@ -84,7 +84,7 @@ Rust tests sit next to the code: `#[cfg(test)] mod tests` in the file, a `<name>
 ## Rules
 
 Always:
-- If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. Skip this for fixes, refactors and tests that leave features unchanged.
+- If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. When an add-on release changes what listeners can do, update that add-on's subsection too. Skip this for fixes, refactors and tests that leave features unchanged.
 - Keep moves and splits in commits of their own, apart from logic changes.
 - Keep test counts from falling. A removed test needs a reason in the PR, such as its code being deleted.
 - Before removing anything, show that nothing uses it: by name, through `UI_ASSETS`, behind a feature flag or in tests.
