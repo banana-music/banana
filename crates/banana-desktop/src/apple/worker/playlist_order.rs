@@ -34,7 +34,7 @@ pub(super) struct ListOrder {
     hidden: usize,
     /// Where the next page starts.
     next: Option<u32>,
-    /// All of the playlist is here, and it was read when no addition from here could still be missing from it.
+    /// Every entry of the playlist is among the rows, and it was read when no addition from here could still be missing from it.
     whole: bool,
 }
 
@@ -46,7 +46,7 @@ impl ListOrder {
         items: &[AppleBrowseItem],
         hidden: usize,
         next: Option<u32>,
-        settled: bool,
+        surely_last: bool,
     ) -> Option<Self> {
         let mut order = if offset == 0 {
             Self {
@@ -76,7 +76,7 @@ impl ListOrder {
         }
         order.hidden += hidden;
         order.next = next;
-        order.whole = next.is_none() && settled;
+        order.whole = next.is_none() && surely_last && order.hidden == 0;
         Some(order)
     }
 

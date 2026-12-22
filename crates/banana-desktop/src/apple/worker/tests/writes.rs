@@ -906,4 +906,18 @@ fn an_addition_to_a_playlist_not_loaded_whole_waits() {
     let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
     assert_eq!(told(&out), [(8, Told::AppleBusy)], "partly loaded");
     assert!(orders(&rig).is_empty());
+
+    // A full page may have a next link nobody could read, and a hidden entry may be a copy of the added song.
+    for list in [&list[..25], &["i.a", "i.b", "i.v1"]] {
+        let (mut rig, mine, keys) = ordered(list);
+        ask(&mut rig, 7, add(&mine, &["7001"]));
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.mine.push("7001".into());
+            a.mine_ids.push("i.again".into());
+        }
+        let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(8, Told::AppleBusy)], "{}", list.len());
+        assert!(orders(&rig).is_empty());
+    }
 }
