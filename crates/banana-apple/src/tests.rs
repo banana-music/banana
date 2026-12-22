@@ -1,11 +1,12 @@
-//! Crate-level tests: the dormant gate, the state machine, the protocol, and the supervisor against the fake helper.
+//! Crate-level tests: the host gate and its confinement, the state machine, the protocol, and the supervisor against the fake
+//! helper.
 
 use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
 use crate::supervisor::{
-    CommandError, DropReason, IssuedToken, Notice, StartError, SupervisorConfig, TokenError,
-    TokenSource, start, start_unchecked,
+    CommandError, DropReason, IssuedToken, Notice, SupervisorConfig, TokenError, TokenSource,
+    start_unchecked,
 };
 use banana_core::secret::Secret;
 use banana_core::track::PlainText;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-// ---------- dormant gate ----------
+// ---------- host gate ----------
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(read) = std::fs::read_dir(dir) else {
@@ -34,11 +35,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Keep the host gate off and constrain desktop references to its Apple module.
+/// Keep the host gate on and constrain every reference to this crate to the desktop's Apple module.
 #[test]
-fn dormant() {
+fn apple_host_is_on_and_references_stay_confined() {
     let enabled = std::hint::black_box(crate::APPLE_HOST_ENABLED);
-    assert!(!enabled, "flip this test together with the gate");
+    assert!(enabled, "the Apple host gate is on for every build");
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates dir");
@@ -77,17 +78,19 @@ fn dormant() {
     desktop_reaches_its_apple_module_only_through_the_allowlist(&crates.join("banana-desktop"));
 }
 
-/// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), and only the
-/// token importer names it, as `apple::token`. The router or core thread file is added here by full path in the change that
-/// flips the gates.
+/// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), only the
+/// token importer names it as `apple::token`, and the core thread names it once as `apple::wiring::starter(`, the builder
+/// of the Apple side (it returns nothing while a gate is off).
 fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     let mut files = Vec::new();
     walk(desktop, &mut files);
     let module = desktop.join("src").join("apple");
     let lib = desktop.join("src").join("lib.rs");
     let importer = desktop.join("src").join("bin").join("musickit_token.rs");
+    let core_thread = desktop.join("src").join("core_thread.rs");
     let mut declared = 0;
     let mut named = 0;
+    let mut wired = 0;
     for file in files
         .iter()
         .filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.starts_with(&module))
@@ -104,6 +107,10 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
             declared += 1;
         }
         for (at, _) in text.match_indices("apple::") {
+            if file == &core_thread && text[at..].starts_with("apple::wiring::starter(") {
+                wired += 1;
+                continue;
+            }
             assert!(
                 file == &importer && text[at..].starts_with("apple::token::"),
                 "{} names the apple module",
@@ -114,24 +121,9 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     }
     assert_eq!(declared, 1, "lib.rs declares the module once");
     assert_eq!(named, 1, "only the importer names apple::token");
-}
-
-#[test]
-fn start_refuses_while_disabled() {
-    let config = SupervisorConfig {
-        spec: SpawnSpec {
-            electron_exe: std::env::temp_dir(),
-            app_dir: std::env::temp_dir(),
-            data_dir: std::env::temp_dir(),
-        },
-        policy: Policy::default(),
-        app_name: "Banana".into(),
-        app_build: "0".into(),
-        in_flight_expiry: Duration::from_secs(15),
-    };
     assert_eq!(
-        start(config, Tokens::ok()).unwrap_err(),
-        StartError::Disabled
+        wired, 1,
+        "only the core thread names apple::wiring::starter, once"
     );
 }
 
