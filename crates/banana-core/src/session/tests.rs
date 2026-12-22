@@ -788,7 +788,6 @@ fn the_snapshot_says_for_how_long_the_current_song_fades_in() {
         Effect::State(QueueSnapshot::Open {
             crossfade_ms: Some(6_000),
             position_ms: 0,
-            playing: true,
             ..
         })
     ));
