@@ -80,6 +80,11 @@ fn a_catalog_search_gives_four_typed_shelves_in_order_with_covers() {
         rows.iter()
             .all(|row| row.availability == AppleRowAvailability::Playable && row.art_key.is_some())
     );
+    // Apple's release year rides on the song row, and a song without a date has none.
+    assert_eq!(
+        rows.iter().map(|row| row.year).collect::<Vec<_>>(),
+        [Some(2012), None, None]
+    );
     // Artists: catalog artist identities with their catalog id; one without Apple artwork has no cover key.
     let artists = cards(shelves[1]);
     assert_eq!(

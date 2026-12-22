@@ -958,6 +958,152 @@ mod settings_wiring {
         assert!(events.try_recv().is_err());
     }
 
+    #[derive(Clone)]
+    struct CountingBackend {
+        inner: SharedBackend,
+        writes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Default for CountingBackend {
+        fn default() -> Self {
+            Self {
+                inner: SharedBackend::default(),
+                writes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    impl CountingBackend {
+        fn writes(&self) -> usize {
+            self.writes.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl PrefsBackend for CountingBackend {
+        fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+            self.inner.read()
+        }
+        fn write_atomic(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.write_atomic(bytes)
+        }
+    }
+
+    fn volume_frame(percent: u8) -> CoreMsg {
+        ui_frame("setVolume", json!({"percent": percent, "muted": false}))
+    }
+
+    fn wait_for_writes(store: &CountingBackend, expected: usize) {
+        let start = std::time::Instant::now();
+        while store.writes() < expected && start.elapsed() < TIMEOUT {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(store.writes(), expected, "saved writes after the wait");
+    }
+
+    #[test]
+    fn a_volume_drag_writes_once_about_a_second_after_the_last_step() {
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        // Twelve steps 40 ms apart, like a drag of the volume slider.
+        for percent in (30..=85).step_by(5) {
+            core.send(volume_frame(percent)).unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        // Nothing reaches the disk while the hand is still on the slider.
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            store.writes(),
+            0,
+            "no write during the drag or right after it"
+        );
+        // About one second after the last change, one write holds the final level.
+        wait_for_writes(&store, 1);
+        let (saved, warning) = load_prefs(&store);
+        assert_eq!(warning, None);
+        assert_eq!(saved.volume, 85);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(store.writes(), 1, "later ticks do not write again");
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+        assert_eq!(store.writes(), 1);
+    }
+
+    #[test]
+    fn a_pending_volume_change_is_written_on_quit_and_shutdown() {
+        // Shell quit, before the one-second wait runs out.
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(volume_frame(41)).unwrap();
+        core.quit().unwrap();
+        worker.join().unwrap();
+        assert_eq!(store.writes(), 1, "quit writes the waiting level once");
+        assert_eq!(load_prefs(&store).0.volume, 41);
+
+        // Core stop, the path a closed app or a dropped window takes.
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(volume_frame(47)).unwrap();
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+        assert_eq!(store.writes(), 1, "shutdown writes the waiting level once");
+        assert_eq!(load_prefs(&store).0.volume, 47);
+    }
+
+    /// Windows ends the process as soon as this returns, so it must not return before the file is written.
+    #[test]
+    fn the_last_save_is_on_disk_before_the_wait_for_it_ends() {
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(volume_frame(53)).unwrap();
+        assert!(core.save_and_stop(TIMEOUT));
+        assert_eq!(store.writes(), 1);
+        assert_eq!(load_prefs(&store).0.volume, 53);
+        worker.join().unwrap();
+        assert!(core.save_and_stop(TIMEOUT), "nothing left to wait for");
+        assert_eq!(store.writes(), 1);
+
+        // A disk that hangs must not hold Windows up.
+        struct Stuck(mpsc::Receiver<()>);
+        impl PrefsBackend for Stuck {
+            fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn write_atomic(&mut self, _: &[u8]) -> std::io::Result<()> {
+                let _ = self.0.recv();
+                Ok(())
+            }
+        }
+        let (free, stuck) = mpsc::channel();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(Stuck(stuck)));
+        core.send(volume_frame(53)).unwrap();
+        assert!(!core.save_and_stop(Duration::from_millis(50)));
+        drop(free);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_setting_change_during_a_volume_wait_writes_at_once_with_the_new_volume() {
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(volume_frame(62)).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(store.writes(), 0);
+        core.send(ui_frame(
+            "setSetting",
+            json!({"key": "mediaKeys", "value": false}),
+        ))
+        .unwrap();
+        wait_for_writes(&store, 1);
+        let (saved, _) = load_prefs(&store);
+        assert_eq!((saved.volume, saved.media_keys), (62, false));
+        std::thread::sleep(Duration::from_millis(1300));
+        assert_eq!(store.writes(), 1, "the pending volume write was folded in");
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+    }
+
     #[test]
     fn locked_keys_and_non_ui_senders_change_nothing() {
         let store = SharedBackend::default();
