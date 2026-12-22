@@ -149,6 +149,7 @@ Banana can't install this add-on because it has no published release. If you alr
 - Press F for full screen Now playing or press it again to return.
 - Reduce animations in Settings under Appearance. This is off by default.
 - Switch from Banana yellow to accent colors from the current cover.
+- Watch the Banana logo change for matching GTA VI songs.
 - Watch the Banana logo change for matching Sonic the Hedgehog tracks.
 - Watch the full screen animation respond to the music during local playback.
 - Zoom the app in Settings under Appearance.
