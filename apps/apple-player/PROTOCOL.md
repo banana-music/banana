@@ -155,7 +155,8 @@ A `playback-failed` message starts with MusicKit's own error reason when it has 
 `CONTENT_RESTRICTED: Content restricted`. For `CONTENT_RESTRICTED` it ends with `[web restrictions flag on]` or
 `[web restrictions flag off]`: MusicKit's restrictions flag for the signed-in account on the web (`restrictedEnabled`).
 With the flag on, MusicKit itself removes explicit songs from a queue before asking Apple for them. Neither part carries
-a token or any account data.
+a token or any account data. Without a reason the message is one word of a closed list, such as `network` or `AbortError`,
+else `unknown`. The host keeps only that code in its log.
 
 The helper forces that flag off as Cider does: it sets MusicKit's storekit `_restrictedEnabled` to false after configure,
 after authorization, and before every `setQueue`. Explicit songs are therefore not removed client-side, and Apple's

@@ -45,7 +45,10 @@
     if (/network|connection|offline|timed out|timeout/i.test(m)) return 'network';
     // Only a sentence about the listener's country: other errors speak of regions and storefronts too.
     if (/not available in (?:your|this|the) (?:country|region|storefront|territory)/i.test(m)) return 'storefront';
-    var names = ['AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError'];
+    var names = [
+      'AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError',
+      'MKError', 'NetworkError', 'OperationError', 'QuotaExceededError', 'NotReadableError', 'EncodingError', 'UnknownError',
+    ];
     var name = e && e.name;
     return names.includes(name) ? name : 'unknown';
   }
