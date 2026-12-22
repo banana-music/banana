@@ -1,6 +1,7 @@
 //! Songs: songs by id, song search and the credited artists of a song.
 
 use super::*;
+use banana_core::lyrics::LyricSnippet;
 
 /// One playable catalog song.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub struct AppleSong {
     pub artists: Vec<SongArtist>,
     /// The release year, from the song's `releaseDate`, when Apple sent a usable one.
     pub year: Option<u16>,
+    /// The line of the lyrics a search matched. Only a search that asks for `lyricHighlights` gets one.
+    pub lyric: Option<LyricSnippet>,
 }
 
 /// Most credited artists kept for one song.
@@ -224,7 +227,19 @@ pub(super) fn song(item: &Value) -> Item {
         artist: artist_id,
         artists,
         year: release_of(attrs).0,
+        lyric: lyric_of(obj),
     })
+}
+
+/// The first `lyric` snippet of a search hit (`meta.snippets`).
+fn lyric_of(obj: &Map<String, Value>) -> Option<LyricSnippet> {
+    obj.get("meta")?
+        .get("snippets")?
+        .as_array()?
+        .iter()
+        .take(8)
+        .filter(|snippet| snippet.get("kind").and_then(Value::as_str) == Some("lyric"))
+        .find_map(|snippet| LyricSnippet::new(snippet.get("text")?.as_str()?))
 }
 
 pub(super) fn song_genres(attrs: &Map<String, Value>) -> Vec<PlainText> {

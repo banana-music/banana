@@ -1687,6 +1687,9 @@ pub struct AppleBrowseSongRow {
     /// The song's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search song rows only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// The line of the lyrics the search matched, when Apple sent one. Search song rows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<banana_core::lyrics::LyricSnippet>,
 }
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog

@@ -566,7 +566,7 @@
 
     // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
     // and they are not asked for again in this run.
-    var optionalRefused = false;
+    var optionalRefused = {};
     async function sendApiRead(id, path, params, optional, emptyOn404) {
       try {
         var options = readOptions(path, params);
@@ -574,13 +574,14 @@
           return options ? music.api.music(path, query, options) : music.api.music(path, query || {});
         };
         var res;
-        if (optional && !optionalRefused) {
+        var extra = optional ? Object.keys(optional)[0] : '';
+        if (optional && !optionalRefused[extra]) {
           try {
             res = await read(Object.assign({}, params, optional));
           } catch (e) {
             if (!e || (e.status !== 400 && e.status !== 403)) throw e;
             res = await read(params);
-            optionalRefused = true;
+            optionalRefused[extra] = true;
           }
         } else {
           res = await read(params);
@@ -780,7 +781,14 @@
             return;
           case 'apiRequest': {
             if (!needMusic(id)) return;
-            await sendApiRead(id, p.path, p.params || {});
+            var query = p.params || {}, lyricExtra;
+            // The lyric line of a search hit is an undocumented extra: a refused one must not cost the search.
+            if (typeof query.with === 'string' && query.with.indexOf('lyric') === 0) {
+              lyricExtra = { with: query.with };
+              query = Object.assign({}, query);
+              delete query.with;
+            }
+            await sendApiRead(id, p.path, query, lyricExtra);
             return;
           }
           case 'browseRequest': {

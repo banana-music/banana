@@ -70,6 +70,25 @@ test('apiRequest returns data or a bounded failure, always tied to the command i
   assert.deepEqual(t.sent[1], { op: 'apiResult', payload: { ok: false, code: 'api-failed', status: 403 }, replyTo: 9 });
 });
 
+test('a search that Apple refuses with the lyric line is read again without it', async () => {
+  const asked = [];
+  const t = setup({ api: { async music(path, params) {
+    asked.push(params);
+    if (params.with) throw Object.assign(new Error('no'), { status: 400 });
+    return { data: { results: {} } };
+  } } });
+  await configure(t.ctl);
+  const search = async (id) => {
+    await t.ctl.handleCommand({ id, op: 'apiRequest', payload: { path: '/v1/catalog/us/search', params: { term: 'abc', with: 'lyricHighlights,lyrics' } } });
+    return t.sent.at(-1);
+  };
+  assert.deepEqual(await search(5), { op: 'apiResult', payload: { ok: true, data: { results: {} } }, replyTo: 5 });
+  assert.deepEqual(asked, [{ term: 'abc', with: 'lyricHighlights,lyrics' }, { term: 'abc' }]);
+  asked.length = 0;
+  await search(6);
+  assert.deepEqual(asked, [{ term: 'abc' }], 'once refused, it is not asked for again');
+});
+
 test('only editorial reads of the catalog go to the web player API host, and MusicKit still sends them', async () => {
   const urls = [];
   const t = setup({ api: { async music(...args) { urls.push(args); return { data: { data: [] } }; } } });

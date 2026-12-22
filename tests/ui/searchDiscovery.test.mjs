@@ -218,7 +218,7 @@ for (const expanded of [false, true]) {
   searchAction('findRemoveFilter', {dataset: {id: '0'}});
   assert.equal(env.el('#q').value, 'Low Tide');
   for (const [input, term, apple = term] of [
-   ['lyrics: hello', ''], ['lyrics:', ''], ['artist: Daft Punk', '', 'Daft Punk'], ['Low Tide artist:', 'Low Tide'],
+   ['lyrics: hello', '', 'hello'], ['lyrics:', ''], ['artist: Daft Punk', '', 'Daft Punk'], ['Low Tide artist:', 'Low Tide'],
    // Apple is also asked for the artist:, title: and album: values; the local engine gets the free text alone.
    ...FIELD_TAGS.map(t => [t.example, '', appleText(t.example)])
   ]) {
@@ -249,12 +249,12 @@ for (const expanded of [false, true]) {
    onSearchInput('genre:zephyr');
    assert.doesNotMatch(env.el('#view').innerHTML, /Zephyr editorial/, 'a genre alone is no search text, so the old catalog cards go');
   }
-  // A lyrics search asks the host for lyrics only: no title search and no Apple request.
+  // A lyrics search asks for lyrics matches, on this PC and from Apple's catalog search: no title search.
   env.take();
   onSearchInput('lyrics:Low');
   t.mock.timers.tick(1000);
-  const calls = env.calls.filter(([op]) => op === 'search' || op === 'appleBrowse' || op === 'appleSearch');
-  assert.deepEqual(calls, [], 'lyrics search is not faked against another backend');
+  const calls = env.calls.filter(([op]) => op === 'search');
+  assert.deepEqual(calls, [], 'lyrics search is no title search');
   const asked = env.calls.filter(([op]) => op === 'lyricsSearch');
   assert.deepEqual(asked.map(([, p]) => p.query), ['Low']);
   assert.match(env.el('#view').innerHTML, /Searching lyrics on this PC/);

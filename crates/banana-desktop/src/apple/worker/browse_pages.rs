@@ -461,6 +461,7 @@ impl<P: HelperPort> Worker<P> {
             availability,
             art_key,
             year: None,
+            lyric: None,
         })
     }
 
@@ -744,6 +745,7 @@ impl<P: HelperPort> Worker<P> {
                         track,
                         artwork,
                         year,
+                        lyric,
                         ..
                     } = song;
                     let mut row = self.browse_song_row(
@@ -756,6 +758,7 @@ impl<P: HelperPort> Worker<P> {
                     );
                     if let AppleBrowseItem::Song(row) = &mut row {
                         row.year = year;
+                        row.lyric = lyric;
                     }
                     song_rows.push(row);
                 }

@@ -18,6 +18,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
             availability: AppleRowAvailability::Playable,
             art_key: Some(key("b3c-0")),
             year: None,
+            lyric: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: apple_ref(ResourceNamespace::Library, ResourceKind::Playlist, "d7"),
@@ -56,6 +57,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
                     availability: AppleRowAvailability::Playable,
                     art_key: Some(key("b3c-3")),
                     year: None,
+                    lyric: None,
                 }),
             ],
         }),

@@ -211,10 +211,11 @@ function suggestionRank(text, q, qWords) {
 }
 
 /* Apple Music is asked for the ordinary text and for the artist:, title: and album: values, which it can find songs by. A
-   year or a genre alone is no search text. The page filters the answer as it filters every other song. */
+   year or a genre alone is no search text. A lyrics: tag asks for its own words. The page filters the answer as it
+   filters every other song. */
 export function appleText(raw) {
  const p = parseSearchQuery(raw);
- if (p.lyrics) return '';
+ if (p.lyrics) return lyricText(raw);
  return [p.freeText, ...p.fields.filter(t => NAMED_FIELDS.includes(t.field)).map(t => t.value)].filter(Boolean).join(' ');
 }
 const NAMED_FIELDS = ['artist', 'title', 'album'];

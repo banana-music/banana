@@ -230,7 +230,7 @@ function catalog(q) {
   const pop = Math.max(0,30-2*index);
   if (kind === 'song') {
    const s = song(it.sid);
-   if (s && it.availability === 'playable') songs.push({id:it.sid,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop,year:it.year || ''});
+   if (s && it.availability === 'playable') songs.push({id:it.sid,lyric:lyricText(q) ? it.lyric : undefined,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop,year:it.year || ''});
    return;
   }
   const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,artToken:it.artToken,src:'apple',pop,catalogId};
@@ -247,7 +247,7 @@ function catalog(q) {
  for (const item of colOf('libraryPlaylists')?.items || []) if (item.ref?.kind==='playlist') add(item,0,true);
  const answer = colOf('search'), older = answer?.query !== appleTerm || answer?.state !== 'done';
  if (appleTerm) for (const shelf of answer?.items || []) shelf.items.forEach((item,i)=>{
-  if (older && !stillMatches(q, item.title, item.subtitle, item.track?.title, item.track?.artist, item.track?.album)) return;
+  if (older && !stillMatches(q, item.title, item.subtitle, item.track?.title, item.track?.artist, item.track?.album, item.lyric)) return;
   add(item,i);
  });
  return withProviderCards(data, providerTerm, q);
