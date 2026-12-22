@@ -2,7 +2,7 @@
 
 ## Status
 
-Apple Music support is written and covered by tests, but it is switched off in every build. Nothing in Banana starts the helper. The tests use fakes and synthetic Apple data. Nobody has played music with a live Apple Music account through Banana.
+Apple Music support is on in every build. When the helper is installed next to Banana, startup starts it; without the helper, the Apple side reports that it is not installed. The tests use fakes and synthetic Apple data, and CI does not play music with a live Apple Music account.
 
 The pieces:
 
@@ -47,14 +47,14 @@ See `apps/apple-player/README.md` for the pinned build hashes and known limits. 
 
 ## The gates
 
-Two constants keep Apple Music off:
+Two constants turn Apple Music on:
 
 - `APPLE_ROUTE_READY` in `crates/banana-desktop/src/core_thread.rs` turns on the router's Apple route, the Settings card, the search section and Apple queue rows.
 - `APPLE_HOST_ENABLED` in `crates/banana-apple/src/lib.rs` allows Banana to start the helper.
 
-They must flip together in one commit, and tests check that they agree. While they are off, the `dormant` test in `banana-apple` fails if any crate or interface file outside `crates/banana-desktop/src/apple/` names `banana-apple`. The desktop's `apple` module carries `#[allow(dead_code)]` for the same reason, so the compiler does not warn about unused Apple code. Check for callers by hand before you call Apple code dead.
+Both are `true` and must stay in sync; tests check that they agree. The `apple_host_is_on_and_references_stay_confined` test in `banana-apple` checks the host gate and fails if any crate or interface file outside `crates/banana-desktop/src/apple/` names `banana-apple`, except the desktop dependency declaration. Only the token importer and `core_thread.rs`'s single `apple::wiring::starter(` call reach the rest of the Apple module. The desktop's `apple` module carries `#[allow(dead_code)]` because some parts are used only by tests or later work, so the compiler does not warn about them. Check for callers by hand before you call Apple code dead.
 
-When the gates are on, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides at startup what this run can do. The helper starts only if both gates are on and the helper is found.
+At startup, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides what this run can do. The helper starts only if both gates are on and the helper is found. Without the helper, the Settings card still shows its status in Demo mode, with sign-in, search and Apple items kept off.
 
 - **Finding the helper.** A release build looks for `apple-player\electron.exe` and `apple-player\app` next to `banana.exe`. A debug build with the `apple-dev` feature uses `apps/apple-player` and the Electron build that `npm run setup` downloaded.
 
