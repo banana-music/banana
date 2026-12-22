@@ -488,6 +488,29 @@ impl Router {
         &self.prefs
     }
 
+    /// Marks or clears the Apple sign out the next start still has to do.
+    pub fn set_apple_sign_out_owed(&mut self, owed: bool) {
+        if owed && self.prefs.apple_signed_in.take().is_some() {
+            // Not known again until the player answers: Apple can refuse the sign out.
+            self.prefs_dirty = true;
+        }
+        if self.prefs.apple_sign_out_owed != owed {
+            self.prefs.apple_sign_out_owed = owed;
+            self.prefs_dirty = true;
+        }
+    }
+
+    /// The Apple player said whether somebody is signed in. A signed out report only counts when nothing was known, as after a
+    /// sign out: the player also gives one when it could not read a sign-in that is still there.
+    pub fn set_apple_signed_in(&mut self, signed_in: bool) {
+        if self.prefs.apple_signed_in != Some(signed_in)
+            && (signed_in || self.prefs.apple_signed_in.is_none())
+        {
+            self.prefs.apple_signed_in = Some(signed_in);
+            self.prefs_dirty = true;
+        }
+    }
+
     /// The preferences to write to disk, once per change. `None` when nothing
     /// changed since the last call.
     pub fn take_prefs_to_save(&mut self) -> Option<Preferences> {
@@ -1295,6 +1318,7 @@ impl Router {
             // Never the page's metadata: only what Apple search or lookup results gave the router.
             return self
                 .allowed_apple_track(&track.identity)
+                .filter(|_| !self.session.apple_set_aside())
                 .cloned()
                 .ok_or(IpcError::NotAllowed);
         }
