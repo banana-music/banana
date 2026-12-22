@@ -17,17 +17,23 @@ import {circleCols, overflowBtn, shelfCols} from './shared.js';
 
 const EMPTY = {songs: L.emptySongs, albums: L.emptyAlbums, artists: L.emptyArtists, playlists: L.emptyPlaylists};
 
-export function sourceTabsHtml(source) {
- return '<div class="srctabs" role="group" aria-label="' + esc(L.sourceLabel) + '">' + ['pc', 'apple'].map(s =>
+export function sourceTabsHtml(source, shown = ['pc', 'apple']) {
+ return '<div class="srctabs" role="group" aria-label="' + esc(L.sourceLabel) + '">' + shown.map(s =>
   '<button class="srctab" data-act="libSource" data-source="' + s + '" data-fk="lib:src:' + s + '" aria-pressed="' + (source === s) + '">' + esc(L.sources[s]) + '</button>').join('') + '</div>';
 }
-export function sectionTabsHtml(section, sections) {
- return '<div class="pilltabs" role="group" aria-label="' + esc(L.sectionLabel) + '">' + sections.map(s =>
+export function sectionTabsHtml(section, sections, label = L.sectionLabel) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(label) + '">' + sections.map(s =>
   '<button class="pilltab" data-act="libSection" data-section="' + s + '" data-fk="lib:sec:' + s + '" aria-pressed="' + (section === s) + '">' + esc(sectionLabel(s)) + '</button>').join('') + '</div>';
 }
-export function likedFilterHtml(filter) {
- return '<div class="pilltabs" role="group" aria-label="' + esc(L.filterLabel) + '">' + ['all', 'pc', 'apple'].map(f =>
+export function likedFilterHtml(filter, shown = ['pc', 'apple']) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(L.filterLabel) + '">' + ['all', ...shown].map(f =>
   '<button class="pilltab" data-act="likedFilter" data-filter="' + f + '" data-fk="liked:f:' + f + '" aria-pressed="' + (filter === f) + '">' + esc(L.filters[f]) + '</button>').join('') + '</div>';
+}
+
+/* What Apple Music shows on Liked songs: the favorites or the songs of the library. */
+export function likedListHtml(list) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(L.listLabel) + '">' + ['favorites', 'library'].map(l =>
+  '<button class="pilltab" data-act="likedList" data-show="' + l + '" data-fk="liked:l:' + l + '" aria-pressed="' + (list === l) + '">' + esc(L.lists[l]) + '</button>').join('') + '</div>';
 }
 
 /* The sections the host advertises for this account; empty until an appleBrowseState has arrived. */
@@ -110,10 +116,10 @@ export function appleFavoritesMeta() {
  if (state !== 'done' || !entry) return '';
  return sectionMeta('songs', entry);
 }
-/* Play and Shuffle for the Apple Music Favorites group or filter page, through the same Apple queue path as Home. */
-export function appleFavoritesActionButtons(entry, group = false) {
+/* Play and Shuffle for the Apple Music list on Liked songs or its group under All, through the same Apple queue path as Home. */
+export function appleListActionButtons(entry, group = false, title = L.favorites) {
  if (!entry || entry.state !== 'done' || !entry.items.some(it => it.kind === 'song' && it.availability === 'playable')) return '';
- const x = reg({entry, title: L.favorites});
+ const x = reg({entry, title});
  if (group) return '<button class="linkbtn" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:g:apple:play">' + esc(L.playLoaded) + '</button><button class="linkbtn" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:g:apple:shuffle">' + esc(L.shuffleLoaded) + '</button>';
  return '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:top:play">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:top:shuffle">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>';
 }

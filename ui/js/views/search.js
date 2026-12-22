@@ -10,6 +10,7 @@ import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js'
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {creditSegments} from '../logic/artistCredits.js';
+import {dateYear} from '../logic/trackDates.js';
 import {appleCredits, artistLinkHtml, localCredit} from '../ui/links.js';
 import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
@@ -183,6 +184,8 @@ function catalog(q) {
      len: lenOf(s),
      src: providerSrc,
      pop,
+     year: dateYear(track.date),
+     yearUploaded: !!track.date?.uploaded,
      // Only the answer to the text on screen may show songs that do not name it.
      providerMatch: !track.stale
     });
@@ -529,7 +532,8 @@ function songByline(x, s, top = false) {
   if (page) pages.set(v.src, page);
  }
  const src = preferredArtistSource(pages);
- const year = top && x.year ? ' · ' + esc(x.year) : '';
+ // The card shows a bare year, which reads as the year the song came out, so the year of an upload stays off it.
+ const year = top && x.year && !x.yearUploaded ? ' · ' + esc(x.year) : '';
  if (!src) {
   const name = esc(artistName(s) || x.artist);
   const search = ids.length === 1 && s?.sc && name;
@@ -738,7 +742,8 @@ function noSearchYet(id) {
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
 }
-/* A typed album:, genre: or year: filter leaves out every add-on song that does not say, which is nearly all of them. */
+/* A typed album:, genre: or year: filter leaves out every add-on song that does not say. A song has a year only when its add-on
+   sent a day for it (see logic/trackDates.js). */
 function noSuchField(id, parsed) {
  const field = canProviderSearch(id) && parsed.fields.find(t => !PROVIDER_FIELDS.includes(t.field));
  return field ? sourceName(id) + ' songs often have no ' + field.field + ', so that filter can hide them. ' : '';

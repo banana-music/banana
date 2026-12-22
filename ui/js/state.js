@@ -89,7 +89,9 @@ export const KEY = 'banana.ui.v1';
    privacy rule wins over keeping the order, so after a restart the Apple Music rows return to Apple's own order. */
 export const PL_ORDER_MAX = 500;
 const APPLE_ROW = /^apple:/;
-export const persistentOrder = ids => ids.filter(id => !APPLE_ROW.test(id) && !SAVED_APPLE_ROW.test(id));
+/* So does a row of the signed-in SoundCloud account (scLibrary.js): nothing of that account is saved. */
+const SC_ACCOUNT_ROW = /^scl:/;
+export const persistentOrder = ids => ids.filter(id => !APPLE_ROW.test(id) && !SAVED_APPLE_ROW.test(id) && !SC_ACCOUNT_ROW.test(id));
 function readPlaylistOrder(raw) {
  if (!Array.isArray(raw)) return [];
  const out = [], seen = new Set();
@@ -263,6 +265,7 @@ export const store = (() => {
    ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   coverInSidebar: s.coverInSidebar === true,
   npLyrics: s.npLyrics === true,
+  likedAppleList: s.likedAppleList === 'library' ? 'library' : 'favorites',
   miniOnTop: s.miniOnTop !== false,
   appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
@@ -288,7 +291,7 @@ export function listenerDocument(keep) {
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
   plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
   plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
-  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, likedAppleList: store.likedAppleList, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
 function write(urgent = false) {

@@ -139,8 +139,9 @@ export function rowStartOf(entry, item, items = entry.items) {
   if (r === item) return n;
   n++;
  }
- // The favorites are read again behind the rows on screen: the same song is then another item, and it is listed only once.
- if (entry.view === 'favorites') return items.filter(r => r.kind === 'song' && r.availability === 'playable').findIndex(r => r.sid === item.sid);
+ // The favorites and the library songs are read again behind the rows on screen: the same song is then another item, and it is
+ // listed only once.
+ if (entry.view === 'favorites' || entry.view === 'librarySongs') return items.filter(r => r.kind === 'song' && r.availability === 'playable').findIndex(r => r.sid === item.sid);
  return -1;
 }
 /* Play or queue the loaded songs of a collection. Only rows the host gave as playable go: an upload or unavailable row is

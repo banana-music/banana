@@ -14,7 +14,7 @@
 import {isLikedSong, likeSlot, save, song, store} from './state.js';
 import {appleConnected} from './apple.js';
 import {rereadLater} from './appleLibraryWrites.js';
-import {AB, colOf} from './browse/collections.js';
+import {AB, colOf, likedLibraryOn} from './browse/collections.js';
 import {setLiked} from './actions.js';
 import {hasOp, send} from './host.js';
 import {route} from './router.js';
@@ -147,7 +147,7 @@ function rereadFavorites(g) {
  const e = g.session === likeSession() ? colOf('favorites') : null;
  if (!e) return;
  e.askedAt = 0;
- if (route.name === 'liked') rereadLater(() => [colOf('favorites')]);
+ if (route.name === 'liked' && !likedLibraryOn()) rereadLater(() => [colOf('favorites')]);
 }
 function done(job, result) {
  const g = job.group;

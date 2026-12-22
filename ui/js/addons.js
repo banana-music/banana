@@ -4,6 +4,8 @@ import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
+import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
+import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
@@ -21,7 +23,7 @@ const PROBLEMS = new Set([
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library']);
 /* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
 const MAX_SEARCH_ARTISTS = 10;
 const MAX_SEARCH_COLLECTIONS = 10;
@@ -149,6 +151,7 @@ export function resetAddons() {
  resetProviderSearch();
  searchCache.clear();
  resetProviderBrowse();
+ resetScLibrary();
 }
 
 export function clearUninstallConfirm() {
@@ -257,6 +260,7 @@ export function onAddons(payload) {
    providerCollections.delete(key);
   }
  }
+ syncScLibrary();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
  if (spotifyChanged) dropPages('spotify');
@@ -380,6 +384,7 @@ export function addonSignOut(id) {
  const state = addon?.account?.state;
  if (state !== 'signingIn' && state !== 'signedIn' && !canForgetSession(addon)) return false;
  send('addonAccount', {id: addon.id, action: 'signOut'});
+ if (addon.source === 'soundcloud' && state === 'signedIn') leaveScLibrary();
  return true;
 }
 
@@ -741,7 +746,7 @@ function cachedSearch(source, term) {
 function cacheSearch(entry) {
  const key = cacheKey(entry.source, entry.term);
  searchCache.delete(key);
- searchCache.set(key, {tracks: entry.tracks, credits: entry.credits, art: entry.art, found: entry.found, answered: entry.answered, at: Date.now()});
+ searchCache.set(key, {tracks: entry.tracks, credits: entry.credits, dates: entry.dates, art: entry.art, found: entry.found, answered: entry.answered, at: Date.now()});
  while (searchCache.size > SEARCH_CACHE_SIZE) searchCache.delete(searchCache.keys().next().value);
 }
 
@@ -789,7 +794,7 @@ function startProviderSearch(source, term, fresh = false) {
   const ask = hit.found.state !== 'done' && canCatalogSearch(source);
   // They count as on their way from the first drawing on, so a kept answer without songs does not say "No results" yet.
   if (ask) hit.found = newFound();
-  const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
+  const kept = {source, term, request: null, tracks: hit.tracks, credits: hit.credits, dates: hit.dates, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
   if (ask) catalogWhenIdle(kept);
   return;
@@ -843,6 +848,9 @@ export function retryProviderSearch(source, term, sources) {
  if (retried && route.name === 'search') renderView({keepFocus: true});
 }
 
+/* The day of each track of an answer, or null, in the order of its tracks. */
+const datesOf = payload => Array.isArray(payload.dates) ? payload.dates.slice(0, MAX_RESULTS).map(cleanDate) : [];
+
 export function onProviderSearchResults(payload) {
  if (!payload || typeof payload !== 'object') return;
  const entry = providerSearches.get(payload.source);
@@ -855,6 +863,7 @@ export function onProviderSearchResults(payload) {
  evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
  entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
+ entry.dates = datesOf(payload);
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
  paceOf(payload.source).settled();
@@ -985,7 +994,7 @@ export function providerSearchTracks(source, raw) {
    const album = typeof track.album === 'string' ? track.album.trim() : '';
    const rawMs = +(track.durationMs ?? track.duration_ms);
    const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
-   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null, stale}];
+   return [{link, title, artist, album, durationMs, date: entry.dates?.[index] || null, art: entry.art?.[index] || null, stale}];
   });
  }
  return entry.tracks.flatMap((track, index) => {
@@ -998,7 +1007,7 @@ export function providerSearchTracks(source, raw) {
   const identity = track?.identity && typeof track.identity === 'object' && !Array.isArray(track.identity) ? track.identity : null;
   const rawServiceId = identity && typeof identity[source] === 'string' ? identity[source].trim() : '';
   const idKey = rawServiceId || String(index);
-  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), art: entry.art?.[index] || null, stale}];
+  return [{idKey, serviceId: rawServiceId || null, identity, title, artist, album, durationMs, credits: cleanCredits(entry.credits?.[index]), date: entry.dates?.[index] || null, art: entry.art?.[index] || null, stale}];
  });
 }
 
@@ -1041,7 +1050,7 @@ function pageSong(source, track) {
 /* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 5000 songs. Older
    Spotify pages are let go before that and load again when they are opened. The add-on answers those from memory. */
 const MAX_SPOTIFY_PAGES = 12;
-function dropPages(source, keep = 0) {
+export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
@@ -1192,7 +1201,7 @@ export function onProviderArtistTracks(payload) {
  if (payload.failed === true || !Array.isArray(payload.tracks)) {
   feed.state = 'failed';
  } else {
-  feed.pages.push({answered: payload.query_id, tracks, art: []});
+  feed.pages.push({answered: payload.query_id, tracks, dates: datesOf(payload), art: []});
   // A page may hold no tracks and still have more after it (SoundCloud's own pages are often empty), so only a missing cursor ends the list. The next page waits for a click.
   feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
   // Some tracks were left out (the add-on could not list them, or they did not fit one message): the list says so at its end.
@@ -1223,6 +1232,7 @@ export function onProviderArtist(payload) {
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
   entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
+  entry.dates = datesOf(payload);
   entry.answered = payload.query_id;
   entry.art = [];
   entry.state = 'done';
@@ -1248,6 +1258,7 @@ export function onProviderCollection(payload) {
   entry.collection = payload.collection;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
+  entry.dates = datesOf(payload);
   entry.answered = payload.query_id;
   entry.art = [];
   entry.state = 'done';
@@ -1278,6 +1289,7 @@ function feedArt(entry, page, covers) {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
+ if (onScLibraryArt(payload)) return;
  const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);
  const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;
