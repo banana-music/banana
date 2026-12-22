@@ -182,8 +182,10 @@ export function syncBlend(songId) {
  lay(now);
  if (!run || run.ending || seekDrag) return;
  running((a, from) => {
-  if (a.playState === 'finished') return;
-  if (Math.abs((a.currentTime || 0) - (now - from)) > BLEND.driftMs) a.currentTime = Math.max(0, now - from);
+  const ahead = (a.currentTime || 0) - (now - from);
+  // One that has run out stays so, unless the clock goes back to before its end: the old text then has to come back.
+  if (a.playState === 'finished' && ahead <= BLEND.driftMs) return;
+  if (Math.abs(ahead) > BLEND.driftMs) a.currentTime = Math.max(0, now - from);
   if (S.playing) { if (a.playState === 'paused') a.play(); } else if (a.playState !== 'paused') a.pause();
  });
 }

@@ -513,6 +513,7 @@ test('a crossfade fades the old cover for as long as the sound does and changes 
  const oldCover = () => ghostsIn(ui.np.cover)[0];
  const fade = n => { snap(n); transition.settleSongTransitions(); resetAnims(); snap(n + 1, { crossfade_ms: 6000 }); };
  const running = () => active().filter(a => a.playState === 'running').length;
+ const oldTitleNow = () => ghostsIn(ui.np.title.parentNode)[0];
  fade(1);
  const [cover] = animsOn(oldCover());
  assert.deepEqual([cover.frames, cover.options.easing], [[{ opacity: 1 }, { opacity: 0 }], 'linear']);
@@ -536,6 +537,15 @@ test('a crossfade fades the old cover for as long as the sound does and changes 
  resetNPKey(); snap(2, { crossfade_ms: 6000, position_ms: 2100 });
  assert.equal(oldCover(), copy);
  assert.equal(cover.cancelled, false);
+ // The clock is corrected to before the text change, after the old title had already gone: both lines go back.
+ const [out] = animsOn(oldTitleNow()), [into] = animsOn(ui.np.title);
+ out.playState = 'finished'; out.currentTime = 3025; into.currentTime = 3060;
+ snap(2, { crossfade_ms: 6000, position_ms: 2100 });
+ assert.ok(Math.abs(out.currentTime - 2100) < 100 && Math.abs(into.currentTime - 2100) < 100);
+ // Past its end it is left alone.
+ out.playState = 'finished'; out.currentTime = 3025;
+ snap(2, { crossfade_ms: 6000, position_ms: 4000 });
+ assert.equal(out.currentTime, 3025);
  // The host says the mix is over (a seek, or Crossfade switched off): what is left goes at once.
  snap(2, { position_ms: 90000 });
  assert.equal(cover.cancelled, true);
