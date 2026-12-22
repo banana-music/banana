@@ -116,8 +116,10 @@ pub trait SessionStore: Send {
 /// What the shell should do with the sign-in window, taken with [`Addons::take_sign_in_window`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInWindowCommand {
-    /// Open the window for add-on `id`, or bring it to the front when it is open.
+    /// Open the window for add-on `id`.
     Open(String),
+    /// Bring the open window to the front. Nothing happens when it has closed in the meantime.
+    Raise,
     /// Close the window and clear its browsing data: the sign-in was cancelled, timed out or its add-on stopped.
     Close,
 }
@@ -1031,7 +1033,7 @@ impl Addons {
                 self.window_shown = Some(id.clone());
                 Some(SignInWindowCommand::Open(id))
             }
-            (Some(id), Some(_)) if raise => Some(SignInWindowCommand::Open(id)),
+            (Some(_), Some(_)) if raise => Some(SignInWindowCommand::Raise),
             (None, Some(_)) => {
                 self.window_shown = None;
                 self.window_closing = true;
@@ -1484,6 +1486,13 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.token_failed(restore);
+                            let problem = account.view.problem;
+                            // The add-on may still finish the check and keep the session. Settings says signed out, so
+                            // the add-on is told to drop it.
+                            running.ask_account(AccountAction::SignOut, now);
+                            if let Some(account) = &mut running.account {
+                                account.view.problem = problem;
+                            }
                         }
                     }
                 }

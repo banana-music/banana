@@ -29,9 +29,10 @@ crates/        Rust workspace (14 crates, listed below)
 ui/            The page: index.html, js/, styles/, fonts/, img/. Served as is, no bundler
 tests/ui/      Node tests for ui/js (node:test, a fake DOM in env.mjs)
 apps/apple-player/   Hidden castLabs Electron helper that runs MusicKit JS, NDJSON over stdio (PROTOCOL.md)
+tools/windows/       package.ps1 builds the Windows installer (docs/windows-installer.md). It publishes nothing
 tools/fixtures/      make-fixtures.mjs writes the audio fixtures for banana-library tests
 assets/brand/  Logo sources
-docs/          Developer guides (architecture, ui, ipc, local-playback, apple-music, addons), the product plan and the rights study
+docs/          Developer guides (architecture, ui, ipc, local-playback, apple-music, addons, windows-installer), the product plan and the rights study
 .github/       CI (ci.yml) and CodeQL (codeql.yml, codeql/codeql-config.yml)
 ```
 
@@ -52,7 +53,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `banana-auth` | Developer and user token separation, credential store |
 | `banana-store` | Preferences, resume state, in-memory search index |
 | `banana-os` | Media control, single instance and tray contracts, redacted diagnostics |
-| `banana-win32` | The only crate with `unsafe`: message box, single-instance guard and activation, process spawning in a job object, the add-on AppContainer (`sandbox.rs`), Credential Manager, folder watch, WASAPI exclusive mode, taskbar, start at sign in, window chrome, work area and the WebView2 process failure hook |
+| `banana-win32` | The only crate with `unsafe`: message box, single-instance guard and activation, process spawning in a job object, the add-on AppContainer (`sandbox.rs`), Credential Manager, folder watch, WASAPI exclusive mode, names of the helpers in the Volume mixer (`audio_sessions.rs`), taskbar, start at sign in, window chrome, work area and the WebView2 process failure hook |
 
 ### UI (`ui/js`)
 

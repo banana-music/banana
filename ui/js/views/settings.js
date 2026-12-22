@@ -213,7 +213,7 @@ export function sectionHtml(id) {
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
   ]) + group('Lyrics', [
-   sw('onlineLyrics', 'Find lyrics online', 'Sends the song\'s title, artist, album and length to LRCLIB (lrclib.net). With Discord live lyrics on, also with lyrics closed.')
+   sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).')
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files; switches while playing.' : '', outputDevices()),

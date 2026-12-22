@@ -1,3 +1,5 @@
+import {wordClock} from './lyricWords.js';
+
 /* ---------- Synced lyrics as the lines full screen shows one at a time ----------
    Turns the app's lines ({atMs, text}) into what fullscreenLyricsMotion.js reads ({text, start, end} in seconds). The motion
    splits a line with [...text], so `text` here is an array: one entry per piece that moves on its own. That is a letter as a
@@ -65,11 +67,11 @@ export function splitLine(raw) {
    them, and gaps in a row are one gap. */
 export function focusLines(synced, durationMs) {
  const kept = [];
- for (const {atMs, text} of synced) {
+ for (const {atMs, text, words} of synced) {
   const last = kept[kept.length - 1], gap = isGap(text);
   if (last && last.gap && last.atMs === atMs && !gap) kept.pop();
   else if (last && (last.atMs === atMs || last.gap && gap)) continue;
-  kept.push({atMs, raw: text, gap});
+  kept.push({atMs, raw: text, gap, words});
  }
  if (kept.length && kept[0].atMs > 0) {
   if (kept[0].gap) kept[0].atMs = 0;
@@ -79,11 +81,13 @@ export function focusLines(synced, durationMs) {
   const next = kept[k + 1], cap = line.atMs + LAST_LINE_MS;
   // The dots after the last words count down to the end of the song.
   const end = next ? next.atMs : durationMs > line.atMs ? (line.gap ? durationMs : Math.min(durationMs, cap)) : cap;
-  let split = null;
+  let split = null, clock;
   return {
    start: line.atMs / 1000, end: end / 1000,
    get split() { return split || (split = splitLine(line.raw)); },
-   get text() { return line.gap ? '' : this.split.units; }
+   get text() { return line.gap ? '' : this.split.units; },
+   /* When its pieces are sung, where the words have times. */
+   get clock() { return clock === undefined ? clock = line.words && !line.gap ? wordClock(line.words, this.split.units, line.raw, end) : null : clock; }
   };
  });
 }

@@ -222,6 +222,7 @@ pub(super) fn snapshot() -> LibrarySnapshot {
                 cover: cover.iter().map(|&value| value.into()).collect(),
                 song_ids,
                 collection: true,
+                single: false,
                 art: None,
             }
         },

@@ -876,6 +876,10 @@ pub enum Outbound {
         /// A banner picture follows for this artist, so the page draws its wide header at once.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         banner: bool,
+        /// A reference the page reads the artist's singles and EPs with (an `artistSingles` read), issued by the worker for
+        /// this page.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        singles: Option<ResourceRef>,
     },
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
@@ -1081,6 +1085,8 @@ pub enum AppleBrowseView {
     PlaylistTracks,
     AlbumTracks,
     ArtistAlbums,
+    /// The singles and EPs of the catalog artist an `appleArtistPage` named in `singles`. Can be paged.
+    ArtistSingles,
     /// One Apple Music catalog search across songs, artists, albums and playlists. Needs `query`; one page, no cursor.
     Search,
     /// The storefront's Apple Music catalog genres, one page of genre cards.
@@ -1090,8 +1096,8 @@ pub enum AppleBrowseView {
 }
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
-/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks` and
-/// `artistAlbums`, optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
+/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks`,
+/// `artistAlbums` and `artistSingles` (a catalog artist reference), optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
 /// elsewhere. `query` is required for `search` and refused elsewhere. `refresh` is explicit and always present; it cannot
 /// be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1461,6 +1467,14 @@ impl AppleBrowseRequest {
                     return Err(IpcError::Schema);
                 }
             }
+            AppleBrowseView::ArtistSingles => {
+                if !self.detail.as_ref().is_some_and(|detail| {
+                    detail.kind == ResourceKind::Artist
+                        && detail.namespace == ResourceNamespace::Catalog
+                }) {
+                    return Err(IpcError::Schema);
+                }
+            }
             AppleBrowseView::Recommendations => {}
             AppleBrowseView::Search => {
                 // One page from a query: no detail and no continuation.
@@ -1518,6 +1532,9 @@ pub struct AppleBrowseEnabled {
     pub playlist_tracks: bool,
     pub album_tracks: bool,
     pub artist_albums: bool,
+    /// The singles and EPs of a catalog artist.
+    #[serde(default)]
+    pub artist_singles: bool,
     /// Catalog search across songs, artists, albums and playlists.
     #[serde(default)]
     pub search: bool,
@@ -1548,24 +1565,26 @@ impl AppleBrowseEnabled {
         playlist_tracks: false,
         album_tracks: false,
         artist_albums: false,
+        artist_singles: false,
         search: false,
         genres: false,
         charts: false,
     };
 
-    /// Connected reads. Apple Favorites stays off because Apple documents no locale-independent enumeration route or
-    /// stable playlist identifier for it; the per-song and per-artist `inFavorites` flags cannot prove a full list.
+    /// Connected reads. Apple documents no favorites list; the helper reads the playlist that Apple's web player marks
+    /// with the "favorited" tag, and says it is unavailable when no playlist has it.
     pub const CONNECTED: Self = Self {
         recommendations: true,
         recent: true,
         library_songs: true,
         library_albums: true,
         library_artists: true,
-        favorites: false,
+        favorites: true,
         library_playlists: true,
         playlist_tracks: true,
         album_tracks: true,
         artist_albums: true,
+        artist_singles: true,
         search: true,
         genres: true,
         charts: true,
@@ -1583,6 +1602,7 @@ impl AppleBrowseEnabled {
             AppleBrowseView::PlaylistTracks => self.playlist_tracks,
             AppleBrowseView::AlbumTracks => self.album_tracks,
             AppleBrowseView::ArtistAlbums => self.artist_albums,
+            AppleBrowseView::ArtistSingles => self.artist_singles,
             AppleBrowseView::Search => self.search,
             AppleBrowseView::Genres => self.genres,
             AppleBrowseView::Charts => self.charts,
@@ -1642,7 +1662,8 @@ pub struct AppleBrowseCard {
     pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
-    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
+    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Only on the album cards of `search` and
+    /// `artistSingles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
     /// Apple says that the listener may add songs to this library playlist. Left out for everything else, and for a playlist
@@ -1703,7 +1724,7 @@ pub enum AppleBrowseFailure {
     Stale,
     /// The collection cannot be read in this build.
     Unavailable,
-    /// Apple Favorites has no documented locale-independent enumeration route or stable playlist identifier, so it is
+    /// No playlist of the account is marked as its Favorite Songs, so it is
     /// withheld rather than inferred from names or per-song flags.
     FavoritesUnavailable,
 }

@@ -301,6 +301,33 @@ pub(super) fn album(item: &Value) -> Option<AppleAlbum> {
     })
 }
 
+/// One page of an artist's singles and EPs, `GET /v1/catalog/{storefront}/artists/{id}/view/singles`. Anything that is not a
+/// catalog album is left out.
+pub fn parse_artist_singles(
+    value: &Value,
+    storefront: &str,
+    artist: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<BrowsePage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        ..NextFilters::default()
+    };
+    let mut page = parse_browse_page(
+        value,
+        &format!("/v1/catalog/{storefront}/artists/{artist}/view/singles"),
+        &["limit", "l"],
+        offset,
+        &filters,
+    )?;
+    let read = page.items.len();
+    page.items
+        .retain(|item| matches!(item, BrowseItem::Album(_)));
+    page.unsupported += read - page.items.len();
+    Ok(page)
+}
+
 /// One page of an artist's releases, excluding compilations.
 #[derive(Debug)]
 pub struct ArtistAlbumsPage {

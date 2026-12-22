@@ -1,11 +1,18 @@
+use banana_apple::integrity::HelperFiles;
 use banana_apple::process::SpawnSpec;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+/// The files of the packaged helper with their hashes. `build.rs` copies in the list that `tools/windows/package.ps1` writes; it
+/// is empty in every other build.
+const HELPER_FILES: &str = include_str!(concat!(env!("OUT_DIR"), "/apple_helper_files.txt"));
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LocateError {
     HelperMissing,
+    /// A helper lies next to Banana, but this build has no list to check it with, so it must not start.
+    Unverifiable,
     UnsafePath,
     Io(io::ErrorKind),
 }
@@ -22,19 +29,25 @@ pub(crate) fn locate(local_app_data: &Path) -> Result<SpawnSpec, LocateError> {
         return resolve_helper(&electron, &app, data_dir, None);
     }
     let executable = std::env::current_exe().map_err(|error| LocateError::Io(error.kind()))?;
-    bundled_helper(&executable, data_dir)
+    bundled_helper(&executable, data_dir, HELPER_FILES)
 }
 
-fn bundled_helper(executable: &Path, data_dir: PathBuf) -> Result<SpawnSpec, LocateError> {
+fn bundled_helper(
+    executable: &Path,
+    data_dir: PathBuf,
+    files: &str,
+) -> Result<SpawnSpec, LocateError> {
     let directory = executable.parent().ok_or(LocateError::UnsafePath)?;
     let directory = canonical(directory)?;
     let bundle = directory.join("apple-player");
-    resolve_helper(
+    let mut spec = resolve_helper(
         &bundle.join("electron.exe"),
         &bundle.join("app"),
         data_dir,
         Some(&directory),
-    )
+    )?;
+    spec.files = Some(HelperFiles::parse(files).ok_or(LocateError::Unverifiable)?);
+    Ok(spec)
 }
 
 fn resolve_helper(
@@ -60,6 +73,7 @@ fn resolve_helper(
         electron_exe: without_verbatim_prefix(electron_exe),
         app_dir: without_verbatim_prefix(app_dir),
         data_dir,
+        files: None,
     })
 }
 
@@ -205,6 +219,33 @@ mod tests {
         without_verbatim_prefix(canonical(path).unwrap())
     }
 
+    fn list() -> String {
+        format!("{} electron.exe\n", "ab".repeat(32))
+    }
+
+    #[test]
+    fn a_found_helper_needs_a_list_of_its_files() {
+        let scratch = Scratch::new("list", 200);
+        let bundle = scratch.path().join("apple-player");
+        let executable = scratch.path().join("banana.exe");
+        let data = scratch.path().join("profile");
+        // With no helper at all the answer stays "not installed", list or not.
+        assert_eq!(
+            bundled_helper(&executable, data.clone(), "").unwrap_err(),
+            LocateError::HelperMissing
+        );
+        fs::create_dir_all(bundle.join("app")).unwrap();
+        fs::write(bundle.join("electron.exe"), []).unwrap();
+        for unusable in ["", "not a list"] {
+            assert_eq!(
+                bundled_helper(&executable, data.clone(), unusable).unwrap_err(),
+                LocateError::Unverifiable
+            );
+        }
+        let spec = bundled_helper(&executable, data, &list()).unwrap();
+        assert!(spec.files.is_some(), "the supervisor checks the files");
+    }
+
     #[test]
     fn data_directory_keeps_release_dev_and_cdp_outside_webview() {
         let local = std::env::temp_dir();
@@ -236,11 +277,11 @@ mod tests {
         let data = scratch.path().join("profile");
         fs::create_dir_all(&app).unwrap();
         assert_eq!(
-            bundled_helper(&executable, data.clone()).unwrap_err(),
+            bundled_helper(&executable, data.clone(), &list()).unwrap_err(),
             LocateError::HelperMissing
         );
         fs::write(&electron, []).unwrap();
-        let spec = bundled_helper(&executable, data.clone()).unwrap();
+        let spec = bundled_helper(&executable, data.clone(), &list()).unwrap();
         assert_eq!(spec.electron_exe, launcher_path(&electron));
         assert_eq!(spec.app_dir, launcher_path(&app));
         assert_eq!(spec.data_dir, data);
@@ -339,7 +380,7 @@ mod tests {
         fs::write(bundle_verbatim.join("electron.exe"), []).unwrap();
         let data = scratch.path().join("profile");
 
-        let spec = bundled_helper(&root.join("banana.exe"), data).unwrap();
+        let spec = bundled_helper(&root.join("banana.exe"), data, &list()).unwrap();
         let electron_canonical = fs::canonicalize(bundle_verbatim.join("electron.exe")).unwrap();
         let app_canonical = fs::canonicalize(bundle_verbatim.join("app")).unwrap();
         assert_eq!(spec.electron_exe, electron_canonical);

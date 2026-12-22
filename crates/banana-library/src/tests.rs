@@ -561,6 +561,62 @@ fn a_compilation_song_keeps_its_performer_and_an_older_cache_is_read_again() {
     );
 }
 
+fn write_release_song(path: &Path, album: &str, kind: Option<&str>) {
+    use lofty::{
+        config::WriteOptions,
+        tag::{Accessor, ItemKey, Tag, TagExt, TagType},
+    };
+    fs::write(path, wav()).unwrap();
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_album(album.into());
+    tag.set_artist("Mira Vale".into());
+    if let Some(kind) = kind {
+        assert!(tag.insert_text(ItemKey::MusicBrainzReleaseType, kind.into()));
+    }
+    tag.save_to_path(path, WriteOptions::default()).unwrap();
+}
+
+#[test]
+fn a_release_type_tag_marks_singles_and_eps_and_nothing_else_does() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    write_release_song(&music.join("01.wav"), "One Song", Some("single"));
+    write_release_song(&music.join("02.wav"), "Four Songs", Some("EP"));
+    write_release_song(&music.join("03.wav"), "Long Player", Some("album"));
+    write_release_song(&music.join("04.wav"), "No Tag", None);
+    write_release_song(&music.join("05.wav"), "Mixed", Some("single"));
+    write_release_song(&music.join("06.wav"), "Mixed", None);
+    let roots = [music];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    let singles = |library: &LocalLibrary| {
+        let mut names: Vec<_> = library
+            .albums
+            .iter()
+            .filter(|album| album.single)
+            .map(|album| album.title.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(first.library.albums.len(), 5);
+    assert_eq!(singles(&first.library), ["Four Songs", "One Song"]);
+
+    // Songs an older Banana scanned stay in the library and get their type with the next scan.
+    let mut old = first.cache.clone();
+    for record in old.records.values_mut() {
+        record.tags_read = 1;
+        record.track.as_mut().unwrap().single = false;
+    }
+    let shown = old.snapshot(&roots, &art).unwrap().0;
+    assert_eq!(shown.albums.len(), 5);
+    assert!(singles(&shown).is_empty());
+    let again = scan(&roots, &old, &art, &cancel, |_| {});
+    assert_eq!(again.library, first.library);
+}
+
 // The old record is kept while the file cannot be read, and its cover may be gone from the art folder by then.
 #[cfg(windows)]
 #[test]
