@@ -102,6 +102,7 @@
 .artistChip .findLogos>*{display:grid;place-items:center;width:24px;height:24px;border-radius:50%}
 .artistChip .textlink{vertical-align:top}
 .artistYear{margin-left:-2px;white-space:nowrap}
+.findCard .artistChip>.ellipsis{margin-left:6px}
 .artistSource:nth-child(2){--start:20px}
 .artistSource:nth-child(3){--start:44px}
 .artistSource:nth-child(4){--start:68px}

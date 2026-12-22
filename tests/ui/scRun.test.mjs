@@ -494,7 +494,7 @@ test('Add to queue keeps what it added when a page fails', () => {
 });
 
 test('Add to queue goes on while the listener skips through the queue, and stops when they start something else', () => {
- for (const [stop, name] of [[() => send('playNow', {}), 'another song'], [() => send('startCollection', {}), 'another list'],
+ for (const [stop, name] of [[() => send('playNow', {}), 'another song'], [() => send('startCollection', {}), 'another list'], [() => send('startList', {}), 'another list of the page'],
   [() => playLink('https://soundcloud.com/other/song'), 'a SoundCloud song'], [() => playPage('collection', SET, false), 'Play']]) {
   setupRelease();
   queuePage(SET);
