@@ -373,3 +373,39 @@ fn artist_lookups_after_a_search_leave_two_catalog_slots_free() {
     );
     assert!(rig.worker.catalog.in_flight() <= 2);
 }
+
+#[test]
+fn a_long_list_is_asked_to_its_last_song_as_the_catalog_has_room() {
+    let mut rig = new_rig(&[]);
+    rig.send(search(7));
+    rig.until(|seen| !pairs(seen).is_empty());
+    let lookups = |rig: &Rig| {
+        rig.sent()
+            .iter()
+            .filter(|path| path.as_str() == "/v1/catalog/us/songs")
+            .count()
+    };
+    let before = lookups(&rig);
+    // Five lookups' worth of songs, with room for only two at once.
+    let ids = (1000..1100)
+        .map(|n| CatalogId::new(n.to_string()).unwrap())
+        .collect();
+    rig.worker.ask_artists(ids);
+    rig.drain(Duration::from_millis(500));
+    assert_eq!(lookups(&rig), before + 5);
+}
+
+#[test]
+fn a_lookup_for_artists_that_fails_is_tried_once_more() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().refs_status = Some(500);
+    rig.send(search(7));
+    rig.until(|seen| {
+        logs(seen)
+            .iter()
+            .any(|l| l.contains("artist references failed"))
+    });
+    rig.link.0.lock().unwrap().refs_status = None;
+    let out = rig.drain(ARTIST_RETRY_PAUSE + Duration::from_millis(500));
+    assert_eq!(pairs(&out).len(), 2, "{out:?}");
+}

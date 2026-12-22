@@ -14,7 +14,7 @@ use banana_core::discord::{DiscordCard, LineOrder, SmallImage};
 use banana_core::ids::{AccountId, CatalogId, LocalId, TrackIdentity};
 use banana_core::queue::RepeatMode;
 use banana_core::session::ResumeState;
-use banana_core::sound::{EqPreset, Normalization, SoundSettings};
+use banana_core::sound::{AppleEqualizer, EqPreset, Normalization, SoundSettings};
 use banana_core::track::{PlainText, TrackMeta};
 use std::time::Instant;
 
@@ -180,6 +180,7 @@ fn the_equalizer_curve_and_normalization_survive_a_restart() {
             eq_on: true,
             preset: EqPreset::Custom,
             custom: [4, 3, 2, 1, 0, -1, -2, -3, -4, 12],
+            apple_eq: AppleEqualizer::Off,
             normalization: Normalization::Album,
             crossfade: true,
             crossfade_secs: 9,
@@ -190,6 +191,7 @@ fn the_equalizer_curve_and_normalization_survive_a_restart() {
     let raw = String::from_utf8(backend.read().unwrap().unwrap()).unwrap();
     assert!(raw.contains("\"eqOn\":true"), "{raw}");
     assert!(raw.contains("\"preset\":\"custom\""), "{raw}");
+    assert!(raw.contains("\"appleEq\":\"off\""), "{raw}");
     assert!(raw.contains("\"normalization\":\"album\""), "{raw}");
     assert!(raw.contains("\"crossfade\":true"), "{raw}");
     assert!(raw.contains("\"crossfadeSecs\":9"), "{raw}");

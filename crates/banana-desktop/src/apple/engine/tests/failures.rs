@@ -205,3 +205,297 @@ fn a_refused_play_after_a_restricted_queue_changes_nothing_and_logs_the_web_flag
     );
     assert!(helper.take().is_empty());
 }
+
+/// The song after a1 is loaded and its play is on the way.
+fn next_song(t: u64, position_ms: u32) -> (AppleEngine, FakeHelper) {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(t),
+        window(2, Some(slot(2, "a2")), [None, None], true, position_ms),
+        &mut helper,
+    );
+    helper.take();
+    (engine, helper)
+}
+
+fn answered(message: &str, id: u32) -> Notice {
+    Notice::Event(Received {
+        event: Event::Error(HelperError {
+            code: ErrorCode::PlaybackFailed,
+            message: message.into(),
+        }),
+        reply_to: Some(id),
+    })
+}
+
+fn code_line(code: &str, played: bool, again: bool) -> EngineOut {
+    EngineOut::Failure {
+        code: code.into(),
+        played,
+        again,
+    }
+}
+
+const LOADING: [PlayerReport; 1] = [PlayerReport::Loading {
+    entry: EntryId::from_raw(2),
+}];
+
+fn gave_up(reason: UnavailableReason) -> [PlayerReport; 1] {
+    [PlayerReport::Failed {
+        entry: entry(2),
+        reason,
+    }]
+}
+
+#[test]
+fn a_song_that_fails_for_no_known_reason_is_loaded_once_more_and_plays() {
+    for message in [
+        "MEDIA_SESSION: unknown",
+        "NETWORK_ERROR: network",
+        "unknown",
+    ] {
+        let (mut engine, mut helper) = next_song(1_000, 0);
+        let out = engine.notice(ms(2_000), failed(message), &mut helper);
+        assert_eq!(reports(&out), LOADING, "loading, not failed");
+        assert_eq!(helper.take(), ["pause", "target a2 0 playing"]);
+        // The same failure told a second time, and what the player says meanwhile, change nothing.
+        for notice in [
+            failed(message),
+            now_playing("a2"),
+            state(Playback::Playing),
+            state(Playback::Ended),
+            time(50.0),
+        ] {
+            assert!(reports(&engine.notice(ms(2_100), notice, &mut helper)).is_empty());
+        }
+        engine.tick(ms(2_900), &mut helper);
+        assert!(helper.take().is_empty(), "a short wait first");
+        engine.tick(ms(3_000), &mut helper);
+        assert_eq!(
+            helper.take(),
+            ["target a2 0 playing", "setQueue a2", "play"]
+        );
+        engine.notice(ms(3_500), now_playing("a2"), &mut helper);
+        let out = engine.notice(ms(3_600), state(Playback::Playing), &mut helper);
+        assert_eq!(reports(&out), [PlayerReport::Started { entry: entry(2) }]);
+        engine.tick(ms(60_000), &mut helper);
+        assert!(helper.take().is_empty(), "nothing more to do");
+    }
+}
+
+#[test]
+fn a_second_failure_shows_the_message_and_retry_loads_the_song_again() {
+    let (mut engine, mut helper) = next_song(1_000, 0);
+    let out = engine.notice(ms(2_000), failed("MEDIA_SESSION: unknown"), &mut helper);
+    assert!(out.contains(&code_line("MEDIA_SESSION", false, true)));
+    engine.tick(ms(3_000), &mut helper);
+    helper.take();
+    let out = engine.notice(ms(4_000), failed("MEDIA_SESSION: unknown"), &mut helper);
+    assert!(out.contains(&code_line("MEDIA_SESSION", false, false)));
+    assert_eq!(reports(&out), gave_up(UnavailableReason::Unknown));
+    assert_eq!(helper.take(), ["pause", "target a2 0 stopped"]);
+    engine.tick(ms(60_000), &mut helper);
+    assert!(helper.take().is_empty(), "no loop");
+    // Retry: the song is loaded, since the player may have none. The turn has had its automatic try.
+    engine.player(ms(61_000), PlayerCommand::Play, &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a2 0 playing", "setQueue a2", "play"]
+    );
+    let out = engine.notice(ms(62_000), failed("MEDIA_SESSION: unknown"), &mut helper);
+    assert_eq!(reports(&out), gave_up(UnavailableReason::Unknown));
+}
+
+#[test]
+fn a_song_that_stops_in_the_middle_goes_on_from_there() {
+    let (mut engine, mut helper) = next_song(1_000, 0);
+    engine.notice(ms(1_500), now_playing("a2"), &mut helper);
+    engine.notice(ms(1_600), state(Playback::Playing), &mut helper);
+    engine.notice(ms(60_000), time(58.0), &mut helper);
+    helper.take();
+    let out = engine.notice(ms(61_000), failed("NETWORK_ERROR: network"), &mut helper);
+    assert_eq!(reports(&out), LOADING);
+    assert!(out.contains(&code_line("NETWORK_ERROR", true, true)));
+    helper.take();
+    // A seek during the wait only moves the place it starts from.
+    engine.player(
+        ms(61_200),
+        PlayerCommand::Seek {
+            position_ms: 70_000,
+        },
+        &mut helper,
+    );
+    assert_eq!(helper.take(), ["target a2 70 playing"]);
+    engine.tick(ms(62_000), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a2 70 playing", "setQueue a2", "seek 70", "play"]
+    );
+    // The new load starts at 0 before its seek lands: the position does not jump back.
+    engine.notice(ms(62_100), now_playing("a2"), &mut helper);
+    assert!(reports(&engine.notice(ms(62_200), time(0.1), &mut helper)).is_empty());
+    let out = engine.notice(ms(62_500), state(Playback::Playing), &mut helper);
+    assert_eq!(reports(&out), [PlayerReport::Started { entry: entry(2) }]);
+}
+
+#[test]
+fn failures_with_a_known_reason_are_not_tried_again() {
+    for (message, reason) in [
+        (
+            "CONTENT_RESTRICTED: restricted",
+            UnavailableReason::Restricted,
+        ),
+        (
+            "SUBSCRIPTION_ERROR: subscription",
+            UnavailableReason::SubscriptionInactive,
+        ),
+        (
+            "TOKEN_EXPIRED: authorization",
+            UnavailableReason::AuthorizationExpired,
+        ),
+        ("GEO_BLOCK: storefront", UnavailableReason::NotInStorefront),
+    ] {
+        let (mut engine, mut helper) = next_song(1_000, 0);
+        let out = engine.notice(ms(2_000), failed(message), &mut helper);
+        assert_eq!(reports(&out), gave_up(reason), "{message}");
+        helper.take();
+        engine.tick(ms(5_000), &mut helper);
+        assert!(helper.take().is_empty(), "{message}");
+        // Also when it comes out while the song waits for its second try.
+        let (mut engine, mut helper) = next_song(1_000, 0);
+        engine.notice(ms(2_000), failed("unknown"), &mut helper);
+        let out = engine.notice(ms(2_100), failed(message), &mut helper);
+        assert_eq!(reports(&out), gave_up(reason), "{message}");
+        helper.take();
+        engine.tick(ms(5_000), &mut helper);
+        assert!(helper.take().is_empty(), "{message}");
+    }
+}
+
+#[test]
+fn pause_stop_another_song_and_the_time_limit_end_the_wait() {
+    // Pause: nothing starts by itself, and Play loads the song.
+    let (mut engine, mut helper) = next_song(1_000, 0);
+    engine.notice(ms(2_000), failed("unknown"), &mut helper);
+    engine.player(ms(2_200), PlayerCommand::Pause, &mut helper);
+    helper.take();
+    engine.tick(ms(5_000), &mut helper);
+    assert!(helper.take().is_empty());
+    engine.player(ms(6_000), PlayerCommand::Play, &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a2 0 playing", "setQueue a2", "play"]
+    );
+    // Stop.
+    let (mut engine, mut helper) = next_song(1_000, 0);
+    engine.notice(ms(2_000), failed("unknown"), &mut helper);
+    engine.player(ms(2_200), PlayerCommand::ResetSession, &mut helper);
+    helper.take();
+    engine.tick(ms(5_000), &mut helper);
+    assert!(helper.take().is_empty());
+    // Another song: only that one is loaded, and it has a try of its own.
+    let (mut engine, mut helper) = next_song(1_000, 0);
+    engine.notice(ms(2_000), failed("unknown"), &mut helper);
+    engine.player(
+        ms(2_200),
+        window(3, Some(slot(3, "a3")), [None, None], true, 0),
+        &mut helper,
+    );
+    helper.take();
+    engine.tick(ms(5_000), &mut helper);
+    assert!(helper.take().is_empty());
+    let out = engine.notice(ms(5_100), failed("unknown"), &mut helper);
+    assert_eq!(reports(&out), [PlayerReport::Loading { entry: entry(3) }]);
+    // The 30 seconds of a start count from the first try.
+    let (mut engine, mut helper) = next_song(1_000, 0);
+    engine.notice(ms(30_500), failed("unknown"), &mut helper);
+    helper.take();
+    let out = engine.tick(ms(31_100), &mut helper);
+    assert_eq!(
+        reports(&out),
+        [PlayerReport::Paused {
+            entry: entry(2),
+            position_ms: 0
+        }]
+    );
+    assert_eq!(helper.take(), ["pause", "target a2 0 stopped"]);
+    engine.tick(ms(40_000), &mut helper);
+    assert!(helper.take().is_empty());
+}
+
+/// A song that waits while the helper restarts is loaded once, when it is back.
+#[test]
+fn a_restart_of_the_helper_during_the_wait_loads_the_song_once() {
+    let (mut engine, mut helper) = next_song(1_000, 0);
+    engine.notice(ms(2_000), failed("unknown"), &mut helper);
+    engine.notice(ms(2_100), Notice::Status(Status::Recovering), &mut helper);
+    helper.take();
+    engine.notice(ms(2_500), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a2 0 playing", "setQueue a2", "play"]
+    );
+    engine.tick(ms(9_000), &mut helper);
+    assert!(helper.take().is_empty());
+}
+
+/// The answer to a command of the song before must not be taken for a failure of this one.
+#[test]
+fn a_late_answer_about_the_song_before_does_not_fail_this_one() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(ms(500), PlayerCommand::Pause, &mut helper);
+    engine.player(ms(600), PlayerCommand::Play, &mut helper);
+    let old = helper.last_id;
+    engine.player(
+        ms(1_000),
+        window(2, Some(slot(2, "a2")), [None, None], true, 0),
+        &mut helper,
+    );
+    helper.take();
+    for message in ["AbortError", "CONTENT_RESTRICTED: restricted"] {
+        let out = engine.notice(ms(1_100), answered(message, old), &mut helper);
+        assert!(reports(&out).is_empty(), "{message}: {out:?}");
+        assert!(helper.take().is_empty(), "{message}");
+    }
+    // An answer to its own play is about it.
+    let own = helper.last_id;
+    let out = engine.notice(ms(1_200), answered("AbortError", own), &mut helper);
+    assert_eq!(reports(&out), LOADING);
+    // After the second load the answers to the first one are old too.
+    engine.tick(ms(2_200), &mut helper);
+    helper.take();
+    let out = engine.notice(ms(2_300), answered("AbortError", own), &mut helper);
+    assert!(reports(&out).is_empty());
+    // The end of the sign in concerns every song.
+    let out = engine.notice(
+        ms(2_400),
+        answered("TOKEN_EXPIRED: authorization", old),
+        &mut helper,
+    );
+    assert_eq!(
+        reports(&out),
+        gave_up(UnavailableReason::AuthorizationExpired)
+    );
+}
+
+#[test]
+fn the_log_gets_a_short_code_and_nothing_else_of_the_message() {
+    for (message, code) in [
+        ("MEDIA_SESSION: unknown", "MEDIA_SESSION"),
+        (
+            "CONTENT_RESTRICTED: restricted [web restrictions flag on]",
+            "CONTENT_RESTRICTED",
+        ),
+        ("AbortError", "AbortError"),
+        ("network", "network"),
+        ("unknown", "none"),
+        ("", "none"),
+        ("Walk by Pantera failed", "none"),
+        ("1440837096: x", "none"),
+        ("A1440837096: x", "none"),
+        ("eyJhbGciOiJFUzI1NiJ9.x.y", "none"),
+        ("https://example.com/a: x", "none"),
+    ] {
+        assert_eq!(failure_code(message), code, "{message}");
+    }
+}

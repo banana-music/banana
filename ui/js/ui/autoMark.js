@@ -1,4 +1,4 @@
-/* The mark of an Up next song that Banana added by itself (Autoplay or a search pick's related songs): a small sparkle
+/* The mark of an Up next song that Autoplay added: a small sparkle
    after the artist, and a tooltip over the row after a short wait on hover or keyboard focus. The tooltip sits on <body>,
    so neither the list's scroll area nor the panel's edge can cut it. */
 import {store} from '../state.js';
