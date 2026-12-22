@@ -1421,7 +1421,7 @@ fn without_the_apple_helper_and_without_folders_the_app_stays_in_demo_and_shows_
 
 // ---- The equalizer and loudness choices on the core thread ----------------
 
-use banana_core::sound::{EqPreset, Loudness, Normalization, SoundSettings};
+use banana_core::sound::{AppleEqualizer, EqPreset, Loudness, Normalization, SoundSettings};
 use banana_playback::{EngineError, EngineKind, PlaybackEngine};
 use banana_store::{PrefsBackend, load_prefs};
 
@@ -1508,7 +1508,7 @@ fn the_sound_choices_reach_the_engine_are_saved_and_come_back_after_a_restart() 
         start_sound_core(&scratch, Preferences::default(), store.clone(), log.clone());
     core.send(ui_frame(
         "setSound",
-        json!({"eqOn": true, "preset": "jazz", "normalization": "album", "crossfade": true, "crossfadeSecs": 4}),
+        json!({"eqOn": true, "preset": "jazz", "appleEq": true, "normalization": "album", "crossfade": true, "crossfadeSecs": 4}),
     ))
     .unwrap();
     let settings = wait_settings(&events, |s| s.sound.eq_on);
@@ -1524,6 +1524,7 @@ fn the_sound_choices_reach_the_engine_are_saved_and_come_back_after_a_restart() 
         eq_on: true,
         preset: EqPreset::Jazz,
         custom: [0; 10],
+        apple_eq: AppleEqualizer::On,
         normalization: Normalization::Album,
         crossfade: true,
         crossfade_secs: 4,

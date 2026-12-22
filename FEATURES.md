@@ -104,6 +104,7 @@
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
 - Take an Apple Music favorite back with Unlike or Unfollow.
+- Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
 - Open the original track on SoundCloud.
