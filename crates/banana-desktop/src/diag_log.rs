@@ -1,5 +1,6 @@
 //! A small log file for what the window thread does about its web view: slow answers, rebuilds, WebView2 process
-//! failures and the reason for a forced exit. A release build has no console, so without this file nothing would be
+//! failures and the reason for a forced exit. The Apple Music worker adds why a list or a cover failed
+//! (apple/wiring.rs). A release build has no console, so without this file nothing would be
 //! left to read after a failure.
 //!
 //! The file is `logs\webview.log` in Banana's data folder (`%LOCALAPPDATA%\Banana`). Once it passes

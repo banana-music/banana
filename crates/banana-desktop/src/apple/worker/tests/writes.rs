@@ -152,6 +152,7 @@ fn a_new_playlist_and_saves_are_sent_once_and_stay_unknown_without_an_answer() {
             (None, Told::Added),
             (Some(403), Told::Refused),
             (Some(429), Told::AppleBusy),
+            (Some(408), Told::Unconfirmed),
             (Some(500), Told::Unconfirmed),
             (Some(0), Told::Unconfirmed),
         ] {

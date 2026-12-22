@@ -158,6 +158,9 @@ pub const APPLE_HIRES_REQUESTS: usize = 8;
 /// What the Apple worker reports back.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppleEvent {
+    /// The evidence of the sign-in that is still running, read again: the listener's library changed. It is only remembered, for
+    /// the comparison after the next restart of the helper. The worker sends it under strict rules, see its `refresh` module.
+    AccountRefreshed(AccountEvidence),
     /// From the Apple engine, about an item it was given.
     Report(PlayerReport),
     Status {
@@ -534,9 +537,10 @@ impl Router {
             | PlayerReport::Failed { entry, .. } => self.apple.active == Some(*entry),
             // Only when the supervisor gave up or a restore was dropped; nothing to restart while no Apple item plays.
             PlayerReport::EngineRestarted => self.apple.active.is_some(),
-            PlayerReport::Ready | PlayerReport::Duration { .. } | PlayerReport::Sound { .. } => {
-                false
-            }
+            PlayerReport::Ready
+            | PlayerReport::Crossfade { .. }
+            | PlayerReport::Duration { .. }
+            | PlayerReport::Sound { .. } => false,
         };
         if !accepted {
             return Vec::new();

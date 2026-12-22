@@ -126,7 +126,10 @@ pub(super) fn library_song_from(obj: &Map<String, Value>) -> Option<LibrarySong>
     let library_id = LibraryId::new(id).ok()?;
     let attrs = obj.get("attributes").and_then(Value::as_object)?;
     let title = clean_required(attrs, "name")?;
-    let artist = clean_required(attrs, "artistName")?;
+    // An upload may name no artist. The song is still the listener's, so it is listed with an empty one.
+    let artist = clean_optional(attrs, "artistName")
+        .ok()?
+        .unwrap_or_else(|| clean_text(""));
     let album = clean_optional(attrs, "albumName").ok()?;
     let duration_ms = optional_duration(attrs).ok()?;
     let in_favorites = optional_bool_field(attrs, "inFavorites").ok()?;

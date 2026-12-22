@@ -546,11 +546,14 @@ impl Browse {
         }
     }
 
+    /// Genre references stay: a genre is one of Apple's few public catalog ids, and the page reads each genre's chart as a
+    /// list of its own, which would push the genres list and every reference in it out. They end with the account.
     pub(super) fn drop_detail_refs(&mut self, owner: &BrowseCollectionKey, owner_scope: u64) {
         let stale: Vec<String> = self
             .detail_refs
             .iter()
             .filter(|(_, r)| &r.owner == owner && r.owner_scope == owner_scope)
+            .filter(|(_, r)| !matches!(r.target, DetailTarget::Genre(_)))
             .map(|(name, _)| name.clone())
             .collect();
         for name in stale {

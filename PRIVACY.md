@@ -1,8 +1,16 @@
 # Banana Privacy Policy
 
-Last updated: December 21, 2026
+Last updated: December 22, 2026
 
 This policy explains what the Banana app does with information. It describes the Banana source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
+
+## Coming changes
+
+Banana has no public release yet. It plans the changes below. They are not in effect yet, and each one takes effect when its code lands in this repository.
+
+- **Apple Music account changes:** while Apple Music is connected, changing a playlist's order will read the whole playlist and send Apple its full song list in the new order. This will happen only when you choose it.
+- **Apple Music reading:** opening Liked songs while signed in to Apple Music will read your Favorite Songs playlist and your library playlist list. The songs stay in memory.
+- **SoundCloud account library:** if you connect the SoundCloud add-on and sign in, the add-on will send your SoundCloud session to SoundCloud's own API over HTTPS to read your liked songs, playlists (including private ones), liked playlists and followed artists, and show them in Banana. The lists stay in memory, and nothing is liked, followed or changed on SoundCloud.
 
 ## Who runs Banana
 
@@ -15,9 +23,9 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 ## The short version
 
 - Banana runs on your device and has no Banana servers or accounts that collect data. It has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
-- Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. Its window also uses browser web storage while it runs.
-- Banana talks to other services only for features you use. The main ones are Apple for Apple Music when its helper is installed, SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an add-on you installed.
-- Discord sharing is off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
+- Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. That includes your likes, playlists and play counts, so they are there the next time you open Banana.
+- Banana contacts other services for its features. With the Apple Music helper installed, every start of Banana loads Apple's music page and MusicKit and tests the web player token with Apple, even before you sign in. Google's Widevine component updater can also be contacted. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics if you turn them on, GitHub for optional add-ons, and services you reach through an installed add-on.
+- Discord sharing and online lyrics are off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
 
@@ -25,23 +33,26 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 
 | File or folder | What it holds |
 | --- | --- |
-| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord switch and whether the first-run tour was dismissed. |
+| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord and online lyrics switches, whether the first-run tour was dismissed and the genres you set on playlists. |
+| `mini-window.json` | The position and size of the mini player window. |
 | `library.json` | The music folder paths you added, up to 16. |
+| `listener.json` and `listener.backup.json` | What you made in Banana: likes, playlists and playlist folders, followed artists, recently played local songs, play counts, page settings such as theme, accent, zoom and the service songs play from, sort orders and the layout of the window. The second file is an older copy, used if the first is damaged. A damaged file is kept beside them with `.damaged` at the end of its name. |
 | `library-cache.json` | A scan cache: file paths, file sizes and modification times, tags read from your files (title, album, artist, genre, release date, track and disc numbers, duration), cover references and counts of skipped files. |
 | `art\` | Cached cover images taken from your files or their folders. Banana does not look up local covers online. The cache is capped at about 512 MB. |
 | `playback.json` | Resume state when you leave Resume on: the current local song ID, its position, upcoming local song IDs, shuffle and repeat. Turning Resume off asks Banana to delete this file; if removal fails, it can remain until you delete it. |
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud and Spotify sign-in windows. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
-| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including a persistent browser session that can keep an Apple Music sign-in. |
+| `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. |
 
-While the interface is open, the page uses browser web storage: `localStorage` and `sessionStorage`. The interface runs WebView2 in InPrivate mode, so treat these keys as web storage used while the view runs. Whether any of it survives a full quit has not been measured here, and Banana does not promise that it does.
+`listener.json` holds no sign-in, token, account name or list that a connected account returned. Local songs are saved by their Banana ID, which is made from the file's path. The path itself is not in this file. For a song you liked from Apple Music it holds the catalogue ID, title, artist, album, duration and when you liked it. For a song you liked from SoundCloud it holds the public link, title, uploader, duration and when you liked it. Banana writes the file about a second after a change and when you quit, and does not send it anywhere.
 
-- `localStorage` key `banana.ui.v1` can hold page settings such as theme, accent, zoom, layout and playback preferences; liked local song IDs; Apple like records you created (catalogue ID, title, artist, album, duration and when you liked it); SoundCloud like records you created (public link, title, uploader, duration and when you liked it, with no album); followed artists; recently played items; play counts and per-song play counts; local playlists, playlist folders, sort order and sidebar state; and the saved resume hint used by the page.
+While the interface is open, the page also uses browser web storage. The interface runs WebView2 in InPrivate mode, so this storage is gone after you quit.
+
 - `localStorage` key `banana.sleepTimer.v1` holds a sleep timer while one is active, so the page can restore it while its web storage remains. Banana removes it when the timer ends or is cancelled.
 - `sessionStorage` key `banana.appleSaved.v1` holds Apple playlists you saved for the current app window and is cleared when that window closes.
 
-The profile folder is removed when you delete `%LOCALAPPDATA%\Banana`; any data WebView2 keeps there goes with it.
+The profile folders are removed when you delete `%LOCALAPPDATA%\Banana`; any data WebView2 or the Apple helper keeps there goes with it.
 
 If you turn on **Open Banana when Windows starts**, Banana writes its executable path to the per-user Windows registry value `Banana` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Turning the switch off deletes that value. Banana records it nowhere else.
 
@@ -53,19 +64,28 @@ Banana only reads your music files. It does not edit them.
 
 Banana passes the current track's title, artist, album, duration and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them. Banana makes no internet request for this.
 
+### Online lyrics (LRCLIB)
+
+**Find lyrics online** in Settings is off by default. When it is on and lyrics are on screen, or the Discord card shows live lyrics, Banana asks [LRCLIB](https://lrclib.net) about the song that is playing if it has no lyrics of its own. It does so after about two seconds of playback and sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
+
+Turning the switch off before then means nothing is sent. So does closing lyrics, unless the Discord card shows live lyrics; then closing them does not stop the lookup, but turning off Discord status or Live lyrics does. A request already on its way cannot be taken back.
+
+Banana does not send file paths or file names, and does not look up a local file whose tags lack a title or an artist. It does not look up a SoundCloud set, and private SoundCloud links cannot be added to Banana. Lyrics from LRCLIB are kept in memory until Banana closes. They are not written to disk or to the log. LRCLIB's handling of requests is its own; Banana does not control it.
+
 ## How to delete this information
 
 1. While Banana is open, turn off **Open Banana when Windows starts** if it is on, so Windows does not open Banana again at your next sign-in.
 2. While Banana is open, use **Uninstall** in Settings for each add-on you want removed. Uninstall stops the add-on and attempts to delete its add-on folder and its AppContainer sandbox data. Either step can fail and leave files behind.
 3. Use **Clear cache** if you want cached artwork removed now, and turn off **Discord** and **Resume** if you want those stopped. Turning off Resume asks Banana to delete `playback.json`.
-4. Quit Banana, then delete `%LOCALAPPDATA%\Banana`.
+4. Quit Banana, then delete `%LOCALAPPDATA%\Banana`. To remove only your likes, playlists, play counts and page settings, delete the files in it whose names start with `listener` instead.
 5. Check for leftovers:
    - If the startup switch was on and the value `Banana` is still under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, delete it there.
    - Check `%LOCALAPPDATA%\Banana\addons` and `%LOCALAPPDATA%\Packages` for an add-on folder or `Banana.Addon.<id>` package data that Uninstall could not remove.
    - If Spotify sign-in failed or Banana crashed during it, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin` can remain. Delete it after Banana has quit.
    - If SoundCloud sign-in cleanup failed or Banana crashed, delete `%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin` after Banana quits. To remove a saved SoundCloud sign-in that Banana could not delete, remove `Banana.Addon.soundcloud-web.Session` in Windows Credential Manager.
+   - If you opened an Apple Music library playlist, Banana stored a random key for playlist genres in Windows Credential Manager. Remove `Banana.PlaylistGenre.v1` there.
    - If anyone ran `banana-musickit-token`, remove the Apple developer token it stored in Windows Credential Manager with `banana-musickit-token --remove` or through Windows Credential Manager.
-   - If Apple Music kept a sign-in you want removed, sign out in Banana or delete `%LOCALAPPDATA%\Banana\apple-player` after quitting.
+   - Signing out in Banana clears the Apple helper's cookies and local storage. If a sign-in still remains, delete `%LOCALAPPDATA%\Banana\apple-player` after quitting.
    - If a failed Spotify sign-in window opened in your default browser instead, its cookies and site data are in your browser's profile, which Banana does not control or clean. Clear them through your browser.
 
 If you only need to remove one thing, **Clear cache** deletes cached artwork, **Disconnect** or **Uninstall** handles an add-on, and the **Resume** and **Discord** switches stop those features. If removing `playback.json` fails when you turn Resume off, delete it with the data folder after quitting.
@@ -115,7 +135,9 @@ The add-on, not Banana, completes the sign-in and keeps the resulting Spotify si
 
 The Discord switch is optional and off by default. It works only in a build that includes a Discord application ID; otherwise Settings shows it as unavailable.
 
-When the switch is on and Discord is running on the same PC, Banana sends the current song to the Discord app through Discord's local named pipe. The information is the song title, artist, album, whether it is playing or paused, and the playback position and length used to draw a time bar. Banana makes no internet request for this and sends no Banana account, token, library or history. When nothing is playing, or you turn the switch off, Banana clears the activity. This version sends no cover art and no links.
+When the switch is on and Discord is running on the same PC, Banana sends the current song to the Discord app through Discord's local named pipe. The information is the song title, artist, album, whether it is playing or paused, and the playback position and length used to draw a time bar. Depending on your choices under Settings > Integrations, it also includes the public web address of the album cover or artist picture at Apple or SoundCloud, which Discord then downloads, the address of Banana's logo on GitHub, and buttons that link to Banana's page and to the song's public page or a search for its title and artist. Banana makes no internet request of its own for this and sends no Banana account, token, library or history. When nothing is playing, or you turn the switch off, Banana clears the activity.
+
+**Live lyrics** is a further switch, off by default. With it on, lines from timed lyrics of the song playing appear on your Discord profile, where others who can see your activity can read them. If **Find lyrics online** is also on, a song that has no lyrics of its own is then looked up on LRCLIB while it plays, even with lyrics closed in Banana and even when Discord is not running.
 
 Discord receives that information on your PC and may share it according to your Discord activity settings and Discord's privacy policy. Banana does not control what Discord does with it. Turning the switch off stops further updates.
 
@@ -127,7 +149,9 @@ Banana displays its interface, the SoundCloud widget and the SoundCloud and Spot
 
 The Apple Music integration is on. When the helper is installed next to the app, Banana starts it at startup; without the helper, the Apple side reports that it is not installed. The helper is a hidden Electron window that loads Apple's MusicKit JS and talks to Apple's music hosts. It uses the developer token that Apple's own web player sends to visitors, and falls back to a token stored in Windows Credential Manager if one was saved.
 
-When you search, browse, sign in to Apple Music, like an Apple Music song or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Apple also receives normal network request information such as your IP address and client details. Apple covers stay in memory in the art store. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
+With the helper installed, every start of Banana loads Apple's music page and MusicKit and tests that web player token with Apple, even before you sign in. Apple receives normal request information for these requests, such as your IP address and client details. The helper can also contact Google's Widevine component updater to download or update the playback component.
+
+When you search, browse, sign in to Apple Music, like an Apple Music song or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Apple covers stay in memory in the art store. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
 
 While Apple Music is connected, liking an Apple Music song in Banana also adds it to the favorites of your Apple Music account. Banana sends the song's catalogue ID, only when you like it and only for that song. If Apple's answer does not come, Banana asks Apple once whether the song is in your favorites. Likes you made before are not sent. When you unlike an Apple Music song in Banana, Banana also asks Apple to remove it from those favorites, in the same way: only on your click, only that song, and with one look afterwards if no answer comes. Undoing a like of several songs changes only Banana. Signing out, restarting or losing Banana's data removes nothing from your Apple Music account.
 
@@ -144,7 +168,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 - **Banana:** no Banana account or sign-in exists.
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in.
 - **Spotify:** only through the optional Spotify add-on and its sign-in window described above. The add-on holds any sign-in it stores.
-- **Apple Music:** when the helper is installed, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
+- **Apple Music:** when the helper is installed, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.
 - **GitHub:** no sign-in. Add-on downloads and update checks send no GitHub account token.
 
@@ -171,11 +195,12 @@ These links open the privacy policies of the services named in this policy. They
 - [Spotify Privacy Policy](https://www.spotify.com/legal/privacy-policy/)
 - [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 - [Discord Privacy Policy](https://discord.com/privacy)
+- [LRCLIB](https://lrclib.net), the lyrics service's own website
 - [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)
 
 ## Changes to this policy
 
-Banana is early software, so its data practices can change as features change. Material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
+Banana is early software, so its data practices can change as features change. Until Banana's first public release, a change to this policy is posted in this file together with the version of the code that makes it, and takes effect then. From the first public release on, material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
 
 ## Contact
 
