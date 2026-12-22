@@ -14,6 +14,7 @@
 
 ## Playing music
 - Adjust the volume or press M to mute and unmute.
+- Click an artist's name in the player bar, Now playing or Up next to open their page, when Banana has one.
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
