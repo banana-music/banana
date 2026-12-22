@@ -248,6 +248,8 @@ export function toggleLike(id) {
  if (!slot) return;
  // Apple Music's answer brings its own message.
  const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: redrawLiked});
+ // With too many likes waiting nothing was asked, so a favorite at Apple still fills the heart.
+ if (!on && !apple) drawHearts();
  toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
   : 'Removed from Liked songs' + (apple ? '. Asking Apple Music too.' : ''));
 }

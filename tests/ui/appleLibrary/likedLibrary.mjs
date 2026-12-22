@@ -9,7 +9,7 @@ const { S, listenerDocument, song } = await import('../../../ui/js/state.js');
 const { likeCurrentShortcut, setLiked, toggleLike, songMenuItems } = await import('../../../ui/js/actions.js');
 const { heartBtn } = await import('../../../ui/js/views/shared.js');
 const { headHtml } = await import('../../../ui/js/player/fullscreen.js');
-const { resetFavorites, isAppleFavorite } = await import('../../../ui/js/appleFavorites.js');
+const { FAV, FAVORITES_WAITING, resetFavorites, isAppleFavorite } = await import('../../../ui/js/appleFavorites.js');
 
 // ---------- Liked songs: the switch from Apple Music Favorites to the Apple Music library ----------
 
@@ -329,6 +329,25 @@ test('a request that cannot leave keeps the heart, and a song liked in both plac
  assert.equal(isAppleFavorite(song(sidOf(2))), false);
  resetFavorites();
  status('notInstalled');
+});
+
+test('an unlike that finds too many likes waiting leaves the heart of a favorite filled, as the next click removes the favorite', () => {
+ const apple = libraryWithFavorites();
+ favorites([1, 2], { total: 2 });
+ const id = sidOf(1);
+ setLiked(id, true);
+ const attrs = { 'aria-pressed': 'true' }, real = document.querySelectorAll;
+ const heart = { dataset: { id }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false }, getAttribute: k => attrs[k] ?? null, setAttribute: (k, v) => { attrs[k] = v; } };
+ document.querySelectorAll = sel => sel.startsWith('.heart[data-like-key') ? [heart] : [];
+ const group = { left: Infinity, jobs: [], ids: [], session: '' };
+ FAV.waiting = Array.from({ length: FAVORITES_WAITING }, (_, i) => ({ id: 'x' + i, catalog: 'x' + i, on: true, like: {}, group }));
+ try {
+  toggleLike(id);
+  assert.equal(setLiked(id, false), false, 'the like in Banana is gone');
+  assert.equal(attrs['aria-pressed'], 'true');
+  assert.match(attrs['aria-label'], /^Remove /);
+  assert.deepEqual(apple.sent, []);
+ } finally { document.querySelectorAll = real; resetFavorites(); status('signedOut'); }
 });
 
 test('the players, the L key and the menu of the Favorites list go by the same rule as the library', () => {
