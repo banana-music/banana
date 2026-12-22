@@ -5,6 +5,7 @@ import {APPLE_ID, identKey} from './logic/clean.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {go, route} from './router.js';
 import {Lib} from './state.js';
+import {linkRowArtists} from './views/appleBrowse.js';
 import {renderView} from './views/index.js';
 
 /* ---------- Apple Music artist pages in the page ----------
@@ -154,6 +155,7 @@ export function onAppleArtistFailed(p) {
 export function onAppleTrackArtists(p) {
  if (!appleConnected()) return;
  let changed = false;
+ const linked = new Set();
  for (const {id, artists} of cleanTrackArtists(p)) {
   // An artist the host named again is open to ask for again: a page that ended as out of date starts over.
   for (const c of artists) {
@@ -168,7 +170,9 @@ export function onAppleTrackArtists(p) {
   if (!s || !s.apple) continue;
   const key = artists.map(c => c.id + '=' + (c.name || '')).join('|');
   if (Array.isArray(s.appleArtists) && s.appleArtists.map(c => c.id + '=' + (c.name || '')).join('|') === key) continue;
-  s.appleArtists = artists; changed = true;
+  s.appleArtists = artists; changed = true; linked.add(sid);
  }
- if (changed) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
+ if (!changed) return;
+ onPlayerChange({repaintOnly: true});
+ if (route.name === 'library' || route.name === 'liked') linkRowArtists(linked); else repaintLinks();
 }

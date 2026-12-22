@@ -12,7 +12,7 @@ import {FAVORITES_FRESH_MS, BROWSE_FOLLOW_MS, BROWSE_TIMEOUT_MS, HOME_FOLLOW_MAX
 import {BROWSE_COUNT_REPAINT_MS, artItem, cardArt, cardToken, dropBrowse, itemKey, listRouteValid, onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState, onAppleDisconnected} from './browse/responses.js';
 import {PLAYED_LIMIT, actCollection, appleContextTarget, arrangedItems, itemMenu, noteApplePlayed, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu, openSavedPlaylist, playLoaded, playLoadedNow, removeApplePlaylist, rowStartOf, saveApplePlaylist, sidebarCard} from './browse/actions.js';
 
-export {AB, COL_LIMIT, HOME_FEEDS, LIST_MAX_PAGES, LIST_PAGE_ROWS, MAX_LIST_ITEMS, SIDEBAR_VIEW, browseOn, browseSupported, clearReg, colKey, colOf, homeOn, isStaleCode, likedLibraryOn, listRoute, openList, reg, viewOn};
+export {AB, COL_LIMIT, HOME_FEEDS, LIST_MAX_PAGES, LIST_PAGE_ROWS, MAX_LIST_ITEMS, SIDEBAR_VIEW, browseOn, browseSupported, clearReg, colKey, colOf, homeOn, isStaleCode, likedLibraryOn, listRoute, openList, reg, regOf, viewOn};
 export {appleSavedRecords};
 export {announce, announceLoading, pageRegion};
 export {FAVORITES_FRESH_MS, BROWSE_FOLLOW_MS, BROWSE_TIMEOUT_MS, HOME_FOLLOW_MAX_PAGES, HOME_GROUP_TARGET, LIBRARY_FIRST_TARGET, LIBRARY_FOLLOW_MAX_PAGES, RECOVERY_MAX_PAGES, SIDEBAR_MAX_PAGES, SIDEBAR_RETRIES, SIDEBAR_RETRY_MS, ensureCol, ensureHome, ensureLibrary, ensureLiked, followScroll, refreshLiked, request, requestCatalog, retryCol, retrySidebarPlaylists, syncAppleSidebar};

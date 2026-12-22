@@ -1,7 +1,7 @@
 import {appleOrderHint, appleReorderable} from '../appleReorder.js';
 import {AP} from '../apple.js';
 import {bigArtHtml} from '../appleHiRes.js';
-import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
+import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, regOf, viewOn} from '../appleBrowse.js';
 import {playlistGenreChip} from '../ui/playlistGenre.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError, browseWhy} from '../logic/appleText.js';
@@ -330,6 +330,13 @@ export const isTracksView = view => view === 'playlistTracks' || view === 'album
 function rowArtist(it, playable) {
  const s = playable && it.sid ? song(it.sid) : null;
  return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
+}
+/* The host names the artists of songs after their page. Their rows on Library and Liked songs get the links in place. */
+export function linkRowArtists(ids) {
+ for (const row of $('#view').querySelectorAll?.('.atable tr[data-ai]') || []) {
+  const item = ids.has(row.dataset.song) ? regOf(row)?.item : null, line = item && row.querySelector('.ar');
+  if (line && !line.contains(document.activeElement)) line.innerHTML = rowArtist(item, item.availability === 'playable');
+ }
 }
 export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) {
  const t = esc(it.track.title), playable = it.availability === 'playable';

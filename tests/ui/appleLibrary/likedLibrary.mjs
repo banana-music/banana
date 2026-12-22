@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   env, libLogic, AB, browse, router, go, back, view, browses, lastId, ALL, status, songRow, page, failed, titlesOf,
-  connectApple, openLibrary, openLiked, store, read
+  connectApple, onBridge, openLibrary, openLiked, store, read
 } from './fixture.mjs';
 const { selectionInfo, removeKind } = await import('../../../ui/js/batch.js');
 const { listenerDocument } = await import('../../../ui/js/state.js');
@@ -186,5 +186,23 @@ test('a next page adds its rows to the table on screen, unless the list is sorte
   assert.equal(added.length, 1, 'a sorted list is drawn again, in its order');
   assert.equal(titlesOf(view()).length, 75);
  } finally { v.querySelector = real; delete store.listSort.librarySongs; }
+ status('notInstalled');
+});
+
+test('artists the host names later become links in the rows on screen', () => {
+ connectApple(BOTH);
+ openLikedLibrary();
+ page(lastId('librarySongs'), 'librarySongs', [songRow(1, { pos: 0, identity: { catalog: '9001' } }), songRow(2, { pos: 1, identity: { catalog: '9002' } })], { total: 2 });
+ const v = env.el('#view'), before = view();
+ const rows = [...before.matchAll(/<tr [^>]*data-song="([^"]+)" data-ai="([^"]+)"/g)].map(([, sid, ai]) => {
+  const line = { contains: () => false, innerHTML: 'plain' };
+  return { dataset: { song: sid, ai }, line, querySelector: () => line };
+ });
+ const real = v.querySelectorAll;
+ v.querySelectorAll = sel => sel === '.atable tr[data-ai]' ? rows : [];
+ try { onBridge({ op: 'appleTrackArtists', payload: { tracks: [{ id: '9001', artist: '5765', artists: [{ id: '5765', name: 'Artist 1' }] }] } }); } finally { v.querySelectorAll = real; }
+ assert.match(rows[0].line.innerHTML, /<button class="textlink"[^>]*data-id="5765"[^>]*>Artist 1<\/button>/);
+ assert.equal(rows[1].line.innerHTML, 'plain');
+ assert.equal(view(), before, 'the page is not drawn again');
  status('notInstalled');
 });
