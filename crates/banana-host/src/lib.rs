@@ -890,6 +890,7 @@ impl Router {
                 }
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
+                outbound.extend(self.apple_browse_state());
                 outbound.extend(self.queue_art_messages());
                 if self.addons.enabled {
                     self.addons.requests.push(AddonRequest::Refresh);

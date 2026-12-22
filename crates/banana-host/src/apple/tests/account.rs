@@ -440,3 +440,29 @@ fn a_refresh_that_does_not_fit_the_sign_in_changes_nothing() {
     refreshed(&mut router, "us", Some("bb"));
     assert!(router.apple.evidence.is_none());
 }
+
+#[test]
+fn a_page_that_missed_the_connection_gets_it_with_the_settings() {
+    let (mut router, _) = router();
+    let ops = |router: &mut Router| -> Vec<String> {
+        json_out(&router.relay(Inbound::RequestSettings))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["op"].as_str().unwrap().to_owned())
+            .filter(|op| op.starts_with("apple"))
+            .collect()
+    };
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::Connected,
+        reason: None,
+    });
+    assert_eq!(ops(&mut router), ["appleStatus"], "nothing to read yet");
+    let state = browse_state(&mut router, 3, AppleBrowseEnabled::CONNECTED);
+    assert_eq!(ops(&mut router), ["appleStatus", "appleBrowseState"]);
+    // The same message as the first one: the page keeps what it read under this generation.
+    let again = json_out(&router.relay(Inbound::RequestSettings));
+    assert!(again.as_array().unwrap().contains(&json_out(&state)[0]));
+    router.relay(Inbound::AppleSignOut);
+    assert_eq!(ops(&mut router), ["appleStatus"], "not after a sign out");
+}
