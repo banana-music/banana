@@ -56,7 +56,7 @@ Both are `true` and must stay in sync; tests check that they agree. The `apple_h
 
 At startup, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides what this run can do. The helper can start only if both gates are on and the helper is found. It starts at once when a sign out is owed, or when its profile folder exists and `appleSignedIn` in `prefs.json` is not `false`. Otherwise `Waiting` in the same file shows signed out and starts it at the first Sign in, which goes out when the helper has said that nobody is signed in. Without the helper, the Settings card still shows its status in Demo mode, with sign-in, search and Apple items kept off.
 
-- **Finding the helper.** A release build looks for `apple-player\electron.exe` and `apple-player\app` next to `banana.exe`, and starts it only if every file there is the one it was packaged with ([windows-installer.md](windows-installer.md#the-apple-helper)). A debug build with the `apple-dev` feature uses `apps/apple-player` and the Electron build that `npm run setup` downloaded.
+- **Finding the helper.** A release build looks for `apple-player\BananaMusicPlayer.exe` and `apple-player\app` next to `banana.exe`, and starts it only if every file there is the one it was packaged with ([windows-installer.md](windows-installer.md#the-apple-helper)). A debug build with the `apple-dev` feature uses `apps/apple-player` and the Electron build that `npm run setup` downloaded.
 
 ## The developer token
 

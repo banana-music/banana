@@ -11,7 +11,12 @@ pub const WINDOW_CLASS: &str = "Banana.Main";
 pub const WINDOW_TITLE: &str = "Banana";
 /// What the Windows Volume mixer shows for the programs that play Apple Music and the SoundCloud widget.
 #[cfg(windows)]
-pub const MIXER_NAMES: [banana_win32::audio_sessions::HelperName; 2] = [
+pub const MIXER_NAMES: [banana_win32::audio_sessions::HelperName; 3] = [
+    banana_win32::audio_sessions::HelperName {
+        program: "BananaMusicPlayer.exe",
+        name: "Banana Music Player",
+    },
+    // The same player in a debug build with `apple-dev`.
     banana_win32::audio_sessions::HelperName {
         program: "electron.exe",
         name: "Banana Music Player",

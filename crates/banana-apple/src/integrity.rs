@@ -14,8 +14,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
-/// The executable every list must name.
-const EXECUTABLE: &str = "electron.exe";
+/// The packaged helper's program, which every list must name. `apps/apple-player/scripts/stage.mjs` gives it this name.
+pub const PROGRAM: &str = "BananaMusicPlayer.exe";
 
 /// Every file of the packaged helper with its SHA-256, by path relative to the helper folder, `/` separated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +50,7 @@ impl HelperFiles {
                 return None;
             }
         }
-        files.contains_key(EXECUTABLE).then_some(Self(files))
+        files.contains_key(PROGRAM).then_some(Self(files))
     }
 
     /// Checks `folder` against the list and returns the open files. Every file is opened first, without sharing write or delete
@@ -182,11 +182,11 @@ pub(crate) mod tests {
         }
     }
 
-    const PATHS: [&str; 3] = ["app/lib/a.js", "app/main.js", "electron.exe"];
+    const PATHS: [&str; 3] = ["app/lib/a.js", "app/main.js", PROGRAM];
 
     fn folder() -> (Folder, HelperFiles) {
         let folder = Folder::new(&[
-            ("electron.exe", b"exe"),
+            (PROGRAM, b"exe"),
             ("app/main.js", b"main"),
             ("app/lib/a.js", b"a"),
         ]);
@@ -245,7 +245,7 @@ pub(crate) mod tests {
     #[test]
     fn a_list_that_is_empty_malformed_or_leaves_the_folder_is_no_list() {
         let hash = "ab".repeat(32);
-        let exe = format!("{hash} electron.exe\n");
+        let exe = format!("{hash} {PROGRAM}\n");
         assert!(HelperFiles::parse(&exe).is_some());
         for bad in [
             String::new(),
