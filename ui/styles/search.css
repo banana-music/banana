@@ -132,11 +132,13 @@
 .findTrack>div{min-width:0}
 .findTrack>div>button{display:block;max-width:100%;color:var(--text);font-size:15px;font-weight:600;margin-bottom:3px}
 .findNum,.findHead>span:first-child{display:grid;place-items:center;height:100%}
-.findNum svg,.playing .findNum span,.findRow:hover .findNum span{display:none}
-.findRow:hover .findNum svg:not(.bn-np){display:block;width:16px;color:var(--text)}
+.findNum svg:not(.bn-still),.playing .findNum span,.findRow:hover .findNum span{display:none}
+.findRow:hover .findNum svg:not(.bn-np,.bn-still){display:block;width:16px;color:var(--text)}
 /* The playing song shows the brand mark in place of its number, as the other song lists do. */
+.findNum .bn-np{display:none}
 .playing:not(:hover) .findNum .bn-np{display:block}
 :root.light .findNum .bn-np g{fill:var(--accent-text)}
+:root.light .findNum .bn-np .bn-eq b{background:var(--accent-text)}
 .playing .findNum,.playing .findTrack>div>button{color:var(--accent-text)}
 .findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0;font-weight:600}
 .findEmpty{text-align:center;margin-top:120px;color:var(--text2);font-size:15px;overflow-wrap:anywhere}
@@ -147,15 +149,15 @@
 .findArt .scArtFallback svg{width:46px;height:46px}
 .findTrack .scArtFallback svg{width:22px;height:22px}
 /* The song's link is being read: its play button pulses until it starts. */
-[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:findBusy 1s ease-in-out infinite alternate}
-.findRow[aria-busy="true"] .findNum svg:not(.bn-np){display:block;width:16px;color:var(--text)}
+[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){animation:findBusy 1s ease-in-out infinite alternate}
+.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){display:block;width:16px;color:var(--text)}
 .findRow[aria-busy="true"] .findNum span{display:none}
 @keyframes findBusy{to{opacity:.35}}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
 @container (max-width:600px){.findAlbum{display:none}.full .findRow,.full.noalbum .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
 @container main (max-width:760px){.topbar .search{width:auto;flex:1;min-width:0}}
 @container main (max-width:560px){.srcpill .srcname{display:none}}
-@media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:none}}
+@media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){animation:none}}
 .findActiveTags{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
 .findFieldLabel{font-size:12px;font-weight:600;color:var(--faint);letter-spacing:.02em}
 .findTagChip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 12px;border-radius:15px;background:var(--accent-soft);color:var(--accent-text);font-size:13px;font-weight:600}

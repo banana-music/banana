@@ -27,6 +27,7 @@
 .tt tr.playing:hover .n .bn-np,.tt tr.playing:focus-within .n .bn-np{display:none}
 .tt .n .bn-np{display:none;position:absolute;left:16px;top:50%;margin-top:-8.75px;overflow:visible}
 :root.light .tt tr.playing .n .bn-np g{fill:var(--accent-text)}
+:root.light .tt tr.playing .n .bn-np .bn-eq b{background:var(--accent-text)}
 .tt .ti{display:flex;align-items:center;gap:14px;min-width:0;padding-right:16px}
 .tt .ti .art{width:44px;height:44px;border-radius:6px}
 .tt .ti .tx{min-width:0}
