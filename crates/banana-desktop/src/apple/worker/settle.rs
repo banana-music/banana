@@ -213,9 +213,16 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
                 Some(Err(error)) => {
-                    // Not answered: the next time these rows show they are asked again.
+                    // Not answered: each song is tried once more after a pause, so a song that is playing does not keep
+                    // dead names for one busy moment. After that, the next time these rows show they are asked again.
                     for id in &asked {
                         self.artist_asked.remove(id);
+                        if self.artist_retried.len() < MAX_ARTIST_LINKS
+                            && self.artist_retried.insert(id.clone())
+                        {
+                            self.artist_backlog.push(id.clone());
+                            self.artist_retry_at = Some(Instant::now() + ARTIST_RETRY_PAUSE);
+                        }
                     }
                     out.push(WorkerOut::Log(format!(
                         "apple artist references failed: {}",
@@ -231,6 +238,7 @@ impl<P: HelperPort> Worker<P> {
                 Some(Ok(_)) if generation != self.account_gen => self.lookup_failed(&items),
                 Some(Ok(list)) => {
                     self.register_songs(&list.songs);
+                    let unplayable = list.unplayable_ids.clone();
                     let playable: HashSet<String> = list
                         .songs
                         .iter()
@@ -241,6 +249,23 @@ impl<P: HelperPort> Worker<P> {
                             _ => None,
                         })
                         .collect();
+                    // An item Banana could not read, or a song under another id than it asked for, may be the one that seems
+                    // to be missing.
+                    let unclear = list.malformed > 0
+                        || playable
+                            .iter()
+                            .any(|id| !items.iter().any(|(_, asked)| asked == id));
+                    let answer = |id: &str| {
+                        if playable.contains(id) {
+                            CatalogAnswer::Playable
+                        } else if unplayable.iter().any(|listed| listed == id) {
+                            CatalogAnswer::NotPlayable
+                        } else if unclear {
+                            CatalogAnswer::Unclear
+                        } else {
+                            CatalogAnswer::Missing
+                        }
+                    };
                     // The playable ones may be queued from the page as well: the router learns them first.
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
@@ -263,7 +288,7 @@ impl<P: HelperPort> Worker<P> {
                     }
                     self.artist_links_for(unnamed, out);
                     for (entry, id) in items {
-                        let engine_out = self.engine.confirmed(rev, entry, playable.contains(&id));
+                        let engine_out = self.engine.confirmed(rev, entry, answer(&id));
                         self.engine_out(engine_out, out);
                     }
                 }

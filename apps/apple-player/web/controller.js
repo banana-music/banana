@@ -43,7 +43,8 @@
     if (/authoriz|unauthenticated|not signed in/i.test(m)) return 'authorization';
     if (/restrict|explicit|parental/i.test(m)) return 'restricted';
     if (/network|connection|offline|timed out|timeout/i.test(m)) return 'network';
-    if (/not available in|storefront|region/i.test(m)) return 'storefront';
+    // Only a sentence about the listener's country: other errors speak of regions and storefronts too.
+    if (/not available in (?:your|this|the) (?:country|region|storefront|territory)/i.test(m)) return 'storefront';
     var names = ['AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError'];
     var name = e && e.name;
     return names.includes(name) ? name : 'unknown';
