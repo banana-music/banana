@@ -522,6 +522,7 @@ fn songs_set_aside_do_not_follow_a_refreshed_library() {
     play_now(&mut router, apple("1", "One"));
     router.apple_event(AppleEvent::Account(AppleAccount::Expired));
     router.relay(Inbound::AppleSignOut);
+    assert_eq!(router.take_wiped(), [WipeReason::SignOut]);
     assert!(sign_in(&mut router, "us", "bb").is_empty());
     assert!(open(&router).0.is_none());
 }
