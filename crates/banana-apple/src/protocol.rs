@@ -380,6 +380,10 @@ pub enum Command {
     Volume {
         level: f64,
     },
+    /// Gains in dB for the ten bands of the player page's equalizer. All zero is flat.
+    Equalizer {
+        bands: [f64; 10],
+    },
     GetState,
     /// A read through MusicKit's own API client: `/v1/catalog/<cc>/...` or `/v1/me/...`.
     ApiRequest {
@@ -591,6 +595,7 @@ impl Command {
             Self::Previous => "previous",
             Self::Seek { .. } => "seek",
             Self::Volume { .. } => "volume",
+            Self::Equalizer { .. } => "equalizer",
             Self::GetState => "getState",
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
@@ -635,6 +640,7 @@ impl Command {
             }
             Self::Seek { seconds } => seconds.is_finite() && (0.0..=MAX_SECONDS).contains(seconds),
             Self::Volume { level } => level.is_finite() && (0.0..=1.0).contains(level),
+            Self::Equalizer { bands } => bands.iter().all(|db| (-12.0..=12.0).contains(db)),
             Self::ApiRequest { path, params } => {
                 valid_api_path(path)
                     && params.len() <= 16
@@ -743,6 +749,11 @@ impl Command {
             Self::Volume { level } => {
                 out.extend_from_slice(b"{\"level\":");
                 serde_json::to_writer(&mut *out, level).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::Equalizer { bands } => {
+                out.extend_from_slice(b"{\"bands\":");
+                serde_json::to_writer(&mut *out, bands).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::ApiRequest { path, params } => {
@@ -897,6 +908,7 @@ wire_enum!(
         ResponseFiltered = "response-filtered", RequestBlocked = "request-blocked", CspViolation = "csp-violation",
         PlayerLoadFailed = "player-load-failed", PlayerCrashed = "player-crashed", BadEvent = "bad-event", Busy = "busy",
         Internal = "internal", QueueNotLoaded = "queue-not-loaded", NoToken = "no-token", TokenRejected = "token-rejected",
+        EqualizerFailed = "equalizer-failed",
     }
 );
 wire_enum!(

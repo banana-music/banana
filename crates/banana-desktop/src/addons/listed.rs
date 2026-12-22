@@ -1,14 +1,15 @@
 //! The tracks of an add-on's answer once they are checked, each with what the page gets beside it.
 
 use super::covers::Wanted;
-use banana_addon::{AddonTrack, ProviderCredit, to_credits, to_track_meta};
+use banana_addon::{AddonTrack, ProviderCredit, ProviderDate, to_credits, to_date, to_track_meta};
 use banana_core::track::TrackMeta;
 use banana_ipc::Outbound;
 
-/// A track that passed every check, its credited artists, and the picture address the add-on gave for it.
+/// A track that passed every check, its credited artists, its day, and the picture address the add-on gave for it.
 pub(super) struct Listed {
     track: TrackMeta,
     credits: Vec<ProviderCredit>,
+    date: Option<ProviderDate>,
     pub(super) picture: Option<String>,
 }
 
@@ -20,18 +21,26 @@ pub(super) fn from_addon(source: &str, tracks: &[AddonTrack], plays: bool) -> Ve
             Some(Listed {
                 track: to_track_meta(source, track, plays)?,
                 credits: to_credits(source, &track.artists),
+                date: to_date(track),
                 picture: track.artwork_url.clone(),
             })
         })
         .collect()
 }
 
-/// The two lists a page message carries: the tracks, and the credits of each in the same order.
-pub(super) fn for_page(tracks: &[Listed]) -> (Vec<TrackMeta>, Vec<Vec<ProviderCredit>>) {
-    tracks
-        .iter()
-        .map(|one| (one.track.clone(), one.credits.clone()))
-        .unzip()
+/// The lists a page message carries: the tracks, and the credits and the day of each in the same order.
+pub(super) struct ForPage {
+    pub(super) tracks: Vec<TrackMeta>,
+    pub(super) credits: Vec<Vec<ProviderCredit>>,
+    pub(super) dates: Vec<Option<ProviderDate>>,
+}
+
+pub(super) fn for_page(tracks: &[Listed]) -> ForPage {
+    ForPage {
+        tracks: tracks.iter().map(|one| one.track.clone()).collect(),
+        credits: tracks.iter().map(|one| one.credits.clone()).collect(),
+        dates: tracks.iter().map(|one| one.date.clone()).collect(),
+    }
 }
 
 /// The pictures of an artist or release page, numbered as `providerBrowseArt` counts: the page's own picture, then each

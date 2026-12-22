@@ -34,8 +34,12 @@
 /* The panel's synced lines (lyricsPanel.js), which writes each line's scale, opacity and blur and the current line's letters.
    These rules give the layout and the colours, which in the dark theme are the design's own creams. */
 .lyrics-np.is-moving{--lyr-sung:var(--text);--lyr-unsung:color-mix(in srgb,var(--text) 58%,transparent);--lyr-future:var(--text2)}
-.lyrics.lyrics-np.is-moving{mask-image:linear-gradient(transparent,#000 14%,#000 82%,transparent)}
-.lyrics-np.is-moving .lyr-lines{padding-top:33.2cqh;padding-bottom:67cqh}
+/* The list starts at the top, so a song's first line stands under the header. The sung line moves down as lines appear above
+   it, until lyrics.js scrolls to keep it a third of the way down. The top edge fades only once something is scrolled past it. */
+@property --lyr-top-fade{syntax:'<percentage>';inherits:false;initial-value:0%}
+.lyrics.lyrics-np.is-moving{mask-image:linear-gradient(transparent,#000 var(--lyr-top-fade),#000 82%,transparent);transition:--lyr-top-fade .4s var(--ease)}
+.lyrics.lyrics-np.is-moving.is-scrolled{--lyr-top-fade:14%}
+.lyrics-np.is-moving .lyr-lines{padding-top:8px;padding-bottom:67cqh}
 /* Narrower by the current line's scale, so it never grows past the edge. Without kerning and ligatures a line takes the same
    room as letters and as plain text. */
 .lyrics-np.is-moving .lyr-line{width:calc(100% / 1.1);padding:9px 8px;transform-origin:left center;font-kerning:none;font-variant-ligatures:none;color:var(--lyr-future)}

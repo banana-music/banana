@@ -292,6 +292,43 @@ test('a batch still on its way for the old song is dropped when the listener pla
   assert.equal(isAutoplayPick(806), false);
 });
 
+test('the batch after a new start leaves out the picks that start removed, unless there is nothing else', () => {
+ reset();
+ onBridge({ op: 'library', payload: localLibrary([{ id: 'al.a', size: 6, title: 'Album A' }]) });
+ store.recent = []; store.songPlays = {}; store.likes.clear(); store.settings.autoplay = true; env.take();
+ const added = () => env.take().filter(([op]) => op === 'appendAutoplay').map(([, p]) => p.track.identity.local).sort();
+ const autos = (from, ns) => ns.map((n, i) => localEntry(from + i, n, 'auto'));
+ snapshot({ current: localEntry(1201, 1), tail: autos(1210, [2, 3, 4]) });
+ env.take();
+ snapshot({ current: localEntry(1202, 5) });
+ assert.deepEqual(added(), [localId(1), localId(6)]);
+ // Every other song was just removed, so those are used rather than leaving Up next empty.
+ snapshot({ current: localEntry(1202, 5), tail: autos(1220, [1, 2, 3, 4, 6]) });
+ env.take();
+ snapshot({ current: localEntry(1203, 5) });
+ // Four is the most one artist gets in a mix.
+ assert.equal(added().length, 4);
+
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ appleSong('9801', 'Old one'); appleSong('9802', 'Old two'); appleSong('9803', 'New start'); store.settings.autoplay = true;
+ let rid = 140; setAppleMix(() => ++rid); env.take();
+ const mix = catalogs => onBridge({ op: 'appleMix', payload: { request: rid, tracks: catalogs.map(catalog => ({ identity: { catalog }, title: 'Apple ' + catalog, artist: 'The Band', album: null, durationMs: 1000 })) } });
+ const appended = () => env.take().filter(([op]) => op === 'appendAutoplay').map(([, p]) => p.track.identity.catalog);
+ const old = [appleEntry(1231, '9801', 'Old one', 'auto'), appleEntry(1232, '9802', 'Old two', 'auto')];
+ snapshot({ current: localEntry(1230, 1), tail: old });
+ env.take();
+ snapshot({ current: appleEntry(1233, '9803') });
+ env.take();
+ mix(['9803', '9801', '9804', '9802']);
+ assert.deepEqual(appended(), ['9804']);
+ snapshot({ current: appleEntry(1233, '9803'), tail: old });
+ env.take();
+ snapshot({ current: appleEntry(1234, '9803') });
+ env.take();
+ mix(['9803', '9801', '9802']);
+ assert.deepEqual(appended(), ['9801', '9802']);
+});
+
 test('Apple autoplay appends after its mix answer only when the queue is still empty, drops the seed, and Clean reset does not leak', () => {
  reset(); connected(); loadLibrary({ ...DEMO, local: true });
  appleSong('9600', 'Seed'); store.settings.autoplay = true; setAppleMix(() => 120); env.take();
@@ -367,8 +404,11 @@ test('a song picked in search plays on its own, then related songs follow, even 
  snapshot({ current: localEntry(1001, 2), tail: related.map(([, p], i) => entry(1100 + i, p.track, 'auto')) });
  assert.deepEqual(env.take(), [], 'no second batch for the same song');
  renderNP();
- assert.match(npEl.innerHTML, /aria-description="Added by autoplay"/);
- assert.match(npEl.innerHTML, /class="autospark"/);
+ // Related songs carry the "Related" chip, not Autoplay's sparkle or tooltip row class.
+ const count = re => (npEl.innerHTML.match(re) || []).length;
+ assert.equal(count(/<span class="autotag" title="Related to the song you picked in search">Related<\/span>/g), related.length);
+ assert.equal(count(/aria-description="Related to the song you picked in search"/g), related.length);
+ assert.doesNotMatch(npEl.innerHTML, /autospark|uprow autoplay|Added by autoplay/);
  // The wish is used once: the next song to start does not ask again.
  snapshot({ current: localEntry(1002, 3) });
  assert.deepEqual(env.take(), [], 'with Autoplay off nothing else is added');
