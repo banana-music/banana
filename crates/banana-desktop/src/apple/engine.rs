@@ -29,7 +29,7 @@ use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
-use banana_host::{AppleAccount, AppleEvent};
+use banana_host::{AppleAccount, AppleEvent, FULL_GAIN};
 use banana_ipc::{AppleReason, AppleState};
 use std::time::Duration;
 
@@ -55,6 +55,10 @@ pub(crate) const LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
 /// A sign-in that MusicKit has not settled by now ends with a fresh card status, so the button never waits for ever. Long
 /// enough for an Apple ID sign-in with a second factor.
 pub(crate) const AUTHORIZE_DEADLINE: Duration = Duration::from_secs(5 * 60);
+
+/// How long a step of a fade waits for the player to report the one before it. The supervisor keeps an unreported command
+/// for longer and takes only a few of them, so this must not be short.
+pub(crate) const FADE_CONFIRM: Duration = Duration::from_secs(1);
 
 /// Where the catalog check of an upcoming item stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,6 +152,13 @@ pub(crate) struct AppleEngine {
     /// The newest volume requested on this page. Dedupe compares against this before the last report, so a quick change
     /// back to the reported level is still sent and the pending level cannot lose.
     requested_volume: Option<f64>,
+    /// The listener's volume, zero when muted.
+    volume: Option<f64>,
+    /// How much of it the player gets during a fade. `None` is all of it.
+    gain: Option<f64>,
+    /// When the last step of a fade went out, and whether a newer one waits for the player to report it.
+    fade_sent: Option<Duration>,
+    fade_waits: bool,
     /// From when the current play intent has been waiting for its matching Playing report, for the start deadline.
     pending_since: Option<Duration>,
     last_transport: Option<Duration>,
@@ -178,6 +189,11 @@ pub(crate) struct AppleEngine {
     token_expiring: bool,
     /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
     signing_in: Option<(u32, Duration)>,
+}
+
+/// The same volume. A fade ends on the listener's own level exactly, so this is no wider than rounding.
+fn same_level(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -305,20 +321,12 @@ impl AppleEngine {
                 }
             }
             PlayerCommand::SetVolume { percent, muted } => {
-                let level = if muted {
+                self.volume = Some(if muted {
                     0.0
                 } else {
                     f64::from(percent.min(100)) / 100.0
-                };
-                // Dedupe against the newest request while one is pending; only fall back to the page's report when
-                // nothing was requested yet. A quick 80% then 25% after a 25% report therefore sends both.
-                let same = self
-                    .requested_volume
-                    .or(self.reported_volume)
-                    .is_some_and(|known| (known - level).abs() < 0.005);
-                if !same && helper.send(&HelperCommand::Volume { level }).is_ok() {
-                    self.requested_volume = Some(level);
-                }
+                });
+                self.send_volume(now, helper);
             }
             PlayerCommand::ResetSession => self.stop(now, helper, &mut out),
         }
@@ -343,6 +351,7 @@ impl AppleEngine {
             self.pending_seek = None;
             self.send_seek(now, position_ms, helper, &mut out);
         }
+        self.send_fade_step(now, helper);
         self.send_lookups(now, &mut out);
         if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
             self.send_load(now, helper, &mut out);
@@ -821,6 +830,47 @@ impl AppleEngine {
             helper,
             out,
         );
+    }
+
+    /// The player gets this much of the listener's volume, in thousandths. Steps of a fade wait for each other, so they never
+    /// fill the helper's queue; the two ends go out at once.
+    pub(crate) fn set_gain(&mut self, now: Duration, gain: u16, helper: &mut impl HelperPort) {
+        self.gain = (gain < FULL_GAIN).then(|| f64::from(gain) / f64::from(FULL_GAIN));
+        if gain == 0 || gain >= FULL_GAIN {
+            self.send_volume(now, helper);
+        } else {
+            self.fade_waits = true;
+            self.send_fade_step(now, helper);
+        }
+    }
+
+    /// Sends the newest step of a fade once the player reported the one before it, or did not for a while.
+    fn send_fade_step(&mut self, now: Duration, helper: &mut impl HelperPort) {
+        let settled = self
+            .requested_volume
+            .is_none_or(|level| self.reported_volume.is_some_and(|at| same_level(at, level)));
+        let waited = self
+            .fade_sent
+            .is_none_or(|at| now.saturating_sub(at) >= FADE_CONFIRM);
+        if self.fade_waits && (settled || waited) {
+            self.fade_sent = Some(now);
+            self.send_volume(now, helper);
+        }
+    }
+
+    /// Sends the level the player should be at, when it is not the newest one it was sent. Only when nothing was sent yet
+    /// does the page's own report count: a quick 80% then 25% after a 25% report therefore sends both.
+    fn send_volume(&mut self, now: Duration, helper: &mut impl HelperPort) {
+        self.fade_waits = false;
+        let level = self.volume.unwrap_or(1.0) * self.gain.unwrap_or(1.0);
+        let same = self
+            .requested_volume
+            .or(self.reported_volume)
+            .is_some_and(|known| same_level(known, level));
+        if !same && helper.send(&HelperCommand::Volume { level }).is_ok() {
+            self.requested_volume = Some(level);
+            self.fade_sent = Some(now);
+        }
     }
 
     /// The helper reported `playback` and nothing was sent since that could change it.

@@ -29,15 +29,17 @@ pub enum WidgetCommand {
     Load {
         load_id: u32,
         permalink: Permalink,
-        volume: u8,
+        /// In thousandths, like `Volume`.
+        volume: u16,
     },
     Play,
     Pause,
     Seek {
         position_ms: u32,
     },
+    /// In thousandths of the full volume. Finer than the listener's percent, for a smooth fade.
     Volume {
-        percent: u8,
+        permille: u16,
     },
     /// Asks the player for an [`WidgetEvent::Alive`].
     Check,

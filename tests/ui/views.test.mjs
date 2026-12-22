@@ -27,6 +27,7 @@ const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
 const { LINE_ORDERS, cleanDiscordPreview, discordPreviewState, lineOrderMenu, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
 const { closeMenu } = await import('../../ui/js/ui/menu.js');
+const { crossfadeText } = await import('../../ui/js/logic/sound.js');
 const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
@@ -475,7 +476,7 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.equal(controls(html, 'bitDepth').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(controls(html, 'resampler').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(valueOf('crossfadeSec'), 6);
-  assert.ok(html.includes('Fades the end of one song into the next, for songs from your folders. ' + LATER_NOTE));
+  assert.ok(html.includes(crossfadeText(false) + ' ' + LATER_NOTE));
   // Gapless is real in the native engine, but AAC and untagged MP3 files keep their encoder gap: the note says so.
   assert.ok(html.includes('No silence between tracks. ' + GAPLESS_NOTE));
   assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);

@@ -4,7 +4,7 @@ import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
-import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -34,8 +34,8 @@ export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {v
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
 /* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. The equalizer is
-   locked while a streaming song is current, because that audio never passes through Banana. Normalization and crossfade count
-   for the next song from the PC, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
+   locked while a streaming song is current, because that audio never passes through Banana. Normalization counts for
+   the next song from the PC and crossfade for every change of songs, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
    a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
 const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
@@ -50,8 +50,14 @@ export function soundLockOf(k) {
  if (k === 'crossfade' || k === 'crossfadeSec') return crossfadeLock(k, lock);
  return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
 }
-/* The note a row adds while a streaming song plays, for a choice that counts from the next song from the PC. */
-const nextSongNote = k => NEXT_SONG_KEYS.includes(k) && (soundOf()?.lock || streamingNow()) && (k === 'gapless' || !lockOf(k)) ? NEXT_SONG_NOTE : '';
+/* The note a row adds while a streaming song plays, for a choice that counts from the next song from the PC. Crossfade says
+   for itself which songs it is for, and only an add-on's own player leaves it out. */
+function nextSongNote(k) {
+ const streaming = soundOf()?.lock || streamingNow();
+ if (!NEXT_SONG_KEYS.includes(k) || !streaming || (k !== 'gapless' && lockOf(k))) return '';
+ if (k === 'crossfade') return streaming === 'addon' ? CROSSFADE_ADDON_NOTE : '';
+ return k === 'crossfadeSec' ? '' : NEXT_SONG_NOTE;
+}
 /* Crossfade says its own reason. The length row is not locked while the switch is off; it is just not needed yet. */
 function crossfadeLock(k, lock) {
  const note = lock.reason === 'older' ? LATER_NOTE : CROSSFADE_NOTES[lock.reason] || '';
@@ -205,7 +211,7 @@ export function sectionHtml(id) {
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks.'),
    sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
-   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next' + (nextSongNote('crossfade') ? '.' : ', for songs from your folders.')),
+   sw('crossfade', 'Crossfade', crossfadeText(appleOn())),
    crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),

@@ -110,7 +110,7 @@
       if (player.ready) return;
       player.ready = true;
       clearTimeout(player.timeout);
-      widget.setVolume(player.volume);
+      widget.setVolume(player.volume / 10);
       publish("ready");
       if (playlist) {
         widget.getSounds(sounds => {
@@ -179,7 +179,7 @@
         player.widget.pause();
         break;
       case "seek": player.widget.seekTo(command.positionMs); break;
-      case "volume": player.widget.setVolume(command.percent); break;
+      case "volume": player.widget.setVolume(command.permille / 10); break;
     }
   }
 
@@ -318,7 +318,7 @@
       return;
     }
     if (current.ready) apply(current, command);
-    else if (command.type === "volume") current.volume = command.percent;
+    else if (command.type === "volume") current.volume = command.permille;
     else {
       current.queue = current.queue.filter(item =>
         command.type === "seek" ? item.type !== "seek" : item.type === "seek"
