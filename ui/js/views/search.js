@@ -466,7 +466,7 @@ function card(x, top = false) {
  const meta = '<span class="ellipsis">' + (byline ? byline + (x.year ? ' · ' + esc(x.year) : '') : esc(subtitle(x,top))) + '</span>';
  // An artist on SoundCloud and elsewhere gets a button per service, beside the card button like a song's artist.
  const services = x.kind === 'artist' && x.scRef && x.srcs.length > 1;
- const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (topSong ? songByline(x, topSong, true) : !top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
+ const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (services ? artistServices(x, meta, top ? 13 : 12) : topSong ? songByline(x, topSong, true) : !top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>

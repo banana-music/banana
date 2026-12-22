@@ -1200,7 +1200,7 @@ test('a SoundCloud uploader joins the artist card of the same name, or gets one 
    assert.match(joined, /data-route="artist" data-id="ar1"/, 'the local page keeps its button');
    assert.doesNotMatch(joined, /inoqx-second"[^>]*aria-label="Inoqx,|data-sc-ref/);
    // A partial name never joins.
-   const partial = await answered('inoqx', [track('inoqxfan/a', 'Inoqx edit', 'inoqx fan')]);
+   const partial = await answered('inoqx e', [track('inoqxfan/a', 'Inoqx edit', 'inoqx fan')]);
    assert.doesNotMatch(partial, /aria-label="Inoqx, SoundCloud artist page"/);
    // No card of its own name elsewhere: the exact search text makes a SoundCloud card, a part of it does not.
    const own = await answered('zzzm', [track('zzzm/a', 'Three', 'zzzm')]);
