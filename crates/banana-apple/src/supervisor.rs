@@ -37,6 +37,13 @@ const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
 /// Ids at or above this belong to the supervisor (`configure`, queue restore, `retryCdm`); callers get the ids below it.
 const INTERNAL_ID_BASE: u32 = 0x8000_0000;
+
+/// Whether this id belongs to a command of the supervisor itself. The only one of those that an `authStatus` names is the
+/// question to a silent helper, `getState`.
+pub fn is_supervisor_id(id: u32) -> bool {
+    id >= INTERNAL_ID_BASE
+}
+
 /// Reported and requested volumes within this distance are the same settled value.
 const VOLUME_EPSILON: f64 = 0.005;
 /// How long to wait before retrying a volume write that was refused as busy or could not be written.

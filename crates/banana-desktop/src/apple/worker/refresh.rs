@@ -9,7 +9,8 @@
 //!   windows and none was open since the sign-in was reported;
 //! * if one was open, one more read after it closed has to give exactly the evidence just compared;
 //! * any report about the account, any sign-in window, a sign-out, an expiry or a restart ends it until the next sign-in that is
-//!   compared, and drops a read under way;
+//!   compared, and drops a read under way. Only the answer to the supervisor's question to a silent player is no report, as long
+//!   as it repeats that the player is signed in;
 //! * a read that fails, names another storefront or finds an empty library changes nothing.
 
 use super::*;

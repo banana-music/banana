@@ -74,4 +74,6 @@ test('getState is answered while a play and an API read wait for the network', a
   await t.ctl.handleCommand({ id: 4, op: 'getState', payload: {} });
   assert.deepEqual(t.sent.map((e) => e.op), ['authStatus', 'state', 'nowPlaying', 'queue', 'time']);
   assert.equal(t.sent[1].payload.playback, 'stalled');
+  // Named, so the host can tell this answer from news about the account.
+  assert.equal(t.sent[0].replyTo, 4);
 });
