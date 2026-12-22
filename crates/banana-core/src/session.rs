@@ -2101,11 +2101,17 @@ impl Session {
     fn retry(&mut self, id: EntryId, changes: &mut Changes) {
         if let Some(identity) = self.entry(id).map(|entry| entry.track.identity.clone()) {
             self.unavailable.remove(&identity);
-            for entry in self.queue.current.iter().chain(self.queue.upcoming()) {
-                if entry.track.identity == identity {
-                    self.slot_status.remove(&entry.id);
-                    self.queue.passed.remove(&entry.id);
-                }
+            let rows: Vec<EntryId> = self
+                .queue
+                .current
+                .iter()
+                .chain(self.queue.upcoming())
+                .filter(|entry| entry.track.identity == identity)
+                .map(|entry| entry.id)
+                .collect();
+            for row in rows {
+                self.slot_status.remove(&row);
+                self.queue.passed.remove(&row);
             }
             if self.current_is(id) {
                 self.by_hand = Some(id);
@@ -2323,6 +2329,14 @@ impl Session {
         }
     }
 
+    /// The song whose turn comes before the upcoming song `id`, when the player has refused it for a reason of its own.
+    fn refused_before(&self, id: EntryId) -> Option<(EntryId, UnavailableReason)> {
+        self.queue.find(id)?;
+        let next = self.queue.waiting().next().filter(|next| next.id != id)?;
+        let reason = *self.unavailable.get(&next.track.identity)?;
+        reason.is_of_the_song().then_some((next.id, reason))
+    }
+
     fn started(&mut self, id: EntryId, changes: &mut Changes) {
         if self.current_is(id) {
             return;
@@ -2348,15 +2362,7 @@ impl Session {
         }
         // Banana's own player goes past a file it could not open, so that song's turn is over without a report.
         let mut passed = None;
-        while let Some(entry) = self
-            .queue
-            .waiting()
-            .next()
-            .filter(|entry| entry.id != id && self.queue.find(id).is_some())
-            && let Some(&reason) = self.unavailable.get(&entry.track.identity)
-            && reason.is_of_the_song()
-        {
-            let next = entry.id;
+        while let Some((next, reason)) = self.refused_before(id) {
             let Some(entry) = self.queue.remove(next) else {
                 break;
             };

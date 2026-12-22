@@ -3380,7 +3380,7 @@ fn a_file_the_player_went_past_keeps_its_row_and_is_named() {
 #[test]
 fn a_file_refused_at_its_turn_is_passed_over() {
     let local = |n: u8| TrackMeta {
-        identity: TrackIdentity::Local(LocalId::new(format!("l.{n:032}")).unwrap()),
+        identity: TrackIdentity::Local(LocalId::parse(&format!("l.{n:032}")).unwrap()),
         ..track("file")
     };
     let mut s = session();
