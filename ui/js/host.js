@@ -40,9 +40,19 @@ export const live = typeof window.banana === 'object' && window.banana !== null 
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
    commands that start a song count, the same ones the host counts. */
 const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
-export const songStarts = {n: 0};
+// `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
+const NEW_CHOICES = new Set(['playNow', 'startCollection']);
+export const songStarts = {n: 0, chosen: 0};
+/* The host pauses at the sleep timer's time. False when this host cannot, so the page does it. */
+export function holdSleepPause(at) {
+ if (!hasOp('sleepAt')) return false;
+ send('sleepAt', {at});
+ return true;
+}
 export function send(op, payload) {
- if (SONG_STARTS.has(op) || (op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead')) songStarts.n++;
+ const instead = op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead';
+ if (SONG_STARTS.has(op) || instead) songStarts.n++;
+ if (NEW_CHOICES.has(op) || instead) songStarts.chosen++;
  try { const f = window.banana[op]; if (typeof f !== 'function') return null; return payload === undefined ? f.call(window.banana) : f.call(window.banana, payload); }
  catch { console.warn('banana bridge: ' + op + ' failed'); return null; }
 }
@@ -140,8 +150,9 @@ export function onSettings(p) {
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
- // A finished scan or a switch between the demo and local music means a new library: ask for it.
- if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning')))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
+ // A switch between the demo and local music, or a scan that changed the library, means a new one: ask for it. A host
+ // that sends no libraryRev is asked after every scan.
+ if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
  // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
 }
