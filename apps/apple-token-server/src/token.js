@@ -80,7 +80,7 @@ async function readConfig(env) {
     APPLE_KEY_ID: idProblem(keyId) ?? (keyId === teamId ? 'the same as APPLE_TEAM_ID; one of the two is wrong' : null),
     APPLE_PRIVATE_KEY: key ? null : keyProblem(privateKey),
   };
-  if (!origins.every((o) => ORIGIN_RE.test(o))) problems.ORIGINS = 'must be origins with commas between them, or empty';
+  if ((env.ORIGINS != null && typeof env.ORIGINS !== 'string') || !origins.every((o) => ORIGIN_RE.test(o))) problems.ORIGINS = 'must be origins with commas between them, or empty';
   return { teamId, keyId, key, origins, problems, ready: Object.values(problems).every((p) => p === null) };
 }
 
@@ -104,8 +104,8 @@ async function tokenFor(env, nowS) {
   return value;
 }
 
-/** Any value except "false" or "0" turns the server off. */
-const switchedOff = (env) => !!text(env.DISABLED) && !['false', '0'].includes(text(env.DISABLED).toLowerCase());
+/** Any value except "false" or "0" turns the server off, also one of Cloudflare's JSON type, such as true. */
+const switchedOff = (env) => !['', 'false', '0'].includes(String(env.DISABLED ?? '').trim().toLowerCase());
 
 /** Plain lines for the owner, who opens this address in a browser after adding the secrets. */
 async function statusText(env) {

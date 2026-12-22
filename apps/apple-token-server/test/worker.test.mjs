@@ -81,6 +81,7 @@ test('without its settings, or with half or wrong ones, it is not set up, never 
     [{ APPLE_PRIVATE_KEY: pair.pem.slice(0, 120) }, /APPLE_PRIVATE_KEY: not a key/],
     [{ APPLE_PRIVATE_KEY: rsa }, /APPLE_PRIVATE_KEY: not a key/],
     [{ ORIGINS: 'not an origin' }, /ORIGINS: must be origins/],
+    [{ ORIGINS: ['https://music.example.com'] }, /ORIGINS: must be origins/],
   ];
   for (const [extra, expected] of cases) {
     const response = await get(env({ ...pair.secrets, ...extra }));
@@ -133,13 +134,13 @@ test('a changed or removed key is used at once, in spite of the kept token', asy
 test('the off switch wins over a kept token', async () => {
   const e = env();
   assert.equal((await get(e)).status, 200);
-  for (const on of ['true', '1', 'yes']) {
+  for (const on of ['true', '1', 'yes', true, 1, {}]) {
     e.DISABLED = on;
     const response = await get(e);
     assert.equal(response.status, 503);
     assert.equal((await response.json()).error, 'disabled');
   }
-  for (const off of ['false', 'False', '0', '', ' ']) {
+  for (const off of ['false', 'False', '0', '', ' ', false, 0, null]) {
     e.DISABLED = off;
     assert.equal((await get(e)).status, 200);
   }

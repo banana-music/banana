@@ -40,7 +40,7 @@ Then run `node scripts/check.mjs https://<address>`. It asks the server for a to
 
 ## Switching off, new key, taking it down
 
-- **Off:** add a variable `DISABLED` with the value `true` in the same place and press **Deploy**. Delete it, or set it to `false`, to switch the server on again. Tokens already handed out work until they expire, at most 12 hours later.
+- **Off:** add a variable `DISABLED` of the type **Text** with the value `true` in the same place and press **Deploy**. Then check that `/v1/status` says it is switched off. Delete it, or set it to `false`, to switch the server on again. Tokens already handed out work until they expire, at most 12 hours later.
 - **New key:** make it at Apple, then replace `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` together. New requests use it at once. Wait 12 hours before you revoke the old key, so that nobody is cut off. If the old key leaked, revoke it immediately.
 - **Taking it down:** in the Worker's settings under **Domains & Routes**, remove the domain, then delete the Worker. Banana carries on without a backup.
 
@@ -74,7 +74,7 @@ These limit abuse: the 12 hour life, 10 requests a minute per client, the off sw
 | CPU time | 10 ms per request |
 | Rate limiter | [Approximate, and counted separately in each Cloudflare location](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) |
 
-Refused requests count toward the 100,000 too, so a flood can use them up. On a domain of your own, one free [rate limiting rule](https://developers.cloudflare.com/waf/rate-limiting-rules/) for the path `/v1/token` stops such requests before they reach the Worker.
+Every request to the server counts toward the 100,000, also refused ones and those to other paths. A flood can therefore use them up, and then the account's other Workers stop until midnight UTC as well. One free [rate limiting rule](https://developers.cloudflare.com/waf/rate-limiting-rules/) for the path `/v1/token` stops such requests there before they reach the Worker, but not those to other paths. The free plan's rule can't look at the host name, so a rule for all paths would cover the whole domain. If other Workers matter to you, give this one an account of its own or use the paid plan.
 
 ## Logs
 
