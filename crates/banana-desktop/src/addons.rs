@@ -32,7 +32,7 @@ use banana_store::{FileBackend, PrefsBackend};
 use covers::{Covers, Wanted};
 use install::{Failure, Installer, Prepared};
 use library::library_page;
-use listed::Listed;
+use listed::{ForPage, Listed};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
@@ -672,6 +672,7 @@ fn failed_search(source: &str, query_id: u32) -> Outbound {
         query_id,
         tracks: Vec::new(),
         credits: Vec::new(),
+        dates: Vec::new(),
         failed: true,
     }
 }
@@ -693,6 +694,7 @@ fn failed_artist(source: &str, query_id: u32, problem: Option<BrowseProblem>) ->
         artist: None,
         tracks: Vec::new(),
         credits: Vec::new(),
+        dates: Vec::new(),
         collections: Vec::new(),
         failed: true,
         problem,
@@ -704,6 +706,7 @@ fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
         source: source.to_owned(),
         query_id,
         tracks: Vec::new(),
+        dates: Vec::new(),
         next: None,
         partial: false,
         failed: true,
@@ -737,6 +740,7 @@ fn failed_collection(source: &str, query_id: u32, problem: Option<BrowseProblem>
         collection: None,
         tracks: Vec::new(),
         credits: Vec::new(),
+        dates: Vec::new(),
         failed: true,
         problem,
     }
@@ -2663,8 +2667,8 @@ impl Addons {
                 },
             ) => {
                 let tracks = listed::from_addon(&source, tracks, plays);
-                let (songs, _) = listed::for_page(&tracks);
-                let message = fit_artist_tracks(source.clone(), query_id, songs, next, incomplete);
+                let message =
+                    fit_artist_tracks(source.clone(), query_id, &tracks, next, incomplete);
                 // The same numbering as an artist page without its own picture: index 0 is left unused, the tracks follow.
                 let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
                 out.push(message);
@@ -2946,12 +2950,17 @@ enum Session {
 /// message that does not fit would never reach the page.
 fn fit_results(source: String, query_id: u32, tracks: &[Listed]) -> Outbound {
     let message = |tracks: &[Listed]| {
-        let (tracks, credits) = listed::for_page(tracks);
+        let ForPage {
+            tracks,
+            credits,
+            dates,
+        } = listed::for_page(tracks);
         Outbound::ProviderSearchResults {
             source: source.clone(),
             query_id,
             tracks,
             credits,
+            dates,
             failed: false,
         }
     };
@@ -3017,13 +3026,18 @@ fn fit_artist(
     mut collections: Vec<ProviderCollectionSummaryView>,
 ) -> Outbound {
     let make = |tracks: &[Listed], collections: Vec<ProviderCollectionSummaryView>| {
-        let (tracks, credits) = listed::for_page(tracks);
+        let ForPage {
+            tracks,
+            credits,
+            dates,
+        } = listed::for_page(tracks);
         Outbound::ProviderArtist {
             source: source.clone(),
             query_id,
             artist: Some(artist.clone()),
             tracks,
             credits,
+            dates,
             collections,
             failed: false,
             problem: None,
@@ -3054,22 +3068,24 @@ fn fit_artist(
 fn fit_artist_tracks(
     source: String,
     query_id: u32,
-    mut tracks: Vec<banana_core::track::TrackMeta>,
+    tracks: &[Listed],
     next: Option<String>,
     incomplete: bool,
 ) -> Outbound {
-    let make = |tracks: Vec<banana_core::track::TrackMeta>, next: Option<String>, partial: bool| {
+    let make = |tracks: &[Listed], next: Option<String>, partial: bool| {
+        let ForPage { tracks, dates, .. } = listed::for_page(tracks);
         Outbound::ProviderArtistTracks {
             source: source.clone(),
             query_id,
             tracks,
+            dates,
             next,
             partial,
             failed: false,
         }
     };
     let fits = |count: usize, next: Option<String>| {
-        banana_ipc::encode(&make(tracks[..count].to_vec(), next, true)).is_ok()
+        banana_ipc::encode(&make(&tracks[..count], next, true)).is_ok()
     };
     if fits(tracks.len(), next.clone()) {
         return make(tracks, next, incomplete);
@@ -3083,8 +3099,7 @@ fn fit_artist_tracks(
             high = middle;
         }
     }
-    tracks.truncate(low);
-    let out = make(tracks, None, true);
+    let out = make(&tracks[..low], None, true);
     if banana_ipc::encode(&out).is_ok() {
         out
     } else {
@@ -3099,13 +3114,18 @@ fn fit_collection(
     tracks: &[Listed],
 ) -> Outbound {
     let make = |tracks: &[Listed]| {
-        let (tracks, credits) = listed::for_page(tracks);
+        let ForPage {
+            tracks,
+            credits,
+            dates,
+        } = listed::for_page(tracks);
         Outbound::ProviderCollection {
             source: source.clone(),
             query_id,
             collection: Some(collection.clone()),
             tracks,
             credits,
+            dates,
             failed: false,
             problem: None,
         }

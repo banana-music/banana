@@ -306,7 +306,7 @@ fn clean_year(value: &str) -> Option<String> {
 }
 
 /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, when that day exists.
-fn clean_date(value: &str) -> Option<String> {
+pub(crate) fn clean_date(value: &str) -> Option<String> {
     let mut parts = value.split('-');
     let year = clean_year(parts.next()?)?;
     let mut number = |max: u32| match parts.next() {

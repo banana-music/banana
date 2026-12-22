@@ -36,7 +36,7 @@ pub(super) fn library_page(
     match list {
         LibraryList::Likes => {
             let listed = listed::from_addon(source, tracks, plays);
-            page.tracks = listed::for_page(&listed).0;
+            page.tracks = listed::for_page(&listed).tracks;
             page.pictures = listed.into_iter().map(|one| one.picture).collect();
         }
         LibraryList::Playlists | LibraryList::LikedPlaylists => {
