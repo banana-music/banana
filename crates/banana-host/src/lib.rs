@@ -507,6 +507,7 @@ impl Router {
             locked,
             folders: self.roots.clone(),
             scan: self.scan,
+            library_rev: self.local.revision(),
             audio_output: self.audio_output(),
         }
     }
