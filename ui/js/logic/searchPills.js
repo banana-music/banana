@@ -1,4 +1,4 @@
-import {fold, tagMatches} from './searchDiscovery.js';
+import {countTagMatches, fold} from './searchDiscovery.js';
 
 /* The Artist, Year and Genre pills under the search heading. A pill holds one value and filters the results exactly like the
    typed `artist:`, `year:` or `genre:` filter would (see search() in searchRanking.js); it never edits the search field. */
@@ -33,8 +33,10 @@ export function pillValues(field, items) {
    if (key && !seen.has(key)) seen.set(key, value);
   }
  }
- return [...seen.values()]
-  .map(value => ({value, count: items.filter(it => tagMatches(it.kind, it, {field, value})).length}))
+ const values = [...seen.values()];
+ const counts = countTagMatches(field, values, items);
+ return values
+  .map((value, i) => ({value, count: counts[i]}))
   .filter(v => v.count > 0)
   .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
 }

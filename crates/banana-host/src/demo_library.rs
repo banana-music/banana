@@ -201,11 +201,13 @@ pub(super) fn snapshot() -> LibrarySnapshot {
                         id: song_id.into(),
                         title: PlainText::sanitize(title),
                         artist_id: artist.into(),
+                        performer: None,
                         album_id: id.into(),
                         duration_ms,
                         identity: TrackIdentity::Catalog(
                             CatalogId::new(song_id).expect("static demo song id is valid"),
                         ),
+                        unplayable: None,
                     });
                     song_id.into()
                 })
@@ -292,7 +294,7 @@ pub(super) fn track(library: &LibrarySnapshot, song: &LibSong) -> Option<TrackMe
         identity: song.identity.clone(),
         library_id: None,
         title: song.title.clone(),
-        artist: artist.name.clone(),
+        artist: song.performer.as_ref().unwrap_or(&artist.name).clone(),
         album: Some(album.title.clone()),
         duration_ms: Some(song.duration_ms),
     })

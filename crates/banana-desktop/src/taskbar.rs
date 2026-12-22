@@ -166,6 +166,13 @@ impl ToolbarState {
 pub struct TaskbarControls(ToolbarState);
 
 impl TaskbarControls {
+    pub fn for_new_window(&self) -> Self {
+        Self(ToolbarState {
+            desired: self.0.desired,
+            ..ToolbarState::default()
+        })
+    }
+
     pub fn hidden(&mut self) {
         self.0.hidden();
     }

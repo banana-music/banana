@@ -22,7 +22,7 @@
 .card .cardheart{position:absolute;top:8px;right:48px;width:32px;height:32px;background:var(--scrim);color:var(--text);opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast),transform var(--t-fast) var(--ease)}
 .card:hover .cardheart,.card:focus-within .cardheart,.card.hv .cardheart,.card .cardheart[aria-pressed="true"]{opacity:1}
 .card .cardheart[aria-pressed="true"]{color:var(--accent)}
-:root.light .card .cardheart[aria-pressed="true"]{color:#C99A00}
+:root.light .card .cardheart[aria-pressed="true"]{color:#9C7700}
 .card .open .hoverplay{pointer-events:none}
 .card:hover .open .hoverplay,.card .open:focus-visible .hoverplay,.card.hv .open .hoverplay{opacity:1;transform:none}
 .acard.off .open{cursor:default}

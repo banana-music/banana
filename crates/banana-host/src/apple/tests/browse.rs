@@ -216,12 +216,14 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
     let songs: Vec<AppleBrowseItem> = (0..15u32)
         .map(|i| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: format!("w1-70-{i}"),
                 position: i,
                 track: apple(&format!("90{i}"), "Found"),
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
+                year: None,
             })
         })
         .collect();
