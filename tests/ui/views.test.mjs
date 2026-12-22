@@ -230,7 +230,7 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
 });
 
 test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {
- const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
  settings();
