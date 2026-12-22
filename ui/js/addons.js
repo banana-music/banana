@@ -4,6 +4,7 @@ import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
+import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
@@ -21,7 +22,7 @@ const PROBLEMS = new Set([
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library']);
 /* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
 const MAX_SEARCH_ARTISTS = 10;
 const MAX_SEARCH_COLLECTIONS = 10;
@@ -149,6 +150,7 @@ export function resetAddons() {
  resetProviderSearch();
  searchCache.clear();
  resetProviderBrowse();
+ resetScLibrary();
 }
 
 export function clearUninstallConfirm() {
@@ -257,6 +259,7 @@ export function onAddons(payload) {
    providerCollections.delete(key);
   }
  }
+ syncScLibrary();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
  if (spotifyChanged) dropPages('spotify');
@@ -380,6 +383,7 @@ export function addonSignOut(id) {
  const state = addon?.account?.state;
  if (state !== 'signingIn' && state !== 'signedIn' && !canForgetSession(addon)) return false;
  send('addonAccount', {id: addon.id, action: 'signOut'});
+ if (addon.source === 'soundcloud' && state === 'signedIn') leaveScLibrary();
  return true;
 }
 
@@ -1041,7 +1045,7 @@ function pageSong(source, track) {
 /* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 5000 songs. Older
    Spotify pages are let go before that and load again when they are opened. The add-on answers those from memory. */
 const MAX_SPOTIFY_PAGES = 12;
-function dropPages(source, keep = 0) {
+export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
@@ -1278,6 +1282,7 @@ function feedArt(entry, page, covers) {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
+ if (onScLibraryArt(payload)) return;
  const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);
  const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;

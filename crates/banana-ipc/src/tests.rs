@@ -783,6 +783,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
+        OpName::ProviderLibrary,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3795,6 +3796,44 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         IpcError::Schema
     );
 
+    // A page of the signed-in account's library: a known list, and the cursor it was given.
+    for (word, want) in [
+        ("likes", banana_addon::LibraryList::Likes),
+        ("playlists", banana_addon::LibraryList::Playlists),
+        ("likedPlaylists", banana_addon::LibraryList::LikedPlaylists),
+        ("following", banana_addon::LibraryList::Following),
+    ] {
+        let (_, message) = run(
+            "providerLibrary",
+            json!({"source": "soundcloud", "list": word, "cursor": "likes~7~offset=1"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            message,
+            Inbound::ProviderLibrary { ref source, list, cursor: Some(ref cursor) }
+                if source == "soundcloud" && list == want && cursor == "likes~7~offset=1"
+        ));
+        assert!(!format!("{message:?}").contains("offset=1"));
+    }
+    for (bad, why) in [
+        (json!({"source": "S", "list": "likes"}), IpcError::Bounds),
+        (
+            json!({"source": "soundcloud", "list": "likes", "cursor": "a b"}),
+            IpcError::Bounds,
+        ),
+        (
+            json!({"source": "soundcloud", "list": "reposts"}),
+            IpcError::Schema,
+        ),
+        (json!({"source": "soundcloud"}), IpcError::Schema),
+        (
+            json!({"source": "soundcloud", "list": "likes", "ref": "x"}),
+            IpcError::Schema,
+        ),
+    ] {
+        assert_eq!(run("providerLibrary", bad).unwrap_err(), why);
+    }
+
     let (_, message) = run(
         "setAddonEnabled",
         json!({"id": "soundcloud-web", "enabled": true}),
@@ -3894,6 +3933,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
+        OpName::ProviderLibrary,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -4085,6 +4125,28 @@ fn addons_and_provider_results_have_stable_wire_names() {
         .unwrap(),
         json!({"op": "providerArtistTracks",
             "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "partial": true, "failed": false}})
+    );
+    let library = |next: Option<&str>, problem| Outbound::ProviderLibrary {
+        source: "soundcloud".into(),
+        query_id: 7,
+        list: banana_addon::LibraryList::LikedPlaylists,
+        tracks: Vec::new(),
+        collections: Vec::new(),
+        artists: Vec::new(),
+        next: next.map(str::to_owned),
+        partial: next.is_some(),
+        failed: next.is_none(),
+        problem,
+    };
+    assert_eq!(
+        serde_json::to_value(library(Some("o=9"), None)).unwrap(),
+        json!({"op": "providerLibrary", "payload": {"source": "soundcloud", "query_id": 7,
+            "list": "likedPlaylists", "next": "o=9", "partial": true, "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(library(None, Some(crate::BrowseProblem::SignedOut))).unwrap(),
+        json!({"op": "providerLibrary", "payload": {"source": "soundcloud", "query_id": 7,
+            "list": "likedPlaylists", "failed": true, "problem": "signedOut"}})
     );
     assert_eq!(
         serde_json::to_value(tracks(None, true)).unwrap(),

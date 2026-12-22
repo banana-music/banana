@@ -60,16 +60,17 @@ export function registerBrowseTrack(track, art) {
 }
 
 /* The song rows of a release, and of an artist's whole list. `rows` holds each song and its place for a picture.
+   `hearts` is false for a list that is SoundCloud's own likes, where a Banana heart would say something else.
    `owner` is the artist whose page this is: a release lists every song's uploader (releases mix uploaders), while an artist's
    own list names one only when it is someone else. The Album column shows only when some song has an album, which a
    SoundCloud track seldom has. `first` is the number of the first row. */
-export function trackRowsHtml(rows, owner, first = 1) {
+export function trackRowsHtml(rows, owner, first = 1, {hearts = true} = {}) {
  if (!rows.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
  const album = rows.some(({s}) => s.albumName);
  const head = '<div class="findRow findHead"><span>#</span><span>Title</span>' + (album ? '<span class="findAlbum">Album</span>' : '') + '<span>Time</span></div>';
  const body = rows.map(({s, at}, i) => {
   const playing = S.cur && S.cur.song === s.id;
-  const heart = likeableSong(s) ? heartBtn(s.id) : '';
+  const heart = hearts && likeableSong(s) ? heartBtn(s.id) : '';
   const more = overflowBtn(s.title);
   const acts = heart + more;
   const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? esc(s.artistName) : '';
@@ -93,10 +94,10 @@ export const songFilterText = (title, artist, album, owner) => [title, normalize
 
 /* The song rows under a filter box, as on an Apple album. The box filters the songs the page holds, by title, uploader and
    album; `key` names this list so its words are kept while the page redraws. */
-export function songListHtml(key, label, rows, owner) {
+export function songListHtml(key, label, rows, owner, opts) {
  if (!rows.length) return trackRowsHtml(rows, owner);
  const info = arrangeListFor(key, rows, {textOf: ({s}) => songFilterText(s.title, s.artistName, s.albumName, owner)});
- return listToolbarHtml(key, label, info) + (info.items.length ? trackRowsHtml(info.items, owner) : listEmptyHtml(key, info.query, label));
+ return listToolbarHtml(key, label, info) + (info.items.length ? trackRowsHtml(info.items, owner, 1, opts) : listEmptyHtml(key, info.query, label));
 }
 
 /* The rows of a list of songs that comes a page at a time (every track of an artist, or every song of a release). */
