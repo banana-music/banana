@@ -12,6 +12,7 @@ import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta, useH
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
+import {lookForThemes, onThemes} from './themes.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {onDiscordPreview} from './views/integrations.js';
@@ -19,7 +20,7 @@ import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
-import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
+import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
@@ -114,6 +115,8 @@ export const requestLibrary = () => pull(LIB);
 export const requestSettings = () => pull(SET);
 export function libraryArrived() { LIB.got = true; LIB.left = PULL_TRIES; }
 export function reaskLibrary() { LIB.got = false; if (!pull(LIB) && LIB.left > 0) setTimeout(requestLibrary, PULL_GAP_MS); }
+/* The host also sends settings on its own, for example during a scan. Those carry no Apple status, and a status that was sent
+   while the page still loaded is lost. So when the first settings came without one, they are asked for once more. */
 /* An error reply soon after an unanswered request is the host saying it cannot serve it, not the user's doing. */
 export const recentPull = () => { const now = performance.now(); return [LIB, SET].some(P => !P.got && now - P.at < 1500); };
 
@@ -190,6 +193,7 @@ export function onBridge(m) {
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
    case 'playlistGenre': onPlaylistGenre(m.payload); break;
+   case 'themes': onThemes(m.payload); break;
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
@@ -257,6 +261,7 @@ export function onBridge(m) {
  // Any host message means delivery works now: ask again for what has not come yet.
  if (!['library', 'libraryBegin', 'libraryPage'].includes(m.op) && !LIB.got) requestLibrary();
  if (m.op !== 'settings' && !SET.got) requestSettings();
+ if (m.op === 'settings' && !SET.checked) { SET.checked = true; setTimeout(() => { if (!appleOn()) send('requestSettings'); }, PULL_GAP_MS); }
 }
 
 export const hasOp = op => live && typeof window.banana[op] === 'function';
@@ -264,6 +269,7 @@ export const hasOp = op => live && typeof window.banana[op] === 'function';
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();
  window.banana.onMessage(onBridge);
+ window.addEventListener?.('focus', lookForThemes);
  if (!SAVED || !hasOp('saveListenerData')) return;
  listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
  tellListener(START_PROBLEMS[SAVED.state]);

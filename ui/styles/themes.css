@@ -1,0 +1,24 @@
+/* Only while a color theme from the themes folder is on (.themed on <html>, themes.js). The other stylesheets hold a few plain
+   colors that match Banana's own themes. Here they follow the theme's variables. Nothing in this file may apply without .themed. */
+:root.themed .bar,:root.themed .mini{--pb-track:var(--track-off);--pb-knob:var(--text);--pb-bub-bg:var(--text);--pb-bub-fg:var(--bg)}
+:root.themed .bar .seek:not([aria-disabled="true"]) .fill,:root.themed .mini .seek:not([aria-disabled="true"]) .fill{background:var(--accent-text)}
+:root.themed .side{--sf-bg:var(--s3);--sf-line:var(--b2);--lift-bg:var(--s5)}
+:root.themed .sf-box:focus-within{box-shadow:0 0 0 3px var(--accent-soft)}
+:root.themed{--lift-bg:var(--s5);--sel-bg:var(--accent-soft)}
+:root.themed .qsuggest,:root.themed .fmenu,:root.themed .findPills{--sg-line:var(--b2);--sg-open:var(--b3);--pill-set-bg:var(--accent-soft)}
+:root.themed .frm:hover{background:var(--accent-soft)}
+:root.themed .findArt>b{background:var(--s2);color:var(--accent-text)}
+:root.themed .gtrow,:root.themed .gtgridpage{--gt-off:var(--faint)}
+:root.themed .gtarrow:not(:disabled):hover{background:var(--hover2)}
+:root.themed .svc-logo,:root.themed .tr-svc .svc-logo{color:var(--faint)}
+:root.themed .svc-logo.lg,:root.themed .svc-stack.lg .svc-dot .svc-logo,:root.themed .plfilterpill .svc-logo.lg,:root.themed .plgroup-head,:root.themed .plgroup-count,:root.themed .plgroup-ic,:root.themed .plgroup-head>svg:last-child{color:var(--text2)}
+:root.themed .rz-pill{background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+:root.themed .plfield textarea:focus-visible,:root.themed .plfield input[type=text]:focus-visible,:root.themed .plfield select:focus-visible{box-shadow:0 0 0 3px var(--accent-soft)}
+:root.themed .setwin input[type=range]::-webkit-slider-thumb{background:var(--text)}
+/* Liked songs and the mark of the playing song. Full screen is dark in every theme and keeps the accent. */
+:root.themed .heart[aria-pressed="true"],:root.themed .card .cardheart[aria-pressed="true"]{color:var(--accent-text)}
+:root.themed .fs .heart[aria-pressed="true"]{color:var(--accent)}
+:root.themed .tt tr.playing .n .bn-np g,:root.themed .findNum .bn-np g{fill:var(--accent-text)}
+:root.themed .tt tr.playing .n .bn-np .bn-eq b,:root.themed .findNum .bn-np .bn-eq b{background:var(--accent-text)}
+:root.themed .fs .ctl.big{box-shadow:0 12px 32px var(--accent-soft)}
+:root.themed .fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"],:root.themed .fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"]:hover:not(:disabled){color:var(--accent);background:var(--accent-soft)}
