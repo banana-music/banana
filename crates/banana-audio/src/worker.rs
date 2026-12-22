@@ -1007,6 +1007,10 @@ impl Worker {
         // Only a song the open stream carries as it is can be mixed in: one that needs another rate or depth waits for the
         // stream to be reopened, as it always did.
         let next_rate = self.pending[1].decoder.probe_rate();
+        // Its first packet was damaged: the one after it is tried with the next block, and the fade gets that much shorter.
+        if matches!(next_rate, Ok(None)) && !self.pending[1].decoder.at_eof() {
+            return;
+        }
         let next_bits = self.pending[1].decoder.bits();
         let same_stream = match (&next_rate, &self.stream, &self.stream_request) {
             (Ok(Some(rate)), Some(stream), Some(active)) => {
