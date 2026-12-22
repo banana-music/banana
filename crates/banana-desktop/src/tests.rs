@@ -249,14 +249,22 @@ fn bridge_delivery_requires_exact_root_in_both_checks() {
 }
 
 #[test]
-fn bridge_window_theme_accepts_only_the_ui_envelope_with_one_boolean_flag() {
+fn bridge_window_theme_accepts_only_the_ui_envelope_with_its_boolean_flags() {
     use crate::bridge::window_theme;
+    use banana_win32::window_chrome::Frame;
 
-    for light in [true, false] {
-        let body = format!(
-            r#"{{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{{"light":{light}}}}}"#
-        );
-        assert_eq!(window_theme(&body), Some(light));
+    for (payload, frame) in [
+        (r#"{"light":true}"#, Some(Frame::Light)),
+        (r#"{"light":false}"#, Some(Frame::Dark)),
+        (r#"{"light":false,"black":false}"#, Some(Frame::Dark)),
+        (r#"{"light":false,"black":true}"#, Some(Frame::Black)),
+        (r#"{"light":true,"black":true}"#, None),
+        (r#"{"light":false,"black":1}"#, None),
+        (r#"{"black":true}"#, None),
+    ] {
+        let body =
+            format!(r#"{{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{payload}}}"#);
+        assert_eq!(window_theme(&body), frame, "{payload}");
     }
     for body in [
         r#"{"v":1,"id":3,"sender":"player","op":"windowTheme","payload":{"light":true}}"#,
@@ -288,7 +296,7 @@ fn bridge_window_mode_accepts_only_the_ui_envelope_with_the_two_booleans() {
     }
     assert_eq!(
         local_frame(r#"{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{"light":true}}"#),
-        Some(LocalFrame::Theme(true))
+        Some(LocalFrame::Theme(banana_win32::window_chrome::Frame::Light))
     );
     for body in [
         r#"{"v":1,"id":3,"sender":"player","op":"windowMode","payload":{"mini":true,"onTop":true}}"#,

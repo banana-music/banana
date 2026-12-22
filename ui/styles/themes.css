@@ -22,3 +22,15 @@
 :root.themed .tt tr.playing .n .bn-np .bn-eq b,:root.themed .findNum .bn-np .bn-eq b{background:var(--accent-text)}
 :root.themed .fs .ctl.big{box-shadow:0 12px 32px var(--accent-soft)}
 :root.themed .fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"],:root.themed .fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"]:hover:not(:disabled){color:var(--accent);background:var(--accent-soft)}
+
+/* Blackout (.blackout, logic/blackout.js): nothing lights up the black. No glow from covers on pages, in search and in full
+   screen, menus as black as the page, and full screen without its moving background. Only this built-in theme gets the class. */
+:root.themed.blackout .tint,:root.themed.blackout .fs-bg,:root.themed.blackout .fs-art::before,:root.themed.blackout .fs-oldglow{display:none}
+:root.themed.blackout .findTop{background:var(--s4)}
+:root.themed.blackout .menu,:root.themed.blackout .menu[data-kind],:root.themed.blackout .qsuggest,:root.themed.blackout .fmenu,:root.themed.blackout .topbar .search:has(>.qsuggest:not([hidden])){background:var(--bg)}
+:root.themed.blackout .topbar .search:has(>.qsuggest:not([hidden])){--src-ring:var(--bg)}
+:root.themed.blackout dialog::backdrop{background:rgba(0,0,0,.72)}
+:root.themed.blackout .fs,:root.themed.blackout .arthead.wide{background:#000000}
+:root.themed.blackout .fs-art .blank{background:var(--s4)}
+:root.themed.blackout .fs-slot{background:var(--s4);border-color:var(--b2);backdrop-filter:none}
+:root.themed.blackout .fs .ctl.big{box-shadow:none}
