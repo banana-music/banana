@@ -61,7 +61,7 @@ Debug builds also have a **Check for update** button on the Accounts page. The h
 
 ## Uninstalling
 
-**Uninstall** stops the add-on, drops it from `addons.json`, deletes its folder and removes its AppContainer profile with the data in it, such as a sign-in. It works for every installed add-on, including one copied by hand. If the folder cannot be moved, the add-on stays listed and turned off. For the official SoundCloud add-on, Banana first deletes the session it kept in Credential Manager. If that fails, the uninstall stops there and the row shows `sessionNotRemoved` (see [the SoundCloud sign-in window](#the-soundcloud-sign-in-window)).
+**Uninstall** stops the add-on, drops it from `addons.json`, deletes its folder and removes its AppContainer profile with the data in it, such as a sign-in. It works for every installed add-on, including one copied by hand. The add-on gets up to one second to end on its own and is then ended by force; the folder and the sandbox go once its process is gone. Playback and the rest of Banana do not wait for that, and an update waits the same way before it replaces the folder. A sandbox that cannot be removed, because a file in it is still open, stays listed in `addons.json` and is tried again whenever Banana reads the add-on folders. If the folder cannot be moved, the add-on stays listed and turned off. For the official SoundCloud add-on, Banana first deletes the session it kept in Credential Manager. If that fails, the uninstall stops there and the row shows `sessionNotRemoved` (see [the SoundCloud sign-in window](#the-soundcloud-sign-in-window)).
 
 Deleting the folder by hand does the same the next time Banana reads the add-on folders (at start, when Settings opens or when a switch changes). This also happens for an add-on that was turned off before its folder was deleted. A folder that still exists but was not read (past the limit of 16) keeps its entry.
 
@@ -95,7 +95,7 @@ Deleting the folder by hand does the same the next time Banana reads the add-on 
 | `version` | 1 to 20 characters of letters, digits, `.`, `+` and `-`. |
 | `kind` | `"provider"`. `"theme"` is reserved for later. |
 | `description` | Optional, at most 300 characters. |
-| `disclaimer` | Required, 1 to 600 characters. Settings always shows it on the add-on's row. |
+| `disclaimer` | Required, 1 to 600 characters and at most 1800 bytes as UTF-8, which is 600 characters in every script in everyday use. Banana never cuts it; a longer one makes the manifest invalid. Settings always shows it on the add-on's row. |
 | `homepage` | Optional `https://` link, at most 200 characters. |
 | `provider.source` | The source it serves, such as `soundcloud` or `spotify`: a lowercase letter, then 1 to 23 lowercase letters or digits. |
 | `provider.executable` | A path inside the add-on folder ending in `.exe`, at most 200 characters, with no `..`, drive or stream name. After links are followed it must still be a file inside the folder, at most 64 MiB. |

@@ -1171,3 +1171,11 @@ test('Settings can forget a SoundCloud session that failed to restore', async ()
  assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));
  resetAddons();
 });
+
+test('a disclaimer is shown whole when its letters take two code units each', () => {
+ resetAddons();
+ const disclaimer = '\u{1f34c}'.repeat(450);
+ onAddons({addons: [{id: 'mine', name: 'Mine', version: '0.1.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer, state: 'off'}]});
+ assert.equal(ADDONS.list[0].disclaimer, disclaimer);
+ resetAddons();
+});

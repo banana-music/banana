@@ -82,7 +82,7 @@ let postUninstallFocusId = null;
 const addonNotices = new Map();
 
 function cleanText(value, max) {
- return typeof value === 'string' ? value.trim().slice(0, max) : '';
+ return typeof value === 'string' ? Array.from(value.trim()).slice(0, max).join('') : '';
 }
 
 function cleanHomepage(value) {
