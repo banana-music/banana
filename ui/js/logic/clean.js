@@ -132,7 +132,7 @@ export function cleanLibrary(raw) {
  };
  for (const a of arr(raw.albums, LIMITS.albums)) {
   if (!a || !isId(GROUP_ID, a.id) || albums.has(a.id)) continue;
-  albums.set(a.id, {id: a.id, title: str(a.title), artistId: artists.has(a.artistId) ? a.artistId : undefined, released: date(a.released), genre: str(a.genre), added: date(a.added), cover: cleanCover(a.cover, a.id), art: artPath(a.art), songIds: arr(a.songIds, LIMITS.songs).map(id => resolveSong(id, null)).filter(Boolean), collection: a.collection === true});
+  albums.set(a.id, {id: a.id, title: str(a.title), artistId: artists.has(a.artistId) ? a.artistId : undefined, released: date(a.released), genre: str(a.genre), added: date(a.added), cover: cleanCover(a.cover, a.id), art: artPath(a.art), songIds: arr(a.songIds, LIMITS.songs).map(id => resolveSong(id, null)).filter(Boolean), collection: a.collection === true, ...(a.single === true ? {single: true} : {})});
  }
  for (const s of songs.values()) if (s.albumId !== undefined && !albums.has(s.albumId)) s.albumId = undefined;
  for (const p of arr(raw.playlists, LIMITS.playlists)) {

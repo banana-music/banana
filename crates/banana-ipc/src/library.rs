@@ -55,6 +55,9 @@ pub struct LibAlbum {
     pub cover: Vec<String>,
     pub song_ids: Vec<String>,
     pub collection: bool,
+    /// The files' own release type tag says single or EP. An album without that tag is never guessed to be one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art: Option<String>,
 }

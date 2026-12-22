@@ -87,7 +87,8 @@ pub(super) fn valid_browse_art_key(key: Option<AppleBrowseArtKey>) -> Option<App
 ///
 /// A search page is a few typed shelves of up to [`MAX_APPLE_SEARCH_SHELF_ITEMS`] each; its catalog artist, album and
 /// playlist cards keep Apple's catalog id (the page opens an artist by it and merges results by it), and album cards a
-/// plausible year. Cards of every other view keep a catalog id only on catalog playlists and never a year.
+/// plausible year. The album cards of an artist's singles keep both too, so the page can leave out a release it already
+/// shows. Cards of every other view keep a catalog id only on catalog playlists and never a year.
 ///
 /// [`MAX_APPLE_SEARCH_SHELF_ITEMS`]: banana_ipc::MAX_APPLE_SEARCH_SHELF_ITEMS
 pub(super) fn bounded_browse_items(
@@ -100,7 +101,8 @@ pub(super) fn bounded_browse_items(
         MAX_APPLE_ROW_TEXT_BYTES, MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS,
     };
     let search = view == AppleBrowseView::Search;
-    fn bound_item(search: bool, item: AppleBrowseItem) -> AppleBrowseItem {
+    let singles = view == AppleBrowseView::ArtistSingles;
+    fn bound_item(search: bool, singles: bool, item: AppleBrowseItem) -> AppleBrowseItem {
         match item {
             AppleBrowseItem::Song(mut row) => {
                 let clip = |text: &PlainText| {
@@ -129,12 +131,16 @@ pub(super) fn bounded_browse_items(
                     && card.reference.namespace == ResourceNamespace::Catalog;
                 let kind = card.reference.kind;
                 let carries_id = kind == ResourceKind::Playlist
-                    || (search && matches!(kind, ResourceKind::Artist | ResourceKind::Album));
+                    || (search && matches!(kind, ResourceKind::Artist | ResourceKind::Album))
+                    || (singles && kind == ResourceKind::Album);
                 card.catalog_id = card
                     .catalog_id
                     .filter(|id| catalog && carries_id && banana_ipc::is_apple_path_id(id));
                 card.year = card.year.filter(|year| {
-                    search && catalog && kind == ResourceKind::Album && (1000..=2999).contains(year)
+                    (search || singles)
+                        && catalog
+                        && kind == ResourceKind::Album
+                        && (1000..=2999).contains(year)
                 });
                 card.mix_line = card
                     .mix_line
@@ -153,7 +159,7 @@ pub(super) fn bounded_browse_items(
                 shelf.items = shelf
                     .items
                     .into_iter()
-                    .map(|item| bound_item(search, item))
+                    .map(|item| bound_item(search, singles, item))
                     .collect();
                 AppleBrowseItem::Shelf(shelf)
             }
@@ -162,7 +168,7 @@ pub(super) fn bounded_browse_items(
     items
         .into_iter()
         .take(MAX_APPLE_BROWSE_ROWS)
-        .map(|item| bound_item(search, item))
+        .map(|item| bound_item(search, singles, item))
         .collect()
 }
 

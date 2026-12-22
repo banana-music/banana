@@ -223,7 +223,7 @@ test('local autoplay fires only when a new last entry starts, appends through ad
  assert.ok(S.up.every(e => isAutoplayPick(e.key)));
  renderNP();
  assert.equal((npEl.innerHTML.match(/class="uprow autoplay"/g) || []).length, 3);
- assert.equal((npEl.innerHTML.match(/<span class="arname ellipsis">[^<]*<\/span><svg class="autospark" width="12"/g) || []).length, 3);
+ assert.equal((npEl.innerHTML.match(/<span class="arname ellipsis">(?:<button class="textlink"[^>]*>[^<]*<\/button>|[^<])*<\/span><svg class="autospark" width="12"/g) || []).length, 3);
  assert.equal((npEl.innerHTML.match(/aria-description="Added by autoplay"/g) || []).length, 3);
  assert.doesNotMatch(npEl.innerHTML, /autotag|title="Added by autoplay"/);
  assert.match(npEl.innerHTML, /data-act="removeQ"/);
