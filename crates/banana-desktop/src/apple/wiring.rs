@@ -286,7 +286,10 @@ fn kept_in_the_log(line: &str) -> bool {
 fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<Live> {
     let config = SupervisorConfig {
         spec,
-        policy: Policy::default(),
+        policy: Policy {
+            refused_token_waits: banana_apple::process::token_server().is_some(),
+            ..Policy::default()
+        },
         app_name: "Banana".into(),
         app_build: env!("CARGO_PKG_VERSION").into(),
     };

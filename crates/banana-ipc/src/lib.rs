@@ -540,6 +540,8 @@ pub enum AppleReason {
     TokenExpired,
     /// With `connected` or `signedOut`: the developer token runs out within days and needs replacing.
     TokenExpiring,
+    /// With `signedOut`: the player uses the backup token server's token, which needs its own sign-in.
+    BackupSignIn,
     HelperFailing,
     // Protected playback
     NoComponents,

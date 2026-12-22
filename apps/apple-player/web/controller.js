@@ -220,11 +220,24 @@
   // Apple's artist logos, banners and motion videos. api.music.apple.com answers a read that asks for them with HTTP 400
   // whatever the token; the web player reads them from its own API host. Every other read stays on MusicKit's host.
   var EDITORIAL_HOST = 'https://amp-api.music.apple.com';
+  function isEditorial(name) {
+    return /^editorial[A-Za-z]+$/.test(name);
+  }
+  // Without the web player's token there is no editorial host, so those extensions are left out of the read: the page shows
+  // the artist without logo, banner or video, and nothing is refused.
+  function withoutEditorial(params) {
+    if (!params || typeof params.extend !== 'string') return params;
+    var kept = params.extend.split(',').filter(function (name) {
+      return !isEditorial(name);
+    });
+    var out = Object.assign({}, params);
+    if (kept.length) out.extend = kept.join(',');
+    else delete out.extend;
+    return out;
+  }
   function readOptions(path, params) {
     var extend = params && typeof params.extend === 'string' ? params.extend.split(',') : [];
-    var editorial = extend.some(function (name) {
-      return /^editorial[A-Za-z]+$/.test(name);
-    });
+    var editorial = extend.some(isEditorial);
     return editorial && path.indexOf('/v1/catalog/') === 0 ? { url: EDITORIAL_HOST + path } : undefined;
   }
 
@@ -237,6 +250,7 @@
     // Below the host's 256 KiB event limit by a margin for the envelope the main process adds.
     var maxEventBytes = typeof deps.maxEventBytes === 'number' ? deps.maxEventBytes : 250 * 1024;
     var music = null;
+    var editorialReads = true; // false with the token server's token
     var lastTimeSent = 0;
     var lastTimeValue = -1;
     // A queue load is stale from the moment it starts until the latest load confirms it. MusicKit keeps its previous
@@ -379,6 +393,7 @@
     var optionalRefused = false;
     async function sendApiRead(id, path, params, optional) {
       try {
+        if (!editorialReads) params = withoutEditorial(params);
         var options = readOptions(path, params);
         var read = function (query) {
           return options ? music.api.music(path, query, options) : music.api.music(path, query || {});
@@ -473,6 +488,7 @@
               return;
             }
             music = instance || MK.getInstance();
+            editorialReads = p.editorial !== false;
             attach();
             forceRestrictionsOff();
             sendAuth();

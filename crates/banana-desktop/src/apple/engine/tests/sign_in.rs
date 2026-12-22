@@ -604,3 +604,66 @@ fn a_sign_in_that_waited_too_long_for_the_helper_opens_no_window() {
     engine.notice(late, auth_status(AuthState::SignedOut), &mut helper);
     assert_eq!(helper.take(), ["other"], "the authorize");
 }
+
+/// The backup token server's token has a sign-in of its own, so "signed out" on it must not end the listener's account.
+#[test]
+fn on_the_backup_token_a_signed_out_player_only_sets_the_account_aside() {
+    use banana_apple::protocol::{TokenInUse, TokenOrigin};
+    let in_use = |origin| {
+        event(Event::Token(TokenInUse {
+            origin,
+            expires_in: Some(Duration::from_secs(12 * 3600)),
+        }))
+    };
+    let account = |out: &[EngineOut]| {
+        out.iter()
+            .filter_map(|o| match o {
+                EngineOut::Event(AppleEvent::Account(account)) => Some(account.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+    engine.notice(ms(1), in_use(TokenOrigin::Server), &mut helper);
+    let out = engine.notice(ms(2), auth_status(AuthState::SignedOut), &mut helper);
+    assert_eq!(account(&out), [AppleAccount::Expired]);
+    assert_eq!(
+        status_events(&out),
+        [(AppleState::SignedOut, Some(AppleReason::BackupSignIn))]
+    );
+    // Nothing is remembered about the usual sign-in, so the next start still opens the player.
+    assert_eq!(engine.signed_in(), None);
+    engine.notice(ms(3), auth_status(AuthState::SignedIn), &mut helper);
+    assert_eq!(engine.signed_in(), Some(true));
+    // Back on the web token, a signed-out report means what it always meant.
+    engine.notice(ms(4), in_use(TokenOrigin::Web), &mut helper);
+    let out = engine.notice(ms(5), auth_status(AuthState::SignedOut), &mut helper);
+    assert_eq!(account(&out), [AppleAccount::SignedOut]);
+    assert_eq!(engine.signed_in(), Some(false));
+}
+
+/// Sign out ends the account on the backup token too.
+#[test]
+fn a_sign_out_on_the_backup_token_is_still_a_sign_out() {
+    use banana_apple::protocol::{TokenInUse, TokenOrigin};
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(
+        ms(0),
+        event(Event::Token(TokenInUse {
+            origin: TokenOrigin::Server,
+            expires_in: Some(Duration::from_secs(12 * 3600)),
+        })),
+        &mut helper,
+    );
+    engine.notice(ms(1), auth_status(AuthState::SignedIn), &mut helper);
+    engine.sign_out(&mut helper);
+    let out = engine.notice(ms(2), auth_status(AuthState::SignedOut), &mut helper);
+    assert!(out.contains(&EngineOut::Event(AppleEvent::Account(
+        AppleAccount::SignedOut
+    ))));
+}

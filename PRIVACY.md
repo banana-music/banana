@@ -155,6 +155,12 @@ When you search, browse, sign in to Apple Music or play, Banana sends Apple the 
 
 A separate command-line tool, `banana-musickit-token`, lets a developer store an Apple developer token in Windows Credential Manager. Running it with `--remove` deletes the token. The Apple helper uses a stored token only as a fallback for Apple's web player token.
 
+#### Backup token server, only in builds that have its address
+
+A build of Banana can be given the address of a backup token server, which the person who builds it runs on Cloudflare. A build made from this source without that setting has no address, contacts no such server, and the rest of this part does not apply to it.
+
+In a build with an address, Banana asks the server for a short-lived Apple Music developer token only when the web player token is missing, refused or too slow to fetch. It does not ask at other times. The request carries no account, library or listening information. The server and Cloudflare receive your IP address and ordinary request details; the server is meant to use the address only to limit how often it can be asked, and not to log it. Banana then tests the token with Apple. The token stays in memory. Apple Music files a sign-in made with this token apart from your usual one, so you are asked to sign in once, and Sign out clears both.
+
 ### Links you open
 
 Banana opens some links in your default browser, such as a SoundCloud page, a song page, an add-on homepage or an add-on sign-in link. Those sites receive normal browser request data under their own policies.

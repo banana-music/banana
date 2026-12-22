@@ -44,8 +44,8 @@ const ERROR_CODES = [
   'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
   'queue-not-loaded', 'no-token', 'token-rejected',
 ];
-// Which developer token the player was configured with: Apple's web player's own, or the one the host sent.
-const TOKEN_SOURCES = ['web', 'stored'];
+// Which developer token the player was configured with: Apple's web player's own, a token server's, or the one the host sent.
+const TOKEN_SOURCES = ['web', 'server', 'stored'];
 const WINDOW_STATES = ['open', 'closed'];
 const MAX_TOKEN_LIFETIME_S = 366 * 86400;
 

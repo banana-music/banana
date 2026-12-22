@@ -164,13 +164,27 @@ function isApiUrl(rawUrl) {
 
 /**
  * The whole network policy of the token session: the web player's page and its /assets/ scripts, and Apple's token test.
- * The player and the sign in popup use another session and can reach none of the web player's pages.
+ * The player and the sign in popup use another session and can reach none of the web player's pages. A build with a token
+ * server adds that server's one path.
  */
-function decideTokenRequest({ url, fromPage = true }) {
+function decideTokenRequest({ url, fromPage = true, server = null }) {
   const u = parseUrl(url);
   if (fromPage || !plainHttps(u)) return { allow: false };
+  if (server && u.origin === server && u.pathname === '/v1/token' && !u.search) return { allow: true };
   if (u.origin === WEB_PLAYER_ORIGIN) return { allow: /^\/(?:[a-z]{2}\/(?:new|browse)|assets\/[A-Za-z0-9~._-]+\.js)$/.test(u.pathname) };
   return { allow: u.origin === 'https://api.music.apple.com' && u.pathname === '/v1/test' };
+}
+
+/**
+ * The token server's origin from the host's --token-server value, or null. Only a bare https origin with a domain name
+ * counts, and never one of Apple's.
+ */
+function tokenServer(value) {
+  if (typeof value !== 'string' || value.length > 200) return null;
+  const u = parseUrl(value);
+  if (!u || !plainHttps(u) || (value !== u.origin && value !== `${u.origin}/`)) return null;
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(u.hostname) || /(^|\.)apple\.com$/.test(u.hostname)) return null;
+  return u.origin;
 }
 
 /** window.open from the hidden player page: only an Apple auth host, once at a time. */
@@ -223,6 +237,6 @@ function buildCsp() {
 
 module.exports = {
   SCHEME, PLAYER_HOST, PLAYER_ORIGIN, PARTITION, PLAYER_FILES, HOSTS, COMPONENT_UPDATER_HOSTS,
-  TOKEN_PARTITION, WEB_PLAYER_ORIGIN, isApiUrl, decideTokenRequest,
+  TOKEN_PARTITION, WEB_PLAYER_ORIGIN, isApiUrl, decideTokenRequest, tokenServer,
   WEB_ORIGIN_HOSTS, wantsWebOrigin, hostMatches, isPlayerUrl, decideRequest, decideWindowOpen, decideNavigation, decidePermission, buildCsp,
 };

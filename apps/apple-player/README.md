@@ -6,7 +6,7 @@ A hidden castLabs Electron (ECS) helper that runs Apple's MusicKit JS for Banana
 
 - Serves its own player page at `banana-apple://player` (fixed origin, partition `persist:apple`) and loads MusicKit JS live from `js-cdn.music.apple.com`.
 - Reads one JSON command per line on stdin, writes one JSON event per line on stdout. See `PROTOCOL.md`.
-- Reads the developer token of Apple's web player from music.apple.com, and falls back to the one the host sends (`lib/webtoken.js`, `docs/apple-music.md`). Tokens stay in memory. The music user token never leaves MusicKit.
+- Reads the developer token of Apple's web player from music.apple.com, asks a backup token server when the host was built with one, and falls back to the one the host sends (`lib/webtoken.js`, `docs/apple-music.md`). Tokens stay in memory. The music user token never leaves MusicKit.
 
 ## Run
 
