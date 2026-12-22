@@ -174,7 +174,6 @@ export function createPanelMotion({element, visible}) {
   const el = element(), still = motionReduced();
   const move = animate && placed && !still;
   const tops = move ? rows.map((row, k) => row.node.offsetTop - el.scrollTop + gapOf(k)) : null;
-  const before = first;
   first = from; last = to;
   rows.forEach((row, k) => {
    const offset = first < 0 ? k + 1 : k < first ? k - first : k > last ? k - last : 0;
@@ -197,7 +196,7 @@ export function createPanelMotion({element, visible}) {
   draw();
   if (scroll) scroll();
   placed = true;
-  if (move) slide(el, tops, before);
+  if (move) slide(el, tops);
   run();
  }
 
@@ -230,7 +229,8 @@ export function createPanelMotion({element, visible}) {
   prepare,
   change,
   /* The same line, a new position or a pause: redraw once and keep the loop in step. */
-  update() { if (first >= 0) draw(); run(); },
+  // With reduced motion the fill moves only when the line changes.
+  update() { if (first >= 0 && !motionReduced()) draw(); run(); },
   stop,
   clear() { stop(); rows = []; lines = []; first = last = -1; placed = false; },
   get running() { return !!request; }
