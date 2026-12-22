@@ -127,6 +127,15 @@ fn a_waiting_sign_in_ends_at_its_deadline_or_when_the_sign_out_is_refused() {
         [(AppleState::SignedOut, Some(AppleReason::SignInFailed))]
     );
     assert!(engine.owes_sign_out());
+    // No answer came: the next Sign in sends the sign out again and waits for it.
+    engine.sign_in(ms(3) + AUTHORIZE_DEADLINE, &mut helper);
+    assert_eq!(helper.take(), ["other"], "the sign out again");
+    engine.notice(
+        ms(4) + AUTHORIZE_DEADLINE,
+        auth(AuthState::SignedOut, Some(helper.last_id)),
+        &mut helper,
+    );
+    assert_eq!(helper.take(), ["other"], "then the authorize");
 
     let (mut engine, mut helper, sign_out) = signed_in_again_too_soon();
     engine.notice(

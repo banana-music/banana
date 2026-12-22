@@ -20,6 +20,8 @@ pub(super) struct SignOut {
     retry_at: Option<Duration>,
     /// The deadline of a Sign in waiting for the answer.
     sign_in: Option<Duration>,
+    /// A held Sign in reached its deadline with no answer, so the next one sends the sign out again.
+    unanswered: bool,
 }
 
 impl AppleEngine {
@@ -63,7 +65,7 @@ impl AppleEngine {
             return false;
         }
         self.signing_out.sign_in = Some(now + AUTHORIZE_DEADLINE);
-        if self.signing_out.retry_at.is_some() {
+        if std::mem::take(&mut self.signing_out.unanswered) || self.signing_out.retry_at.is_some() {
             self.send_sign_out(helper, out);
         }
         true
@@ -87,6 +89,7 @@ impl AppleEngine {
             .is_some_and(|deadline| now >= deadline);
         if expired {
             self.end_held_sign_in();
+            self.signing_out.unanswered = true;
         }
         expired
     }
