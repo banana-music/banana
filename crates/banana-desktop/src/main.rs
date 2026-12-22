@@ -691,17 +691,21 @@ mod desktop {
             }
         };
 
-        // SoundCloud artwork lives in memory only and shares the one art route
-        // with the library's cached files.
-        let soundcloud_art = Arc::new(MemoryArt::default());
-        let addon_art = Arc::clone(&soundcloud_art);
+        // The Apple artwork shares the one in-memory art route with SoundCloud and the add-ons.
+        let memory_art = Arc::new(MemoryArt::default());
+        let addon_art = Arc::clone(&memory_art);
         let core_proxy = proxy.clone();
-        let (core, worker) = CoreHandle::spawn_desktop(
+        let apple = banana_desktop::core_thread::apple_side(
+            Path::new(&local_app_data),
+            Arc::clone(&memory_art),
+        );
+        let (core, worker) = CoreHandle::spawn_desktop_with_apple(
             MODE,
             prefs,
             Box::new(prefs_store),
             Some(library),
-            Some(Arc::clone(&soundcloud_art)),
+            Some(Arc::clone(&memory_art)),
+            apple,
             move |event| {
                 core_proxy
                     .send_event(match event {
@@ -773,7 +777,7 @@ mod desktop {
 
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
-        let art = ArtReader::spawn(Arc::new(ArtSources::new(indexes, soundcloud_art)))
+        let art = ArtReader::spawn(Arc::new(ArtSources::new(indexes, memory_art)))
             .map_err(|_| StartupError::Setup("art reader"))?;
 
         let mut view = DesktopView {

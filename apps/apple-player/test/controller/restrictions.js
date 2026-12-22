@@ -161,7 +161,7 @@ test('a song Apple\'s server refuses still fails as restricted with the flag off
   await signIn(t);
   const failed = await loadExplicit(t, 21);
   assert.equal(failed.payload.code, 'playback-failed');
-  assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: Content restricted [web restrictions flag off]');
+  assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: restricted [web restrictions flag off]');
   assert.deepEqual(t.queued.at(-1), ['explicit-runaway'], 'the song reached the queue and Apple refused it');
   assert.equal(t.store.itre, '1', 'the saved answer is not rewritten');
   await t.ctl.handleCommand({ id: 22, op: 'play', payload: {} });

@@ -52,13 +52,19 @@ pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
 
 /// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
 /// together with the helper gate in the Apple helper crate, in one commit; the Apple module's tests pair the two.
-pub(crate) const APPLE_ROUTE_READY: bool = false;
+pub(crate) const APPLE_ROUTE_READY: bool = true;
+
+/// The Apple side for [`CoreHandle::spawn_desktop_with_apple`], or `None` while either gate is off (then nothing about
+/// Apple Music is read or started). `local_app_data` is `%LOCALAPPDATA%`; `art` is the store served on the art route.
+pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Option<AppleStart> {
+    crate::apple::wiring::starter(local_app_data.to_path_buf(), art)
+}
 
 /// The Apple side as the core thread sees it: the worker that plays Apple items and reads the catalog. The desktop's Apple
-/// module builds it; nothing does while [`APPLE_ROUTE_READY`] is off.
+/// module builds it.
 pub trait AppleSide: Send {
     /// The helper starts this run, so the app starts in Local mode even with no folders. Otherwise the route only shows
-    /// the Apple status, and only in Local mode.
+    /// the Apple status, in Demo mode too.
     fn wants_local(&self) -> bool;
     /// Work the router queued for the Apple worker, in order.
     fn send(&mut self, requests: Vec<AppleRequest>);
