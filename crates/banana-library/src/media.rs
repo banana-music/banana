@@ -125,7 +125,7 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     ))
 }
 
-fn open_media(path: &Path) -> Result<File, Failure> {
+pub(crate) fn open_media(path: &Path) -> Result<File, Failure> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -152,7 +152,7 @@ fn open_media(path: &Path) -> Result<File, Failure> {
     Ok(file)
 }
 
-fn check_id3_size(file: &mut File) -> Result<(), Failure> {
+pub(crate) fn check_id3_size(file: &mut File) -> Result<(), Failure> {
     let mut header = [0; 10];
     file.read_exact(&mut header)
         .map_err(|_| Failure::Unreadable)?;
@@ -213,7 +213,7 @@ fn duration(file: File) -> Result<u32, Failure> {
     Ok(milliseconds.clamp(0, i128::from(MAX_DURATION_MS)) as u32)
 }
 
-fn field(tag: Option<&Tag>, key: ItemKey) -> Option<PlainText> {
+pub(crate) fn field(tag: Option<&Tag>, key: ItemKey) -> Option<PlainText> {
     display_text(tag?.get_string(key)?)
 }
 

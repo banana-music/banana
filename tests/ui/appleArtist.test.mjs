@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv, localLibrary } from './env.mjs';
+import { installEnv, localLibrary, eachSong, earlierSongs } from './env.mjs';
 
 globalThis.innerHeight = 1080;
 const env = installEnv();
@@ -283,24 +283,20 @@ test('Play and Shuffle and a song row start an Apple queue through the existing 
   env.take();
   A.playList(ctx.ids, 0, ctx.src, false);
   let calls = env.take();
-  assert.deepEqual(calls.map(c => c[0]), ['playNow', 'playNext', 'playNext', 'appleArtistPlay'], 'the top songs start before the catalog read');
-  assert.deepEqual(calls[0][1].track.identity, { catalog: 'a1' });
-  assert.equal(calls[0][1].origin, 'pick');
-  assert.deepEqual(calls.slice(1, 3).map(c => c[1].track.identity.catalog), ['a3', 'a2'], 'sent last first, so the queue runs in order');
+  assert.deepEqual(calls.map(c => c[0]), ['startList', 'appleArtistPlay'], 'the top songs start before the catalog read');
+  assert.deepEqual(calls[0][1].source, { kind: 'artist', id: '5765', title: 'The Band' });
+  assert.deepEqual(calls[0][1].tracks.map(t => t.identity.catalog), ['a1', 'a2', 'a3']);
   // A row picks its own song and keeps the order after it.
   A.playSong(ctx.ids[1], ctx);
   calls = env.take();
-  assert.deepEqual(calls.map(c => c[0]), ['playNow', 'playNext']);
-  assert.deepEqual(calls[0][1].track.identity, { catalog: 'a2' });
-  assert.deepEqual(calls[1][1].track.identity, { catalog: 'a3' });
+  assert.deepEqual(eachSong(calls).map(([op, p]) => [op, p.track.identity.catalog]), [['startList', 'a2'], ['startList', 'a3']]);
   // Shuffle turns the host's shuffle on and starts a song of the page.
   S.shuffle = false;
   A.playList(ctx.ids, 0, ctx.src, true);
   calls = env.take();
   assert.deepEqual(calls[0], ['setShuffle', { on: true }]);
-  assert.equal(calls[1][0], 'playNow');
-  assert.ok(['a1', 'a2', 'a3'].includes(calls[1][1].track.identity.catalog));
-  assert.equal(calls.filter(c => c[0] === 'playNext').length, 2);
+  assert.deepEqual(calls.slice(1).map(c => c[0]), ['startList']);
+  assert.deepEqual(calls[1][1].tracks.map(t => t.identity.catalog).sort(), ['a1', 'a2', 'a3']);
   // No Apple-only call ever carries a library artist route.
   assert.ok(!calls.some(c => c[0] === 'startCollection'));
 });
@@ -700,9 +696,9 @@ test('a big row plays its own song and keeps the order after it', () => {
   const third = rows[2][2];
   A.playSong(third, ctxs.get(rows[2][1]));
   const calls = env.take();
-  assert.deepEqual(calls[0][1].track.identity, { catalog: 'm3' });
-  assert.deepEqual(calls.slice(1).map(c => c[1].track.identity.catalog), ['m7', 'm6', 'm5', 'm4'], 'the songs after it, sent last first');
-  assert.equal(calls[0][1].origin, 'pick');
+  assert.deepEqual(calls.map(c => c[0]), ['startList', 'extendList']);
+  assert.deepEqual(calls[0][1].tracks.map(t => t.identity.catalog), ['m3', 'm4', 'm5', 'm6', 'm7'], 'the song and the ones after it');
+  assert.deepEqual(earlierSongs(calls).map(t => t.identity.catalog), ['m1', 'm2'], 'the ones before it wait for Repeat all');
   // The song that plays is marked in its row.
   snapshot(entry(1, 'm2'), []);
   withTimers(() => renderView({ keepFocus: true }));
@@ -752,27 +748,27 @@ test('Fans also like draws one row, and only what the host named', () => {
   assert.doesNotMatch(view(), /Fans also like/);
 });
 
-test('Follow is a local switch: it says Follow or Following, is a pressed button and is never sent to Apple', () => {
+test('Follow is a switch kept on this PC: it says Follow or Following and is a pressed button', () => {
   openDesigned();
   const key = 'apple.artist.5765';
   const { store, save } = stateModule;
   store.follows.delete(key);
-  assert.match(view(), new RegExp('<button class="btn ghost" data-act="follow" data-id="' + key.replace(/\./g, '\\.') + '" aria-pressed="false">Follow</button>'));
+  assert.match(view(), new RegExp('<button class="btn ghost" data-act="follow" data-id="' + key.replace(/\./g, '\\.') + '" data-name="[^"]+" aria-pressed="false">Follow</button>'));
   store.follows.add(key); save();
   withTimers(() => renderView({ keepFocus: true }));
-  assert.match(view(), /data-act="follow" data-id="apple\.artist\.5765" aria-pressed="true">Following<\/button>/);
+  assert.match(view(), /data-act="follow" data-id="apple\.artist\.5765" data-name="[^"]+" aria-pressed="true">Following<\/button>/);
   // It is kept in the page's own saved state, on this PC.
   stateModule.flushSave();
   assert.ok(JSON.parse(localStorage.getItem(stateModule.KEY)).follows.includes(key));
   // It is another artist's own switch.
   withTimers(() => { setRoute({ name: 'home' }); go({ name: 'appleArtist', id: '6000' }); });
   withTimers(() => designed(nextArtist, { artist: '6000', name: 'Other' }));
-  assert.match(view(), /data-id="apple\.artist\.6000" aria-pressed="false">Follow</);
-  // main.js toggles the local set and saves it; nothing in it talks to the host or the helper.
+  assert.match(view(), /data-id="apple\.artist\.6000" data-name="Other" aria-pressed="false">Follow</);
+  // main.js toggles the local set and saves it first. What Apple Music is asked is in appleLibraryWrites.js.
   const action = /case 'follow': \{[^\n]*\n/.exec(read('ui/js/main.js'))[0];
   assert.match(action, /store\.follows/);
-  assert.match(action, /save\(\)/);
-  assert.doesNotMatch(action, /send\(|window\.banana|apple/i);
+  assert.match(action, /setFollow\(.*followOnApple\(/);
+  assert.doesNotMatch(action, /send\(|window\.banana/);
   store.follows.delete(key); save();
 });
 
@@ -1097,12 +1093,12 @@ test('artist Play starts before catalog reads and only the current request appen
   try {
     env.take();
     A.playList(ctx.playIds, 0, ctx.src);
-    assert.deepEqual(env.take().map(c => c[0]), ['playNow', 'playNext', 'appleArtistPlay']);
+    assert.deepEqual(env.take().map(c => c[0]), ['startList', 'appleArtistPlay']);
     assert.match(view(), /Adding more songs/);
     reply(play, [track('a1'), track('x1'), track('x2')]);
-    assert.deepEqual(env.take().filter(c => c[0] === 'appendArtistTrack').map(c => c[1].track.identity.catalog), ['x1', 'x2']);
+    assert.deepEqual(eachSong(env.take().filter(c => c[0] === 'extendList')).map(c => c[1].track.identity.catalog), ['x1', 'x2']);
     reply(play, [track('x2'), track('x3')]);
-    assert.deepEqual(env.take().filter(c => c[0] === 'appendArtistTrack').map(c => c[1].track.identity.catalog), ['x3']);
+    assert.deepEqual(eachSong(env.take().filter(c => c[0] === 'extendList')).map(c => c[1].track.identity.catalog), ['x3']);
     A.addToQueue([ctx.ids[2]]);
     assert.deepEqual(env.take().filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['a3']);
     withTimers(() => onBridge({op: 'notice', payload: {kind: {kind: 'addedAtEnd', title: 'Top three'}, undo: 42}}));
@@ -1112,17 +1108,17 @@ test('artist Play starts before catalog reads and only the current request appen
     A.clear();
     assert.ok(env.take().some(c => c[0] === 'clearQueue'));
     reply(play, [track('x4')]);
-    assert.ok(!env.take().some(c => c[0] === 'appendArtistTrack'));
+    assert.ok(!env.take().some(c => c[0] === 'extendList'));
     A.playList(ctx.playIds, 0, ctx.src);
     A.playSong(ctx.ids[1], ctx);
     env.take();
     reply(play, [track('x5')]);
-    assert.ok(!env.take().some(c => c[0] === 'appendArtistTrack'));
+    assert.ok(!env.take().some(c => c[0] === 'extendList'));
     A.playList(ctx.playIds, 0, ctx.src);
     env.take();
     reply(play, [], true);
     assert.doesNotMatch(view(), /Adding more songs/);
-    assert.ok(!env.take().some(c => ['clearQueue', 'appendArtistTrack'].includes(c[0])));
+    assert.ok(!env.take().some(c => ['clearQueue', 'extendList'].includes(c[0])));
   } finally {
     delete window.banana.appleArtistPlay;
   }

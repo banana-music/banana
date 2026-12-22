@@ -98,6 +98,8 @@ struct Span {
     position_ms: u32,
     started: bool,
     output: Option<OutputPath>,
+    /// The frame at which the mix with the song before it ends, until that was heard and reported.
+    mix_end: Option<u64>,
 }
 
 struct Worker {
@@ -406,6 +408,15 @@ impl Worker {
     }
 
     fn flush(&mut self) {
+        if let Some(span) = self.spans.front()
+            && span.started
+            && span.mix_end.is_some()
+        {
+            self.report(PlayerReport::Crossfade {
+                entry: span.entry,
+                duration_ms: 0,
+            });
+        }
         self.retry = None;
         self.continuing = None;
         self.overlap = None;
@@ -444,53 +455,57 @@ impl Worker {
             return;
         }
 
-        // Acknowledge a gapless transition without throwing away its buffered audio.
-        let promoted = current.is_some()
-            && self.current == current
-            && self.window.as_ref().is_some_and(|old| {
-                old.next
-                    .iter()
-                    .flatten()
-                    .any(|slot| Some(slot.entry) == current)
-            })
-            && self.matches_buffered_order(&window);
-        if !promoted {
+        // The same song goes on when only the songs after it changed, or when the engine already moved on to it by itself.
+        let continues = self.goes_on(current);
+        // Audio already handed to the output cannot be taken back. It stays while it follows the new order.
+        let kept = continues && self.output_follows(&window);
+        let mut waiting = Vec::new();
+        if kept {
+            waiting = self.take_waiting();
+        } else {
+            if continues {
+                // The output played on since the last look. It stops first, so the song starts again exactly where it was
+                // heard last.
+                self.controls.playing.store(false, Ordering::Release);
+                let before = self.position_ms;
+                self.observe();
+                if !self.goes_on(current) {
+                    // The song ended in that moment, and the position now belongs to the next one.
+                    self.position_ms = before;
+                }
+            }
+            let started = self.spans.front().is_some_and(|span| span.started);
             self.flush();
             if self.output_settings.is_some() && self.current != current {
                 self.drop_stream();
                 self.clear_switch_failure();
             }
-            self.position_ms = window.position_ms;
+            if continues {
+                // Part of a song that no longer comes next was in the output, so this one starts again where it is.
+                self.continuing = current.filter(|_| started);
+            } else {
+                self.position_ms = window.position_ms;
+            }
         }
         self.current = current;
-        if !promoted {
+        if !kept {
             self.wait_to_resume = false;
         }
         self.playing = window.playing && current.is_some();
 
         for slot in window.current.iter().chain(window.next.iter().flatten()) {
-            let buffered = promoted
-                && (self.spans.iter().any(|span| span.entry == slot.entry)
-                    || self
-                        .pending
-                        .iter()
-                        .any(|pending| pending.entry == slot.entry));
-            let result = if buffered {
+            let is_current = Some(slot.entry) == current;
+            let result = if kept && (is_current || self.in_output(slot.entry)) {
                 Ok(None)
+            } else if let Some(at) = waiting.iter().position(|open| open.entry == slot.entry) {
+                Ok(Some(waiting.swap_remove(at)))
             } else {
-                self.open(
-                    slot,
-                    if Some(slot.entry) == current {
-                        self.position_ms
-                    } else {
-                        0
-                    },
-                )
-                .map(Some)
+                self.open(slot, if is_current { self.position_ms } else { 0 })
+                    .map(Some)
             };
             match result {
                 Ok(opened) => {
-                    if Some(slot.entry) == current {
+                    if is_current {
                         self.current_ready = true;
                     }
                     if let Some(opened) = opened {
@@ -502,7 +517,7 @@ impl Worker {
                     });
                 }
                 Err(reason) => {
-                    if Some(slot.entry) == current {
+                    if is_current {
                         self.playing = false;
                     }
                     self.report(PlayerReport::Rejected {
@@ -524,20 +539,47 @@ impl Worker {
         }
     }
 
-    fn matches_buffered_order(&self, window: &PlayerWindow) -> bool {
-        // While a crossfade runs, the first song of `pending` is only the last of its audio: it has ended.
+    /// Whether `current` is the song this engine is at, ready to go on from here.
+    fn goes_on(&self, current: Option<EntryId>) -> bool {
+        self.current_ready
+            && self.window.is_some()
+            && current.is_some()
+            && self.current == current
+            && match self.spans.front() {
+                Some(span) => Some(span.entry) == current,
+                None => self.pending.front().map(|slot| slot.entry) == current,
+            }
+    }
+
+    /// Whether some of the song's audio went to the output and has not all been heard.
+    fn in_output(&self, entry: EntryId) -> bool {
+        self.spans.iter().any(|span| span.entry == entry)
+    }
+
+    /// Whether the songs in the output are the first ones of `window`, in its order.
+    fn output_follows(&self, window: &PlayerWindow) -> bool {
+        let mut wanted = window
+            .current
+            .iter()
+            .chain(window.next.iter().flatten())
+            .map(|slot| slot.entry);
+        self.spans
+            .iter()
+            .all(|span| wanted.next() == Some(span.entry))
+    }
+
+    /// Takes the songs that wait behind the one being decoded, none of which has reached the output.
+    fn take_waiting(&mut self) -> Vec<Slot> {
+        // While a crossfade runs, the first song of `pending` is only the last of its audio, and its span may be over.
         let fading = usize::from(self.overlap.is_some());
-        let remaining = self.spans.iter().map(|span| span.entry).chain(
-            self.pending
-                .iter()
-                .skip(fading)
-                .filter(|slot| !self.spans.iter().any(|span| span.entry == slot.entry))
-                .map(|slot| slot.entry),
-        );
-        let desired = window.current.iter().chain(window.next.iter().flatten());
-        let desired: Vec<_> = desired.map(|slot| slot.entry).collect();
-        let remaining: Vec<_> = remaining.collect();
-        !remaining.is_empty() && desired.starts_with(&remaining)
+        let (stay, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .enumerate()
+            .partition(|(index, slot)| {
+                *index < fading || Some(slot.entry) == self.current || self.in_output(slot.entry)
+            });
+        self.pending = stay.into_iter().map(|(_, slot)| slot).collect();
+        waiting.into_iter().map(|(_, slot)| slot).collect()
     }
 
     fn open(&self, slot: &WindowSlot, position_ms: u32) -> Result<Slot, UnavailableReason> {
@@ -914,6 +956,7 @@ impl Worker {
                     },
                     started: false,
                     output: span_output(self.stream.as_ref(), pipe.format, slot),
+                    mix_end: None,
                 });
                 // A song that starts part way in has already used up that much of its length.
                 self.fed = if Some(slot.entry) == self.current {
@@ -1036,6 +1079,7 @@ impl Worker {
             position_ms: 0,
             started: false,
             output,
+            mix_end: Some(self.written + frames),
         });
         self.overlap = Some(Overlap {
             fade: Fade::new(frames),
@@ -1197,6 +1241,11 @@ impl Worker {
             return false;
         }
         // The fade is over: the first song is finished with and the next one plays on from where the mix left it.
+        if let Some(span) = self.spans.back_mut()
+            && span.mix_end.is_some()
+        {
+            span.mix_end = Some(self.written);
+        }
         self.pending.pop_front();
         self.samples = overlap.next;
         self.sample_cursor = overlap.cursor;
@@ -1250,6 +1299,8 @@ impl Worker {
             }
         }
         let rate = u64::from(pipe.format.rate);
+        // Switched off in the middle of a fade, the mix plays out, but nothing on screen follows it any more.
+        let crossfade = self.controls.sound.crossfade_ms() > 0;
         while let Some(span) = self.spans.front_mut() {
             let entry = span.entry;
             let frames = self
@@ -1267,9 +1318,31 @@ impl Worker {
                         settings.lock().unwrap().info.path = span.output;
                     }
                     self.last_position = span.start;
+                    if !crossfade {
+                        span.mix_end = None;
+                    }
+                    if let Some(end) = span.mix_end {
+                        let frames = end.saturating_sub(span.start);
+                        let _ = self.reports.send(PlayerReport::Crossfade {
+                            entry,
+                            duration_ms: (frames.saturating_mul(1000) / rate)
+                                .min(u64::from(u32::MAX))
+                                as u32,
+                        });
+                    }
                     if self.continuing.take() != Some(entry) {
                         let _ = self.reports.send(PlayerReport::Started { entry });
                     }
+                }
+                if span
+                    .mix_end
+                    .is_some_and(|end| !crossfade || self.played >= end)
+                {
+                    span.mix_end = None;
+                    let _ = self.reports.send(PlayerReport::Crossfade {
+                        entry,
+                        duration_ms: 0,
+                    });
                 }
             }
             if span.end.is_some_and(|end| self.played >= end) && (frames > 0 || self.playing) {

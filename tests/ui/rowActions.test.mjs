@@ -144,7 +144,7 @@ test('Apple search hearts use Banana-owned local likes, update duplicate rows an
   const row = fakeRow(id);
   const inRow = { closest(sel) { return sel === 'button' ? inRow : sel === '.tt tbody tr' ? row : null; } };
   fire('dblclick', { target: inRow });
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'heart clicks never play or open rows');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'heart clicks never play or open rows');
  } finally { document.querySelectorAll = realQ; }
  assert.ok(selectors.some(x => x.includes('.heart[data-like-key="apple:8001"]')));
  assert.equal(hearts[0].attrs['aria-pressed'], 'true');
@@ -423,7 +423,7 @@ test('redesigned search song rows and top song card show hearts and open working
   env.take();
   fire('click', { target: appleHeart });
   assert.equal(store.appleLikes['9101'].title, 'Harbor Nights');
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'the search heart click never starts playback');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'the search heart click never starts playback');
   assert.ok(twoHearts.every(h => h.attrs['aria-pressed'] === 'true'));
   assert.ok(twoHearts.every(h => h.cls.has('pop')));
  } finally { document.querySelectorAll = realQ; }
@@ -480,7 +480,7 @@ test('redesigned search playlist, album and artist cards open working menus with
   items = menu.innerHTML;
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(items.includes('>' + label + '<'), label);
   assert.doesNotMatch(items, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
-  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   menu._onPick('open');
   assert.equal(router.route.name, 'appleList');
   assert.equal(router.route.view, 'albumTracks');
@@ -726,7 +726,7 @@ test('visible More buttons render on song rows, Up next rows and cards, then ope
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'overflow song menu'), songMenuItems('d101', { playable: true }).filter(x => x !== '-' && !x.heading).map(x => x.id));
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'opening the overflow menu does not play the row');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'opening the overflow menu does not play the row');
   // Clicking the same button again dismisses and focuses the button.
   fire('click', { target: btn });
   assert.equal(menu.hidden, true);
@@ -813,7 +813,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
    assert.equal(menu.hidden, false);
    assert.equal(expanded, 'true');
    assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove']);
-   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
+   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
    fire('keydown', { target: upBtn, key: 'Escape' });
    assert.equal(menu.hidden, true);
    assert.equal(expanded, 'false');
@@ -842,7 +842,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   };
   assert.equal(browseAct('appleMore', songMore), true);
   assert.equal(menu.hidden, false);
-  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'applePl', 'appleSave', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
   closeMenu();
   // Apple album card: right-click and the visible More button both offer Play, Shuffle, Add to queue and Open.
   const item = { kind: 'card', ref: ref('album', 'alctx'), title: 'Context Album', subtitle: 'Context Artist', genre: 'Rock', trackCount: 8, catalogId: 'ctxalbum' };
@@ -863,7 +863,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(target.from, 'card');
   assert.equal(openContextMenuFor(card, { x: 100, y: 140 }), true);
   let ids = assertMenuIcons(menu.innerHTML, 'Apple album card');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
   assert.doesNotMatch(menu.innerHTML, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
   menu._onPick('open');
@@ -879,7 +879,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   ids = assertMenuIcons(menu.innerHTML, 'Apple album card More');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   closeMenu();
   // Apple album detail header shares Play, Shuffle and Add to queue and omits Open because the album is on screen.
   const headerMore = { dataset: { ai: appleReg({ collection: ref('album', 'alctx'), title: 'Context Album', sub: 'Context Artist', genre: 'Rock', trackCount: null }) } };
@@ -893,7 +893,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(headTarget.from, 'collection');
   assert.equal(openAppleAlbumContextMenu(headTarget, { x: 80, y: 90 }), true);
   ids = assertMenuIcons(menu.innerHTML, 'Apple album header');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'appleSave', 'appleFav']);
   // Apple artist card has a real Open action and no dead play/queue/save items.
   const artistBtn = { dataset: { act: 'go', route: 'appleArtist', id: 'ctxartist' } };
   const artistCard = {
