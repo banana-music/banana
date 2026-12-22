@@ -34,8 +34,11 @@ test('Library source and section and Liked filters live in history; Back and For
  assert.deepEqual(router.route, { name: 'liked', filter: 'apple' });
  // Every new control has a stable data-fk and the main.js click wiring maps it to the route helpers.
  const main = read('ui/js/main.js');
- assert.match(main, /case 'libSource': go\(libRoute\(b\.dataset\.source === 'apple' \? 'apple' : 'pc', 'songs'\)\); break;/);
- assert.match(main, /case 'libSection': if \(route\.name === 'library' && route\.source === 'apple'\) go\(libRoute\('apple', b\.dataset\.section\)\); break;/);
+ assert.match(main, /case 'libSource': go\(libRoute\(cleanLibSource\(b\.dataset\.source\)\)\); break;/);
+ assert.match(main, /case 'libSection': if \(route\.name === 'library' && \['apple', 'soundcloud'\]\.includes\(route\.source\)\) go\(libRoute\(route\.source, b\.dataset\.section\)\); break;/);
+ assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('apple')), { name: 'library', source: 'apple', section: 'songs' });
+ assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('soundcloud')), { name: 'library', source: 'soundcloud', section: 'playlists' });
+ assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('elsewhere')), { name: 'library', source: 'pc' });
  assert.match(main, /case 'likedFilter': go\(likedRoute\(b\.dataset\.filter\)\); break;/);
  // The single Apple Music shortcut is gone: sidebar Apple rows are browse controls handled by browseAct.
  assert.doesNotMatch(main, /appleSidebarPlaylists/);

@@ -17,16 +17,16 @@ import {circleCols, overflowBtn, shelfCols} from './shared.js';
 
 const EMPTY = {songs: L.emptySongs, albums: L.emptyAlbums, artists: L.emptyArtists, playlists: L.emptyPlaylists};
 
-export function sourceTabsHtml(source) {
- return '<div class="srctabs" role="group" aria-label="' + esc(L.sourceLabel) + '">' + ['pc', 'apple'].map(s =>
+export function sourceTabsHtml(source, shown = ['pc', 'apple']) {
+ return '<div class="srctabs" role="group" aria-label="' + esc(L.sourceLabel) + '">' + shown.map(s =>
   '<button class="srctab" data-act="libSource" data-source="' + s + '" data-fk="lib:src:' + s + '" aria-pressed="' + (source === s) + '">' + esc(L.sources[s]) + '</button>').join('') + '</div>';
 }
-export function sectionTabsHtml(section, sections) {
- return '<div class="pilltabs" role="group" aria-label="' + esc(L.sectionLabel) + '">' + sections.map(s =>
+export function sectionTabsHtml(section, sections, label = L.sectionLabel) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(label) + '">' + sections.map(s =>
   '<button class="pilltab" data-act="libSection" data-section="' + s + '" data-fk="lib:sec:' + s + '" aria-pressed="' + (section === s) + '">' + esc(sectionLabel(s)) + '</button>').join('') + '</div>';
 }
-export function likedFilterHtml(filter) {
- return '<div class="pilltabs" role="group" aria-label="' + esc(L.filterLabel) + '">' + ['all', 'pc', 'apple'].map(f =>
+export function likedFilterHtml(filter, shown = ['pc', 'apple']) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(L.filterLabel) + '">' + ['all', ...shown].map(f =>
   '<button class="pilltab" data-act="likedFilter" data-filter="' + f + '" data-fk="liked:f:' + f + '" aria-pressed="' + (filter === f) + '">' + esc(L.filters[f]) + '</button>').join('') + '</div>';
 }
 

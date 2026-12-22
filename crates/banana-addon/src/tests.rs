@@ -64,6 +64,20 @@ fn catalog_search_needs_search_and_its_answer_holds_a_bounded_number_of_artists_
         parse(&rich).unwrap().provider.capabilities,
         [Capability::Search, Capability::CatalogSearch]
     );
+    rich["provider"]["capabilities"] = json!(["account", "library"]);
+    assert_eq!(
+        parse_manifest(&serde_json::to_vec(&rich).unwrap(), "soundcloud-web")
+            .unwrap()
+            .provider
+            .capabilities,
+        [Capability::Account, Capability::Library]
+    );
+    // A library belongs to an account.
+    rich["provider"]["capabilities"] = json!(["search", "library"]);
+    assert_eq!(
+        parse_manifest(&serde_json::to_vec(&rich).unwrap(), "soundcloud-web"),
+        Err(ManifestError::Invalid)
+    );
     rich["provider"]["capabilities"] = json!(["resolve", "catalogSearch"]);
     assert_eq!(parse(&rich), Err(ManifestError::Invalid));
 
@@ -882,6 +896,63 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
             "{bad}"
         );
     }
+
+    // A page of the signed-in account's library: the same cursor, and only the kind of the list asked for.
+    for (list, word) in [
+        (LibraryList::Likes, "likes"),
+        (LibraryList::Playlists, "playlists"),
+        (LibraryList::LikedPlaylists, "likedPlaylists"),
+        (LibraryList::Following, "following"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(HostMessage::Library {
+                id: 12,
+                list,
+                cursor: None
+            })
+            .unwrap(),
+            json!({"type": "library", "id": 12, "list": word})
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(HostMessage::Library {
+            id: 13,
+            list: LibraryList::Likes,
+            cursor: Some("likes~7~offset=1".into())
+        })
+        .unwrap(),
+        json!({"type": "library", "id": 13, "list": "likes", "cursor": "likes~7~offset=1"})
+    );
+    let decode =
+        |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
+    let page = decode(json!({"type": "library", "id": 13, "next": "likes~7~offset=2"})).unwrap();
+    assert_eq!(page.answers(), Some(13));
+    assert!(matches!(
+        page,
+        AddonMessage::Library {
+            next: Some(_),
+            incomplete: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(json!({"type": "error", "id": 13, "code": "signedOut"})).unwrap(),
+        AddonMessage::Error {
+            code: ErrorCode::SignedOut,
+            ..
+        }
+    ));
+    let artist =
+        json!({"id": "soundcloud:users:1", "name": "a", "permalink": "https://soundcloud.com/a"});
+    for bad in [
+        json!({"type": "library", "id": 13, "next": "has space"}),
+        json!({"type": "library", "id": 13, "total": 3}),
+        json!({"type": "library", "id": 13, "artists": vec![artist; 51]}),
+        json!({"type": "library"}),
+    ] {
+        assert_eq!(decode(bad), Err(FrameError::Malformed));
+    }
+
     let too_many: Vec<serde_json::Value> = (0..=MAX_TRACKS)
         .map(|n| json!({"id": format!("sc-{n}"), "title": "t", "artist": "a", "permalink": "https://soundcloud.com/a/b"}))
         .collect();

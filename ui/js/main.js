@@ -13,7 +13,7 @@ import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
 import {initHover} from './hover.js';
-import {likedRoute, libRoute} from './logic/appleLibrary.js';
+import {cleanLibSource, likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
@@ -34,6 +34,7 @@ import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openSc
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
+import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playPage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, queueLinks, scLink, scUserLink} from './soundcloud.js';
@@ -99,8 +100,8 @@ document.addEventListener('click', e => {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
   // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
-  case 'libSource': go(libRoute(b.dataset.source === 'apple' ? 'apple' : 'pc', 'songs')); break;
-  case 'libSection': if (route.name === 'library' && route.source === 'apple') go(libRoute('apple', b.dataset.section)); break;
+  case 'libSource': go(libRoute(cleanLibSource(b.dataset.source))); break;
+  case 'libSection': if (route.name === 'library' && ['apple', 'soundcloud'].includes(route.source)) go(libRoute(route.source, b.dataset.section)); break;
   case 'likedFilter': go(likedRoute(b.dataset.filter)); break;
   case 'back': back(); break;
   case 'fwd': fwd(); break;
@@ -227,6 +228,8 @@ document.addEventListener('click', e => {
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'scArtistRetry': if (id) { requestProviderArtist('soundcloud', id, true); if (route.name === 'scArtist') renderView({keepFocus: true}); } break;
   case 'scArtistSongs': if (id && requestProviderArtistTracks('soundcloud', id)) renderView({keepFocus: true}); break;
+  case 'scLibMore': if (moreOf(b.dataset.list)) renderView({keepFocus: true}); break;
+  case 'scSidebarRetry': retryScPlaylists(); break;
   case 'scCollectionRetry': if (id) { requestProviderCollection('soundcloud', id, true); if (route.name === 'scCollection') renderView({keepFocus: true}); } break;
   case 'scArtistMore': {
    const ref = scUserLink(id);

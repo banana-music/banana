@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 
+use banana_addon::LibraryList;
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
@@ -53,6 +54,13 @@ pub enum AddonRequest {
         query_id: u32,
         source: String,
         target: String,
+        cursor: Option<String>,
+    },
+    /// Load one page of a list of the signed-in account from an add-on with `library`. Answered by `providerLibrary`.
+    Library {
+        query_id: u32,
+        source: String,
+        list: LibraryList,
         cursor: Option<String>,
     },
     /// Turn an add-on on or off.
@@ -183,7 +191,8 @@ impl Router {
                 Outbound::ProviderSearchResults { tracks, .. }
                 | Outbound::ProviderArtist { tracks, .. }
                 | Outbound::ProviderCollection { tracks, .. }
-                | Outbound::ProviderArtistTracks { tracks, .. } => tracks,
+                | Outbound::ProviderArtistTracks { tracks, .. }
+                | Outbound::ProviderLibrary { tracks, .. } => tracks,
                 _ => continue,
             };
             for track in tracks {

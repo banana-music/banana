@@ -3,7 +3,9 @@ import {scLink} from './logic/clean.js';
 import {filterListItems, listQueryOf} from './logic/listTools.js';
 import {playRun} from './soundcloud.js';
 import {SC_ARTIST_TOP_ROWS} from './views/scArtist.js';
+import {moreOf, scItems, scList, scListMore} from './scLibrary.js';
 import {songFilterText} from './views/scCollection.js';
+import {SC_LIKES_KEY} from './views/scLibrary.js';
 
 /* What Play and Shuffle on a SoundCloud artist or release page queue. The page is read when the button is pressed and
    again whenever the run asks for more, so songs that were still loading when it started are queued too. */
@@ -62,10 +64,24 @@ export function collectionRunSource(ref, query = '') {
  };
 }
 
+/* The signed-in account's liked songs, newest first, a page at a time while the run needs more. */
+export function likedRunSource(query = '') {
+ return (wantMore = true) => {
+  const links = linksOf(keeping(query, null)(scItems('likes').map(({item}) => item)));
+  const {state} = scList('likes');
+  if (state === 'loading') return {links, state: 'wait'};
+  if (state === 'failed') return {links, state: 'failed'};
+  if (!scListMore('likes')) return {links, state: 'end'};
+  if (!wantMore) return {links, state: 'more'};
+  return {links, state: moreOf('likes') && scList('likes').state === 'loading' ? 'wait' : 'failed'};
+ };
+}
+
 /* Play and Shuffle play what the page lists: with words in its filter box that is the songs that match them, as of the moment
    the button was pressed. */
 export function playPage(kind, ref, shuffle) {
  if (!ref) return false;
+ if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {shuffle: !!shuffle});
  const artist = kind === 'artist';
  const query = listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
  return playRun(artist ? artistRunSource(ref, SC_ARTIST_TOP_ROWS, query) : collectionRunSource(ref, query), {shuffle: !!shuffle});
