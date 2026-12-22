@@ -2024,6 +2024,7 @@ fn start_with_saved_playback(
         current: Some(songs[0].clone()),
         position_ms,
         up_next: songs[1..3].to_vec(),
+        auto: Vec::new(),
         shuffle: false,
         repeat: banana_core::queue::RepeatMode::All,
     };
@@ -2134,6 +2135,7 @@ fn a_saved_queue_is_deleted_when_resume_is_off_at_start_up() {
         current: Some(ids[0].clone()),
         position_ms: 5_000,
         up_next: Vec::new(),
+        auto: Vec::new(),
         shuffle: false,
         repeat: banana_core::queue::RepeatMode::Off,
     };

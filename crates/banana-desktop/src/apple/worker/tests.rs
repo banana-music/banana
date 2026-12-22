@@ -744,6 +744,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
             artists: Vec::new(),
+            album_id: None,
             year: None,
         })
         .collect()

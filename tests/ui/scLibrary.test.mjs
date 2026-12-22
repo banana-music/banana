@@ -141,7 +141,7 @@ test('Library shows own and liked playlists and followed artists, each opening i
  assert.match(playlists, /data-source="soundcloud"[^>]*aria-pressed="true">SoundCloud/);
  assert.ok(playlists.indexOf('Your playlists') < playlists.indexOf('Mix 1') && playlists.indexOf('Mix 1') < playlists.indexOf('Liked playlists'));
  assert.match(playlists, /Playlist · 1 song</);
- assert.match(playlists, /Forss · 3 songs/);
+ assert.match(playlists, />Forss<\/button> · 3 songs/);
  assert.equal(asked.some(a => a.list === 'following'), false, 'artists wait until they are looked at');
  library('artists');
  assert.deepEqual(asked.at(-1), {source: 'soundcloud', list: 'following'});

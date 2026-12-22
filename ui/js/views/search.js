@@ -11,7 +11,7 @@ import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {creditSegments} from '../logic/artistCredits.js';
 import {dateYear} from '../logic/trackDates.js';
-import {appleCredits, artistLinkHtml, localCredit} from '../ui/links.js';
+import {albumLinkHtml, appleCredits, artistLinkHtml, localCredit, scOwnerHtml} from '../ui/links.js';
 import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
@@ -472,22 +472,41 @@ function card(x, top = false) {
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
  // Keep artist buttons beside the card button so each has its own click and tab stop.
- const credit = topSong || (top && x.kind === 'album' && x.artistId ? x : null);
- const byline = credit && x.kind === 'album' ? artistLinkHtml(credit) : '';
- const meta = '<span class="ellipsis">' + (byline ? byline + (x.year ? ' · ' + esc(x.year) : '') : esc(subtitle(x,top))) + '</span>';
+ const linkedLine = bylineHtml(x);
+ const meta = '<span class="ellipsis">' + (linkedLine || esc(subtitle(x,top))) + '</span>';
  // An artist on SoundCloud and elsewhere gets a button per service, beside the card button like a song's artist.
  const services = x.kind === 'artist' && x.scRef && x.srcs.length > 1;
  const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (services ? artistServices(x, meta, top ? 13 : 12) : topSong ? songByline(x, topSong, true) : !top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
+ const split = !!(topSong || services || linkedLine);
+ const found = !top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : '';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong>${credit || services ? '' : line}
- ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>${credit || services ? line : ''}
+ <strong class="ellipsis">${name}</strong>${split ? '' : line + found}</button>${split ? line + found : ''}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${(top || x.kind !== 'artist') && !x.scOnly ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
+/* The second line of an album or playlist card when it names someone with a page: a library album's artist, or the owner of a
+   SoundCloud album or playlist. Empty when the line stays plain text. */
+function bylineHtml(x) {
+ const link = html => html.includes('class="textlink"') ? html : '';
+ if (x.kind === 'album' && x.artistId && artist(x.artistId)) return [link(artistLinkHtml(x)), esc(x.year || '')].filter(Boolean).join(' · ');
+ if (!x.scOnly || (x.kind !== 'album' && x.kind !== 'playlist')) return '';
+ const owner = link(scOwnerHtml((x.kind === 'album' ? x.artist : x.owner) || '', x.scRef));
+ if (!owner) return '';
+ return x.kind === 'album' ? [owner, esc(x.year || '')].filter(Boolean).join(' · ') : 'By ' + owner + ' · ' + esc(x.total != null ? plural(x.total,'song','songs') : 'Playlist');
+}
+/* The Album column of a song row. A merged row takes the link from whichever of its versions has a page for that album. */
+function albumCellHtml(x) {
+ for (const v of [x, ...(x.versions || [])]) {
+  const s = song(v.id), html = s && albumTitle(s) === x.album ? albumLinkHtml(s) : '';
+  if (html.includes('class="textlink"')) return html;
+ }
+ return esc(x.album);
+}
+
 // Artist navigation is independent of playback.
 export function preferredArtistSource(pages) {
  return ['spotify','apple','soundcloud','local'].find(src => pages.get(src)?.id);
@@ -571,7 +590,7 @@ function rows(list, full) {
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
    <span class="findMeta">${songByline(x,s)}</span></div></div>
-   ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
+   ${full ? '<span class="findAlbum ellipsis">'+albumCellHtml(x)+'</span>' : ''}<span>${esc(x.time)}</span>
    ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';
 }

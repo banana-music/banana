@@ -7,8 +7,8 @@ fn returned_cursors_keep_working_past_page_eviction_and_on_revisits() {
     sign_in_browse(&mut rig);
     let mut cursor: Option<String> = None;
     let mut walked = Vec::new();
-    for step in 0..12u32 {
-        let id = 600 + step;
+    for step in 0..MAX_LONG_LIST_PAGES as u32 + 3 {
+        let id = 2000 + step;
         let request = AppleBrowseRequest {
             view: AppleBrowseView::LibrarySongs,
             detail: None,
@@ -27,8 +27,8 @@ fn returned_cursors_keep_working_past_page_eviction_and_on_revisits() {
     }
     assert_eq!(
         walked.len(),
-        9,
-        "nine pages walked past eviction without a refusal"
+        MAX_LONG_LIST_PAGES + 1,
+        "one page more than the host keeps, walked without a refusal"
     );
     let songs = rig
         .worker
@@ -36,15 +36,8 @@ fn returned_cursors_keep_working_past_page_eviction_and_on_revisits() {
         .collections
         .get(&BrowseCollectionKey::LibrarySongs)
         .expect("library songs collection");
-    assert_eq!(
-        songs
-            .pages
-            .iter()
-            .map(|page| page.offset)
-            .collect::<Vec<_>>(),
-        [25, 50, 75, 100, 125, 150, 175, 200],
-        "only the newest eight page records stay cached"
-    );
+    assert_eq!(songs.pages.len(), MAX_LONG_LIST_PAGES);
+    assert_eq!(songs.pages[0].offset, 25, "the first page went");
 
     // Revisit the first page after it was evicted: it is fetched again and its new chain keeps working.
     let sent_before = rig.browse_sent().len();
@@ -167,8 +160,8 @@ fn repeated_warm_first_page_visits_reuse_one_tracked_continuation_until_page_evi
         .expect("replacement handle");
     assert!(rig.worker.browse.cursors.contains_key(&warm_again));
     let mut cursor = c2;
-    // Six more pages fill offsets 50 through 175; the page at 200 is the fixture's last and is fetched just after.
-    for id in [709u32, 710, 711, 712, 713, 714] {
+    // Two pages are there. The others up to the limit follow; the page after them is the fixture's last.
+    for id in (2000u32..).take(MAX_LONG_LIST_PAGES - 2) {
         let out = rig.browse(
             id,
             AppleBrowseRequest {
@@ -190,20 +183,15 @@ fn repeated_warm_first_page_visits_reuse_one_tracked_continuation_until_page_evi
     );
     let last_page = page_for(&last, 715).expect("last page");
     assert!(last_page.5.is_none(), "the last page ends the chain");
-    assert_eq!(retired(&last), [first.2], "page nine evicts page one");
-    let songs = rig
-        .worker
-        .browse
-        .collections
-        .get(&BrowseCollectionKey::LibrarySongs)
-        .expect("library songs collection");
     assert_eq!(
-        songs
-            .pages
-            .iter()
-            .map(|page| page.offset)
-            .collect::<Vec<_>>(),
-        [25, 50, 75, 100, 125, 150, 175, 200]
+        retired(&last),
+        [first.2],
+        "one page too many evicts page one"
+    );
+    let songs = &rig.worker.browse.collections[&BrowseCollectionKey::LibrarySongs];
+    assert_eq!(
+        (songs.pages.len(), songs.pages[0].offset),
+        (MAX_LONG_LIST_PAGES, 25)
     );
     assert!(
         !rig.worker.browse.cursors.contains_key(&warm_again),
