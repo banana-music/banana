@@ -17,7 +17,7 @@ The version lives in one place, `[workspace.package]` in `Cargo.toml`. Settings,
 - It installs for the current user in `%LOCALAPPDATA%\Programs\Banana` and never asks for administrator rights.
 - It adds Banana to the Start menu and to the installed apps list. A desktop shortcut is optional.
 - If the WebView2 runtime is missing, it runs Microsoft's bootstrapper, which downloads the runtime for this user. If that fails, setup stops and says why.
-- A newer installer closes a running Banana, replaces the program and leaves `%LOCALAPPDATA%\Banana` alone, so likes, playlists, settings and sign-ins stay.
+- A newer installer closes a running Banana, replaces the program and leaves `%LOCALAPPDATA%\Banana` and the saved sign-ins alone, so everything Banana has saved stays.
 - Uninstalling closes Banana, removes the program and removes its **Open Banana when Windows starts** entry. The listener's data stays. [PRIVACY.md](../PRIVACY.md#how-to-delete-this-information) lists how to delete it.
 - There is no automatic updater.
 

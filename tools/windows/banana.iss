@@ -41,7 +41,7 @@ SignedUninstaller=yes
 #endif
 
 [Messages]
-ConfirmUninstall=Remove %1 from this PC?%n%nYour likes, playlists, settings and sign-ins stay in your user folder. Banana's privacy policy lists how to delete them.
+ConfirmUninstall=Remove %1 from this PC?%n%nYour saved Banana data and sign-ins stay on this PC. Banana's privacy policy lists how to delete them.
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
