@@ -221,6 +221,12 @@ pub(crate) struct ArtistPolicy {
     pub(crate) extras_wait: Duration,
 }
 
+/// How often the account evidence of a sign-in is asked for again after a read that failed in passing, and the wait before
+/// the first of these, twice as long each time. Together under ten seconds, so a library that never answers does not hold
+/// Home and Library back for long.
+pub(crate) const EVIDENCE_RETRIES: u8 = 4;
+pub(crate) const EVIDENCE_RETRY: Duration = Duration::from_millis(500);
+
 impl Default for ArtistPolicy {
     fn default() -> Self {
         Self {
@@ -286,6 +292,11 @@ pub(crate) struct Worker<P: HelperPort> {
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
     account_gen: u32,
     signed_in: bool,
+    /// How often the evidence of this sign-in was asked for again, and when the next try goes out.
+    evidence_retries: u8,
+    evidence_retry_at: Option<Duration>,
+    /// [`EVIDENCE_RETRY`]; tests shorten it.
+    evidence_retry: Duration,
     clock: Instant,
     browse: Browse,
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
@@ -391,6 +402,9 @@ impl<P: HelperPort> Worker<P> {
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
+            evidence_retries: 0,
+            evidence_retry_at: None,
+            evidence_retry: EVIDENCE_RETRY,
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
@@ -519,6 +533,7 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
+        self.drive_evidence(out);
         self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);

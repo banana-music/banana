@@ -26,6 +26,7 @@ use banana_api::apple_json::{
     LibraryArtistsPage, LibraryPlaylistsPage, LibrarySongsPage, RecommendationsPage, SearchPage,
     SongList, TrackPage, is_catalog_song_id, is_storefront_code,
 };
+use banana_apple::machine::Status;
 use banana_apple::protocol::{
     ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
 };
@@ -1108,7 +1109,12 @@ impl Shared {
                 (Some(id), Event::Error(error)) => self.finish(id, Err(error_code(error.code))),
                 _ => false,
             },
-            Notice::Status(_) => false,
+            Notice::Status(status) => {
+                if *status != Status::Ready {
+                    self.helper_lost();
+                }
+                false
+            }
         };
         if !answered {
             forward(notice);
@@ -1155,6 +1161,24 @@ impl Shared {
         };
         for waiter in expired {
             (waiter.complete)(Err(CatalogError::Timeout));
+        }
+    }
+
+    /// The helper that had the waiting requests is gone or being replaced, so none of them is answered any more. They end
+    /// now instead of holding their slots until they time out: the next helper's first reads need the slots.
+    fn helper_lost(&self) {
+        let waiting: Vec<Waiter> = {
+            let mut state = lock(&self.state);
+            let ids: Vec<u32> = state.pending.keys().copied().collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    state.remember_expired(id);
+                    state.pending.remove(&id)
+                })
+                .collect()
+        };
+        for waiter in waiting {
+            (waiter.complete)(Err(CatalogError::NotReady));
         }
     }
 
