@@ -71,7 +71,7 @@ export function trackTable(ids, ctx, opts = {}) {
   const off = disconnected || !!note;
   return '<tr tabindex="' + (off ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (off ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (off ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
-   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + esc(s.performer) + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
+   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + albumLinkHtml(s) + '</div></td>' : '') +
    '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + acts + '</td></tr>';
  };
@@ -91,10 +91,20 @@ export const ctxs = new Map();
 export function songCard(id) {
  const s = song(id); if (!s) return '';
  const openAct = s.albumId ? 'data-act="go" data-route="album" data-id="' + esc(s.albumId) + '"' : 'data-act="playSong" data-id="' + esc(id) + '"';
- return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button>' + (s.sc ? '' : overflowBtn(s.title, 'cardmore')) + '<span class="t">' + esc(s.title) + '</span><span class="s">' + esc(artistName(s)) + '</span></div>';
+ return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button>' + (s.sc ? '' : overflowBtn(s.title, 'cardmore')) + '<span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
 }
+/* `sub` is the card's second line as HTML. */
 export function albumCard(a, sub) {
- return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
+ return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + sub + '</span></div>';
+}
+/* A big Top songs row. It is one button, unless its second line holds a link: then the Play button lies under the row's
+   content, because a button cannot hold another button. */
+export function bigRowHtml({playing, act, id, title, body}) {
+ const cls = 'bigrow' + (playing ? ' playing' : '');
+ const press = act + ' aria-label="Play ' + esc(title) + '"';
+ return body.includes('class="textlink"')
+  ? '<div class="' + cls + ' linked" data-song="' + esc(id) + '"><button class="bighit" ' + press + '></button>' + body + '</div>'
+  : '<button class="' + cls + '" ' + press.replace(' aria-label=', ' data-song="' + esc(id) + '" aria-label=') + '>' + body + '</button>';
 }
 export function artistCircle(a) { return '<div class="circ"><button class="open" data-act="go" data-route="artist" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.name) + '">' + artHtml(avatarSrc(a)) + '</button><span class="t ellipsis">' + esc(a.name) + '</span></div>'; }
 export function yearOf(a) { return String(a.released || '').slice(0, 4); }

@@ -58,6 +58,12 @@ export function scArtistFromTrack(link) {
  return parts.length === 2 ? scUserLink('https://soundcloud.com/' + parts[0]) : null;
 }
 
+/* The profile of the account that owns a set, read from the set's own address. */
+export function scSetOwner(link) {
+ const set = scSetLink(link);
+ return set ? scUserLink('https://soundcloud.com/' + new URL(set).pathname.split('/')[1]) : null;
+}
+
 /* Text that is meant as a SoundCloud address, so the search box offers to add it instead of searching. */
 export const looksLikeSoundCloud = text => /^(?:https?:\/\/)?(?:www\.|m\.|on\.)?soundcloud\.com(?:[/?#]|$)/i.test(String(text || '').trim());
 

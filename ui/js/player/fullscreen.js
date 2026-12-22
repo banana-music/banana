@@ -1,7 +1,8 @@
-import {onLeavingForPage} from '../router.js';
+import {onLeavingForPage, routeValid} from '../router.js';
+import {canProviderBrowse} from '../addons.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {S, albumTitle, artistName, curSong, song} from '../state.js';
+import {S, album, albumTitle, artist, artistName, curSong, song} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
 import {settleSongPlace} from './songTransition.js';
@@ -136,7 +137,15 @@ export function queueHtml() {
  return '<div class="fs-qhead"><h3 id="fsqh">Up next</h3>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '<button class="iconbtn" data-act="fsQueue" aria-label="Close Up next" title="Close">' + icon('x', 2) + '</button></div>' +
   '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued. Songs you play next show up here.') + '</div>') + '</div>';
 }
-const fromText = () => S.cur && S.source && S.source.title ? 'Playing from ' + S.source.title : S.cur ? '' : 'Nothing playing';
+/* The source's title is an artist or album name for these kinds, so it opens that page, by the source's own id. */
+const FROM_PAGES = {album: id => !!album(id), artist: id => !!artist(id), appleArtist: id => routeValid({name: 'appleArtist', id}), spotifyArtist: id => routeValid({name: 'spotifyArtist', id}) && canProviderBrowse('spotify'), spotifyAlbum: id => routeValid({name: 'spotifyAlbum', id}) && canProviderBrowse('spotify')};
+function fromHtml() {
+ const src = S.cur && S.source && S.source.title ? S.source : null;
+ if (!src) return S.cur ? '' : 'Nothing playing';
+ const title = Object.hasOwn(FROM_PAGES, src.kind) && FROM_PAGES[src.kind](src.id)
+  ? '<button class="textlink" data-act="go" data-route="' + esc(src.kind) + '" data-id="' + esc(src.id) + '">' + esc(src.title) + '</button>' : esc(src.title);
+ return 'Playing from ' + title;
+}
 
 /* ---------- State ---------- */
 let open = false, queueOpen = false, lyricsOpen = false, trigger = null, closeTimer = 0;
@@ -177,8 +186,8 @@ function drawFullscreen(r) {
  syncMotion(s);
  if (cache.slots === undefined) { cache.slots = true; const el = part('slots'); if (el) el.innerHTML = slotsHtml(s); }
  if (cache.tools === undefined) { cache.tools = true; const el = part('tools'); if (el) el.innerHTML = toolsHtml(); }
- const from = fromText();
- if (cache.from !== from) { cache.from = from; const el = part('from'); if (el) el.textContent = from; }
+ const from = fromHtml();
+ if (cache.from !== from) { cache.from = from; const el = part('from'); if (el) el.innerHTML = from; }
  const q = part('queue');
  if (q) {
   q.hidden = !queueOpen;

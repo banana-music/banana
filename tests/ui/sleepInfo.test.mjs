@@ -107,7 +107,7 @@ test('Apple song info lists credited artists, marks missing credits Not provided
  for (const wanted of ['Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Share']) assert.ok(labels.includes(wanted), wanted);
  assert.equal(labels.some(l => l.startsWith('Copy ') && l.endsWith(' link')), false, 'no Apple link item without a storefront');
  assert.equal(info.openSongInfo(id), true);
- assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Artists<\/dt><dd>Singer, Guest<\/dd><\/div>/);
+ assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Artists<\/dt><dd><button class="textlink" data-act="go" data-route="appleArtist" data-id="a1">Singer<\/button>, <button class="textlink" data-act="go" data-route="appleArtist" data-id="a2">Guest<\/button><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Year<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<h3>Credits<\/h3><dl class="infoRows" aria-label="Credits"><div class="infoRow"><dt>Label<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
  assert.ok(dialog.innerHTML.includes('does not send label, writer, producer or composer credits'));
