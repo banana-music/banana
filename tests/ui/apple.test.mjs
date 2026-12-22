@@ -9,6 +9,9 @@ import { installEnv, localLibrary } from './env.mjs';
 globalThis.innerHeight = 1080;
 const env = installEnv();
 const { LIB, SET, onBridge } = await import('../../ui/js/host.js');
+// The fake host never answers the first library and settings requests, so mark both as already received;
+// host messages must not add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { S, H, Lib, song, metaOf, position, store } = await import('../../ui/js/state.js');
 const apple = await import('../../ui/js/apple.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
