@@ -138,7 +138,7 @@ mod desktop {
         SignInWindow(Option<SignInWindowInfo>),
     }
 
-    /// Opens a checked SoundCloud link in the user's default browser, never in a
+    /// Opens a checked external link in the user's default browser, never in a
     /// Banana window. At most one a second, so a page cannot flood the browser.
     fn open_link(link: &str, last: &mut Option<Instant>) {
         let Some(link) = config::external_link(link) else {
@@ -147,21 +147,10 @@ mod desktop {
         if !link_allowed_now(last) {
             return;
         }
-        // explorer.exe hands an https URL to the default browser. The path is
-        // absolute so PATH cannot pick another program, and the link is one
-        // argument made of URL-safe ASCII only.
-        let Some(windows) = std::env::var_os("SystemRoot") else {
-            log("link open unavailable");
-            return;
-        };
-        // Rule: any process Banana starts goes through `banana_win32::spawn_in_job` or holds `spawn_guard`, so the helper's pipe
-        // ends are never inheritable while another spawn runs. This is the only other runtime spawn. The rule covers the runtime
-        // code of every crate and the test code of every crate that depends on banana-win32; banana-win32's spawn tests check
-        // it, and the guard must be a named binding (`let _ =` drops it at once).
+        // Hand the checked HTTPS URL straight to the shell (ShellExecuteW), as
+        // `open_sign_in` does, instead of spawning explorer.exe.
         let spawn_guard = banana_win32::spawn_guard();
-        let opened = std::process::Command::new(Path::new(&windows).join("explorer.exe"))
-            .arg(link)
-            .spawn();
+        let opened = banana_win32::open_https_url(link);
         drop(spawn_guard);
         if opened.is_err() {
             log("link open failed");
