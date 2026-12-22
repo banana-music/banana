@@ -1,3 +1,4 @@
+import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
@@ -23,12 +24,13 @@ import {autoPlaylistCoverInEditor, cancelPlaylistEditor, deletePlaylistRecord, d
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
+import {followLyrics} from './player/lyrics.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, fwd, go, route} from './router.js';
@@ -89,7 +91,7 @@ document.addEventListener('focusin', e => {
 document.addEventListener('click', e => {
  searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -129,7 +131,7 @@ document.addEventListener('click', e => {
   case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(act === 'playCtx' ? (c.playIds || c.ids) : c.ids, 0, c.src, act === 'shuffleCtx'); break; }
   case 'playAlbum': { const a = album(id); if (a) A.playList(a.songIds, 0, {kind: 'album', id, title: a.title}); break; }
   case 'playPlaylist': { const p = Lib.playlists.get(id); if (p) A.playList(p.songIds, 0, {kind: 'playlist', id, title: p.title}); break; }
-  case 'follow': { if (store.follows.has(id)) store.follows.delete(id); else store.follows.add(id); save(); b.setAttribute('aria-pressed', store.follows.has(id)); b.textContent = store.follows.has(id) ? 'Following' : 'Follow'; break; }
+  case 'follow': { const on = !store.follows.has(id); setFollow(id, on); followOnApple(id, b.dataset.name, on); break; }
   case 'libToggle': {
    if (isLocal()) break;
    const ids = route.name === 'album' ? album(route.id).songIds : Lib.playlists.get(route.id).songIds;
@@ -172,6 +174,9 @@ document.addEventListener('click', e => {
   case 'plEditOpen': if (id) openPlaylistEditor(id); break;
   case 'plEditSave': savePlaylistEditor(); break;
   case 'plEditCancel': cancelPlaylistEditor(); break;
+  case 'applePlCreate': createApplePlaylist(); break;
+  case 'applePlOk': confirmApplePrompt(); break;
+  case 'applePlCancel': closeNewApplePlaylist(); break;
   case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
   case 'plCoverAuto': autoPlaylistCoverInEditor(); break;
   case 'plToggleFolder': togglePlaylistFolder(b.dataset.folderId); break;
@@ -217,6 +222,9 @@ document.addEventListener('click', e => {
   case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
+  case 'lyrics': toggleNPLyrics(); break;
+  // A clicked line moves the song to where it starts.
+  case 'lyricSeek': if (S.cur) { A.seek(+b.dataset.ms); followLyrics(); } break;
   case 'jump': A.jump(+b.dataset.key); break;
   case 'removeQ': A.remove(+b.dataset.key); break;
   case 'clearQ': askClearQ(); break;
@@ -349,6 +357,7 @@ function runShortcut(action, target) {
   }
   case 'focusQueue': {
    if (store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
+   toggleNPLyrics(false);
    const first = $('#np .uprow .upbtn');
    if (npShown() && first) { first.focus(); return true; }
    if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus(); return true; } }
@@ -408,7 +417,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open) return;
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.

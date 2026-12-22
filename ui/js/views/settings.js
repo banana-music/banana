@@ -210,6 +210,8 @@ export function sectionHtml(id) {
   ]) + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
+  ]) + group('Lyrics', [
+   sw('onlineLyrics', 'Find lyrics online', 'Sends the song\'s title, artist, album and length to LRCLIB (lrclib.net). With Discord live lyrics on, also with lyrics closed.')
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files; switches while playing.' : '', outputDevices()),
@@ -349,7 +351,21 @@ export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key
 export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
+// A reply can arrive even before the first input event. Keep the native range
+// alive until the last pointer or adjustment key is released.
+const rangeHolds = new Set();
+let rangeDirty = false;
+export function holdRange(id) { rangeHolds.add(id); }
+export function releaseRange(id) {
+ if (id === undefined) rangeHolds.clear();
+ else rangeHolds.delete(id);
+ if (rangeHolds.size || !rangeDirty) return;
+ rangeDirty = false;
+ if ($('#settings').open) refreshSettings();
+}
 export function refreshSettings() {
+ if (rangeHolds.size) { rangeDirty = true; return; }
+ if (bandHeld) { holdRefresh(); return; }
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
  const panelFocused = inside && a === inside;
  const tabFocused = !!a && a === $('#tab-' + settingsTab);
@@ -475,8 +491,19 @@ export function settingControl(b) {
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
 }
 export function bindSettingsDialog() {
+ const dialog = $('#settings');
+ const slider = e => e.target.matches('input[type=range][data-set]:enabled');
+ dialog.addEventListener('pointerdown', e => {
+  if (e.button === 0 && slider(e)) holdRange(e.pointerId);
+ }, true);
+ for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, e => releaseRange(e.pointerId), true);
+ dialog.addEventListener('keydown', e => {
+  if (slider(e) && /^(Arrow(Up|Down|Left|Right)|PageUp|PageDown|Home|End)$/.test(e.key)) holdRange(e.key);
+ }, true);
+ document.addEventListener('keyup', e => releaseRange(e.key), true);
+ window.addEventListener?.('blur', () => { bandEnd(); releaseRange(); });
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
-$('#settings').addEventListener('close', () => { bandEnd(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
+$('#settings').addEventListener('close', () => { bandEnd(); releaseRange(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
 export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.

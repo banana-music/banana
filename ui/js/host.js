@@ -4,6 +4,7 @@ import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
+import {lyricsSettingChanged, onLyrics} from './player/lyrics.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
 import {SAVED} from './saved.js';
@@ -17,12 +18,14 @@ import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
 import {onProviderLibrary} from './scLibrary.js';
-import {onLinkError} from './soundcloud.js';
+import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
+import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
+import {onAppleLibraryWrite} from './appleLibraryWrites.js';
 import {onApplePlaylistGenreKey} from './browse/responses.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
@@ -152,6 +155,7 @@ export function onLibraryPage(p) {
 export function onSettings(p) {
  const s = cleanSettings(p); if (!s) return;
  const prev = H.settings; H.settings = s; SET.got = true;
+ if (prev && prev.onlineLyrics !== s.onlineLyrics) lyricsSettingChanged();
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
@@ -163,7 +167,7 @@ export function onSettings(p) {
 }
 
 let listenerSaver = null;
-const tellListener = text => { if (text) toast(text, undefined, undefined, 12000); };
+const tellListener = text => { if (text) toast(text, undefined, undefined, undefined, 12000); };
 /* The host refused while the first library was still awaited: say so instead of loading for ever. A library that does
    arrive later replaces this like the loading state. */
 function libraryFailed() {
@@ -190,6 +194,7 @@ export function onBridge(m) {
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
+   case 'lyrics': onLyrics(m.payload); break;
    case 'addons': onAddons(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
@@ -235,6 +240,8 @@ export function onBridge(m) {
    case WIRE.out.artistMotion: if (onArtistMotion(m.payload)) renderView({keepFocus: true}); break;
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
+   case WIRE.out.favorite: onAppleFavorite(m.payload); break;
+   case WIRE.out.libraryWrite: onAppleLibraryWrite(m.payload); onAppleUnlike(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;
    case WIRE.out.browseState: onAppleBrowseState(m.payload); break;
    case WIRE.out.playlistGenreKey: onApplePlaylistGenreKey(m.payload); break;
@@ -245,6 +252,7 @@ export function onBridge(m) {
    case WIRE.out.artBindings: onArtBindings(m.payload); break;
    case WIRE.out.artPage: onArtPage(m.payload); break;
    case WIRE.out.artState: onArtState(m.payload); break;
+   case 'soundCloudPlaylist': onPlaylistResult(m.payload); break;
    case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); else if (recentPull()) libraryFailed(); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }

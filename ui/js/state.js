@@ -110,8 +110,8 @@ function readAppleSaved() {
   return Array.isArray(list) ? list : [];
  } catch { return []; }
 }
-/* Banana-owned local likes for songs found through Apple Music search. Apple gives Banana no rating write, so these
-   are kept on this PC only and never pretend to be Apple Music Favorites. They are keyed by the stable catalog id so a
+/* Banana-owned local likes for songs found through Apple Music search. They are kept on this PC and never pretend to
+   be Apple Music Favorites; only a click sends one there or takes it back (appleFavorites.js). They are keyed by the stable catalog id so a
    repeat search, duplicate rows and Liked songs share one state, and the small metadata copy lets Liked songs draw them
    after a restart. Values only: no host token, URL or reference is stored. Writes and reads both keep at most
    APPLE_LIKES_MAX entries, oldest likedAt first to go, so the persisted list never loses the newest likes on reload. */
@@ -264,6 +264,7 @@ export const store = (() => {
   plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
    ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   coverInSidebar: s.coverInSidebar === true,
+  npLyrics: s.npLyrics === true,
   miniOnTop: s.miniOnTop !== false,
   appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
@@ -289,7 +290,7 @@ export function listenerDocument(keep) {
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
   plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
   plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
-  coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
 function write(urgent = false) {
@@ -320,7 +321,7 @@ export function flushSave() {
  clearTimeout(saveTimer); saveTimer = 0; write(true);
 }
 
-export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], upMore: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
+export const S = {cur: null, playing: false, playPending: false, fadeMs: 0, posMs: 0, at: performance.now(), up: [], upMore: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 /* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
    Repeat one restarting the same entry at its end. Never persisted. */
 export const seekMarker = {count: 0};
@@ -335,6 +336,6 @@ export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
    from Windows each time and lists it as locked where it cannot. */
 export const H = {settings: null};
-export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume'];
+export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume', 'onlineLyrics'];
 export let seekDrag = false;
 export function setSeekDrag(v) { seekDrag = v; }

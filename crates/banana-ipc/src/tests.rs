@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -756,6 +756,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::WindowMode,
         OpName::WatchLevels,
         OpName::SleepAt,
+        OpName::RequestLyrics,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -768,6 +769,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtistPlay,
         OpName::AppleArtistMotion,
         OpName::AppleMix,
+        OpName::AppleFavorite,
+        OpName::AppleLibraryWrite,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
         OpName::AppleArtDemand,
@@ -1208,6 +1211,7 @@ fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
         (SettingKey::OpenAtStartup, "openAtStartup"),
         (SettingKey::PreferEmbedded, "preferEmbedded"),
         (SettingKey::WatchFolders, "watchFolders"),
+        (SettingKey::OnlineLyrics, "onlineLyrics"),
     ] {
         for value in [true, false] {
             match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
@@ -1294,6 +1298,73 @@ fn watch_levels_accepts_only_one_boolean_from_the_ui() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn request_lyrics_accepts_one_entry_id_from_the_ui() {
+    use banana_core::ids::EntryId;
+    let set = |sender, payload| input(&envelope(sender, "requestLyrics", payload));
+    assert!(matches!(
+        decode(&set("ui", json!({"entry": 7})), Sender::Ui),
+        Ok((7, Inbound::RequestLyrics { entry })) if entry == EntryId::from_raw(7)
+    ));
+    for payload in [
+        json!({}),
+        json!({"entry": "7"}),
+        json!({"entry": -1}),
+        json!({"entry": 7, "extra": 1}),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert!(
+            decode(&set(name, json!({"entry": 7})), sender).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn lyrics_reach_the_page_escaped() {
+    use banana_core::ids::EntryId;
+    use banana_core::lyrics::{Lyrics, LyricsSource, parse};
+    let lyrics = Lyrics {
+        source: LyricsSource::File,
+        text: parse("[00:01.00]<b>one</b> & two").unwrap(),
+    };
+    let message = Outbound::Lyrics {
+        entry: EntryId::from_raw(7),
+        lyrics: Some(lyrics),
+        online: None,
+    };
+    let script = to_ui_script(&message).unwrap().unwrap();
+    assert_eq!(
+        script,
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":7,"lyrics":{"source":"file","synced":[{"atMs":1000,"text":"\u003cb\u003eone\u003c/b\u003e \u0026 two"}]}}});"#
+    );
+    let none = Outbound::Lyrics {
+        entry: EntryId::from_raw(8),
+        lyrics: None,
+        online: None,
+    };
+    assert_eq!(
+        to_ui_script(&none).unwrap().unwrap(),
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":8,"lyrics":null}});"#
+    );
+    let searching = Outbound::Lyrics {
+        entry: EntryId::from_raw(9),
+        lyrics: None,
+        online: Some(crate::LyricsOnline::Searching),
+    };
+    assert_eq!(
+        to_ui_script(&searching).unwrap().unwrap(),
+        r#"window.__bananaReceive({"op":"lyrics","payload":{"entry":9,"lyrics":null,"online":"searching"}});"#
+    );
 }
 
 #[test]
@@ -1554,6 +1625,7 @@ fn settings_serialize_to_the_agreed_json() {
         watch_folders: false,
         discord: false,
         discord_card: banana_core::discord::DiscordCard::default(),
+        online_lyrics: false,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1569,7 +1641,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -1627,6 +1699,7 @@ fn settings_serialize_to_the_agreed_json() {
 fn page_player_reports_cannot_claim_widget_duration_or_credit() {
     for payload in [
         // Well-formed reports (fields keep their Rust names), refused by kind.
+        json!({"type": "crossfade", "entry": 1, "duration_ms": 1000}),
         json!({"type": "duration", "entry": 1, "duration_ms": 1000}),
         json!({
             "type": "sound", "entry": 1, "title": "Spoofed", "uploader": "Someone else",
@@ -1778,7 +1851,110 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             IpcError::NotAllowed
         );
     }
+    assert!(matches!(
+        decode(&request("ui", "appleFavorite", json!({"song": "9001"})), Sender::Ui),
+        Ok((7, Inbound::AppleFavorite { song })) if song.as_str() == "9001"
+    ));
+    for payload in [
+        json!({}),
+        json!({"song": "../bad"}),
+        json!({"song": "1,2"}),
+        json!({"song": 9001}),
+        json!({"song": ["9001"]}),
+        json!({"song": "9001", "type": "albums"}),
+        json!({"song": "9".repeat(65)}),
+        Value::Null,
+    ] {
+        assert!(
+            decode(&request("ui", "appleFavorite", payload.clone()), Sender::Ui).is_err(),
+            "{payload}"
+        );
+    }
+    let playlist =
+        json!({"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d4"});
+    let album =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d5"});
+    let write = |payload: Value| decode(&request("ui", "appleLibraryWrite", payload), Sender::Ui);
+    for payload in [
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["9002", "9001"]}),
+        json!({"action": "newPlaylist", "name": "Früh", "songs": []}),
+        json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS]}),
+        json!({"action": "saveAlbum", "album": album}),
+        json!({"action": "favorite", "item": album}),
+        json!({"action": "favorite", "item": {"provider": "appleMusic", "namespace": "catalog", "kind": "playlist", "id": "d6"}}),
+        json!({"action": "favoriteArtist", "artist": "5765"}),
+        json!({"action": "unfavoriteSong", "song": "9001"}),
+        json!({"action": "unfavorite", "item": album}),
+        json!({"action": "unfavoriteArtist", "artist": "5765"}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "row": "w1-2-3"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "Früh"}),
+        json!({"action": "deletePlaylist", "playlist": playlist}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "w1-2-0"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": null}),
+    ] {
+        assert!(
+            matches!(
+                write(payload.clone()),
+                Ok((7, Inbound::AppleLibraryWrite(_)))
+            ),
+            "{payload}"
+        );
+    }
+    for payload in [
+        json!({}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": []}),
+        json!({"action": "addToPlaylist", "playlist": album, "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": "p.abc", "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["../1"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["9001"], "path": "/v1/me"}),
+        json!({"action": "newPlaylist", "name": " ", "songs": []}),
+        json!({"action": "newPlaylist", "name": "a\nb", "songs": []}),
+        json!({"action": "newPlaylist", "name": "a".repeat(101), "songs": []}),
+        json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS + 1]}),
+        json!({"action": "saveAlbum", "album": playlist}),
+        json!({"action": "saveAlbum", "album": album, "songs": ["9001"]}),
+        json!({"action": "favorite", "item": playlist}),
+        json!({"action": "favorite", "item": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d6"}}),
+        json!({"action": "favorite", "item": "9001"}),
+        json!({"action": "favorite", "item": album, "remove": true}),
+        json!({"action": "favoriteArtist", "artist": "../1"}),
+        json!({"action": "favoriteArtist", "artist": ""}),
+        json!({"action": "unfavoriteSong"}),
+        json!({"action": "unfavoriteSong", "song": ""}),
+        json!({"action": "unfavoriteSong", "song": "9001,9002"}),
+        json!({"action": "unfavoriteSong", "song": ["9001"]}),
+        json!({"action": "unfavoriteSong", "songs": ["9001"]}),
+        json!({"action": "unfavorite", "item": playlist}),
+        json!({"action": "unfavorite", "item": "9001"}),
+        json!({"action": "unfavoriteArtist", "artist": "../1"}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "row": "i.1/x"}),
+        json!({"action": "removeFromPlaylist", "playlist": album, "row": "w1-2-3"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": " a"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "a".repeat(101)}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "a", "isPublic": true}),
+        json!({"action": "deletePlaylist", "playlist": album}),
+        json!({"action": "deletePlaylist", "playlist": "p.abc"}),
+        json!({"action": "deletePlaylist"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "after": "w1-2-0"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "w1-2-3"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "i.1/x"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "../1", "after": null}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": 0}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": null, "entries": ["i.1"]}),
+        json!({"action": "reorderPlaylist", "playlist": album, "row": "w1-2-3", "after": null}),
+    ] {
+        assert!(write(payload.clone()).is_err(), "{payload}");
+    }
+    let named = write(json!({"action": "newPlaylist", "name": "Private name", "songs": []}));
+    assert!(!format!("{named:?}").contains("Private"));
     for (op, payload) in [
+        ("appleFavorite", json!({"song": "9001"})),
+        (
+            "appleLibraryWrite",
+            json!({"action": "saveSongs", "songs": ["9001"]}),
+        ),
         ("appleSignIn", json!({"click": 1})),
         ("appleSignOut", json!({})),
         ("appleRetry", json!({})),
@@ -2027,6 +2203,28 @@ fn apple_outbound_messages_have_exact_json() {
             })
             .unwrap(),
             json!({"op": "appleMixFailed", "payload": {"request": 4, "code": wire}})
+        );
+    }
+    for (result, wire) in [
+        (AppleFavoriteResult::Added, "added"),
+        (AppleFavoriteResult::Removed, "removed"),
+        (AppleFavoriteResult::Renamed, "renamed"),
+        (AppleFavoriteResult::Moved, "moved"),
+        (AppleFavoriteResult::CannotReorder, "cannotReorder"),
+        (AppleFavoriteResult::Refused, "refused"),
+        (AppleFavoriteResult::AppleBusy, "appleBusy"),
+        (AppleFavoriteResult::AppleUnavailable, "appleUnavailable"),
+        (AppleFavoriteResult::NotListed, "notListed"),
+        (AppleFavoriteResult::Unconfirmed, "unconfirmed"),
+        (AppleFavoriteResult::AtEnd, "atEnd"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleFavorite { request: 4, result }).unwrap(),
+            json!({"op": "appleFavorite", "payload": {"request": 4, "result": wire}})
+        );
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleLibraryWrite { request: 4, result }).unwrap(),
+            json!({"op": "appleLibraryWrite", "payload": {"request": 4, "result": wire}})
         );
     }
     // The artist page, its failure and the artist references.
@@ -2440,6 +2638,8 @@ fn search_contract_fixture_matches_the_wire_types() {
             catalog_id: Some(catalog.into()),
             art_key: art.and_then(key),
             year,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         })
     };
@@ -2870,6 +3070,8 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
+                can_add: false,
+                can_delete: false,
                 mix_line: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
@@ -2880,6 +3082,8 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
                 year: None,
+                can_add: false,
+                can_delete: false,
                 mix_line: None,
             }),
         ],
@@ -3427,6 +3631,45 @@ fn a_full_cover_message_has_the_agreed_shape_and_fits_one_frame() {
         json!({"op": "appleArtState", "payload": {"generation": 4, "items": [
             {"token": "02".repeat(16), "revision": u32::MAX, "state": "failed", "retryMs": 1500}
         ]}})
+    );
+}
+
+#[test]
+fn a_soundcloud_playlist_answer_names_what_was_queued_and_what_was_left_out() {
+    let answer = Outbound::SoundCloudPlaylist {
+        queued: 2,
+        total: 4,
+        skipped: vec![
+            SoundCloudSkipped {
+                position: 3,
+                title: Some(banana_core::track::PlainText::sanitize("Song")),
+                reason: SoundCloudSkipReason::Preview,
+            },
+            SoundCloudSkipped {
+                position: 4,
+                title: None,
+                reason: SoundCloudSkipReason::Credit,
+            },
+        ],
+        omitted: 0,
+        capped: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap(),
+        json!({"op": "soundCloudPlaylist", "payload": {
+            "queued": 2,
+            "total": 4,
+            "skipped": [
+                {"position": 3, "title": "Song", "reason": "preview"},
+                {"position": 4, "reason": "credit"},
+            ],
+            "omitted": 0,
+            "capped": false,
+        }})
+    );
+    assert_eq!(
+        serde_json::to_value(SoundCloudSkipReason::Unavailable).unwrap(),
+        json!("unavailable")
     );
 }
 

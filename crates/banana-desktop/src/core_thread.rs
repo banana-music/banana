@@ -1,12 +1,14 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
+use banana_audio::PathResolver;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
     ids::{EntryId, TrackIdentity},
+    lyrics::{Lyrics, SongNames},
     session::ResumeState,
 };
 use banana_host::{
-    AppleEvent, AppleRequest, HostMode, LinkRequest, ResolvedLink, Router, StartupRegistration,
-    resolve_link,
+    AppleEvent, AppleRequest, HostMode, LinkRequest, ListRequest, Listed, Listing, ResolvedLink,
+    ResolvedPlaylist, Router, StartupRegistration, resolve_link, resolve_playlist,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
@@ -32,11 +34,13 @@ use crate::{
     bridge::ShellIds,
     discord_rpc::{
         ArtistPicture, DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot,
-        preview_payload, unix_now_ms,
+        preview_payload, timed_lines, unix_now_ms,
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
     listener::ListenerData,
+    lyrics_worker::LyricsWorker,
+    online_lyrics::{OnlineLyrics, Report},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -137,6 +141,10 @@ pub enum CoreMsg {
     Listener(Box<ListenerData>),
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
+    /// The shell's answer to a playlist it was asked to list.
+    SoundCloudListing(Listing),
+    /// A listed playlist, settled song by song on its worker.
+    SoundCloudPlaylist(Box<ResolvedPlaylist>),
     /// The artist picture for the Discord preview was downloaded, or could not be.
     PreviewPicture {
         address: String,
@@ -153,6 +161,17 @@ pub enum CoreMsg {
     PickerClosed,
     /// From the scan worker.
     Scan(WorkerEvent),
+    /// From the lyrics worker: what it found for a queue entry.
+    Lyrics {
+        entry: EntryId,
+        lyrics: Option<Lyrics>,
+        names: Option<SongNames>,
+    },
+    /// From the LRCLIB worker: how the lookup for a queue entry ended.
+    OnlineLyrics {
+        entry: banana_core::ids::EntryId,
+        outcome: Report,
+    },
     /// From the Apple worker.
     Apple(AppleEvent),
     /// A line for the local log from the Apple worker. It never reaches the page.
@@ -186,6 +205,9 @@ pub enum CoreMsg {
 pub enum CoreEvent {
     Deliver(Vec<Outbound>),
     SoundCloud(Vec<PlayerCommand>),
+    /// A SoundCloud playlist for the shell to read in its hidden widget. It answers with
+    /// [`CoreMsg::SoundCloudListing`], once.
+    SoundCloudList(ListRequest),
     /// The shell settings changed. Sent before the file is written, so the
     /// change applies for this run even when the write fails.
     Settings {
@@ -691,17 +713,33 @@ struct Startup {
     apple: Option<(AppleStart, mpsc::Sender<CoreMsg>)>,
 }
 
+/// Downloads one validated SoundCloud picture into the in-memory store and returns its art route path.
+fn store_soundcloud_art(http: &HttpOEmbed, art: &MemoryArt, remote: &str) -> Option<String> {
+    let artwork = soundcloud::artwork(http, remote).ok()?;
+    let kind = match artwork.kind {
+        ArtworkKind::Jpeg => ArtKind::Jpeg,
+        ArtworkKind::Png => ArtKind::Png,
+    };
+    Some(art.insert(remote, kind, artwork.bytes))
+}
+
 /// Resolves one link on its own worker: oEmbed metadata, then the artwork into
 /// the in-memory store. A failed artwork download only leaves the cover blank.
 fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
     let http = HttpOEmbed::new();
     resolve_link(request, &http, |remote| {
-        let artwork = soundcloud::artwork(&http, remote).ok()?;
-        let kind = match artwork.kind {
-            ArtworkKind::Jpeg => ArtKind::Jpeg,
-            ArtworkKind::Png => ArtKind::Png,
-        };
-        Some(art.insert(remote, kind, artwork.bytes))
+        store_soundcloud_art(&http, art, remote)
+    })
+}
+
+/// Settles the songs of one listed playlist on its own worker, within the playlist's time budget.
+fn resolve_soundcloud_playlist(
+    request: banana_host::PlaylistRequest,
+    art: &MemoryArt,
+) -> ResolvedPlaylist {
+    let http = HttpOEmbed::new();
+    resolve_playlist(request, &http, |remote| {
+        store_soundcloud_art(&http, art, remote)
     })
 }
 
@@ -897,6 +935,24 @@ fn run(
         .as_ref()
         .map(|setup| resume_backend(&setup.data_dir));
     // live slice: take_wiped
+    // Lyrics come from the files of the local library, so there is a reader only when there is one.
+    let lyrics_reader = scan_tx.clone().and_then(|tx| {
+        LyricsWorker::spawn(move |entry, lyrics, names| {
+            tx.send(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            })
+            .is_ok()
+        })
+        .ok()
+    });
+    let online_lyrics = scan_tx.clone().and_then(|tx| {
+        OnlineLyrics::spawn(move |entry, outcome| {
+            tx.send(CoreMsg::OnlineLyrics { entry, outcome }).is_ok()
+        })
+        .ok()
+    });
     let mut library = match (library, scan_tx) {
         (Some(setup), Some(tx)) => {
             match LibraryRuntime::start(setup, move |event| tx.send(CoreMsg::Scan(event)).is_ok()) {
@@ -978,6 +1034,13 @@ fn run(
                         messages.extend(router.soundcloud_lookup_start_failed());
                     }
                 }
+                // A playlist is read by the shell's hidden widget first.
+                if soundcloud.is_some()
+                    && let Some(request) = router.take_soundcloud_list()
+                    && !sink(CoreEvent::SoundCloudList(request))
+                {
+                    messages.extend(router.soundcloud_list_start_failed());
+                }
                 drop_shell_errors(sender, &mut messages);
                 drain_log(&mut router);
                 if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
@@ -1015,6 +1078,37 @@ fn run(
             }
             Ok(CoreMsg::SoundCloudLink(result)) => {
                 if !deliver(&mut sink, router.finish_soundcloud_link(result)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudListing(listing)) => {
+                let messages = match router.soundcloud_listed(listing) {
+                    Listed::Ignore => Vec::new(),
+                    Listed::Done(messages) => messages,
+                    Listed::Resolve(request) => {
+                        let started = soundcloud.as_ref().map(|(art, tx)| {
+                            let (art, tx) = (Arc::clone(art), tx.clone());
+                            thread::Builder::new()
+                                .name("banana-soundcloud-playlist".into())
+                                .spawn(move || {
+                                    let resolved = resolve_soundcloud_playlist(request, &art);
+                                    let _ =
+                                        tx.send(CoreMsg::SoundCloudPlaylist(Box::new(resolved)));
+                                })
+                        });
+                        if started.is_some_and(|started| started.is_ok()) {
+                            Vec::new()
+                        } else {
+                            router.soundcloud_list_start_failed()
+                        }
+                    }
+                };
+                if !deliver(&mut sink, messages) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudPlaylist(result)) => {
+                if !deliver(&mut sink, router.finish_soundcloud_playlist(*result)) {
                     break;
                 }
             }
@@ -1147,6 +1241,23 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            }) => {
+                if !deliver(&mut sink, router.finish_lyrics(entry, lyrics, names)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => match outcome {
+                Some(outcome) => {
+                    if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
+                        break;
+                    }
+                }
+                None => router.skip_online_lyrics(entry),
+            },
             Ok(CoreMsg::Stop(waiting)) => {
                 saving = waiting;
                 break;
@@ -1209,6 +1320,10 @@ fn run(
                                 .clone()
                                 .unwrap_or_else(|| Preview::sample(card)),
                         );
+                        let lyrics = router.card_lyrics().and_then(timed_lines);
+                        if let Some(current) = &mut preview.current {
+                            current.set_lyrics(lyrics.clone());
+                        }
                         // The page draws only Banana's own pictures, so the artist's is downloaded off this thread: a
                         // SoundCloud one here, an Apple one by the Apple side.
                         if let Some(current) = &mut preview.current
@@ -1239,7 +1354,12 @@ fn run(
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }
-                        presence_from_snapshot(&snapshot, card, address_of, artist_picture)
+                        presence_from_snapshot(&snapshot, card, address_of, artist_picture).map(
+                            |mut track| {
+                                track.lyrics = lyrics;
+                                track
+                            },
+                        )
                     } else {
                         None
                     };
@@ -1299,6 +1419,44 @@ fn run(
             break;
         }
         router.sync_queue_art();
+        if let Some(request) = router.take_lyrics_request() {
+            let path = library
+                .as_ref()
+                .and_then(|runtime| runtime.indexes().resolve(&request.song));
+            match (path, &lyrics_reader) {
+                (Some(path), Some(reader)) => reader.read(request.entry, path),
+                _ => {
+                    if !deliver(&mut sink, router.finish_lyrics(request.entry, None, None)) {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(worker) = &online_lyrics {
+            worker.allow(router.preferences().online_lyrics);
+            worker.allow_card(router.card_wants_lyrics());
+        }
+        let for_card = router.lookup_is_for_card();
+        if let Some(request) = router.take_online_lyrics_request() {
+            let entry = request.entry;
+            match &online_lyrics {
+                Some(worker) => worker.find(
+                    entry,
+                    banana_api::lrclib::Song {
+                        title: request.names.title,
+                        artist: request.names.artist,
+                        album: request.names.album,
+                        duration_secs: request.duration_secs,
+                    },
+                    for_card,
+                ),
+                None => {
+                    if !deliver(&mut sink, router.finish_online_lyrics(entry, Err(()))) {
+                        break;
+                    }
+                }
+            }
+        }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()
             && !requests.is_empty()

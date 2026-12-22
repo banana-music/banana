@@ -270,6 +270,8 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         catalog_id: None,
         art_key: None,
         year: None,
+        can_add: false,
+        can_delete: false,
         mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
@@ -309,6 +311,8 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         catalog_id: None,
         art_key: None,
         year: None,
+        can_add: false,
+        can_delete: false,
         mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
@@ -335,6 +339,8 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         catalog_id: None,
         art_key: None,
         year: None,
+        can_add: false,
+        can_delete: false,
         mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
