@@ -169,6 +169,8 @@ export function cleanArtistPage(p) {
  const result = {request: p.request, artist: p.artist, name, songs, albums, latest, similar, years};
  if (p.motion === true) result.motion = true;
  if (p.banner === true) result.banner = true;
+ const singles = cleanRef(p.singles);
+ if (singles && singles.kind === 'artist' && singles.namespace === 'catalog') result.singles = singles;
  if (Array.isArray(p.play_excluded)) result.playExcluded = new Set(p.play_excluded.slice(0, MAX_ARTIST_SONGS).filter(id => have.has(id)));
  return result;
 }
@@ -248,11 +250,14 @@ export function cleanFavorite(p) {
                                                                 A library playlist card has canAdd: true when Apple says the
                                                                 listener may add songs to it, and canDelete: true when they may
                                                                 delete it.
+                                                                artistSingles reads the singles and EPs of an artist with the
+                                                                reference its appleArtistPage named in singles: catalog album
+                                                                cards, each with catalogId and, when known, year.
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
    Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names the item in appleArtPage,
    which tells its cover; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
    echoes back. */
-export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'search', 'genres', 'charts'];
+export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'artistSingles', 'search', 'genres', 'charts'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
 export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
 export const REF_NAMESPACES = ['catalog', 'library'];
@@ -307,9 +312,10 @@ export function browsePayload(view, detail = null, cursor = null, refresh = fals
  const ref = detail ? cleanRef(detail) : null;
  if (detail && !ref) return null;
  if ((view === 'playlistTracks' || view === 'albumTracks' || view === 'artistAlbums') && !ref) return null;
+ if (view === 'artistSingles' && (!ref || ref.kind !== 'artist' || ref.namespace !== 'catalog')) return null;
  if (view === 'genres' && ref) return null;
  if (view === 'charts' && ref && (ref.kind !== 'genre' || ref.namespace !== 'catalog')) return null;
- if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks' && view !== 'artistAlbums' && !(view === 'charts' && ref.kind === 'genre' && ref.namespace === 'catalog')) return null;
+ if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks' && view !== 'artistAlbums' && view !== 'artistSingles' && !(view === 'charts' && ref.kind === 'genre' && ref.namespace === 'catalog')) return null;
  if (cursor !== null && (!handle(cursor) || refresh)) return null;
  const p = {view};
  if (ref) p.detail = ref;
@@ -390,6 +396,19 @@ export function cleanBrowseItems(list) {
  }
  return out;
 }
+/* The singles and EPs of an artist: catalog album cards, each with Apple's own id (so a release the page already lists as an
+   album is not shown twice) and its year. */
+function cleanSingles(list) {
+ const out = [];
+ for (const it of (Array.isArray(list) ? list : []).slice(0, MAX_BROWSE_ROWS)) {
+  const x = record(it) && it.kind === 'card' ? cleanCard(it) : null;
+  if (!x || x.ref.kind !== 'album' || x.ref.namespace !== 'catalog' || !isAppleId(it.catalogId)) continue;
+  x.catalogId = it.catalogId;
+  if (Number.isInteger(it.year) && it.year >= 1000 && it.year < 3000) x.year = it.year;
+  out.push(x);
+ }
+ return out;
+}
 const scopeOf = p => {
  if (!u32(p.id) || p.provider !== 'appleMusic' || !gen(p.generation) || !BROWSE_VIEWS.includes(p.view)) return null;
  let detail = null;
@@ -408,7 +427,7 @@ export function cleanBrowsePage(p) {
   const items = p.items.slice(0,4).filter(it => it?.kind === 'shelf').map(it => cleanShelf(it,true)).filter(Boolean);
   return {...s, collection:{key:c.key,revision:c.revision},items,cursor:null};
  }
- const out = {...s, collection: {key: c.key, revision: c.revision}, items: cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
+ const out = {...s, collection: {key: c.key, revision: c.revision}, items: s.view === 'artistSingles' ? cleanSingles(p.items) : cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
  if (u32(p.total) && p.total <= 1000000) out.total = p.total;
  return out;
 }

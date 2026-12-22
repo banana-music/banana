@@ -476,16 +476,27 @@ impl<P: HelperPort> Worker<P> {
                 let LibrarySong { track, artwork, .. } = song;
                 self.browse_song_row(job, art, row_index, track, availability, artwork.as_ref())
             }
-            BrowseItem::Album(album) => self.browse_card(
-                job,
-                art,
-                DetailTarget::CatalogAlbum(album.id.as_str().to_owned()),
-                album.title.as_str(),
-                album.artist.as_ref().map(|artist| artist.as_str()),
-                album.track_count,
-                None,
-                album.artwork.as_ref(),
-            ),
+            BrowseItem::Album(album) => {
+                // The page leaves out a single it already shows as an album, by its catalog id.
+                let single = matches!(
+                    job.key,
+                    BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_))
+                );
+                let mut card = self.browse_card(
+                    job,
+                    art,
+                    DetailTarget::CatalogAlbum(album.id.as_str().to_owned()),
+                    album.title.as_str(),
+                    album.artist.as_ref().map(|artist| artist.as_str()),
+                    album.track_count,
+                    single.then_some(album.id.as_str()),
+                    album.artwork.as_ref(),
+                );
+                if single && let AppleBrowseItem::Card(card) = &mut card {
+                    card.year = album.year;
+                }
+                card
+            }
             BrowseItem::LibraryAlbum(album) => self.browse_card(
                 job,
                 art,

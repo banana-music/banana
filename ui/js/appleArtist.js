@@ -62,6 +62,7 @@ export function forgetArtistLinks() {
  for (const entry of AA.cache.values()) {
   for (const a of entry.albums || []) if (a.ref) { a.ref = null; any = true; }
   if (entry.latest && entry.latest.ref) { entry.latest.ref = null; any = true; }
+  entry.singles = null;
  }
  for (const s of Lib.songs.values()) if (s.apple && s.appleArtists !== undefined) { delete s.appleArtists; any = true; }
  if (any) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
@@ -73,7 +74,7 @@ export function forgetArtistLinks() {
 export function requestAppleArtist(id) {
  if (!live || !appleConnected() || typeof id !== 'string' || !APPLE_ID.test(id)) return;
  retire(AA.cache.get(id));
- const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, similar: [], years: new Map(), art: undefined, banner: undefined, logo: undefined, motion: false, hasBanner: false, timer: 0};
+ const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, singles: null, similar: [], years: new Map(), art: undefined, banner: undefined, logo: undefined, motion: false, hasBanner: false, timer: 0};
  remember(entry);
  const rid = send(WIRE.in.artist, {[WIRE.field.artist]: id});
  if (!Number.isSafeInteger(rid)) return;
@@ -121,6 +122,7 @@ export function onAppleArtistPage(p) {
  entry.playSongs = a.playExcluded ? entry.songs.filter((_, i) => !a.playExcluded.has(a.songs[i].identity.catalog)) : entry.songs;
  entry.albums = a.albums;
  entry.latest = a.latest;
+ entry.singles = a.singles || null;
  entry.similar = a.similar;
  entry.years = a.years;
  entry.motion = a.motion === true;

@@ -64,6 +64,7 @@ mod wave5_local {
                     .map(|song| song.id.clone())
                     .collect(),
                 collection: true,
+                single: false,
                 art: Some(format!("/art/{}.png", "ab".repeat(16))),
             })
             .collect();

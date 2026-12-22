@@ -116,6 +116,9 @@ struct Answers {
     artist_status: Option<u16>,
     artist_songs: Vec<String>,
     artist_albums: Vec<String>,
+    /// The artist's singles, in Apple's order (none: Apple answers 404), and the offset of every read of them.
+    artist_singles: Vec<String>,
+    artist_singles_sent: Vec<usize>,
     artist_art: Art,
     /// The album the `latest-release` view lists, and the artists of the `similar-artists` view.
     artist_latest: Option<String>,

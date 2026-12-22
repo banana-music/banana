@@ -277,6 +277,17 @@ impl<P: HelperPort> Worker<P> {
                         .library_artist_albums(&id, limit, offset, None)
                         .map(BrowsePending::LibraryAlbums)
                 }
+                DetailTarget::ArtistSingles(id) => {
+                    let storefront = self
+                        .storefront
+                        .as_ref()
+                        .ok_or(CatalogError::InvalidRequest)?;
+                    let id =
+                        CatalogId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .catalog_artist_singles(storefront, &id, limit, offset)
+                        .map(BrowsePending::RecommendationContents)
+                }
                 DetailTarget::RecommendationGroup(_)
                 | DetailTarget::CatalogArtist(_)
                 | DetailTarget::SearchShelf(_)
@@ -377,6 +388,25 @@ impl<P: HelperPort> Worker<P> {
             self.browse.jobs.push(job);
             return;
         }
+        // Apple answers "not found" for a view that has nothing in it: this artist has no singles.
+        let result = match result {
+            Err(CatalogError::NotFound)
+                if job.offset == 0
+                    && matches!(
+                        job.key,
+                        BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_))
+                    ) =>
+            {
+                Ok(BrowseOutcome::Mixed(BrowsePage {
+                    items: Vec::new(),
+                    unplayable: 0,
+                    unsupported: 0,
+                    malformed: 0,
+                    next_offset: None,
+                }))
+            }
+            result => result,
+        };
         match result {
             Err(error) => self.browse_retry_or_fail(job, &error, out),
             Ok(outcome) => self.browse_commit(job, outcome, out, now),
@@ -480,6 +510,7 @@ pub(super) fn browse_key_name(key: &BrowseCollectionKey) -> &'static str {
         BrowseCollectionKey::LibraryAlbums => "library albums",
         BrowseCollectionKey::LibraryArtists => "library artists",
         BrowseCollectionKey::LibraryPlaylists => "library playlists",
+        BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_)) => "artist singles",
         BrowseCollectionKey::Tracks(_) => "tracks",
         BrowseCollectionKey::Search(_) => "search",
         BrowseCollectionKey::Genres => "genres",

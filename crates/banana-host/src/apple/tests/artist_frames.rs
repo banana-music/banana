@@ -23,6 +23,7 @@ fn heavy_page(request: u32, quotes: usize) -> AppleEvent {
         play_excluded: Vec::new(),
         motion: false,
         banner: false,
+        singles: None,
         request,
         artist: cid("5765"),
         name: PlainText::sanitize(&text),
