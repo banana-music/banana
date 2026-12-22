@@ -35,6 +35,7 @@ mod wave5_local {
             .map(|i| {
                 let id = song_id(i);
                 LibSong {
+                    genre_names: Vec::new(),
                     id: id.as_str().into(),
                     title: PlainText::sanitize(title),
                     artist_id: ARTIST.into(),
@@ -2877,5 +2878,34 @@ fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
         banana_core::player::Availability::Unavailable {
             reason: UnavailableReason::AddonUnavailable
         }
+    ));
+}
+
+#[test]
+fn playlist_genre_is_read_from_reloaded_preferences() {
+    let key = format!("apple:{}", "a".repeat(64));
+    let mut router = Router::new(HostMode::Demo);
+    let reply = router.relay(Inbound::SetPlaylistGenre {
+        key: key.clone(),
+        genre: Some("Indie Rock".into()),
+    });
+    assert!(
+        matches!(&reply[..], [Outbound::PlaylistGenre { genre: Some(genre), .. }] if genre == "Indie Rock")
+    );
+
+    let mut disk = banana_store::MemoryPrefsBackend::default();
+    banana_store::save_prefs(&mut disk, &router.take_prefs_to_save().unwrap()).unwrap();
+    let (prefs, warning) = banana_store::load_prefs(&disk);
+    assert_eq!(warning, None);
+    let mut restarted = Router::new(HostMode::Demo);
+    restarted.set_preferences(prefs);
+    let reply = restarted.relay(Inbound::RequestPlaylistGenre(key.clone()));
+    assert!(
+        matches!(&reply[..], [Outbound::PlaylistGenre { key: saved, genre: Some(genre) }] if saved == &key && genre == "Indie Rock")
+    );
+    let reply = restarted.relay(Inbound::SetPlaylistGenre { key, genre: None });
+    assert!(matches!(
+        &reply[..],
+        [Outbound::PlaylistGenre { genre: None, .. }]
     ));
 }
