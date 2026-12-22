@@ -132,6 +132,88 @@ fn groups_names_case_insensitively_and_orders_collections_by_file_name() {
 }
 
 #[test]
+fn album_added_is_the_newest_file_date() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    let old = music.join("01.wav");
+    let new = music.join("02.wav");
+    for (path, title) in [(&old, "Old"), (&new, "New")] {
+        synth::write_tagged_tone_wav(
+            path,
+            8000,
+            1.0,
+            440.0,
+            Some(title),
+            Some("An Artist"),
+            Some("An Album"),
+        )
+        .unwrap();
+    }
+    let stamp = |path: &Path, secs: u64| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    stamp(&old, 1_793_664_000); // 2026-11-03 UTC
+    stamp(&new, 1_796_860_800); // 2026-12-10 UTC
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let result = scan(
+        std::slice::from_ref(&music),
+        &ScanCache::default(),
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(result.library.albums.len(), 1);
+    let album = &result.library.albums[0];
+    assert_eq!(
+        album.released, "",
+        "the file date must not replace the release tag"
+    );
+    assert_eq!(
+        album.added, "2026-12-10",
+        "the album date is its newest file date"
+    );
+    // A cache built from this scan carries the same date without opening the files again.
+    assert_eq!(
+        result
+            .cache
+            .snapshot(std::slice::from_ref(&music), &art)
+            .unwrap()
+            .0,
+        result.library
+    );
+    // A newer file in the same album moves the date forward on the next scan.
+    stamp(&old, 1_797_292_800); // 2026-12-15 UTC
+    let updated = scan(
+        std::slice::from_ref(&music),
+        &result.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(updated.library.albums[0].added, "2026-12-15");
+}
+
+#[test]
+fn file_dates_are_utc_calendar_dates_and_unreadable_ones_are_empty() {
+    let at = |secs| Some(std::time::UNIX_EPOCH + Duration::from_secs(secs));
+    assert_eq!(crate::snapshot::file_date(None), "");
+    assert_eq!(
+        crate::snapshot::file_date(Some(std::time::UNIX_EPOCH - Duration::from_secs(1))),
+        ""
+    );
+    assert_eq!(crate::snapshot::file_date(at(0)), "1970-01-01");
+    assert_eq!(crate::snapshot::file_date(at(1_796_860_800)), "2026-12-10");
+    assert_eq!(crate::snapshot::file_date(at(253_402_300_800)), "");
+}
+
+#[test]
 fn cache_round_trip_reuses_unchanged_records_and_discards_bad_files() {
     let temp = TempDir::new();
     let music = temp.0.join("music");
@@ -344,4 +426,132 @@ fn scan_two_thousand_generated_wavs() {
     assert_eq!(cold.library, warm.library);
     assert!(cold_time < Duration::from_secs(10));
     assert!(warm_time < Duration::from_secs(1));
+}
+
+fn write_compilation_song(path: &Path, performer: &str) {
+    use lofty::{
+        config::WriteOptions,
+        tag::{Accessor, ItemKey, Tag, TagExt, TagType},
+    };
+    fs::write(path, wav()).unwrap();
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_album("Summer Sampler".into());
+    tag.set_artist(performer.into());
+    assert!(tag.insert_text(ItemKey::AlbumArtist, "Various Artists".into()));
+    tag.save_to_path(path, WriteOptions::default()).unwrap();
+}
+
+#[test]
+fn a_compilation_song_keeps_its_performer_and_an_older_cache_is_read_again() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    write_compilation_song(&music.join("01.wav"), "Mira Vale");
+    write_compilation_song(&music.join("02.wav"), "various artists");
+    let roots = [music];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    let performers = |library: &LocalLibrary| {
+        let mut names: Vec<_> = library
+            .songs
+            .iter()
+            .map(|song| song.performer.as_ref().map(|name| name.as_str().to_owned()))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(performers(&first.library), [None, Some("Mira Vale".into())]);
+    assert_eq!(first.library.artists.len(), 1);
+    assert_eq!(first.library.artists[0].name.as_str(), "Various Artists");
+    assert_eq!(first.library.albums.len(), 1);
+
+    // The cache as an older Banana wrote it: it still loads with every song, and the next scan adds the performer.
+    first.cache.save(&temp.0).unwrap();
+    let file = temp.0.join("library-cache.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for record in json["records"].as_object_mut().unwrap().values_mut() {
+        record.as_object_mut().unwrap().remove("tags_read");
+        record["track"]["Ok"]
+            .as_object_mut()
+            .unwrap()
+            .remove("performer");
+    }
+    fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    let old = ScanCache::load(&temp.0);
+    let shown = old.snapshot(&roots, &art).unwrap().0;
+    assert_eq!(shown.songs.len(), 2);
+    assert_eq!(performers(&shown), [None, None]);
+
+    // A file that cannot be read during that scan stays as it was and is tried again.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(roots[0].join("01.wav"))
+            .unwrap();
+        let locked = scan(&roots, &old, &art, &cancel, |_| {});
+        assert_eq!(locked.library, shown);
+        drop(held);
+        let released = scan(&roots, &locked.cache, &art, &cancel, |_| {});
+        assert_eq!(released.library, first.library);
+    }
+    assert_eq!(
+        scan(&roots, &old, &art, &cancel, |_| {}).library,
+        first.library
+    );
+}
+
+// The old record is kept while the file cannot be read, and its cover may be gone from the art folder by then.
+#[cfg(windows)]
+#[test]
+fn a_song_that_cannot_be_read_again_still_gets_the_folder_cover() {
+    use lofty::{
+        config::WriteOptions,
+        picture::{MimeType, Picture, PictureType},
+        tag::{Tag, TagExt, TagType},
+    };
+    use std::os::windows::fs::OpenOptionsExt;
+    let jpeg = b"\xff\xd8\xff\xe0\0\x04xx\xff\xc0\0\x0b\x08\0\x02\0\x02\x01\x01\x11\0";
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    let file = music.join("01.wav");
+    fs::write(&file, wav()).unwrap();
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.push_picture(
+        Picture::unchecked(jpeg.to_vec())
+            .pic_type(PictureType::CoverFront)
+            .mime_type(MimeType::Jpeg)
+            .build(),
+    );
+    tag.save_to_path(&file, WriteOptions::default()).unwrap();
+    fs::write(music.join("cover.jpg"), jpeg).unwrap();
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let mut old = scan(
+        std::slice::from_ref(&music),
+        &ScanCache::default(),
+        &art,
+        &cancel,
+        |_| {},
+    )
+    .cache;
+    for record in old.records.values_mut() {
+        assert!(record.track.as_ref().unwrap().embedded_art.is_some());
+        assert_eq!(record.folder_art, None);
+        record.tags_read = 0;
+    }
+    fs::remove_dir_all(&art).unwrap();
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    let locked = scan(&[music], &old, &art, &cancel, |_| {});
+    let record = locked.cache.records.values().next().unwrap();
+    assert_eq!(record.tags_read, 0);
+    assert!(record.folder_art.is_some());
 }

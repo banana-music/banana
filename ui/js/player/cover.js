@@ -4,6 +4,7 @@ import {albumTitle, curSong, flushSave, save, store} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
 import {patchCover} from '../ui/artRegistry.js';
 import {$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {icon} from '../ui/icons.js';
 
 /* Bigger cover: there is one big cover on screen at a time. By default it sits at the top of the right
@@ -50,7 +51,7 @@ export function renderSideCover() {
  const html = on ? sideCoverHtml(s) : '';
  // Only the picture changed: it is laid on the cover that is there, so its arrow and link keep their focus.
  const art = on ? bigCoverArt(s) : '', frame = html.replace(art, '');
- if (el._coverHtml !== html && !(on && el._coverFrame === frame && patchCover(el.querySelector('.art:not(.song-ghost)'), art))) el.innerHTML = html;
+ if (el._coverHtml !== html && !(on && el._coverFrame === frame && patchCover(el.querySelector('.art:not(.song-ghost)'), art))) keepFocus(el, () => { el.innerHTML = html; }, '.coverarrow');
  el._coverHtml = html; el._coverFrame = frame;
  el.hidden = !on;
  const app = $('#app'); if (app && app.classList) app.classList.toggle('cover-side', on);

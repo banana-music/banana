@@ -234,6 +234,7 @@ fn page_covers_go_only_to_items_of_a_page_the_host_still_holds() {
         collection: collection.clone(),
         request,
         items: vec![AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key: "w1-60-0".into(),
             position: 0,

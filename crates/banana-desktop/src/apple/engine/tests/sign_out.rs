@@ -197,3 +197,24 @@ fn status_of(out: &[EngineOut]) -> Vec<(AppleState, Option<AppleReason>)> {
         })
         .collect()
 }
+
+/// A song picked during the restart is loaded again once the player is ready, but never before the owed sign out.
+#[test]
+fn an_owed_sign_out_goes_before_a_song_that_is_loaded_again() {
+    let (mut engine, mut helper) = pressed_while_restarting();
+    engine.player(
+        ms(1),
+        window(1, Some(slot(1, "a1")), [None, None], true, 0),
+        &mut helper,
+    );
+    let play = helper.last_id;
+    engine.notice(ms(1), dropped(play - 1, DropReason::NotReady), &mut helper);
+    engine.notice(ms(1), dropped(play, DropReason::NotReady), &mut helper);
+    helper.take();
+    engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["other", "target a1 0 playing", "setQueue a1", "play"]
+    );
+    assert!(engine.owes_sign_out());
+}

@@ -60,7 +60,10 @@ function writeLine(line) {
 }
 function emit(op, payload, replyTo) {
   const r = proto.encodeEvent(op, payload, replyTo);
-  if (r.ok) return writeLine(r.line);
+  if (r.ok) {
+    if (r.withheld) slog('left out', String(r.withheld), 'item(s) that looked like a credential');
+    return writeLine(r.line);
+  }
   slog('dropped event', op, r.code);
   const keepCode = r.code === 'response-too-large' || r.code === 'response-filtered';
   const fallback = proto.encodeEvent('error', { code: keepCode ? r.code : 'bad-event', message: `event ${op} dropped` }, replyTo);
@@ -84,6 +87,7 @@ let crashes = 0;
 let tokens = null; // the TokenKeeper, once the app is ready
 let configureSeq = 0;
 let signingOut = false;
+let signInWindows = 0; // allowed and not closed yet
 let signOutId; // the newest signOut command
 const blockedSeen = new Set();
 
@@ -99,6 +103,14 @@ function emitReady() {
   if (state.cdm.version) p.cdmVersion = state.cdm.version;
   if (state.musickitVersion) p.musickitVersion = state.musickitVersion;
   emit('ready', p);
+  reportSignInWindow();
+}
+
+// The account can change while Apple's sign-in window is open, whoever opened it, and MusicKit does not always say so. The host
+// hears of every window before anything in it can happen, and of its end. A window that was allowed but never made stays open
+// here, which only keeps the host careful.
+function reportSignInWindow() {
+  emit('signInWindow', { state: signInWindows > 0 ? 'open' : 'closed' });
 }
 
 async function checkCdm() {
@@ -340,6 +352,8 @@ function createPlayerWindow() {
       slog('window.open denied', decision.reason);
       return { action: 'deny' };
     }
+    signInWindows += 1;
+    reportSignInWindow();
     return openAuthPopup();
   });
   wc.on('did-create-window', (child) => {
@@ -357,6 +371,8 @@ function createPlayerWindow() {
     child.on('closed', () => {
       clearTimeout(popupTimer);
       popupWin = null;
+      signInWindows -= 1;
+      reportSignInWindow();
     });
   });
 
