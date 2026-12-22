@@ -274,7 +274,7 @@ fn a_song_from_the_pc_plays_on_behind_a_streaming_one_and_is_stopped_after_its_f
         t.step();
         let prepared = t.router.take_soundcloud_lead();
         assert_eq!(
-            matches!(prepared[..], [SoundCloudFade::Prepare(_)]),
+            matches!(prepared[..], [SoundCloudFade::Prepare(Some(_))]),
             next == "sc2"
         );
         t.plays_at(LENGTH - 6_400);

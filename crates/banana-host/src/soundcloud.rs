@@ -108,8 +108,8 @@ fn keep_the_later_choice(command: &mut Command) {
 pub enum SoundCloudFade {
     /// How long before the end of a song the player of the next one is loaded.
     PrepareAhead(u32),
-    /// Loads the player of a song that follows one of another player.
-    Prepare(Permalink),
+    /// Loads the player of a song that follows one of another player, or drops the one that was loaded.
+    Prepare(Option<Permalink>),
     /// The song plays on as the tail, and the next command is for another one.
     Tail,
     Gain(u16),

@@ -9,13 +9,17 @@ export const NORMALIZATION = [['off', 'Off'], ['track', 'Track'], ['album', 'Alb
 const IDS = list => list.map(x => x[0]);
 export const PRESET_IDS = IDS(EQ_PRESETS), NORMALIZATION_IDS = IDS(NORMALIZATION);
 /* The settings keys the sound controls use. eqBands is the row of ten sliders. */
-export const SOUND_KEYS = ['eq', 'eqPreset', 'eqBands', 'normalization', 'crossfade', 'crossfadeSec'];
+export const SOUND_KEYS = ['eq', 'eqPreset', 'eqBands', 'appleEq', 'normalization', 'crossfade', 'crossfadeSec'];
 /* Crossfade lasts 1 to 12 seconds and is off until the listener turns it on. */
 export const CROSSFADE_MIN = 1, CROSSFADE_MAX = 12, CROSSFADE_DEFAULT = 6;
 /* What the controls show when the host has not said anything: nothing is applied. */
-export const SOUND_DEFAULTS = {eq: false, eqPreset: 'flat', eqBands: new Array(EQ_BANDS).fill(0), normalization: 'off', crossfade: false, crossfadeSec: CROSSFADE_DEFAULT};
+export const SOUND_DEFAULTS = {eq: false, appleEq: false, eqPreset: 'flat', eqBands: new Array(EQ_BANDS).fill(0), normalization: 'off', crossfade: false, crossfadeSec: CROSSFADE_DEFAULT};
 const SOURCES = ['idle', 'tags', 'soundCheck', 'measured', 'measuring', 'unavailable'];
 const LOCKS = ['apple', 'soundCloud', 'addon'];
+/* The listener's answer about Apple Music songs: not asked yet, yes or no. An older host sends none. */
+const APPLE_EQ = ['ask', 'on', 'off'];
+/* Apple's agreement for app developers does not let them change its music. */
+export const APPLE_EQ_RISK = 'Apple\'s rules for apps don\'t allow changing the sound of its songs. Use it at your own risk.';
 
 /* These count for the songs to come, so they can be changed while a streaming song plays; a row for songs from the PC only
    then says so. The equalizer is not one of them: it is set by ear. */
@@ -31,6 +35,7 @@ export const CROSSFADE_ADDON_NOTE = 'Not used for songs from this add-on.';
 /* Why the controls are locked. Each is one short sentence, shown on every locked control. */
 export const SOUND_NOTES = {
  apple: 'Uses the Apple Music player.',
+ appleOff: 'Off for Apple Music songs.',
  soundCloud: '',
  addon: 'Uses the add-on\'s player.',
  demo: 'Add a music folder to use sound settings.'
@@ -51,7 +56,7 @@ export function cleanSound(p) {
  if (typeof p.available !== 'boolean' || typeof p.eqOn !== 'boolean' || !PRESET_IDS.includes(p.preset) || !NORMALIZATION_IDS.includes(p.normalization) || !st || !custom || !bands) return null;
  // An older host does not send crossfade: its rows stay locked while the equalizer works.
  const fade = typeof p.crossfade === 'boolean' && secs(p.crossfadeSecs) ? {crossfade: p.crossfade, crossfadeSecs: p.crossfadeSecs} : {crossfade: null, crossfadeSecs: null};
- return {available: p.available, lock, eqOn: p.eqOn, preset: p.preset, steps: st, custom, normalization: p.normalization, ...fade, bands, loudness: {source: SOURCES.includes(l.source) ? l.source : 'idle', albumFallback: l.albumFallback === true}};
+ return {available: p.available, lock, eqOn: p.eqOn, preset: p.preset, steps: st, custom, appleEq: APPLE_EQ.includes(p.appleEq) ? p.appleEq : null, normalization: p.normalization, ...fade, bands, loudness: {source: SOURCES.includes(l.source) ? l.source : 'idle', albumFallback: l.albumFallback === true}};
 }
 
 /* "31", "62", ... "1k", "16k": the band centres as they are printed under the sliders. */
@@ -92,6 +97,7 @@ export function soundValue(sound, k) {
   case 'eq': return sound.eqOn;
   case 'eqPreset': return sound.preset;
   case 'eqBands': return bandSteps(sound);
+  case 'appleEq': return sound.appleEq === 'on';
   case 'crossfade': return sound.crossfade === true;
   case 'crossfadeSec': return sound.crossfadeSecs ?? CROSSFADE_DEFAULT;
   default: return sound.normalization;
@@ -102,15 +108,21 @@ export function soundValue(sound, k) {
    `streaming` is the page's own view of the song playing (apple, soundCloud, addon or null); the host's lock counts too. */
 export function soundLock(sound, streaming, live) {
  const reason = (sound && sound.lock) || streaming;
+ // Apple Music songs can go through the equalizer too, unless the listener said no.
+ if (reason === 'apple' && sound && sound.available && sound.appleEq) return sound.appleEq === 'off' ? {reason, note: SOUND_NOTES.appleOff} : null;
  if (reason) return {reason, note: SOUND_NOTES[reason]};
  if (!sound) return live ? {reason: 'older', note: null} : {reason: 'demo', note: SOUND_NOTES.demo};
  if (!sound.available) return {reason: 'demo', note: SOUND_NOTES.demo};
  return null;
 }
 
+/* The equalizer would change an Apple Music song, and the listener has not said yet whether it may. */
+export const wantsAppleEq = sound => !!sound && sound.available && sound.appleEq === 'ask' && sound.eqOn && sound.steps.some(Boolean);
+
 /* The message a control sends for a change, or null when the change is not one the host takes. */
 export function soundMessage(k, v) {
  if (k === 'eq') return typeof v === 'boolean' ? {eqOn: v} : null;
+ if (k === 'appleEq') return typeof v === 'boolean' ? {appleEq: v} : null;
  if (k === 'eqPreset') return PRESET_IDS.includes(v) ? (v === 'flat' ? {preset: v} : {preset: v, eqOn: true}) : null;
  if (k === 'normalization') return NORMALIZATION_IDS.includes(v) ? {normalization: v} : null;
  if (k === 'crossfade') return typeof v === 'boolean' ? {crossfade: v} : null;

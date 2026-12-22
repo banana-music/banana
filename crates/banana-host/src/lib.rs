@@ -8,7 +8,8 @@ use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
 use banana_core::sound::{
-    AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps,
+    AppleEqualizer, AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness,
+    clamp_steps,
 };
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
@@ -91,6 +92,7 @@ pub struct Router {
     local_engine: Option<Box<dyn PlaybackEngine + Send>>,
     local: local::Local,
     roots: Vec<PlainText>,
+    missing_roots: Vec<PlainText>,
     scan: ScanStatus,
     shell_requests: Vec<ShellRequest>,
     wiped: Vec<WipeReason>,
@@ -219,6 +221,7 @@ impl Router {
             local_engine,
             local: local::Local::default(),
             roots: Vec::new(),
+            missing_roots: Vec::new(),
             scan: idle_scan(),
             shell_requests: Vec::new(),
             wiped: Vec::new(),
@@ -418,6 +421,8 @@ impl Router {
     pub fn set_roots(&mut self, roots: Vec<PlainText>) -> Vec<Outbound> {
         self.roots = roots;
         self.roots.truncate(16);
+        self.missing_roots
+            .retain(|folder| self.roots.contains(folder));
         // With Apple Music on, the mode was decided at startup and stays Local.
         let switched = if self.apple.enabled {
             Vec::new()
@@ -431,6 +436,11 @@ impl Router {
         } else {
             switched
         }
+    }
+
+    /// The saved folders the last finished scan could not reach. The page learns of them with the next settings.
+    pub fn set_missing_folders(&mut self, folders: Vec<PlainText>) {
+        self.missing_roots = folders;
     }
 
     /// Returns the settings update for the page. A completed scan should
@@ -579,6 +589,7 @@ impl Router {
             muted: self.prefs.muted,
             locked,
             folders: self.roots.clone(),
+            missing: self.missing_roots.clone(),
             scan: self.scan,
             library_rev: self.local.revision(),
             audio_output: self.audio_output(),
@@ -617,6 +628,7 @@ impl Router {
             preset: sound.preset,
             steps: sound.curve(),
             custom: sound.custom,
+            apple_eq: sound.apple_eq,
             normalization: sound.normalization,
             crossfade: sound.crossfade,
             crossfade_secs: sound.crossfade_secs,
@@ -638,6 +650,7 @@ impl Router {
         if let Some(engine) = self.local_engine.as_deref_mut() {
             engine.set_sound(&sound);
         }
+        self.sync_apple_equalizer();
     }
 
     /// The full screen player opened or closed. Opening starts afresh, so the first levels go out on the next tick;
@@ -655,10 +668,14 @@ impl Router {
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
         // The choices only mean something for audio that passes through Banana's engine. All are
         // refused, not stored, in the silent demo. The equalizer is set by ear, so it is also refused
-        // while a streaming source plays; the other choices count for the next song from the PC.
+        // while a source plays that it does not reach; the other choices count for the next song from the PC.
         let equalizer =
             change.eq_on.is_some() || change.preset.is_some() || change.custom.is_some();
-        if (equalizer && self.sound_lock().is_some()) || !self.engine_shapes_sound() {
+        let out_of_reach = match self.sound_lock() {
+            Some(SoundLock::Apple) => self.prefs.sound.apple_eq == AppleEqualizer::Off,
+            lock => lock.is_some(),
+        };
+        if (equalizer && out_of_reach) || !self.engine_shapes_sound() {
             return vec![
                 Outbound::Error {
                     code: IpcError::NotAllowed,
@@ -676,6 +693,13 @@ impl Router {
         }
         if let Some(custom) = change.custom {
             sound.custom = clamp_steps(custom);
+        }
+        if let Some(on) = change.apple_eq {
+            sound.apple_eq = if on {
+                AppleEqualizer::On
+            } else {
+                AppleEqualizer::Off
+            };
         }
         if let Some(mode) = change.normalization {
             sound.normalization = mode;

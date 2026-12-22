@@ -389,33 +389,35 @@ impl StreamFade {
         }
     }
 
-    /// A SoundCloud song follows a song of another player soon, so its own can be loaded. Given once for each entry. After a
-    /// SoundCloud song its transport does this itself.
+    /// Behind a song of another player: the SoundCloud song that follows soon, so its player can be loaded, once for each
+    /// entry. `Some(None)` drops that player when something else follows after all. After a SoundCloud song its transport does
+    /// this itself.
     pub(super) fn prepare(
         &mut self,
         now_ms: u64,
         length_ms: u32,
         next: Option<&Next>,
-    ) -> Option<Permalink> {
+    ) -> Option<Option<Permalink>> {
         let song = self.song.as_ref()?;
-        let next = next?;
-        let TrackIdentity::SoundCloud(link) = next.track else {
+        if song.service == Service::SoundCloud {
+            self.prepared = None;
             return None;
-        };
+        }
+        let next = next.and_then(|next| match next.track {
+            TrackIdentity::SoundCloud(link) => Some((next.entry, link)),
+            _ => None,
+        });
+        if self.prepared.is_some() && self.prepared == next.map(|(entry, _)| entry) {
+            return None;
+        }
         let near = song
             .position(now_ms)
             .saturating_add(prepare_ahead_ms(length_ms))
             >= song.duration_ms.unwrap_or(u32::MAX);
-        let due = length_ms > 0
-            && song.playing
-            && song.started
-            && song.service != Service::SoundCloud
-            && self.prepared != Some(next.entry)
-            && near;
-        due.then(|| {
-            self.prepared = Some(next.entry);
-            link.clone()
-        })
+        let due = next.filter(|_| length_ms > 0 && song.playing && song.started && near);
+        let dropped = self.prepared.take().is_some();
+        self.prepared = due.map(|(entry, _)| entry);
+        (due.is_some() || dropped).then(|| due.map(|(_, link)| link.clone()))
     }
 
     /// Starts the blend into `next` when its time has come. The router then moves the queue on, and the window with `next`

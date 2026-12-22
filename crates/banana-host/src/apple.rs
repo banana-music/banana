@@ -18,6 +18,7 @@ use banana_core::account::{AccountEvidence, AccountMatch};
 use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot};
 use banana_core::session::{AccountEvent, Input, QueueSnapshot};
+use banana_core::sound::Steps;
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled,
@@ -83,6 +84,8 @@ pub enum AppleRequest {
     Player(PlayerCommand),
     /// How much of the listener's volume the Apple player gets, in thousandths. Less than all of it only during a fade.
     Gain(u16),
+    /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
+    Equalizer(Steps),
     /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.
     SignIn,
     SignOut,
@@ -346,6 +349,8 @@ pub(super) struct Apple {
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
     handed: HashSet<EntryId>,
     pub(super) requests: Vec<AppleRequest>,
+    /// The equalizer curve the Apple engine has.
+    equalizer: Steps,
     /// The queue's covers: what the worker and the page were told.
     pub(super) queue_art: QueueArt,
     /// Tracks this route trusts, from search, lookup or a browse page. `scope` is `Some` only for rows that entered
@@ -487,6 +492,7 @@ impl Router {
     pub fn enable_apple(&mut self) -> bool {
         self.apple.enabled = self.mode == super::HostMode::Local;
         self.apple.status_only = !self.apple.enabled;
+        self.sync_apple_equalizer();
         self.apple.enabled
     }
 
@@ -499,6 +505,15 @@ impl Router {
 
     pub fn apple_enabled(&self) -> bool {
         self.apple.enabled
+    }
+
+    /// Queues the equalizer curve for the Apple engine, when it is not the one it has.
+    pub(super) fn sync_apple_equalizer(&mut self) {
+        let steps = self.prefs.sound.applied_to_apple();
+        if self.apple.enabled && self.apple.equalizer != steps {
+            self.apple.equalizer = steps;
+            self.apple.requests.push(AppleRequest::Equalizer(steps));
+        }
     }
 
     /// Queues the saved volume and mute for the Apple engine once the route is on, so the first Apple play uses the

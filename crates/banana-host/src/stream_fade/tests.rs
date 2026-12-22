@@ -725,8 +725,11 @@ fn a_soundcloud_player_is_loaded_ahead_behind_a_song_of_another_player_once() {
     t.play(1, Service::Pc, 180_000, 184_500);
     assert_eq!(ask(&mut t), None);
     t.play(1, Service::Pc, 184_550, 185_100);
-    assert!(ask(&mut t).is_some());
+    assert!(matches!(ask(&mut t), Some(Some(_))));
     assert_eq!(ask(&mut t), None);
+    // Something else follows now: the player goes, once.
+    assert_eq!(t.fade.prepare(t.now, t.length, None), Some(None));
+    assert_eq!(t.fade.prepare(t.now, t.length, None), None);
     // A long fade needs it earlier.
     assert_eq!(prepare_ahead_ms(LENGTH), 15_000);
     assert_eq!(prepare_ahead_ms(12_000), 20_000);

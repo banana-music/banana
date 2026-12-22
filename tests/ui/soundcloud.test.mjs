@@ -225,7 +225,7 @@ test("SoundCloud loads the next song's player ahead in silence and plays that so
   assert.deepEqual(host.widgets[2].calls, [["volume", 30], ["play"]]);
 });
 
-test("SoundCloud drops a player loaded ahead when it fails or another song plays", () => {
+test("SoundCloud drops a player loaded ahead when it fails, is not next any more or another song plays", () => {
   const host = page();
   host.ready();
   const next = "https://soundcloud.com/artist/next";
@@ -243,6 +243,10 @@ test("SoundCloud drops a player loaded ahead when it fails or another song plays
   host.send({ type: "load", loadId: 2, permalink: "https://soundcloud.com/artist/other", volume: 30 });
   assert.ok(other.frame.removed);
   assert.equal(host.widgets.length, 5);
+  const unwanted = prepare();
+  host.send({ type: "prepare", permalink: null });
+  host.send({ type: "prepare", permalink: null });
+  assert.ok(unwanted.frame.removed && !host.widgets[4].frame.removed, "the song that plays stays");
   const last = prepare();
   host.send({ type: "clear" });
   assert.ok(last.frame.removed && host.widgets[4].frame.removed);

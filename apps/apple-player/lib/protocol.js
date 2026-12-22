@@ -42,7 +42,7 @@ const ERROR_CODES = [
   'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
   'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large', 'response-filtered',
   'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
-  'queue-not-loaded', 'no-token', 'token-rejected',
+  'queue-not-loaded', 'no-token', 'token-rejected', 'equalizer-failed',
 ];
 // Which developer token the player was configured with: Apple's web player's own, or the one the host sent.
 const TOKEN_SOURCES = ['web', 'stored'];
@@ -250,6 +250,12 @@ const COMMAND_VALIDATORS = {
   volume(p) {
     exactKeys(p, ['level']);
     return { level: inRangeNumber(p.level, 0, 1) };
+  },
+  // Ten gains in dB, one for each band of web/equalizer.js. All zero is flat.
+  equalizer(p) {
+    exactKeys(p, ['bands']);
+    if (!Array.isArray(p.bands) || p.bands.length !== 10) bad();
+    return { bands: p.bands.map((db) => inRangeNumber(db, -12, 12)) };
   },
   apiRequest(p) {
     exactKeys(p, ['path'], ['params']);
