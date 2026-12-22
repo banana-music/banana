@@ -1,3 +1,5 @@
+import {hasOp} from './host.js';
+import {savePlaylistGenre} from './ui/playlistGenre.js';
 import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
 import {sortStateOf} from './logic/listTools.js';
 import {fallbackCover} from './logic/color.js';
@@ -159,6 +161,10 @@ export function deletePlaylistRecord(id) {
   const i = store.playlists.findIndex(x => x && x.id === id);
   if (i < 0) return null;
   const [gone] = store.playlists.splice(i, 1);
+  const genreKey = 'local:' + id;
+  const genre = store.playlistGenres.get(genreKey);
+  const hostGenre = hasOp('setPlaylistGenre');
+  if (!hostGenre) savePlaylistGenre(genreKey, null);
   const foldersBefore = folders().map(f => ({...f}));
   pruneFolders();
   save();
@@ -167,6 +173,7 @@ export function deletePlaylistRecord(id) {
   if (route.name === 'playlist' && route.id === id) go({name: 'home'}, {replace: true});
   toast('Deleted ' + gone.title, () => {
     store.playlists.splice(i, 0, gone);
+    if (!hostGenre && genre) savePlaylistGenre(genreKey, genre);
     // Deleting the playlist can prune its now-empty folder; Undo must bring that folder back too.
     const current = folders();
     for (const [at, f] of foldersBefore.entries()) {
@@ -174,7 +181,7 @@ export function deletePlaylistRecord(id) {
     }
     store.plFolders = current;
     save(); loadLibrary(Lib.data); renderPlaylists();
-  });
+  }, hostGenre ? () => savePlaylistGenre(genreKey, null) : undefined);
   return gone;
 }
 

@@ -366,7 +366,7 @@ fn the_smaller_and_optional_artist_reads_ask_for_their_own_views_and_nothing_els
         (
             1,
             "latest-release,similar-artists",
-            Some("editorialArtwork"),
+            Some("editorialArtwork,editorialVideo"),
         ),
         (2, "latest-release,similar-artists", None),
     ] {

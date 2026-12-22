@@ -67,6 +67,8 @@ pub enum OpName {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre,
+    SetPlaylistGenre,
     SetSetting,
     /// The equalizer and loudness normalization for local playback.
     SetSound,
@@ -85,6 +87,7 @@ pub enum OpName {
     AppleSearch,
     AppleArtist,
     AppleArtistPlay,
+    AppleArtistMotion,
     AppleMix,
     AppleBrowse,
     AppleHiResArt,
@@ -144,6 +147,11 @@ pub enum Inbound {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre(String),
+    SetPlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
@@ -199,6 +207,13 @@ pub enum Inbound {
     },
     AppleArtistPlay {
         artist: banana_core::ids::CatalogId,
+    },
+    /// The page wants the motion header of the artist it shows, or, without `artist`, no longer shows any: the host then
+    /// drops the clip it holds. `wide` asks for the 1080p rendition, and `still` for the still frame alone (reduced motion).
+    AppleArtistMotion {
+        artist: Option<banana_core::ids::CatalogId>,
+        wide: bool,
+        still: bool,
     },
     /// A Banana-built "Similar artists mix": the seed song's catalog id and its credited artist. Both must be ids the host
     /// already gave the page.
@@ -297,6 +312,8 @@ impl fmt::Debug for Inbound {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
             Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
+            Self::RequestPlaylistGenre(_) => f.write_str("RequestPlaylistGenre"),
+            Self::SetPlaylistGenre { .. } => f.write_str("SetPlaylistGenre"),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -337,6 +354,7 @@ impl fmt::Debug for Inbound {
                 .field("artist", artist)
                 .finish(),
             Self::AppleArtistPlay { .. } => f.write_str("AppleArtistPlay"),
+            Self::AppleArtistMotion { .. } => f.write_str("AppleArtistMotion"),
             Self::AppleMix { seed, artist } => f
                 .debug_struct("AppleMix")
                 .field("seed", seed)
@@ -543,6 +561,10 @@ pub enum Outbound {
     },
     /// The authoritative settings. The reply to `requestSettings` and `setSetting`.
     Settings(SettingsSnapshot),
+    PlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
@@ -682,6 +704,21 @@ pub enum Outbound {
         years: Vec<AppleSongYear>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         play_excluded: Vec<banana_core::ids::CatalogId>,
+        /// Apple has a motion header for this artist: the page may ask for it with `appleArtistMotion`.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        motion: bool,
+        /// A banner picture follows for this artist, so the page draws its wide header at once.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        banner: bool,
+    },
+    /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
+    /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
+    AppleArtistMotion {
+        request: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        still: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        video: Option<String>,
     },
     AppleArtistPlay {
         request: u32,
@@ -739,6 +776,12 @@ pub enum Outbound {
         /// Apple's own `meta.total` for a library page when the response carried one.
         #[serde(skip_serializing_if = "Option::is_none")]
         total: Option<u32>,
+    },
+    /// Optional private metadata sent immediately before the library playlist page for this request.
+    ApplePlaylistGenreKey {
+        id: u32,
+        generation: u64,
+        key: String,
     },
     /// An `appleBrowse` that produced no page, with one of the closed [`AppleBrowseFailure`] codes.
     AppleBrowseFailed {
@@ -1193,6 +1236,8 @@ pub enum AppleRowAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseSongRow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre_names: Vec<banana_core::track::PlainText>,
     pub occurrence_key: String,
     pub position: u32,
     pub track: banana_core::track::TrackMeta,
@@ -1453,6 +1498,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestDiagnostics
                 | RequestLibrary
                 | RequestSettings
+                | RequestPlaylistGenre
+                | SetPlaylistGenre
                 | SetSetting
                 | SetSound
                 | WindowTheme
@@ -1468,6 +1515,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleSearch
                 | AppleArtist
                 | AppleArtistPlay
+                | AppleArtistMotion
                 | AppleMix
                 | AppleBrowse
                 | AppleHiResArt
@@ -1630,6 +1678,17 @@ struct AppleArtistPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AppleArtistMotionPayload {
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    wide: bool,
+    #[serde(default)]
+    still: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleMixPayload {
     seed: String,
     artist: String,
@@ -1738,6 +1797,26 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::AppleArtistPlay { artist }
             } else {
                 Inbound::AppleArtist { artist }
+            }
+        }
+        AppleArtistMotion => {
+            let AppleArtistMotionPayload {
+                artist,
+                wide,
+                still,
+            } = parse(payload)?;
+            let artist = artist
+                .map(|artist| {
+                    if !is_apple_path_id(&artist) {
+                        return Err(IpcError::Bounds);
+                    }
+                    banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)
+                })
+                .transpose()?;
+            Inbound::AppleArtistMotion {
+                artist,
+                wide,
+                still,
             }
         }
         AppleMix => {
@@ -1908,6 +1987,33 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::RequestLibrary
+        }
+        RequestPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreKey {
+                key: String,
+            }
+            let GenreKey { key } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::RequestPlaylistGenre(key)
+        }
+        SetPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreChange {
+                key: String,
+                genre: Value,
+            }
+            let GenreChange { key, genre } = parse(payload)?;
+            let genre: Option<String> =
+                serde_json::from_value(genre).map_err(|_| IpcError::Schema)?;
+            if key.len() > 256 || genre.as_ref().is_some_and(|name| name.len() > 384) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetPlaylistGenre { key, genre }
         }
         RequestSettings => {
             match payload {

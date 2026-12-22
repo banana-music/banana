@@ -1,6 +1,7 @@
 import {ensureAppleSearch} from '../apple.js';
 import {clearReg, ensureHome, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
+import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
@@ -8,6 +9,7 @@ import {sampleImage} from '../ui/art.js';
 import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
+import {afterPlaylistGenreRender, beginPlaylistGenreRender} from '../ui/playlistGenre.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {tintAppleList, viewAppleList} from './appleBrowse.js';
@@ -56,6 +58,7 @@ export function renderView(opts = {}) {
  if (composing !== active || !opts.keepFocus) composing = null;
  deferredView = null;
  ctxs.clear(); clearReg(); measureCols();
+ beginPlaylistGenreRender();
  // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
  cancelWithin(v);
  const fk = fkOf(v);
@@ -92,7 +95,9 @@ export function renderView(opts = {}) {
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  afterGenreRender(v);
+ afterPlaylistGenreRender(v);
  restoreShelves(v);
+ syncArtistMotion(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  $$('img[data-tint-src]', v).forEach(watchCover);
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;

@@ -6,6 +6,7 @@ installEnv();
 const {
  ADDONS,
  addonRowsHtml,
+ addonSignOut,
  canCatalogSearch,
  canProviderBrowse,
  canProviderSearch,
@@ -500,7 +501,7 @@ test('artists that land late push nothing down, and only what is missing is aske
 });
 
 test('a request for artists that gets lost ends after a time limit and can be tried again', async t => {
- t.mock.timers.enable({apis: ['setTimeout']});
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  resetAddons();
  const asked = [];
  let nextId = 800, songsId = 0, foundId = 0;
@@ -519,7 +520,7 @@ test('a request for artists that gets lost ends after a time limit and can be tr
     resetProviderSearch();
     viewSearch(q);
     t.mock.timers.tick(250);
-    t.mock.timers.tick(150);
+   t.mock.timers.tick(150);
     songs(tracks);
     // A healthy request can wait 15 s for the one before it and then take 15 s of its own.
     t.mock.timers.tick(31999);
@@ -548,7 +549,7 @@ test('a request for artists that gets lost ends after a time limit and can be tr
 });
 
 test('going back to a query without songs says it is searching until its artists are answered', async t => {
- t.mock.timers.enable({apis: ['setTimeout']});
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  resetAddons();
  let nextId = 900, songsId = 0, foundId = 0, asked = 0;
  const songs = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks: []}});
@@ -563,7 +564,7 @@ test('going back to a query without songs says it is searching until its artists
     setRoute({name: 'search', q});
     viewSearch(q);
     t.mock.timers.tick(250);
-    t.mock.timers.tick(150);
+   t.mock.timers.tick(150);
     songs();
     before();
     setRoute({name: 'search', q: 'other'});
@@ -591,7 +592,7 @@ test('going back to a query without songs says it is searching until its artists
 });
 
 test('an add-on without catalogSearch (0.2.0) searches as before even on a Banana that can ask for artists', async t => {
- t.mock.timers.enable({apis: ['setTimeout']});
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  resetAddons();
  const asked = [];
  let nextId = 950, songsId = 0;
@@ -609,7 +610,7 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
     setRoute({name: 'search', q});
     viewSearch(q);
     t.mock.timers.tick(250);
-    t.mock.timers.tick(150);
+   t.mock.timers.tick(150);
     songs(tracks);
     // The answer is final at once: nothing more is on its way, and no time limit for artists runs out later.
     const done = viewSearch(q);
@@ -621,19 +622,19 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
    // Going back to a kept answer asks for nothing.
    setRoute({name: 'search', q: 'plain'});
    t.mock.timers.tick(250);
-    t.mock.timers.tick(150);
+   t.mock.timers.tick(150);
    assert.match(viewSearch('plain'), /data-song=/);
    assert.doesNotMatch(viewSearch('plain'), /Searching SoundCloud/);
    // A failed search is tried again as a search, as before.
    setRoute({name: 'search', q: 'plain broken'});
    viewSearch('plain broken');
    t.mock.timers.tick(250);
-    t.mock.timers.tick(150);
+   t.mock.timers.tick(150);
    songs([], true);
    assert.match(viewSearch('plain broken'), /Could not reach SoundCloud\./);
    searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
    t.mock.timers.tick(250);
-    t.mock.timers.tick(150);
+   t.mock.timers.tick(150);
    assert.deepEqual(asked, ['songs plain', 'songs plain nothing', 'songs plain broken', 'songs plain broken']);
   });
  } finally {
@@ -1160,7 +1161,7 @@ test('Add-on songs play and queue from the standard results, and take the length
 
 test('typing quickly sends no request for artists and albums until it pauses', async t => {
  resetAddons();
- t.mock.timers.enable({apis: ['setTimeout']});
+ t.mock.timers.enable({apis: ['setTimeout', 'Date']});
  const asked = [];
  let nextId = 1200;
  try {
@@ -1187,4 +1188,23 @@ test('typing quickly sends no request for artists and albums until it pauses', a
  } finally {
   resetAddons();
  }
+});
+
+test('Settings can forget a SoundCloud session that failed to restore', async () => {
+ resetAddons();
+ const sent = [];
+ const addon = {id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud',
+  enabled: true, official: true, state: 'on', capabilities: ['search', 'account']};
+ await withBridge({addonAccount: payload => sent.push(payload)}, () => {
+  for (const problem of ['sessionRestoreFailed', 'signOutFailed']) {
+   onAddons({addons: [{...addon, account: {state: 'signedOut', problem}}]});
+   assert.match(sectionHtml('accounts'), /Forget saved sign-in/);
+   assert.equal(addonSignOut(addon.id), true);
+  }
+  onAddons({addons: [{...addon, account: {state: 'signedOut'}}]});
+  assert.doesNotMatch(sectionHtml('accounts'), /Forget saved sign-in/);
+  assert.equal(addonSignOut(addon.id), false);
+ });
+ assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));
+ resetAddons();
 });

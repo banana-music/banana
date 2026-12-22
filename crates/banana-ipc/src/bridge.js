@@ -10,8 +10,8 @@
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "setSetting", "setSound", "windowTheme", "windowMode", "watchLevels", "addFolder", "removeFolder", "rescan", "clearArtCache",
-        "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleMix", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
+        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "setSound", "windowTheme", "windowMode", "watchLevels", "addFolder", "removeFolder", "rescan", "clearArtCache",
+        "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
         "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates"
     ];
     const emptyOps = new Set([
