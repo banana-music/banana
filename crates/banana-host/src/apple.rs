@@ -522,6 +522,12 @@ impl Router {
             state,
             reason,
             click: self.apple.click.filter(|_| self.apple.enabled),
+            storefront: self
+                .apple
+                .evidence
+                .as_ref()
+                .filter(|_| self.apple.enabled && state == AppleState::Connected)
+                .map(|e| e.storefront.as_str().to_owned()),
         })
     }
 

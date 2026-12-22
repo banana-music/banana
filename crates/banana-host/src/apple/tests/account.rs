@@ -226,6 +226,7 @@ fn status_in(out: &[Outbound]) -> Option<(AppleState, Option<AppleReason>, Optio
             state,
             reason,
             click,
+            ..
         } => Some((*state, *reason, *click)),
         _ => None,
     });

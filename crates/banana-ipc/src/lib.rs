@@ -792,6 +792,9 @@ pub enum Outbound {
         reason: Option<AppleReason>,
         #[serde(skip_serializing_if = "Option::is_none")]
         click: Option<u32>,
+        /// The account's store country, for a song's public link. Only while connected and once Apple has answered it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        storefront: Option<String>,
     },
     /// Apple Music search results, at most [`MAX_APPLE_RESULTS`] tracks. `query_id` is the id of the `appleSearch` message.
     AppleSearchResults {
