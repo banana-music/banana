@@ -3036,6 +3036,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "playlistTracks": true,
                     "albumTracks": true,
                     "artistAlbums": true,
+                    "artistSingles": true,
                     "search": true,
                     "genres": true,
                     "charts": true
