@@ -19,6 +19,8 @@ pub(super) struct QueuedArtistExtras {
 /// The most song-to-artist links the worker remembers (and song ids it has asked about). Past this the memory starts over;
 /// a song asked about again only costs one more lookup.
 pub(super) const MAX_ARTIST_LINKS: usize = 4096;
+/// The pause before the one retry of a failed artist lookup.
+pub(super) const ARTIST_RETRY_PAUSE: Duration = Duration::from_secs(3);
 
 /// The credited artists of each song that names any, as `(song, artists)` in Apple's order, each with its name when the
 /// answer carried one.
@@ -42,14 +44,15 @@ pub(super) fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArti
 }
 
 impl<P: HelperPort> Worker<P> {
-    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the time
-    /// budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
+    /// The core of an artist page has arrived. Its optional views are `sent` already, or they are read next, when a
+    /// catalog slot and the time budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
     /// deadline inside the page's budget, so a slow or lost optional read never costs the core page.
     pub(super) fn artist_core_ready(
         &mut self,
         request: u32,
         started: Instant,
         page: AppleArtist,
+        sent: Option<Pending<AppleArtist>>,
         out: &mut Vec<WorkerOut>,
     ) {
         let now = Instant::now();
@@ -60,6 +63,12 @@ impl<P: HelperPort> Worker<P> {
                 "apple artist extras skipped: out of time".into(),
             ));
             self.emit_artist_page(request, page, out);
+            return;
+        }
+        if let Some(pending) = sent {
+            // Looked at now: the two answers often arrive together, or this one came first.
+            let extras = Waiting::ArtistExtras(request, deadline, Box::new(page), pending, false);
+            self.settle(extras, out);
             return;
         }
         if self.storefront.is_none() {
@@ -227,8 +236,8 @@ impl<P: HelperPort> Worker<P> {
             reference: refs
                 .entry(album.id.clone())
                 .or_insert_with(|| {
-                    self.browse
-                        .artist_album_ref(&owner, scope, album.id.as_str())
+                    let target = DetailTarget::CatalogAlbum(album.id.as_str().to_owned());
+                    self.browse.artist_page_ref(&owner, scope, target)
                 })
                 .clone(),
         };
@@ -237,6 +246,11 @@ impl<P: HelperPort> Worker<P> {
             .latest
             .as_ref()
             .map(|album| Box::new(wire_album(album)));
+        let singles = self.browse.artist_page_ref(
+            &owner,
+            scope,
+            DetailTarget::ArtistSingles(page.id.as_str().to_owned()),
+        );
         let similar: Vec<AppleSimilarArtist> = page
             .similar
             .iter()
@@ -268,6 +282,7 @@ impl<P: HelperPort> Worker<P> {
             play_excluded,
             motion: self.remember_motion(&page),
             banner: editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false).is_some(),
+            singles,
         }));
         let pairs = artist_pairs(&page.songs);
         self.remember_artists(&pairs);
@@ -315,10 +330,15 @@ impl<P: HelperPort> Worker<P> {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        for chunk in ids.chunks(MAX_LOOKUP_IDS) {
+        for (n, chunk) in ids.chunks(MAX_LOOKUP_IDS).enumerate() {
             // The links are a convenience: they leave two of the catalog's slots free for a search, a queue lookup or an
-            // artist page, which the user is waiting for. Songs not asked now are asked when their page shows again.
+            // artist page, which the user is waiting for. The rest of a long list waits for room.
             if self.catalog.in_flight() + ARTIST_REF_RESERVE >= MAX_IN_FLIGHT {
+                self.artist_backlog
+                    .extend_from_slice(&ids[n * MAX_LOOKUP_IDS..]);
+                self.artist_backlog.sort_unstable();
+                self.artist_backlog.dedup();
+                self.artist_backlog.truncate(MAX_ARTIST_LINKS);
                 break;
             }
             match self.catalog.songs_with_artists(&storefront, chunk) {

@@ -8,7 +8,8 @@ use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
 use banana_core::sound::{
-    AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps,
+    AppleEqualizer, AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness,
+    clamp_steps,
 };
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
@@ -35,7 +36,7 @@ pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
-pub use lyrics::{LyricsRequest, OnlineRequest, STARTED_MS};
+pub use lyrics::{LyricsRequest, OnlineRequest};
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{
     Access, LinkRequest, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS,
@@ -80,6 +81,7 @@ pub struct Router {
     local_engine: Option<Box<dyn PlaybackEngine + Send>>,
     local: local::Local,
     roots: Vec<PlainText>,
+    missing_roots: Vec<PlainText>,
     scan: ScanStatus,
     shell_requests: Vec<ShellRequest>,
     wiped: Vec<WipeReason>,
@@ -106,6 +108,8 @@ pub struct Router {
     watching_levels: bool,
     /// When the sleep timer pauses, in milliseconds since 1970.
     sleep_at: Option<u64>,
+    /// The page asked for the color themes; the shell reads the folder.
+    themes_asked: bool,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -115,8 +119,7 @@ pub struct Router {
     discord_available: bool,
     addons: addons::Addons,
     lyrics_request: Option<LyricsRequest>,
-    online: lyrics::Online,
-    wanted: lyrics::Wanted,
+    lookups: lyrics::Lookups,
 }
 
 impl std::fmt::Debug for Router {
@@ -204,6 +207,7 @@ impl Router {
             local_engine,
             local: local::Local::default(),
             roots: Vec::new(),
+            missing_roots: Vec::new(),
             scan: idle_scan(),
             shell_requests: Vec::new(),
             wiped: Vec::new(),
@@ -219,6 +223,7 @@ impl Router {
             levels_seen: None,
             watching_levels: false,
             sleep_at: None,
+            themes_asked: false,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -226,8 +231,7 @@ impl Router {
             discord_available: false,
             addons: addons::Addons::default(),
             lyrics_request: None,
-            online: lyrics::Online::default(),
-            wanted: lyrics::Wanted::default(),
+            lookups: lyrics::Lookups::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -401,6 +405,8 @@ impl Router {
     pub fn set_roots(&mut self, roots: Vec<PlainText>) -> Vec<Outbound> {
         self.roots = roots;
         self.roots.truncate(16);
+        self.missing_roots
+            .retain(|folder| self.roots.contains(folder));
         // With Apple Music on, the mode was decided at startup and stays Local.
         let switched = if self.apple.enabled {
             Vec::new()
@@ -414,6 +420,11 @@ impl Router {
         } else {
             switched
         }
+    }
+
+    /// The saved folders the last finished scan could not reach. The page learns of them with the next settings.
+    pub fn set_missing_folders(&mut self, folders: Vec<PlainText>) {
+        self.missing_roots = folders;
     }
 
     /// Returns the settings update for the page. A completed scan should
@@ -522,6 +533,11 @@ impl Router {
         self.listener.take()
     }
 
+    /// Whether the page asked for the color themes since the last call. The shell answers with `Outbound::Themes`.
+    pub fn take_themes_request(&mut self) -> bool {
+        std::mem::take(&mut self.themes_asked)
+    }
+
     /// The authoritative settings the page renders. Both modes persist the two
     /// shell settings. Local scan state and folder labels come from the shell.
     pub fn settings_snapshot(&self) -> SettingsSnapshot {
@@ -557,6 +573,7 @@ impl Router {
             muted: self.prefs.muted,
             locked,
             folders: self.roots.clone(),
+            missing: self.missing_roots.clone(),
             scan: self.scan,
             library_rev: self.local.revision(),
             audio_output: self.audio_output(),
@@ -595,6 +612,7 @@ impl Router {
             preset: sound.preset,
             steps: sound.curve(),
             custom: sound.custom,
+            apple_eq: sound.apple_eq,
             normalization: sound.normalization,
             crossfade: sound.crossfade,
             crossfade_secs: sound.crossfade_secs,
@@ -616,6 +634,7 @@ impl Router {
         if let Some(engine) = self.local_engine.as_deref_mut() {
             engine.set_sound(&sound);
         }
+        self.sync_apple_equalizer();
     }
 
     /// The full screen player opened or closed. Opening starts afresh, so the first levels go out on the next tick;
@@ -633,10 +652,14 @@ impl Router {
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
         // The choices only mean something for audio that passes through Banana's engine. All are
         // refused, not stored, in the silent demo. The equalizer is set by ear, so it is also refused
-        // while a streaming source plays; the other choices count for the next song from the PC.
+        // while a source plays that it does not reach; the other choices count for the next song from the PC.
         let equalizer =
             change.eq_on.is_some() || change.preset.is_some() || change.custom.is_some();
-        if (equalizer && self.sound_lock().is_some()) || !self.engine_shapes_sound() {
+        let out_of_reach = match self.sound_lock() {
+            Some(SoundLock::Apple) => self.prefs.sound.apple_eq == AppleEqualizer::Off,
+            lock => lock.is_some(),
+        };
+        if (equalizer && out_of_reach) || !self.engine_shapes_sound() {
             return vec![
                 Outbound::Error {
                     code: IpcError::NotAllowed,
@@ -654,6 +677,13 @@ impl Router {
         }
         if let Some(custom) = change.custom {
             sound.custom = clamp_steps(custom);
+        }
+        if let Some(on) = change.apple_eq {
+            sound.apple_eq = if on {
+                AppleEqualizer::On
+            } else {
+                AppleEqualizer::Off
+            };
         }
         if let Some(mode) = change.normalization {
             sound.normalization = mode;
@@ -765,11 +795,7 @@ impl Router {
         }
         let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
         if key == SettingKey::OnlineLyrics {
-            if value {
-                self.ask_card_lyrics_again();
-            } else {
-                outbound.extend(self.drop_online_lyrics());
-            }
+            outbound.extend(self.online_lyrics_switched());
         }
         outbound
     }
@@ -865,7 +891,9 @@ impl Router {
             Inbound::AddSoundCloudLink(permalink, placement)
                 if embedded && self.soundcloud.enabled =>
             {
-                return self.soundcloud.request_link(permalink, placement);
+                return self
+                    .queue_listed_link(&permalink, placement)
+                    .unwrap_or_else(|| self.soundcloud.request_link(permalink, placement));
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
@@ -967,6 +995,19 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderLibrary {
+                source,
+                list,
+                cursor,
+            } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Library {
+                    query_id: id,
+                    source,
+                    list,
+                    cursor,
+                });
+                return Vec::new();
+            }
             Inbound::SetAddonEnabled { id, enabled } if self.addons.enabled => {
                 self.addons
                     .requests
@@ -1005,6 +1046,10 @@ impl Router {
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
             Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
+            Inbound::RequestThemes => {
+                self.themes_asked = true;
+                return Vec::new();
+            }
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
@@ -1083,6 +1128,7 @@ impl Router {
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }
+            | Inbound::ProviderLibrary { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }
@@ -1129,8 +1175,7 @@ impl Router {
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
         outbound.extend(self.soundcloud_covers());
-        self.tick_card_lyrics();
-        self.tick_online_lyrics(now_ms);
+        self.tick_online_lyrics();
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;

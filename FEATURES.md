@@ -14,10 +14,12 @@
 
 ## Playing music
 - Adjust the volume or press M to mute and unmute.
+- Click an artist's name in the player bar, Now playing or Up next to open their page, when Banana has one.
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default.
+- Follow each word as it's sung when LRCLIB has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service when available.
@@ -26,7 +28,7 @@
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
 - Set the sleep timer to stop after a delay or at the end of the current track.
-- Share copies a song's Apple Music, SoundCloud or Spotify link. For a song on this PC it copies the title and artist and says that it is not a link.
+- Share copies the Apple Music, SoundCloud or Spotify link of a song, and of a SoundCloud or Spotify artist, album or playlist where its menu has one. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
@@ -41,7 +43,8 @@
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
 - See how many more songs follow when Up next is too long to show them all.
-- Spot songs Banana added automatically by the sparkle beside them in Up next.
+- Spot songs Autoplay added by the sparkle beside them in Up next.
+- Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
@@ -53,6 +56,7 @@
 - Play FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis files.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
+- See an artist's singles and EPs apart from their albums when the files carry a release type tag.
 - See Opus files greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
@@ -90,7 +94,7 @@
 - Change the order of songs in your Apple Music playlists.
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
-- Explore an artist's top songs, latest release, albums and similar artists.
+- Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Read Apple's own description under each of your personal mixes on Home.
@@ -100,6 +104,7 @@
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
 - Take an Apple Music favorite back with Unlike or Unfollow.
+- Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
 - Open the original track on SoundCloud.
@@ -107,7 +112,7 @@
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
 
 ### Unofficial SoundCloud add-on
-- Browse an artist's top tracks, albums, EPs and playlists without signing in.
+- Browse an artist's top tracks, albums, singles, EPs and playlists without signing in.
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
 - Play or shuffle tracks from an artist page, album or playlist.
@@ -133,6 +138,8 @@ Banana can't install this add-on because it has no published release. If you alr
 - Update installed add-ons when Banana offers a new release.
 
 ## Appearance and player windows
+- Turn everything true black with the Blackout color theme in Settings under Appearance.
+- Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.

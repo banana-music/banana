@@ -561,6 +561,62 @@ fn a_compilation_song_keeps_its_performer_and_an_older_cache_is_read_again() {
     );
 }
 
+fn write_release_song(path: &Path, album: &str, kind: Option<&str>) {
+    use lofty::{
+        config::WriteOptions,
+        tag::{Accessor, ItemKey, Tag, TagExt, TagType},
+    };
+    fs::write(path, wav()).unwrap();
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_album(album.into());
+    tag.set_artist("Mira Vale".into());
+    if let Some(kind) = kind {
+        assert!(tag.insert_text(ItemKey::MusicBrainzReleaseType, kind.into()));
+    }
+    tag.save_to_path(path, WriteOptions::default()).unwrap();
+}
+
+#[test]
+fn a_release_type_tag_marks_singles_and_eps_and_nothing_else_does() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    write_release_song(&music.join("01.wav"), "One Song", Some("single"));
+    write_release_song(&music.join("02.wav"), "Four Songs", Some("EP"));
+    write_release_song(&music.join("03.wav"), "Long Player", Some("album"));
+    write_release_song(&music.join("04.wav"), "No Tag", None);
+    write_release_song(&music.join("05.wav"), "Mixed", Some("single"));
+    write_release_song(&music.join("06.wav"), "Mixed", None);
+    let roots = [music];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    let singles = |library: &LocalLibrary| {
+        let mut names: Vec<_> = library
+            .albums
+            .iter()
+            .filter(|album| album.single)
+            .map(|album| album.title.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(first.library.albums.len(), 5);
+    assert_eq!(singles(&first.library), ["Four Songs", "One Song"]);
+
+    // Songs an older Banana scanned stay in the library and get their type with the next scan.
+    let mut old = first.cache.clone();
+    for record in old.records.values_mut() {
+        record.tags_read = 1;
+        record.track.as_mut().unwrap().single = false;
+    }
+    let shown = old.snapshot(&roots, &art).unwrap().0;
+    assert_eq!(shown.albums.len(), 5);
+    assert!(singles(&shown).is_empty());
+    let again = scan(&roots, &old, &art, &cancel, |_| {});
+    assert_eq!(again.library, first.library);
+}
+
 // The old record is kept while the file cannot be read, and its cover may be gone from the art folder by then.
 #[cfg(windows)]
 #[test]
@@ -782,4 +838,60 @@ mod reading_lyrics {
         fs::write(temp.path().join("Paper boats.lrc"), big).unwrap();
         assert_eq!(found(&path), None);
     }
+}
+
+#[test]
+fn a_missing_folder_keeps_its_songs_until_it_returns_or_is_removed() {
+    let temp = TempDir::new();
+    let (drive, here) = (temp.0.join("drive"), temp.0.join("here"));
+    for folder in [&drive, &here] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("01.wav"), wav()).unwrap();
+    }
+    fs::write(here.join("02.wav"), wav()).unwrap();
+    let roots = [drive.clone(), here.clone()];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(first.library.songs.len(), 3);
+
+    let unplugged = temp.0.join("unplugged");
+    fs::rename(&drive, &unplugged).unwrap();
+    // A file deleted from a folder that is there still goes.
+    fs::remove_file(here.join("02.wav")).unwrap();
+    let away = scan(&roots, &first.cache, &art, &cancel, |_| {});
+    assert_eq!(away.library.songs.len(), 2);
+
+    // It is still there after a restart, and after another scan.
+    away.cache.save(&temp.0).unwrap();
+    let loaded = ScanCache::load(&temp.0);
+    assert_eq!(loaded.snapshot(&roots, &art).unwrap().0, away.library);
+    let again = scan(&roots, &loaded, &art, &cancel, |_| {});
+    assert_eq!(again.library, away.library);
+
+    // The artwork cache is cleared before any scan noticed the folder had gone.
+    let cleared = scan(&roots, &first.cache.without_art(), &art, &cancel, |_| {});
+    assert_eq!(cleared.library.songs.len(), 2);
+
+    // Removed in Settings: its songs go.
+    let removed = scan(
+        std::slice::from_ref(&here),
+        &again.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(removed.library.songs.len(), 1);
+
+    fs::rename(&unplugged, &drive).unwrap();
+    let back = scan(&roots, &again.cache, &art, &cancel, |_| {});
+    let ids = |library: &LocalLibrary| {
+        library
+            .songs
+            .iter()
+            .map(|song| song.id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(back.library.songs.len(), 2);
+    assert!(ids(&back.library).is_subset(&ids(&first.library)));
 }

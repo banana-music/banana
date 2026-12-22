@@ -2101,6 +2101,16 @@ impl Session {
                 }
             }
             PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
+                // The catalog said before its turn that the storefront does not have the song. A failure without a reason
+                // of its own does not take that away.
+                let reason = match self.known_reason(entry) {
+                    Some(known @ UnavailableReason::NotInStorefront)
+                        if reason == UnavailableReason::Unknown =>
+                    {
+                        known
+                    }
+                    _ => reason,
+                };
                 let of_list = self.playing
                     && self.queue.current.as_ref().is_some_and(|entry| {
                         entry.group() == Group::Lane
@@ -2143,11 +2153,22 @@ impl Session {
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_apple() =>
             {
+                // It plays, so what the catalog said about it before its turn was wrong.
+                if let Some(current) = &self.queue.current
+                    && self.unavailable.remove(&current.track.identity).is_some()
+                {
+                    changes.state = true;
+                }
                 let confirmed = self.playing && !self.apple_started;
                 self.apple_started = self.playing;
                 if confirmed {
                     changes.state = true;
                 }
+            }
+            PlayerReport::Loading { entry }
+                if self.current_is(entry) && self.current_is_apple() =>
+            {
+                changes.state |= std::mem::take(&mut self.apple_started);
             }
             PlayerReport::Duration { entry, duration_ms }
                 if self.current_is(entry) && self.current_is_external() =>
@@ -2217,6 +2238,12 @@ impl Session {
             AccountState::Suspended => self.pending_restart_notice = true,
             AccountState::SignedOut => {}
         }
+    }
+
+    fn known_reason(&self, id: EntryId) -> Option<UnavailableReason> {
+        self.unavailable
+            .get(&self.entry(id)?.track.identity)
+            .copied()
     }
 
     fn reject(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {

@@ -4,6 +4,9 @@
 
   const maxTime = 7 * 24 * 60 * 60 * 1000;
   let current;
+  // The next song's player, loaded during the last seconds of this one so the wait between them is shorter. Nothing plays
+  // in it until its song is loaded.
+  let prepared;
 
   function emit(type, fields = {}) {
     window.ipc.postMessage(JSON.stringify({ type, ...fields }));
@@ -34,14 +37,33 @@
     }
   }
 
+  function close(player) {
+    if (!player) return;
+    clearTimeout(player.timeout);
+    clearTimeout(player.playTimeout);
+    for (const event of player.events) player.widget.unbind(event);
+    player.frame.remove();
+  }
+
   function unload() {
-    if (!current) return;
     const previous = current;
     current = undefined;
-    clearTimeout(previous.timeout);
-    clearTimeout(previous.playTimeout);
-    for (const event of previous.events) previous.widget.unbind(event);
-    previous.frame.remove();
+    close(previous);
+  }
+
+  function forget() {
+    const previous = prepared;
+    prepared = undefined;
+    close(previous);
+  }
+
+  function prepare(command) {
+    if (prepared && prepared.permalink === command.permalink) return;
+    forget();
+    if (!command.permalink || !window.SC?.Widget) return;
+    prepared = open(command.permalink);
+    // One that does not come up is dropped without a word: the song then loads as usual.
+    prepared.timeout = setTimeout(forget, 12000);
   }
 
   function load(command) {
@@ -50,14 +72,29 @@
       emit("error", { loadId: command.loadId, reason: "widgetUnavailable" });
       return;
     }
+    let player;
+    if (prepared?.permalink === command.permalink) {
+      player = prepared;
+      prepared = undefined;
+      clearTimeout(player.timeout);
+    } else {
+      forget();
+      player = open(command.permalink);
+    }
+    current = player;
+    player.loadId = command.loadId;
+    player.volume = command.volume;
+    if (player.ready) player.start();
+    else player.timeout = setTimeout(() => player.fail("widgetTimeout"), 12000);
+  }
 
+  function open(permalink) {
     const frame = document.createElement("iframe");
-    frame.id = `soundcloud-${command.loadId}`;
     frame.title = "SoundCloud player";
     frame.allow = "autoplay; encrypted-media";
     const source = new URL("https://w.soundcloud.com/player/");
     source.search = new URLSearchParams({
-      url: command.permalink,
+      url: permalink,
       auto_play: "false",
       show_artwork: "false",
       show_user: "false",
@@ -68,10 +105,9 @@
 
     const widget = window.SC.Widget(frame);
     const events = window.SC.Widget.Events;
-    const playlist = new URL(command.permalink).pathname.split("/")[2] === "sets";
-    const player = { widget, frame, events: [], ready: false, queue: [], volume: command.volume };
-    current = player;
-    const publish = (type, fields) => emit(type, { loadId: command.loadId, ...fields });
+    const playlist = new URL(permalink).pathname.split("/")[2] === "sets";
+    const player = { permalink, widget, frame, events: [], ready: false, queue: [] };
+    const publish = (type, fields) => emit(type, { loadId: player.loadId, ...fields });
     const duration = () => widget.getDuration(value => {
       if (current === player) withTime(value, durationMs => {
         player.durationMs = durationMs;
@@ -81,11 +117,16 @@
     const bind = (event, handle) => {
       player.events.push(event);
       widget.bind(event, data => {
-        if (current === player) handle(data);
+        const ahead = prepared === player && (event === events.READY || event === events.ERROR);
+        if (current === player || ahead) handle(data);
       });
     };
 
     const fail = reason => {
+      if (prepared === player) {
+        forget();
+        return;
+      }
       unload();
       publish("error", { reason });
     };
@@ -94,7 +135,6 @@
     player.check = () => widget.isPaused(paused => {
       if (current === player && paused === false) publish("alive");
     });
-    player.timeout = setTimeout(() => fail("widgetTimeout"), 12000);
     let lastProgress = -Infinity;
     bind(events.PLAY_PROGRESS, data => {
       if (!player.ready) return;
@@ -110,6 +150,10 @@
       if (player.ready) return;
       player.ready = true;
       clearTimeout(player.timeout);
+      if (current === player) player.start();
+    });
+    // The song is this player's now, and the widget is up.
+    player.start = () => {
       widget.setVolume(player.volume);
       publish("ready");
       if (playlist) {
@@ -119,7 +163,7 @@
       }
       duration();
       for (const queued of player.queue.splice(0)) apply(player, queued);
-    });
+    };
     bind(events.PLAY, () => {
       if (!player.ready) return;
       clearTimeout(player.playTimeout);
@@ -165,6 +209,7 @@
       });
     });
     bind(events.ERROR, () => fail("widgetError"));
+    return player;
   }
 
   function apply(player, command) {
@@ -306,9 +351,17 @@
       list(command);
       return;
     }
-    if (command.type === "load" || command.type === "clear") {
-      if (command.type === "clear") unload();
-      else load(command);
+    if (command.type === "load") {
+      load(command);
+      return;
+    }
+    if (command.type === "prepare") {
+      prepare(command);
+      return;
+    }
+    if (command.type === "clear") {
+      unload();
+      forget();
       return;
     }
     if (!current) return;

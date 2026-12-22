@@ -1,5 +1,6 @@
 //! Bounded v1 messages from the desktop relay.
 
+pub use banana_addon::LibraryList;
 use banana_core::{secret::Secret, session::Command};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -18,6 +19,8 @@ pub use local::LocalLibrary;
 
 pub mod settings;
 pub use settings::*;
+pub mod themes;
+pub use themes::*;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
@@ -90,6 +93,7 @@ pub enum OpName {
     RemoveFolder,
     Rescan,
     ClearArtCache,
+    RequestThemes,
     AppleSignIn,
     AppleSignOut,
     AppleRetry,
@@ -109,6 +113,7 @@ pub enum OpName {
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
+    ProviderLibrary,
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
@@ -243,6 +248,8 @@ pub enum Inbound {
     },
     Rescan,
     ClearArtCache,
+    /// Read the themes folder and list what is in it.
+    RequestThemes,
     Activate,
     WindowClosed,
     Quit,
@@ -324,6 +331,13 @@ pub enum Inbound {
     ProviderArtistTracks {
         source: String,
         target: String,
+        cursor: Option<String>,
+    },
+    /// One page of a list of the account signed in to the add-on of `source`, for one whose hello listed `library`. `cursor` is
+    /// as in `ProviderArtistTracks`. Answered by `providerLibrary`.
+    ProviderLibrary {
+        source: String,
+        list: LibraryList,
         cursor: Option<String>,
     },
     /// The user turned an add-on on or off in Settings.
@@ -408,6 +422,7 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::Rescan => f.write_str("Rescan"),
             Self::ClearArtCache => f.write_str("ClearArtCache"),
+            Self::RequestThemes => f.write_str("RequestThemes"),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -480,6 +495,16 @@ impl fmt::Debug for Inbound {
                 .debug_struct("ProviderArtistTracks")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("has_cursor", &cursor.is_some())
+                .finish(),
+            Self::ProviderLibrary {
+                source,
+                list,
+                cursor,
+            } => f
+                .debug_struct("ProviderLibrary")
+                .field("source", source)
+                .field("list", list)
                 .field("has_cursor", &cursor.is_some())
                 .finish(),
             Self::SetAddonEnabled { id, enabled } => f
@@ -650,6 +675,8 @@ pub enum Outbound {
         key: String,
         genre: Option<String>,
     },
+    /// The color themes in the themes folder, and the folders Banana could not use.
+    Themes(ThemeList),
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
@@ -696,12 +723,15 @@ pub enum Outbound {
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
     /// `credits` holds the credited artists of each track, in the order of `tracks`, and is left out when no track has any.
+    /// `dates` holds the day of each track, or null, the same way.
     ProviderSearchResults {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         failed: bool,
     },
     /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
@@ -729,7 +759,7 @@ pub enum Outbound {
         covers: Vec<ProviderCover>,
     },
     /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded, and `problem` then says why
-    /// when that is known. `credits` is as in `providerSearchResults`.
+    /// when that is known. `credits` and `dates` are as in `providerSearchResults`.
     ProviderArtist {
         source: String,
         query_id: u32,
@@ -738,12 +768,14 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
     },
-    /// The answer to `providerCollection`. `failed`, `problem` and `credits` are as in `providerArtist`.
+    /// The answer to `providerCollection`. `failed`, `problem`, `credits` and `dates` are as in `providerArtist`.
     ProviderCollection {
         source: String,
         query_id: u32,
@@ -752,6 +784,8 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         #[serde(skip_serializing_if = "no_credits")]
         credits: Vec<Vec<banana_addon::ProviderCredit>>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
@@ -760,16 +794,39 @@ pub enum Outbound {
     /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
     /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
     /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
-    /// fill: such a page has no `next`. It is left out when false.
+    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`.
     ProviderArtistTracks {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_dates")]
+        dates: Vec<Option<banana_addon::ProviderDate>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<String>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
         failed: bool,
+    },
+    /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
+    /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
+    /// `problem` as in `providerArtist`. The pictures follow in a `providerBrowseArt`, where `index` 1 is the first entry.
+    ProviderLibrary {
+        source: String,
+        query_id: u32,
+        list: LibraryList,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        artists: Vec<banana_addon::ProviderArtistView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
+        failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
     Player(banana_core::player::PlayerCommand),
     Error {
@@ -828,6 +885,10 @@ pub enum Outbound {
         /// A banner picture follows for this artist, so the page draws its wide header at once.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         banner: bool,
+        /// A reference the page reads the artist's singles and EPs with (an `artistSingles` read), issued by the worker for
+        /// this page.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        singles: Option<ResourceRef>,
     },
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
@@ -1033,6 +1094,8 @@ pub enum AppleBrowseView {
     PlaylistTracks,
     AlbumTracks,
     ArtistAlbums,
+    /// The singles and EPs of the catalog artist an `appleArtistPage` named in `singles`. Can be paged.
+    ArtistSingles,
     /// One Apple Music catalog search across songs, artists, albums and playlists. Needs `query`; one page, no cursor.
     Search,
     /// The storefront's Apple Music catalog genres, one page of genre cards.
@@ -1042,8 +1105,8 @@ pub enum AppleBrowseView {
 }
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
-/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks` and
-/// `artistAlbums`, optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
+/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks`,
+/// `artistAlbums` and `artistSingles` (a catalog artist reference), optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
 /// elsewhere. `query` is required for `search` and refused elsewhere. `refresh` is explicit and always present; it cannot
 /// be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1100,6 +1163,10 @@ pub struct AppleBrowseArtKeyError;
 
 fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
     credits.iter().all(Vec::is_empty)
+}
+
+fn no_dates(dates: &[Option<banana_addon::ProviderDate>]) -> bool {
+    dates.iter().all(Option::is_none)
 }
 
 /// Why an artist or album page of an add-on could not be loaded.
@@ -1413,6 +1480,14 @@ impl AppleBrowseRequest {
                     return Err(IpcError::Schema);
                 }
             }
+            AppleBrowseView::ArtistSingles => {
+                if !self.detail.as_ref().is_some_and(|detail| {
+                    detail.kind == ResourceKind::Artist
+                        && detail.namespace == ResourceNamespace::Catalog
+                }) {
+                    return Err(IpcError::Schema);
+                }
+            }
             AppleBrowseView::Recommendations => {}
             AppleBrowseView::Search => {
                 // One page from a query: no detail and no continuation.
@@ -1470,6 +1545,9 @@ pub struct AppleBrowseEnabled {
     pub playlist_tracks: bool,
     pub album_tracks: bool,
     pub artist_albums: bool,
+    /// The singles and EPs of a catalog artist.
+    #[serde(default)]
+    pub artist_singles: bool,
     /// Catalog search across songs, artists, albums and playlists.
     #[serde(default)]
     pub search: bool,
@@ -1500,24 +1578,26 @@ impl AppleBrowseEnabled {
         playlist_tracks: false,
         album_tracks: false,
         artist_albums: false,
+        artist_singles: false,
         search: false,
         genres: false,
         charts: false,
     };
 
-    /// Connected reads. Apple Favorites stays off because Apple documents no locale-independent enumeration route or
-    /// stable playlist identifier for it; the per-song and per-artist `inFavorites` flags cannot prove a full list.
+    /// Connected reads. Apple documents no favorites list; the helper reads the playlist that Apple's web player marks
+    /// with the "favorited" tag, and says it is unavailable when no playlist has it.
     pub const CONNECTED: Self = Self {
         recommendations: true,
         recent: true,
         library_songs: true,
         library_albums: true,
         library_artists: true,
-        favorites: false,
+        favorites: true,
         library_playlists: true,
         playlist_tracks: true,
         album_tracks: true,
         artist_albums: true,
+        artist_singles: true,
         search: true,
         genres: true,
         charts: true,
@@ -1535,6 +1615,7 @@ impl AppleBrowseEnabled {
             AppleBrowseView::PlaylistTracks => self.playlist_tracks,
             AppleBrowseView::AlbumTracks => self.album_tracks,
             AppleBrowseView::ArtistAlbums => self.artist_albums,
+            AppleBrowseView::ArtistSingles => self.artist_singles,
             AppleBrowseView::Search => self.search,
             AppleBrowseView::Genres => self.genres,
             AppleBrowseView::Charts => self.charts,
@@ -1594,7 +1675,8 @@ pub struct AppleBrowseCard {
     pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
-    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
+    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Only on the album cards of `search` and
+    /// `artistSingles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
     /// Apple says that the listener may add songs to this library playlist. Left out for everything else, and for a playlist
@@ -1655,7 +1737,7 @@ pub enum AppleBrowseFailure {
     Stale,
     /// The collection cannot be read in this build.
     Unavailable,
-    /// Apple Favorites has no documented locale-independent enumeration route or stable playlist identifier, so it is
+    /// No playlist of the account is marked as its Favorite Songs, so it is
     /// withheld rather than inferred from names or per-song flags.
     FavoritesUnavailable,
 }
@@ -1906,6 +1988,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RemoveFolder
                 | Rescan
                 | ClearArtCache
+                | RequestThemes
                 | AppleSignIn
                 | AppleSignOut
                 | AppleRetry
@@ -1925,6 +2008,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
+                | ProviderLibrary
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
@@ -2130,6 +2214,15 @@ struct ProviderBrowsePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderLibraryPayload {
+    source: String,
+    list: LibraryList,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProviderArtistTracksPayload {
     source: String,
     #[serde(rename = "ref")]
@@ -2325,6 +2418,23 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             Inbound::ProviderArtistTracks {
                 source,
                 target: target.trim().to_owned(),
+                cursor,
+            }
+        }
+        ProviderLibrary => {
+            let ProviderLibraryPayload {
+                source,
+                list,
+                cursor,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source)
+                || !cursor.as_deref().is_none_or(banana_addon::is_cursor)
+            {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderLibrary {
+                source,
+                list,
                 cursor,
             }
         }
@@ -2558,7 +2668,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let SleepAtPayload { at } = parse(payload)?;
             Inbound::SleepAt { at }
         }
-        AddFolder | Rescan | ClearArtCache => {
+        AddFolder | Rescan | ClearArtCache | RequestThemes => {
             match payload {
                 Value::Object(fields) if fields.is_empty() => {}
                 _ => return Err(IpcError::Schema),
@@ -2567,6 +2677,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 AddFolder => Inbound::AddFolder,
                 Rescan => Inbound::Rescan,
                 ClearArtCache => Inbound::ClearArtCache,
+                RequestThemes => Inbound::RequestThemes,
                 _ => unreachable!(),
             }
         }
@@ -2607,6 +2718,7 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
         report,
         banana_core::player::PlayerReport::Crossfade { .. }
             | banana_core::player::PlayerReport::Duration { .. }
+            | banana_core::player::PlayerReport::Loading { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {
         return Err(IpcError::NotAllowed);

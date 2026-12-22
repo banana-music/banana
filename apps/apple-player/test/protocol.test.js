@@ -14,6 +14,7 @@ test('every START-HERE command parses with a valid payload', () => {
     setQueue: { ids: ['1440857781', 'i.AbC123'], startIndex: 1 },
     seek: { s: 12.5 },
     volume: { level: 0.4 },
+    equalizer: { bands: [6, 5, 4, 2.5, 1, 0, 0, 0, -6, -12] },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
@@ -189,6 +190,7 @@ test('browseRequest accepts exactly the closed Home and Library shapes with endp
     [{ shape: 'catalogArtistAlbums', storefront: 'us', id: '1440857781' }, { shape: 'catalogArtistAlbums', storefront: 'us', id: '1440857781', limit: 25, offset: 0 }],
     [{ shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc' }, { shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc', limit: 25, offset: 0 }],
     [{ shape: 'genres', storefront: 'us' }, { shape: 'genres', storefront: 'us', limit: 20, offset: 0 }],
+    [{ shape: 'favoriteTracks' }, { shape: 'favoriteTracks', limit: 25, offset: 0 }],
     [{ shape: 'charts', storefront: 'us' }, { shape: 'charts', storefront: 'us', limit: 10, offset: 0 }],
     [
       { shape: 'charts', storefront: 'us', genre: '14', limit: 200, offset: 1000000000, language: 'pt-BR' },
@@ -266,7 +268,7 @@ test('browseRequest validates ids, storefronts, language tags, limits and offset
     recommendations: 2, recommendationContents: 10, recentPlayed: 10, recentTracks: 30, heavyRotation: 8, recentlyAdded: 25,
     librarySongs: 25, libraryAlbums: 25, libraryArtists: 25, libraryPlaylists: 25, libraryPlaylistTracks: 100,
     libraryAlbumTracks: 100, libraryArtistAlbums: 100, catalogArtistAlbums: 100, catalogAlbumTracks: 100,
-    catalogPlaylistTracks: 100, genres: 20, charts: 200,
+    catalogPlaylistTracks: 100, favoriteTracks: 100, genres: 20, charts: 200,
   };
   const required = {
     recommendationContents: { id: 'rec.1' }, libraryPlaylistTracks: { id: 'p.1' }, libraryAlbumTracks: { id: 'l.1' },

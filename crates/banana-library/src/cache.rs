@@ -13,7 +13,7 @@ const MAX_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const CACHE_VERSION: u32 = 1;
 /// Which tags a scan reads. A song saved under a lower number is read again even when its file is unchanged, and
 /// keeps its old record until that works. Raising this does not empty the library, unlike `CACHE_VERSION`.
-pub(crate) const TAGS_READ: u8 = 1;
+pub(crate) const TAGS_READ: u8 = 2;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +50,13 @@ pub struct ScanCache {
     /// cover inside the file. Caches written before the choice existed load as false: embedded artwork first.
     #[serde(default)]
     pub(crate) folder_art_first: bool,
+    /// Each listed folder and how it was written on disk when a scan last saw it. A mapped or unplugged drive cannot
+    /// be asked for that while it is away.
+    #[serde(default)]
+    pub(crate) aliases: BTreeMap<PathBuf, PathBuf>,
+    /// The listed folders that could not be reached. Their songs are the ones seen before.
+    #[serde(default)]
+    pub(crate) missing: Vec<PathBuf>,
 }
 
 impl Default for ScanCache {
@@ -60,6 +67,8 @@ impl Default for ScanCache {
             records: BTreeMap::new(),
             skipped: Skipped::default(),
             folder_art_first: false,
+            aliases: BTreeMap::new(),
+            missing: Vec::new(),
         }
     }
 }
@@ -152,8 +161,47 @@ impl ScanCache {
         roots: &[PathBuf],
         art_dir: &Path,
     ) -> Option<(LocalLibrary, PathIndex, ArtIndex)> {
-        let roots = crate::canonical_roots(roots, &mut Skipped::default());
+        let (roots, ..) = crate::resolve_roots(roots, self, &mut Skipped::default());
         (self.roots == roots).then(|| snapshot::build(self, art_dir))
+    }
+
+    /// The listed folders the scan could not reach.
+    pub fn missing(&self) -> &[PathBuf] {
+        &self.missing
+    }
+
+    /// The songs alone, without their artwork, for a rebuild of the art cache that must not forget a folder that is away,
+    /// whether or not a scan has noticed yet. Every file is read again when it can be.
+    #[must_use]
+    pub fn without_art(&self) -> Self {
+        let mut kept = self.clone();
+        kept.records.retain(|_, record| record.track.is_ok());
+        for record in kept.records.values_mut() {
+            record.tags_read = 0;
+            record.folder_art = None;
+        }
+        kept
+    }
+
+    /// Whether this scan's folder `root` is one it could not reach.
+    pub(crate) fn is_missing(&self, root: &Path) -> bool {
+        self.missing
+            .iter()
+            .any(|listed| self.aliases.get(listed).is_some_and(|alias| alias == root))
+    }
+
+    /// How an earlier scan wrote the listed folder.
+    pub(crate) fn seen_as(&self, listed: &Path) -> Option<PathBuf> {
+        let same = |root: &&PathBuf| {
+            listed.to_str().zip(root.to_str()).is_some_and(|(a, b)| {
+                crate::normalized_path(a).to_lowercase() == crate::normalized_path(b).to_lowercase()
+            })
+        };
+        self.aliases
+            .get(listed)
+            .filter(|alias| self.roots.contains(alias))
+            .or_else(|| self.roots.iter().find(same))
+            .cloned()
     }
 
     pub fn skipped(&self) -> Skipped {

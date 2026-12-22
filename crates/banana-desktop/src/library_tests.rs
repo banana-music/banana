@@ -663,6 +663,40 @@ fn wait_settings(
     }
 }
 
+#[test]
+fn the_page_gets_the_color_themes_of_the_data_folder() {
+    let scratch = Scratch::new("themes");
+    let dir = scratch.0.join(crate::themes::THEMES_DIR).join("sea");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("theme.json"),
+        r##"{"id":"sea","name":"Sea","author":"A","version":"1","base":"light","colors":{"--accent":"#5FD3C4"}}"##,
+    )
+    .unwrap();
+    let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) = start_core(&scratch, &[], ScanCache::default(), scanner);
+    let ask = || loop {
+        core.send(ui_frame("requestThemes", json!({}))).unwrap();
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap()
+            && let Some(message) = messages
+                .iter()
+                .find(|message| matches!(message, Outbound::Themes(_)))
+        {
+            return serde_json::to_value(message).unwrap();
+        }
+    };
+    assert_eq!(
+        ask(),
+        json!({"op": "themes", "payload": {
+            "themes": [{"id": "sea", "name": "Sea", "author": "A", "version": "1", "base": "light",
+                "colors": {"--accent": "#5fd3c4"}}],
+            "refused": [], "more": false
+        }})
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
 fn count_picks(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> usize {
     let deadline = Instant::now() + window;
     let mut picks = 0;
@@ -1387,7 +1421,7 @@ fn without_the_apple_helper_and_without_folders_the_app_stays_in_demo_and_shows_
 
 // ---- The equalizer and loudness choices on the core thread ----------------
 
-use banana_core::sound::{EqPreset, Loudness, Normalization, SoundSettings};
+use banana_core::sound::{AppleEqualizer, EqPreset, Loudness, Normalization, SoundSettings};
 use banana_playback::{EngineError, EngineKind, PlaybackEngine};
 use banana_store::{PrefsBackend, load_prefs};
 
@@ -1474,7 +1508,7 @@ fn the_sound_choices_reach_the_engine_are_saved_and_come_back_after_a_restart() 
         start_sound_core(&scratch, Preferences::default(), store.clone(), log.clone());
     core.send(ui_frame(
         "setSound",
-        json!({"eqOn": true, "preset": "jazz", "normalization": "album", "crossfade": true, "crossfadeSecs": 4}),
+        json!({"eqOn": true, "preset": "jazz", "appleEq": true, "normalization": "album", "crossfade": true, "crossfadeSecs": 4}),
     ))
     .unwrap();
     let settings = wait_settings(&events, |s| s.sound.eq_on);
@@ -1490,6 +1524,7 @@ fn the_sound_choices_reach_the_engine_are_saved_and_come_back_after_a_restart() 
         eq_on: true,
         preset: EqPreset::Jazz,
         custom: [0; 10],
+        apple_eq: AppleEqualizer::On,
         normalization: Normalization::Album,
         crossfade: true,
         crossfade_secs: 4,
@@ -1892,6 +1927,61 @@ mod folder_watch_tests {
         assert!(!runtime.watch_for_changes(true, Instant::now()));
         assert!(poll_until(&mut runtime, true, 5000));
         calls(4);
+    }
+
+    #[test]
+    fn with_watching_off_a_missing_folder_keeps_its_songs_and_is_read_again_when_it_returns() {
+        let scratch = Scratch::new("missing-runtime");
+        let music = Scratch::new("missing-runtime-music");
+        let (drive, away) = (music.0.join("drive"), music.0.join("away"));
+        fs::create_dir(&drive).unwrap();
+        fs::copy(&sources()[0], drive.join("a.flac")).unwrap();
+        let root = text(&drive);
+        let (setup, indexes) = setup(
+            &scratch,
+            &[&root],
+            ScanCache::default(),
+            Arc::new(DiskScanner),
+        );
+        let (tx, events) = mpsc::channel();
+        let mut runtime =
+            LibraryRuntime::start(setup, move |event| tx.send(event).is_ok()).unwrap();
+        let finish = |runtime: &mut LibraryRuntime| {
+            loop {
+                let event = events.recv_timeout(WAIT).unwrap();
+                if runtime.accept_scan_event(&event)
+                    && let WorkerEvent::Done { output, .. } = event
+                {
+                    runtime.finish_scan(*output);
+                    break;
+                }
+            }
+        };
+        finish(&mut runtime);
+        assert_eq!(indexes.song_count(), 1);
+        assert!(runtime.missing_folders().is_empty());
+
+        fs::rename(&drive, &away).unwrap();
+        runtime.rescan();
+        finish(&mut runtime);
+        assert_eq!(indexes.song_count(), 1);
+        assert_eq!(runtime.missing_folders(), std::slice::from_ref(&root));
+        assert!(!runtime.watch_for_changes(false, Instant::now()));
+
+        // Rebuilding the artwork must not forget a folder that is away.
+        runtime.clear_art().unwrap();
+        finish(&mut runtime);
+        assert_eq!(indexes.song_count(), 1);
+
+        fs::rename(&away, &drive).unwrap();
+        let end = Instant::now() + WAIT;
+        while !runtime.watch_for_changes(false, Instant::now()) {
+            assert!(Instant::now() < end, "the returning folder starts a scan");
+            thread::sleep(Duration::from_millis(25));
+        }
+        finish(&mut runtime);
+        assert_eq!(indexes.song_count(), 1);
+        assert!(runtime.missing_folders().is_empty());
     }
 }
 

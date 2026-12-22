@@ -108,6 +108,7 @@ fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
         BrowseRequest::LibraryAlbums(page) => ("libraryAlbums", page),
         BrowseRequest::LibraryArtists(page) => ("libraryArtists", page),
         BrowseRequest::LibraryPlaylists(page) => ("libraryPlaylists", page),
+        BrowseRequest::FavoriteTracks(page) => ("favoriteTracks", page),
         BrowseRequest::LibraryPlaylistTracks { page, .. } => ("libraryPlaylistTracks", page),
         BrowseRequest::LibraryAlbumTracks { page, .. } => ("libraryAlbumTracks", page),
         BrowseRequest::LibraryArtistAlbums { page, .. } => ("libraryArtistAlbums", page),
@@ -273,6 +274,24 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
             } else {
                 json!({"data": data})
             }
+        }
+        BrowseRequest::FavoriteTracks(page) if page.offset == 0 => json!({
+            "next": "/v1/me/library/playlists/p.fav/tracks?offset=25",
+            "data": [lib_song("i.f1", "Loved track", Some("401"))]
+        }),
+        // Apple's largest page, without a link to the rest: only the total says that more follows.
+        BrowseRequest::FavoriteTracks(page) => {
+            let from = page.offset;
+            let songs: Vec<Value> = (from..130.min(from + u32::from(page.limit)))
+                .map(|n| {
+                    lib_song(
+                        &format!("i.f{n}"),
+                        "Older loved track",
+                        Some(&format!("5{n:03}")),
+                    )
+                })
+                .collect();
+            json!({"data": songs, "meta": {"total": 130}})
         }
         BrowseRequest::LibraryPlaylistTracks { id, .. } if id == "p.lib1" => json!({
             "data": [
@@ -634,6 +653,29 @@ impl HelperLink for Link {
                 a.search_status,
                 json!({"results": {"songs": {"data": items}}}),
             )
+        } else if path.ends_with("/view/singles") {
+            let number = |name: &str| match params.get(name) {
+                Some(ParamValue::Number(n)) => *n as usize,
+                _ => 0,
+            };
+            let (offset, limit) = (number("offset"), number("limit"));
+            a.artist_singles_sent.push(offset);
+            let items: Vec<Value> = a
+                .artist_singles
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|id| {
+                    json!({"id": id, "type": "albums", "attributes": {"name": format!("Single {id}"),
+                        "artistName": "Test Artist", "releaseDate": "2023-04-05", "trackCount": 1}})
+                })
+                .collect();
+            let mut data = json!({"data": items});
+            if offset + limit < a.artist_singles.len() {
+                data["next"] = json!(format!("{path}?offset={}", offset + limit));
+            }
+            let status = a.artist_singles.is_empty().then_some(404);
+            answer(id, status, data)
         } else if let Some(artist) = path.strip_prefix("/v1/catalog/us/artists/") {
             let songs: Vec<Value> = a
                 .artist_songs
@@ -773,7 +815,7 @@ impl HelperLink for Link {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
             };
-            let found: Vec<Value> = ids
+            let mut found: Vec<Value> = ids
                 .split(',')
                 .filter(|id| a.playable.contains(id))
                 .map(|id| {
@@ -787,6 +829,7 @@ impl HelperLink for Link {
                     item
                 })
                 .collect();
+            found.extend(a.lookup_extra.iter().cloned());
             answer(id, a.lookup_status, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))

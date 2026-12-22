@@ -236,6 +236,8 @@ struct Shared {
     state: Mutex<State>,
     stop: AtomicBool,
     config: CatalogConfig,
+    /// Called after a request has got its result, so whoever polls the [`Pending`]s can look at once.
+    answered: Arc<dyn Fn() + Send + Sync>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -287,18 +289,21 @@ impl fmt::Debug for Catalog {
 
 impl Catalog {
     /// Starts the drain thread on `link`. `forward` receives every notice that is not the answer to a catalog request, in
-    /// order, on the drain thread: keep it short, or hand the notice on.
+    /// order, on the drain thread: keep it short, or hand the notice on. `answered` is called each time a request has
+    /// got its result, also on the drain thread.
     pub fn new(
         link: impl HelperLink,
         forward: impl FnMut(Notice) + Send + 'static,
+        answered: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, CatalogError> {
-        Self::with_config(link, forward, CatalogConfig::default())
+        Self::with_config(link, forward, answered, CatalogConfig::default())
     }
 
     /// As [`Catalog::new`], with tighter limits (see [`CatalogConfig`]).
     pub fn with_config(
         link: impl HelperLink,
         forward: impl FnMut(Notice) + Send + 'static,
+        answered: impl Fn() + Send + Sync + 'static,
         config: CatalogConfig,
     ) -> Result<Self, CatalogError> {
         let shared = Arc::new(Shared {
@@ -306,6 +311,7 @@ impl Catalog {
             state: Mutex::new(State::default()),
             stop: AtomicBool::new(false),
             config: config.clamped(),
+            answered: Arc::new(answered),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -983,6 +989,26 @@ impl Catalog {
         })
     }
 
+    /// One page of the songs in the account's Favorite Songs playlist.
+    pub fn favorite_tracks(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
+        let request = BrowseRequest::FavoriteTracks(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_favorite_tracks(value, limit, offset, language.as_deref())
+        })
+    }
+
     /// One page of a library album's tracks (`GET /v1/me/library/albums/<id>/tracks`).
     pub fn library_album_tracks(
         &self,
@@ -1055,6 +1081,28 @@ impl Catalog {
         };
         self.submit_command(Command::BrowseRequest { request }, move |value| {
             apple_json::parse_artist_albums(value, &storefront, &id, limit, offset, None)
+        })
+    }
+
+    /// One page of the catalog artist's singles and EPs.
+    pub fn catalog_artist_singles(
+        &self,
+        storefront: &StorefrontId,
+        artist: &CatalogId,
+        limit: u8,
+        offset: u32,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, None)?;
+        resource_id(artist.as_str())?;
+        let (code, id) = (storefront.as_str().to_owned(), artist.as_str().to_owned());
+        let path = catalog_path(storefront, &format!("artists/{id}/view/singles"))?;
+        let mut params =
+            BTreeMap::from([("limit".to_owned(), ParamValue::Number(f64::from(limit)))]);
+        if offset > 0 {
+            params.insert("offset".to_owned(), ParamValue::Number(f64::from(offset)));
+        }
+        self.submit(path, params, move |value| {
+            apple_json::parse_artist_singles(value, &code, &id, limit, offset)
         })
     }
 
@@ -1209,9 +1257,11 @@ impl Catalog {
         parse: impl FnOnce(&Value) -> Result<T, AppleJsonError> + Send + 'static,
     ) -> Result<Pending<T>, CatalogError> {
         let (tx, rx): (SyncSender<Result<T, CatalogError>>, _) = mpsc::sync_channel(1);
+        let answered = Arc::clone(&self.shared.answered);
         let complete: Complete = Box::new(move |outcome| {
             let result = outcome.and_then(|data| parse(data).map_err(|_| CatalogError::Decode));
             let _ = tx.try_send(result);
+            answered();
         });
         // The state stays locked from the cap check until the request is registered, so the drain thread cannot see the
         // answer to a command before the catalog knows it is waiting for it.

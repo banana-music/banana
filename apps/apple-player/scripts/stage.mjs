@@ -18,7 +18,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const APP_FILES = [
   'main.js', 'preload.js', 'popup-preload.js', 'package.json',
   'lib/allowlist.js', 'lib/cdm.js', 'lib/guard.js', 'lib/ndjson.js', 'lib/protocol.js', 'lib/ratelimit.js', 'lib/switches.js', 'lib/webtoken.js',
-  'web/controller.js', 'web/index.html', 'web/player.js',
+  'web/controller.js', 'web/equalizer.js', 'web/index.html', 'web/player.js',
 ];
 /** The packaged program. `PROGRAM` in crates/banana-apple/src/integrity.rs is the same name. */
 export const PROGRAM = 'BananaMusicPlayer.exe';

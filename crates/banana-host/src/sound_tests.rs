@@ -4,7 +4,7 @@
 use super::*;
 use banana_core::ids::EntryId;
 use banana_core::player::PlayerReport;
-use banana_core::sound::{EqPreset, LoudnessSource, Normalization, SoundSettings};
+use banana_core::sound::{AppleEqualizer, EqPreset, LoudnessSource, Normalization, SoundSettings};
 use banana_playback::{EngineError, EngineKind};
 use std::sync::{Arc, Mutex};
 
@@ -169,6 +169,7 @@ fn saved_choices_reach_the_engine_at_startup_without_being_saved_again() {
         eq_on: true,
         preset: EqPreset::Custom,
         custom: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        apple_eq: AppleEqualizer::On,
         normalization: Normalization::Track,
         crossfade: true,
         crossfade_secs: 9,
@@ -221,8 +222,16 @@ fn the_choices_are_refused_while_soundcloud_plays_and_the_page_is_told_why() {
 }
 
 #[test]
-fn the_choices_are_refused_while_apple_music_plays() {
+fn the_choices_are_refused_while_apple_music_plays_and_the_listener_said_no() {
     let (mut router, shared) = router();
+    router.set_preferences(Preferences {
+        sound: SoundSettings {
+            apple_eq: AppleEqualizer::Off,
+            ..SoundSettings::default()
+        },
+        ..Preferences::default()
+    });
+    let before = shared.lock().unwrap().sound.len();
     router.apple.active = Some(EntryId::from_raw(2));
     let answer = set(&mut router, rock());
     assert!(matches!(
@@ -233,7 +242,7 @@ fn the_choices_are_refused_while_apple_music_plays() {
     ));
     assert_eq!(sound_of(&answer).lock, Some(SoundLock::Apple));
     assert!(router.take_prefs_to_save().is_none());
-    assert!(shared.lock().unwrap().sound.is_empty());
+    assert_eq!(shared.lock().unwrap().sound.len(), before);
 }
 
 #[test]
@@ -472,4 +481,74 @@ fn a_change_that_touches_the_equalizer_is_refused_whole_while_a_streaming_song_p
     assert!(!sound_of(&answer).crossfade);
     assert!(router.take_prefs_to_save().is_none());
     assert!(shared.lock().unwrap().sound.is_empty());
+}
+
+fn curves(router: &mut Router) -> Vec<banana_core::sound::Steps> {
+    let curve = |request| match request {
+        AppleRequest::Equalizer(steps) => Some(steps),
+        _ => None,
+    };
+    let requests = router.take_apple_requests();
+    requests.into_iter().filter_map(curve).collect()
+}
+
+#[test]
+fn apple_music_gets_the_equalizer_only_after_the_listener_said_yes_and_the_answer_is_saved() {
+    let bass = EqPreset::BassBoost.steps().unwrap();
+    let (mut router, _) = router();
+    assert!(router.enable_apple());
+    router.apple.active = Some(EntryId::from_raw(1));
+    let change = SoundChange {
+        eq_on: Some(true),
+        preset: Some(EqPreset::BassBoost),
+        ..SoundChange::default()
+    };
+    let answer = set(&mut router, change);
+    assert!(
+        sound_of(&answer).eq_on,
+        "not asked yet, so nothing is locked"
+    );
+    assert_eq!(sound_of(&answer).apple_eq, AppleEqualizer::Ask);
+    assert!(curves(&mut router).is_empty());
+
+    let say = |router: &mut Router, yes| {
+        let apple_eq = Some(yes);
+        set(
+            router,
+            SoundChange {
+                apple_eq,
+                ..SoundChange::default()
+            },
+        )
+    };
+    assert_eq!(
+        sound_of(&say(&mut router, true)).apple_eq,
+        AppleEqualizer::On
+    );
+    assert_eq!(curves(&mut router), [bass]);
+    let saved = router.take_prefs_to_save().expect("saved");
+    assert_eq!(saved.sound.apple_eq, AppleEqualizer::On);
+
+    say(&mut router, false);
+    assert_eq!(curves(&mut router), [[0; 10]], "and taken back at once");
+    let refused = set(&mut router, change);
+    assert!(matches!(
+        refused[0],
+        Outbound::Error {
+            code: IpcError::NotAllowed
+        }
+    ));
+    say(&mut router, true);
+    assert_eq!(
+        curves(&mut router),
+        [bass],
+        "the answer can be changed while the song plays"
+    );
+
+    // The next start: the saved answer reaches the player without a question.
+    let (mut next, _) = self::router();
+    next.set_preferences(saved);
+    assert!(curves(&mut next).is_empty(), "no Apple route yet");
+    assert!(next.enable_apple());
+    assert_eq!(curves(&mut next), [bass]);
 }
