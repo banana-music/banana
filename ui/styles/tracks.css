@@ -103,7 +103,8 @@
 @keyframes pbBurst{0%{opacity:1;transform:translate(0,0) scale(1)}100%{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.3)}}
 .heart[aria-pressed="true"]{color:var(--accent)}
 .heart[aria-pressed="true"] svg{fill:currentColor}
-:root.light .heart[aria-pressed="true"]{color:#C99A00}
+:root.light .heart[aria-pressed="true"]{color:#9C7700}
+:root.light .fs .heart[aria-pressed="true"]{color:#C99A00}
 .empty{padding:56px 0;text-align:center;color:var(--text2)}
 .empty h2{font-size:22px;color:var(--text);margin-bottom:8px}
 .empty p+p{margin-top:6px}
