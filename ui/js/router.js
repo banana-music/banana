@@ -16,7 +16,11 @@ function activeKey() {
  if (!a || !a.dataset || typeof v.contains !== 'function' || !v.contains(a)) return null;
  return a.dataset.fk || null;
 }
+/* Full screen covers the pages, so it closes when the listener goes to one (it registers here). */
+var leaving; // var, and no value: full screen registers while the modules that import each other are still loading
+export function onLeavingForPage(f) { leaving = f; }
 export function go(r, opts = {}) {
+ if (!opts.replace && leaving) leaving();
  if (JSON.stringify(r) === JSON.stringify(route)) { $('#main').scrollTo({top: 0}); return; }
  if (!opts.replace) { backStack.push({route, scroll: $('#main').scrollTop, focus: activeKey(), rows: rowDepths()}); fwdStack.length = 0; }
  useRowDepths();
