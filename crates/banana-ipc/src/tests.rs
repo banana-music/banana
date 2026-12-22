@@ -1711,6 +1711,9 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "favorite", "item": album}),
         json!({"action": "favorite", "item": {"provider": "appleMusic", "namespace": "catalog", "kind": "playlist", "id": "d6"}}),
         json!({"action": "favoriteArtist", "artist": "5765"}),
+        json!({"action": "unfavoriteSong", "song": "9001"}),
+        json!({"action": "unfavorite", "item": album}),
+        json!({"action": "unfavoriteArtist", "artist": "5765"}),
     ] {
         assert!(
             matches!(
@@ -1740,6 +1743,14 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "favorite", "item": album, "remove": true}),
         json!({"action": "favoriteArtist", "artist": "../1"}),
         json!({"action": "favoriteArtist", "artist": ""}),
+        json!({"action": "unfavoriteSong"}),
+        json!({"action": "unfavoriteSong", "song": ""}),
+        json!({"action": "unfavoriteSong", "song": "9001,9002"}),
+        json!({"action": "unfavoriteSong", "song": ["9001"]}),
+        json!({"action": "unfavoriteSong", "songs": ["9001"]}),
+        json!({"action": "unfavorite", "item": playlist}),
+        json!({"action": "unfavorite", "item": "9001"}),
+        json!({"action": "unfavoriteArtist", "artist": "../1"}),
     ] {
         assert!(write(payload.clone()).is_err(), "{payload}");
     }
@@ -2003,6 +2014,7 @@ fn apple_outbound_messages_have_exact_json() {
     }
     for (result, wire) in [
         (AppleFavoriteResult::Added, "added"),
+        (AppleFavoriteResult::Removed, "removed"),
         (AppleFavoriteResult::Refused, "refused"),
         (AppleFavoriteResult::AppleBusy, "appleBusy"),
         (AppleFavoriteResult::AppleUnavailable, "appleUnavailable"),

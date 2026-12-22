@@ -203,6 +203,7 @@ impl Router {
                     .or_else(|| match write {
                         // Only an artist this router handed to the page, as when the page opens one.
                         AppleLibraryWrite::FavoriteArtist { artist }
+                        | AppleLibraryWrite::UnfavoriteArtist { artist }
                             if !CatalogId::new(artist.as_str())
                                 .is_ok_and(|id| self.apple.artists.contains(&id)) =>
                         {

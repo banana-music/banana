@@ -61,6 +61,28 @@ test('each library write is one POST that the helper builds itself', async () =>
   }
 });
 
+test('favoriteRemove is the only DELETE, one item at a time, and never sent again', async () => {
+  for (const [type, id] of [['songs', '1440857781'], ['albums', '9'], ['playlists', 'pl.u-1'], ['artists', '5765']]) {
+    const t = await writer(() => ({ data: undefined }));
+    await t.ctl.handleCommand({ id: 9, op: 'favoriteRemove', payload: { type, id } });
+    assert.deepEqual(t.api, [['/v1/me/favorites', { ['ids[' + type + ']']: id }, { fetchOptions: { method: 'DELETE' } }]]);
+    assert.deepEqual(t.sent, [{ op: 'apiResult', payload: { ok: true, data: {} }, replyTo: 9 }]);
+  }
+  const failing = await writer(() => { throw Object.assign(new Error('x'), { data: { status: 403 } }); });
+  await failing.ctl.handleCommand({ id: 9, op: 'favoriteRemove', payload: { type: 'songs', id: '1' } });
+  assert.equal(failing.api.length, 1);
+  assert.equal(failing.sent[0].payload.status, 403);
+  const t = await writer(() => ({}));
+  for (const payload of [{ type: 'songs' }, { type: 'songs', id: '1,2' }, { type: 'stations', id: '1' }, { type: 'songs', id: ['1'] }, { type: 'songs', id: '1', method: 'POST' }, null]) {
+    await t.ctl.handleCommand({ id: 9, op: 'favoriteRemove', payload });
+    assert.equal(t.sent.at(-1).payload.code, 'bad-payload', JSON.stringify(payload));
+  }
+  t.music.isAuthorized = false;
+  await t.ctl.handleCommand({ id: 9, op: 'favoriteRemove', payload: { type: 'songs', id: '1' } });
+  assert.equal(t.sent.at(-1).payload.status, 401);
+  assert.equal(t.api.length, 0);
+});
+
 test('a library write needs a sign-in and a valid payload, and is sent once', async () => {
   const good = { playlistAdd: { id: 'p.a', songs: ['1'] }, playlistCreate: { name: 'Mine', songs: [] }, libraryAdd: { type: 'songs', ids: ['1'] } };
   for (const [op, payload] of Object.entries(good)) {

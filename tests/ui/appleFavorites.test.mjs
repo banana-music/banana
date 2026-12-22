@@ -1,6 +1,6 @@
 // Likes of Apple songs that also go to Apple Music: what a click sends, how a refusal takes the like back, and what is
 // never sent. The host here is a fake that keeps the page's messages; nothing talks to Apple.
-import { test, mock } from 'node:test';
+import { afterEach, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { installEnv } from './env.mjs';
 
@@ -9,7 +9,7 @@ const { onBridge } = await import('../../ui/js/host.js');
 const { KEY, Lib, flushSave, song, store } = await import('../../ui/js/state.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { toggleLike, setLiked } = await import('../../ui/js/actions.js');
-const { FAV, FAVORITE_GAP_MS, FAVORITE_TIMEOUT_MS, FAVORITES_WAITING, likesGoToApple, resetFavorites, sendLikes } = await import('../../ui/js/appleFavorites.js');
+const { FAV, FAVORITE_GAP_MS, FAVORITE_TIMEOUT_MS, FAVORITES_WAITING, likesGoToApple, likeAgain, resetFavorites, sendLikes, sendUnlikes, unlikesGoToApple } = await import('../../ui/js/appleFavorites.js');
 const { streamedLikeLabel } = await import('../../ui/js/views/shared.js');
 const { WIRE, cleanFavorite } = await import('../../ui/js/logic/appleWire.js');
 
@@ -17,6 +17,8 @@ const toastEl = env.el('#toast');
 let sent = [], nextId = 40;
 const status = state => onBridge({ op: 'appleStatus', payload: { state } });
 const answer = (result, request = nextId) => onBridge({ op: 'appleFavorite', payload: { request, result } });
+const answerUnlike = (result, request = nextId) => onBridge({ op: 'appleLibraryWrite', payload: { request, result } });
+const gone = n => ({ action: 'unfavoriteSong', song: String(n) });
 const apple = n => appleTrackId({ identity: { catalog: String(n) }, title: 'Song ' + n, artist: 'Band', album: 'Album', durationMs: 180000 });
 const liked = n => !!store.appleLikes[String(n)];
 const saved = () => { flushSave(); return JSON.parse(localStorage.getItem(KEY)).appleLikes; };
@@ -27,9 +29,29 @@ const setup = (state = 'connected') => {
  toastEl.innerHTML = '';
  toastEl._undo = undefined;
  window.banana.appleFavorite = payload => { sent.push(payload); return ++nextId; };
+ window.banana.appleLibraryWrite = window.banana.appleFavorite;
  status(state);
 };
 const text = () => toastEl.innerHTML;
+// The pause before the next song must not run on into a test with a clock of its own.
+afterEach(resetFavorites);
+// A clock of its own instead of node's: there, clearing a handle left from an earlier test can cancel a timer of this one.
+const withTimers = run => {
+ const { setTimeout: set, clearTimeout: clear } = globalThis, due = new Map();
+ let now = 0, id = 1e9;
+ globalThis.setTimeout = (call, ms = 0) => { due.set(++id, { call, at: now + ms }); return id; };
+ globalThis.clearTimeout = handle => { if (!due.delete(handle)) clear(handle); };
+ const tick = ms => {
+  const end = now + ms;
+  for (;;) {
+   const [handle, timer] = [...due].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0] || [];
+   if (!timer) break;
+   due.delete(handle); now = timer.at; timer.call();
+  }
+  now = end;
+ };
+ try { run(tick); } finally { resetFavorites(); Object.assign(globalThis, { setTimeout: set, clearTimeout: clear }); }
+};
 
 test('a click on the heart shows the like at once and asks Apple Music for that song once', () => {
  setup();
@@ -104,15 +126,216 @@ test('losing the connection keeps the likes in Banana and drops what was waiting
  assert.equal(sent.length, 1);
 });
 
-test('an unlike sends nothing and says that Apple Music keeps its favorite', () => {
+test('an unlike leaves Banana at once, asks Apple Music once, and Undo adds the song again in both', () => {
+ withTimers(tick => {
+  setup();
+  const id = apple(9001);
+  toggleLike(id);
+  answer('added');
+  tick(FAVORITE_GAP_MS);
+  toggleLike(id);
+  assert.equal(liked(9001), false);
+  assert.match(text(), /Removed from Liked songs. Asking Apple Music too/);
+  assert.deepEqual(sent, [{ song: '9001' }, gone(9001)]);
+  answer('added');
+  assert.equal(FAV.sent.on, false, 'an answer to a like is not one to an unlike');
+  answerUnlike('removed');
+  assert.match(text(), /Removed from Liked songs and your Apple Music favorites.*Undo/);
+  toastEl._undo();
+  assert.equal(liked(9001), true);
+  tick(FAVORITE_GAP_MS);
+  assert.deepEqual(sent.slice(2), [{ song: '9001' }]);
+  answer('added');
+  assert.match(text(), /your Apple Music favorites/);
+ });
+});
+
+test('whatever Apple answers, the song stays unliked in Banana and the message says what Apple did', () => {
+ for (const [result, words, button] of [
+  ['refused', /did not accept the change, so your favorites there stay as they are/, 'Undo'], ['appleBusy', /in Banana only. Apple Music is busy/, 'Try again'],
+  ['unconfirmed', /did not confirm it/, 'Try again'], ['added', /did not confirm it/, 'Try again'], ['appleUnavailable', /in Banana only. Apple Music isn/, 'Undo'],
+  ['notListed', /in Banana only. If it is an Apple Music favorite, remove it there too/, 'Undo']
+ ]) {
+  setup();
+  const id = apple(9001);
+  setLiked(id, true);
+  toggleLike(id);
+  answerUnlike(result);
+  assert.equal(liked(9001), false, result);
+  assert.equal(saved()['9001'], undefined);
+  assert.match(text(), words, result);
+  assert.ok(text().includes('>' + button + '<'), result);
+  assert.equal(sent.length, 1, 'never sent again by itself');
+  toastEl._undo();
+  if (button === 'Undo') {
+   assert.equal(liked(9001), true);
+   assert.equal(sent.length, 1, 'Apple changed nothing, so Undo asks for nothing');
+  } else {
+   assert.equal(liked(9001), false);
+   assert.deepEqual(sent, [gone(9001), gone(9001)]);
+  }
+ }
+});
+
+test('clicks on one heart in a row reach Apple Music in order, and one that was overtaken is not sent', () => {
+ withTimers(tick => {
+  setup();
+  const [first, id] = [9001, 9002].map(apple);
+  toggleLike(first);
+  toggleLike(id);
+  toggleLike(id);
+  answer('added');
+  tick(FAVORITE_GAP_MS);
+  assert.deepEqual(sent, [{ song: '9001' }, gone(9002)], 'the like never left; Apple may still have the song from before');
+  answerUnlike('removed');
+  tick(FAVORITE_GAP_MS);
+  assert.equal(FAV.waiting.length, 0);
+  toggleLike(id);
+  toggleLike(id);
+  toggleLike(id);
+  assert.equal(liked(9002), true);
+  answer('added');
+  tick(FAVORITE_GAP_MS);
+  assert.deepEqual(sent.slice(2), [{ song: '9002' }, { song: '9002' }], 'the unlike in between was taken back before it left');
+ });
+});
+
+test('several unlikes go one after another, one message sums them up, and Undo asks only for what Apple removed', () => {
+ withTimers(tick => {
+  setup();
+  const ids = [9001, 9002, 9003].map(apple);
+  for (const id of ids) setLiked(id, true);
+  for (const id of ids) setLiked(id, false);
+  let drawn = 0;
+  sendUnlikes(ids, { after: () => drawn++ });
+  answerUnlike('removed');
+  tick(FAVORITE_GAP_MS);
+  answerUnlike('refused');
+  tick(FAVORITE_GAP_MS);
+  assert.equal(text(), '');
+  answerUnlike('removed');
+  assert.deepEqual(sent, [gone(9001), gone(9002), gone(9003)]);
+  assert.match(text(), /did not accept the change for 1 song/);
+  toastEl._undo();
+  assert.equal(drawn, 1);
+  assert.deepEqual([9001, 9002, 9003].map(liked), [true, true, true]);
+  for (let i = 0; i < 3; i++) { tick(FAVORITE_GAP_MS); answer('added'); }
+  assert.deepEqual(sent.slice(3), [{ song: '9001' }, { song: '9003' }]);
+ });
+});
+
+test('an unlike while Try again of its like is waiting still reaches Apple Music', () => {
+ withTimers(tick => {
+  setup();
+  const [first, id] = [9001, 9002].map(apple);
+  toggleLike(id);
+  answer('unconfirmed');
+  const again = toastEl._undo;
+  tick(FAVORITE_GAP_MS);
+  toggleLike(first);
+  again();
+  toggleLike(id);
+  answer('added');
+  tick(FAVORITE_GAP_MS);
+  assert.deepEqual(sent, [{ song: '9002' }, { song: '9001' }, gone(9002)]);
+ });
+});
+
+test('Undo of a like removes only what went to Apple Music', () => {
+ withTimers(tick => {
+  setup();
+  const ids = [9001, 9002].map(apple);
+  for (const id of ids) setLiked(id, true);
+  sendLikes(ids, { quiet: true });
+  for (const id of ids) setLiked(id, false);
+  sendUnlikes(ids, { undo: true });
+  answer('added');
+  tick(FAVORITE_GAP_MS);
+  answerUnlike('removed');
+  tick(FAVORITE_GAP_MS);
+  assert.deepEqual(sent, [{ song: '9001' }, gone(9001)]);
+  assert.equal(FAV.waiting.length, 0);
+ });
+});
+
+test('Undo before an unlike was sent leaves the favorite at Apple alone', () => {
+ withTimers(tick => {
+  setup();
+  const ids = [9001, 9002].map(apple);
+  for (const id of ids) setLiked(id, true);
+  for (const id of ids) setLiked(id, false);
+  const group = sendUnlikes(ids);
+  likeAgain(ids, group);
+  answerUnlike('removed');
+  tick(FAVORITE_GAP_MS);
+  answer('added');
+  tick(FAVORITE_GAP_MS);
+  assert.deepEqual(sent, [gone(9001), { song: '9001' }]);
+  assert.deepEqual([9001, 9002].map(liked), [true, true]);
+ });
+});
+
+test('unlikes never reach the next sign-in, and an old Undo or Try again sends nothing there', () => {
+ withTimers(tick => {
+  for (const lost of ['signedOut', 'recovering']) {
+   setup();
+   const ids = [9001, 9002].map(apple);
+   for (const id of ids) setLiked(id, true);
+   for (const id of ids) setLiked(id, false);
+   sendUnlikes(ids);
+   status(lost);
+   assert.match(text(), /did not confirm 1 song/);
+   assert.doesNotMatch(text(), /Try again/);
+   status('connected');
+   tick(FAVORITE_TIMEOUT_MS * 2);
+   assert.deepEqual(sent, [gone(9001)], lost);
+  }
+  for (const [result, back] of [['removed', true], ['unconfirmed', false]]) {
+   setup();
+   setLiked(apple(9001), true);
+   toggleLike(apple(9001));
+   answerUnlike(result);
+   const old = toastEl._undo;
+   status('signedOut');
+   status('connected');
+   old();
+   assert.equal(liked(9001), back);
+   assert.equal(sent.length, 1, result);
+  }
+ });
+});
+
+test('nothing but a click takes a favorite back: not setLiked, a refusal, a sign-out, an emptied list or a new connection', () => {
  setup();
  const id = apple(9001);
  toggleLike(id);
- answer('added');
- toggleLike(id);
+ answer('refused');
  assert.equal(liked(9001), false);
- assert.match(text(), /Apple Music keeps its own favorite/);
- assert.equal(sent.length, 1);
+ setLiked(id, true);
+ setLiked(id, false);
+ store.appleLikes['9002'] = { catalog: '9002', title: 'Song', artist: '', album: '', durationMs: 0, likedAt: 1 };
+ delete store.appleLikes['9002'];
+ status('signedOut');
+ status('connected');
+ assert.deepEqual(sent, [{ song: '9001' }]);
+ assert.equal(FAV.waiting.length, 0);
+ assert.equal(sendUnlikes([]), null);
+ setLiked(id, true);
+ assert.equal(sendUnlikes([id]), null, 'a song that is still liked is never removed');
+});
+
+test('without a connection, or without the host message, an unlike stays in Banana as before', () => {
+ setup('signedOut');
+ setLiked(apple(9001), true);
+ toggleLike(apple(9001));
+ assert.match(text(), /Removed from Liked songs</);
+ setup();
+ window.banana.appleLibraryWrite = undefined;
+ setLiked(apple(9001), true);
+ toggleLike(apple(9001));
+ assert.equal(liked(9001), false);
+ assert.match(text(), /Removed from Liked songs</);
+ assert.deepEqual(sent, []);
 });
 
 test('a like that was changed while Apple answered is left as the listener made it', () => {
@@ -163,6 +386,19 @@ test('a rate limit stops the rest of the songs instead of asking for each', () =
  toastEl._undo();
  assert.deepEqual([9001, 9002, 9003].map(liked), [true, true, true]);
  assert.equal(sent.length, 1);
+});
+
+test('a refused like does not hide that later ones were not confirmed', () => {
+ withTimers(tick => {
+  setup();
+  const ids = [9001, 9002, 9003].map(apple);
+  for (const id of ids) setLiked(id, true);
+  sendLikes(ids);
+  answer('refused');
+  tick(FAVORITE_GAP_MS);
+  answer('unconfirmed');
+  assert.match(text(), /1 song could not be liked.*2 other songs are liked in Banana, but not confirmed by Apple Music.*Keep in Banana/);
+ });
 });
 
 test('a song without an answer stops the ones behind it', () => {
@@ -295,8 +531,10 @@ test('the heart says where a like goes', () => {
  setup();
  const s = song(apple(9001));
  assert.equal(streamedLikeLabel(s, false), 'Like Song 9001 in Banana and on Apple Music');
- assert.equal(streamedLikeLabel(s, true), 'Unlike Song 9001 in Banana');
+ assert.equal(streamedLikeLabel(s, true), 'Unlike Song 9001 in Banana and on Apple Music');
  status('signedOut');
+ assert.equal(streamedLikeLabel(s, true), 'Unlike Song 9001 in Banana');
+ assert.equal(unlikesGoToApple(s), false);
  assert.equal(streamedLikeLabel(s, false), 'Like Song 9001 in Banana');
 });
 

@@ -212,8 +212,13 @@ export function cleanMixFailed(p) {
                                                                     1 to 100 catalog ids the host gave the page
      appleLibraryWrite {action: 'newPlaylist', name, songs}         songs may be empty
      appleLibraryWrite {action: 'saveSongs', songs}
-     appleLibraryWrite {action: 'saveAlbum', album}                 album is the reference of a catalog album card */
-export const FAVORITE_RESULTS = ['added', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
+     appleLibraryWrite {action: 'saveAlbum', album}                 album is the reference of a catalog album card
+     appleLibraryWrite {action: 'favorite', item}                   item is the reference of a catalog album or playlist card
+     appleLibraryWrite {action: 'favoriteArtist', artist}           the catalog id of an artist the host gave the page
+     appleLibraryWrite {action: 'unfavoriteSong', song}             these three take a favorite back, only for a click
+     appleLibraryWrite {action: 'unfavorite', item}
+     appleLibraryWrite {action: 'unfavoriteArtist', artist} */
+export const FAVORITE_RESULTS = ['added', 'removed', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
 export function cleanFavorite(p) {
  if (!record(p) || !u32(p.request)) return null;
  return {request: p.request, result: FAVORITE_RESULTS.includes(p.result) ? p.result : 'unconfirmed'};

@@ -247,29 +247,34 @@ fn a_like_does_not_wait_for_the_end_of_a_playlist_but_the_next_addition_does() {
     assert_eq!(sent(&rig).len(), 2);
 }
 
+/// The references of a catalog album and a catalog playlist, from the cards on Home.
+fn catalog_cards(rig: &mut Rig) -> (ResourceRef, ResourceRef) {
+    let out = read(rig, 201, req(AppleBrowseView::Recommendations));
+    let page = page_for(&out, 201).expect("recommendations");
+    let AppleBrowseItem::Shelf(shelf) = &page.4[0] else {
+        panic!("a shelf");
+    };
+    let of = |kind: ResourceKind| {
+        shelf
+            .items
+            .iter()
+            .find_map(|item| match item {
+                AppleBrowseItem::Card(card) if card.reference.kind == kind => {
+                    Some(card.reference.clone())
+                }
+                _ => None,
+            })
+            .expect("a card of this kind")
+    };
+    (of(ResourceKind::Album), of(ResourceKind::Playlist))
+}
+
 /// The album and the playlist go by the reference of their card, the artist by its id. Without an answer nothing is sent again.
 #[test]
 fn albums_playlists_and_artists_become_favorites_once() {
     for (silent, result) in [(false, Told::Added), (true, Told::Unconfirmed)] {
         let mut rig = signed_in(Duration::from_millis(200), &["1"]);
-        let out = read(&mut rig, 201, req(AppleBrowseView::Recommendations));
-        let page = page_for(&out, 201).expect("recommendations");
-        let AppleBrowseItem::Shelf(shelf) = &page.4[0] else {
-            panic!("a shelf");
-        };
-        let of = |kind: ResourceKind| {
-            shelf
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    AppleBrowseItem::Card(card) if card.reference.kind == kind => {
-                        Some(card.reference.clone())
-                    }
-                    _ => None,
-                })
-                .expect("a card of this kind")
-        };
-        let (album, playlist) = (of(ResourceKind::Album), of(ResourceKind::Playlist));
+        let (album, playlist) = catalog_cards(&mut rig);
         let own = card(&mut rig, 202, "Mine").reference;
         rig.link.0.lock().unwrap().write_silent = silent;
         let favorite = |item: &ResourceRef| Ask::Favorite { item: item.clone() };
@@ -308,4 +313,95 @@ fn albums_playlists_and_artists_become_favorites_once() {
         assert_eq!(sent[1].2, ["pl.1"]);
         assert_eq!(sent[2].2, ["5765"]);
     }
+}
+
+#[test]
+fn a_favorite_is_taken_back_once_whatever_it_is() {
+    let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+    let (album, playlist) = catalog_cards(&mut rig);
+    let own = card(&mut rig, 202, "Mine").reference;
+    let mut unknown = album.clone();
+    unknown.id = "d99999".into();
+    let item = |item: ResourceRef| Ask::Unfavorite { item };
+    for (request, write, result) in [
+        (6, Ask::UnfavoriteSong { song: "101".into() }, Told::Removed),
+        (7, item(album), Told::Removed),
+        (8, item(playlist), Told::Removed),
+        (
+            9,
+            Ask::UnfavoriteArtist {
+                artist: "5765".into(),
+            },
+            Told::Removed,
+        ),
+        (10, item(own), Told::Refused),
+        (11, item(unknown), Told::NotListed),
+    ] {
+        assert_eq!(told(&ask(&mut rig, request, write)), [(request, result)]);
+    }
+    rig.drain(Duration::from_millis(60));
+    let sent = sent(&rig);
+    let kinds: Vec<_> = sent
+        .iter()
+        .map(|(op, kind, _)| (*op, kind.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("unfavorite", "Song"),
+            ("unfavorite", "Album"),
+            ("unfavorite", "Playlist"),
+            ("unfavorite", "Artist")
+        ]
+    );
+    assert_eq!(sent[0].2, ["101"]);
+    assert_eq!(sent[2].2, ["pl.1"]);
+}
+
+/// A refusal is told as one. After an unclear answer a song is looked up once, and nothing is sent a second time.
+#[test]
+fn an_unclear_unlike_is_checked_once_and_never_sent_again() {
+    for (reply, kept, expected, checks) in [
+        (Some(404), Some(true), Told::Refused, 0),
+        (Some(429), Some(true), Told::AppleBusy, 0),
+        (Some(500), Some(false), Told::Removed, 1),
+        (Some(500), Some(true), Told::Unconfirmed, 1),
+        (Some(0), None, Told::Unconfirmed, 1),
+    ] {
+        let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.write_replies.push_back(reply);
+            a.in_favorites = kept;
+        }
+        let out = ask(&mut rig, 7, Ask::UnfavoriteSong { song: "101".into() });
+        assert_eq!(told(&out), [(7, expected)], "{reply:?} {kept:?}");
+        rig.drain(Duration::from_millis(60));
+        assert_eq!(sent(&rig).len(), 1);
+        assert_eq!(rig.link.0.lock().unwrap().favorite_checks, checks);
+    }
+}
+
+/// Like, then unlike before Apple answered: Apple gets both, in the order of the clicks.
+#[test]
+fn an_unlike_waits_for_the_like_before_it() {
+    let mut rig = signed_in(Duration::from_millis(200), &["1"]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.favorite_silent = true;
+        a.in_favorites = Some(true);
+    }
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::Favorite {
+        request: 7,
+        song: CatalogId::new("101").expect("id"),
+    }]));
+    let write = Ask::UnfavoriteSong { song: "101".into() };
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+        request: 8,
+        write,
+    }]));
+    assert!(sent(&rig).is_empty(), "the like has no answer yet");
+    let out = rig.until(|seen| !told(seen).is_empty());
+    assert_eq!(told(&out), [(8, Told::Removed)]);
+    assert_eq!(sent(&rig).len(), 1);
 }

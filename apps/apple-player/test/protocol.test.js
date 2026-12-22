@@ -17,6 +17,7 @@ test('every START-HERE command parses with a valid payload', () => {
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
+    favoriteRemove: { type: 'songs', id: '1440857781' },
     playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
     playlistCreate: { name: 'Road trip', songs: [] },
     libraryAdd: { type: 'albums', ids: ['1440857780'] },
@@ -102,8 +103,8 @@ test('apiRequest is GET-style catalog and library reads only', () => {
   assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
 });
 
-test('favoriteAdd takes one catalog id of a listed type and nothing else', () => {
-  const ok = (payload) => P.parseCommand(cmd('favoriteAdd', payload)).ok;
+for (const op of ['favoriteAdd', 'favoriteRemove']) test(op + ' takes one catalog id of a listed type and nothing else', () => {
+  const ok = (payload) => P.parseCommand(cmd(op, payload)).ok;
   assert.equal(ok({ type: 'songs', id: '1440857781' }), true);
   assert.deepEqual(P.FAVORITE_TYPES, ['songs', 'albums', 'playlists', 'artists']);
   for (const type of P.FAVORITE_TYPES) assert.equal(ok({ type, id: 'pl.u-1' }), true, type);

@@ -17,8 +17,8 @@
 //! * **Only approved reads exist.** The legacy builders make `/v1/me/storefront`, the library fingerprint and
 //!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
-//! * **The writes are [`Catalog::favorite_song`], [`Catalog::add_to_playlist`], [`Catalog::new_playlist`] and
-//!   [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second time.
+//! * **The writes are [`Catalog::favorite`], [`Catalog::unfavorite`], [`Catalog::add_to_playlist`],
+//!   [`Catalog::new_playlist`] and [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second time.
 //!
 //! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
 //! [`CatalogError::Stopped`] and drops the link.
@@ -431,6 +431,22 @@ impl Catalog {
     ) -> Result<Pending<()>, CatalogError> {
         self.submit_command(
             Command::FavoriteAdd {
+                kind,
+                id: id.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// Takes one catalog item out of the listener's Apple Music favorites (`DELETE /v1/me/favorites`). Only ever for a click
+    /// on Unlike, Unfollow or the like. Apple does not document this request.
+    pub fn unfavorite(
+        &self,
+        kind: FavoriteKind,
+        id: &CatalogId,
+    ) -> Result<Pending<()>, CatalogError> {
+        self.submit_command(
+            Command::FavoriteRemove {
                 kind,
                 id: id.as_str().to_owned(),
             },

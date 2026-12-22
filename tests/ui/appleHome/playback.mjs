@@ -70,7 +70,7 @@ test('Apple song cards carry the shared Banana heart, uploads and album cards ha
     assert.equal(JSON.parse(localStorage.getItem('banana.ui.v1')).appleLikes.c2.title, 'Song 2', 'and saved on this PC');
     renderView({ keepFocus: true });
     html = view();
-    assert.match(html, /<button class="heart cardheart" data-act="like" data-id="[^"]+" data-like-key="apple:c2" aria-pressed="true" aria-label="Unlike Song 2 in Banana">/);
+    assert.match(html, /<button class="heart cardheart" data-act="like" data-id="[^"]+" data-like-key="apple:c2" aria-pressed="true" aria-label="Unlike Song 2 in Banana( and on Apple Music)?">/);
     toggleLike(id);
     renderView({ keepFocus: true });
     assert.match(view(), /data-like-key="apple:c2" aria-pressed="false" aria-label="Like Song 2 in Banana and on Apple Music"/);

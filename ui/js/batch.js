@@ -1,6 +1,6 @@
 import {isSongPlayable} from './providers.js';
 import {addSongsToPlaylist, addedText, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
-import {sendLikes} from './appleFavorites.js';
+import {likeAgain, likeSession, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {applePlaylistItems, appleWritable} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
@@ -89,18 +89,26 @@ export function queueSelected() {
  if (!k.play.length) return;
  A.addToQueue(k.play);
 }
-/* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was. */
+/* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was,
+   on Apple Music too for the songs that went there. */
 export function likeSelected() {
  const k = selectionInfo();
  if (!k.like.length) return;
- const on = !k.like.every(isLikedSong), was = new Map(k.like.map(id => [id, isLikedSong(id)]));
+ const on = !k.like.every(isLikedSong);
  const changed = k.like.filter(id => setLiked(id, on, {render: false}));
  // Apple's yes says nothing more, so this message keeps its Undo; a refusal has its own.
- const asked = on && sendLikes(changed, {quiet: true}) > 0;
- if (route.name === 'liked') renderView({keepFocus: true});
- drawBar();
- const words = plural(changed.length || k.like.length, 'song', 'songs');
- toast((on ? 'Liked ' : 'Unliked ') + words + (asked ? '. Asking Apple Music too.' : ''), () => { for (const [id, w] of was) setLiked(id, w, {render: false}); if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); });
+ const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); };
+ const asked = on ? sendLikes(changed, {quiet: true}) > 0 : sendUnlikes(changed, {after: redraw});
+ redraw();
+ const words = plural(changed.length || k.like.length, 'song', 'songs'), session = likeSession();
+ toast((on ? 'Liked ' : 'Unliked ') + words + (asked ? '. Asking Apple Music too.' : ''), () => {
+  if (!on) likeAgain(changed, asked);
+  else {
+   const back = changed.filter(id => setLiked(id, false, {render: false}));
+   if (asked && session === likeSession()) sendUnlikes(back, {after: redraw, undo: true});
+  }
+  redraw();
+ });
 }
 export function addSelectedToPlaylist(plId) {
  const k = selectionInfo();
@@ -142,8 +150,10 @@ export function removeSelected() {
   const was = selectionInfo().like.filter(isLikedSong);
   if (!was.length) return false;
   for (const id of was) setLiked(id, false, {render: false});
+  const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); };
+  const asked = sendUnlikes(was, {after: redraw});
   finishRemove();
-  toast('Removed ' + plural(was.length, 'song', 'songs') + ' from Liked songs', () => { for (const id of was) setLiked(id, true, {render: false}); renderView({keepFocus: true}); });
+  toast('Removed ' + plural(was.length, 'song', 'songs') + ' from Liked songs' + (asked ? '. Asking Apple Music too.' : ''), () => { likeAgain(was, asked); redraw(); });
   return true;
  }
  if (kind === 'library') {

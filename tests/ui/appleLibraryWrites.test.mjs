@@ -6,8 +6,9 @@ import {
   env, AB, Lib, browses, card, connectApple, lastId, onBridge, page, ref, sentLog, song, songRow, status, wire
 } from './appleLibrary/fixture.mjs';
 
-const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, appleWritable, applePlaylistItems, createApplePlaylist, editableApplePlaylists, favoriteOnApple, followOnApple, openNewApplePlaylist, resetWrites, saveAppleAlbum, saveToAppleLibrary } = await import('../../ui/js/appleLibraryWrites.js');
+const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, appleWritable, applePlaylistItems, createApplePlaylist, editableApplePlaylists, appleFavoriteItem, favoriteOnApple, followOnApple, unfavoriteOnApple, openNewApplePlaylist, resetWrites, saveAppleAlbum, saveToAppleLibrary, setFollow } = await import('../../ui/js/appleLibraryWrites.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
+const { store } = await import('../../ui/js/state.js');
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
 
 const toastEl = env.el('#toast'), menu = env.el('#menu');
@@ -141,6 +142,20 @@ test('a save is not offered again once the account it was meant for is gone', ()
  assert.equal(sent.length, 1, 'a click on the old message sends nothing to the new account');
 });
 
+test('an old Try again sends nothing even before the next account is known', () => {
+ setup();
+ AB.gen = null;
+ favoriteOnApple(ref('album', 'al9', 'catalog'), 'Blue');
+ answer('unconfirmed');
+ const again = toastEl._undo;
+ status('signedOut');
+ status('connected');
+ AB.gen = null;
+ again();
+ assert.equal(sent.length, 1);
+ assert.match(text(), /Nothing was sent/);
+});
+
 test('a catalog album or playlist becomes a favorite by its reference, once', () => {
  setup();
  for (const kind of ['album', 'playlist']) {
@@ -162,8 +177,47 @@ test('a catalog album or playlist becomes a favorite by its reference, once', ()
  assert.equal(favoriteOnApple('9001', 'Blue'), false);
 });
 
-test('following an Apple artist asks Apple Music once, and unfollowing sends nothing', () => {
+test('only an album or playlist Apple Music took from here can be taken back, in the same account', () => {
  setup();
+ const item = ref('album', 'al7', 'catalog');
+ assert.equal(appleFavoriteItem(item).id, 'appleFav');
+ assert.equal(unfavoriteOnApple(item, 'Blue'), false, 'Banana does not know it as a favorite');
+ favoriteOnApple(item, 'Blue');
+ answer('unconfirmed');
+ assert.equal(appleFavoriteItem(item).id, 'appleFav', 'nobody knows');
+ favoriteOnApple(item, 'Blue');
+ answer('added');
+ assert.equal(appleFavoriteItem(item).label, 'Remove from Apple Music favorites');
+ assert.equal(appleFavoriteItem(ref('playlist', 'al7', 'catalog')).id, 'appleFav');
+ unfavoriteOnApple(item, 'Blue');
+ assert.deepEqual(sent.at(-1), { action: 'unfavorite', item });
+ answer('refused');
+ assert.match(text(), /did not accept the change, so your favorites there stay as they are/);
+ assert.equal(appleFavoriteItem(item).id, 'appleUnfav');
+ unfavoriteOnApple(item, 'Blue');
+ answer('removed');
+ assert.match(text(), /Removed Blue from your Apple Music favorites.*Undo/);
+ assert.equal(appleFavoriteItem(item).id, 'appleFav');
+ toastEl._undo();
+ assert.deepEqual(sent.at(-1), { action: 'favorite', item });
+ answer('added');
+ assert.equal(appleFavoriteItem(item).id, 'appleUnfav');
+ unfavoriteOnApple(item, 'Blue');
+ answer('removed');
+ const old = toastEl._undo, count = sent.length;
+ favoriteOnApple(item, 'Blue');
+ answer('added');
+ status('signedOut');
+ connectApple();
+ assert.equal(appleFavoriteItem(item).id, 'appleFav', 'the next account starts empty');
+ old();
+ assert.equal(sent.length, count + 1);
+ assert.match(text(), /Nothing was sent/);
+});
+
+test('following an Apple artist asks Apple Music once, and so does unfollowing', () => {
+ setup();
+ store.follows.add('apple.artist.5765');
  assert.equal(followOnApple('apple.artist.5765', 'Mitski', true), true);
  assert.deepEqual(sent, [{ action: 'favoriteArtist', artist: '5765' }]);
  answer('refused');
@@ -171,15 +225,40 @@ test('following an Apple artist asks Apple Music once, and unfollowing sends not
  followOnApple('apple.artist.5765', 'Mitski', true);
  answer('appleBusy');
  assert.match(text(), /busy.*You still follow Mitski in Banana/);
+ setFollow('apple.artist.5765', false);
  followOnApple('apple.artist.5765', 'Mitski', false);
- assert.match(text(), /no longer follow Mitski in Banana. Your Apple Music favorites stay as they are/);
- assert.equal(sent.length, 2);
+ assert.deepEqual(sent.at(-1), { action: 'unfavoriteArtist', artist: '5765' });
+ answer('refused');
+ assert.match(text(), /did not accept the change.*You no longer follow Mitski in Banana/);
+ assert.equal(store.follows.has('apple.artist.5765'), false);
+ followOnApple('apple.artist.5765', 'Mitski', false);
+ answer('removed');
+ assert.match(text(), /Removed Mitski from your Apple Music favorites. You no longer follow Mitski in Banana.*Undo/);
+ toastEl._undo();
+ assert.equal(store.follows.has('apple.artist.5765'), true);
+ assert.deepEqual(sent.at(-1), { action: 'favoriteArtist', artist: '5765' });
+ // Follow and Unfollow before Apple answered: the first answer has nothing to say any more.
+ setFollow('apple.artist.5765', false);
+ followOnApple('apple.artist.5765', 'Mitski', false);
+ const unfollow = nextId;
+ toastEl.innerHTML = '';
+ answer('refused', unfollow - 1);
+ assert.equal(text(), '');
+ answer('removed', unfollow);
+ const old = toastEl._undo;
+ status('signedOut');
+ connectApple();
+ old();
+ assert.equal(store.follows.has('apple.artist.5765'), true, 'Undo still works in Banana');
+ assert.equal(sent.length, 6, 'but sends nothing to the next account');
+ store.follows.delete('apple.artist.5765');
  toastEl.innerHTML = '';
  for (const key of ['spotify.artist.1', 'artist-1', 'apple.artist.', 'apple.artist.../1', undefined]) assert.equal(followOnApple(key, 'Other', true), false, String(key));
  status('signedOut');
  assert.equal(followOnApple('apple.artist.5765', 'Mitski', true), false);
+ assert.equal(followOnApple('apple.artist.5765', 'Mitski', false), false);
  assert.equal(text(), '', 'other artists, and Follow without a connection, stay as quiet as before');
- assert.equal(sent.length, 2);
+ assert.equal(sent.length, 6);
 });
 
 test('a new playlist asks for its name first and sends it clean', () => {
@@ -237,7 +316,7 @@ test('a mixed selection has Banana playlists for local songs and Apple Music pla
  setup();
  const selection = await import('../../ui/js/selection.js');
  const batch = await import('../../ui/js/batch.js');
- const { S, store } = await import('../../ui/js/state.js');
+ const { S } = await import('../../ui/js/state.js');
  const local = [...Lib.songs.values()].find(s => !s.apple && !s.sc).id;
  const button = { setAttribute() {}, getBoundingClientRect: () => ({ left: 0, right: 10, top: 0, bottom: 10 }), focus() {} };
  const was = S.up, before = store.playlists.length;

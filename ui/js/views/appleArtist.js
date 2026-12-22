@@ -21,7 +21,7 @@ import {circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCol
    beside the top songs in two columns of big rows; then Albums and Fans also like.
    Songs play through the same Apple route as search rows. An album card and the latest release open the album's page when the
    host issued a reference for them (the card has Play and More like the cards on Home); one without a reference only shows.
-   Follow is a switch kept on this PC. Turning it on also asks Apple Music to make the artist a favorite. */
+   Follow is a switch kept on this PC. A click on it also asks Apple Music to add or remove the artist as a favorite. */
 
 export const SOURCE_KIND = 'appleArtist';
 /* The big rows of Top songs: two columns of three. The rest of the page's songs still play after them. */

@@ -771,8 +771,7 @@ test('Follow is a switch kept on this PC: it says Follow or Following and is a p
   // main.js toggles the local set and saves it first. What Apple Music is asked is in appleLibraryWrites.js.
   const action = /case 'follow': \{[^\n]*\n/.exec(read('ui/js/main.js'))[0];
   assert.match(action, /store\.follows/);
-  assert.match(action, /save\(\)/);
-  assert.match(action, /save\(\).*followOnApple\(/);
+  assert.match(action, /setFollow\(.*followOnApple\(/);
   assert.doesNotMatch(action, /send\(|window\.banana/);
   store.follows.delete(key); save();
 });

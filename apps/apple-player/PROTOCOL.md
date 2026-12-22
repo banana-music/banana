@@ -25,6 +25,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `apiRequest` | `{path, params?}` | Legacy catalog reads: storefront, song search, songs lookup and the library fingerprint. Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
 | `browseRequest` | `{shape, id?, storefront?, genre?, limit?, offset?, language?}` | Closed Home/Library GET list. The helper builds the only path and query the shape allows, then calls `music.api.music(path, params)`. Reply is `apiResult` with `replyTo` set to the command id. See below. |
 | `favoriteAdd` | `{type, id}` | Adds one song, album, playlist or artist to the listener's Apple Music favorites. A write, sent only for a click. See below. |
+| `favoriteRemove` | `{type, id}` | Takes one song, album, playlist or artist out of those favorites. A write, sent only for a click on Unlike, Unfollow or the like. See below. |
 | `playlistAdd` | `{id, songs}` | Adds songs to the end of one library playlist. A write. See below. |
 | `playlistCreate` | `{name, songs}` | Makes a library playlist. A write. See below. |
 | `libraryAdd` | `{type, ids}` | Saves songs or albums to the listener's library. A write. See below. |
@@ -72,9 +73,13 @@ path for one, and `apiRequest` stays a GET.
 | command | fields | Apple request |
 |---|---|---|
 | `favoriteAdd` | `type` is `songs`, `albums`, `playlists` or `artists`; `id` is one catalog id of 1 to 64 characters in the form above | `POST /v1/me/favorites?ids[<type>]=<id>` |
+| `favoriteRemove` | the same fields as `favoriteAdd` | `DELETE /v1/me/favorites?ids[<type>]=<id>` |
 | `playlistAdd` | `id` is one library playlist id in the form above; `songs` is 1 to 100 catalog ids of at most 64 characters | `POST /v1/me/library/playlists/<id>/tracks` with `{"data":[{"id","type":"songs"},...]}` |
 | `playlistCreate` | `name` is 1 to 100 characters without control characters or outer spaces; `songs` is 0 to 100 catalog ids | `POST /v1/me/library/playlists` with `{"attributes":{"name"},"relationships":{"tracks":{"data":[...]}}}`, without `relationships` when there are no songs |
 | `libraryAdd` | `type` is `songs` or `albums`; `ids` is 1 to 100 catalog ids | `POST /v1/me/library?ids[<type>]=<id>,<id>` |
+
+Apple does not document the request behind `favoriteRemove`. Its web player sends it, so it can change without notice. It is the only `DELETE`
+the helper can make, and a command of its own, so no `favoriteAdd` can turn into one.
 
 The helper sends a write once and never repeats it. It answers with an `apiResult` that carries the command's `replyTo`:
 
@@ -82,8 +87,8 @@ The helper sends a write once and never repeats it. It answers with an `apiResul
   saying so.
 - `{ok:false, code:"api-failed", status}`: Apple refused it. Status 401 also stands for "nobody is signed in", and then nothing was sent.
 - `{ok:false, code:"api-failed"}` with no `status`: the request failed on the way, so Apple may have taken it or not. The host treats an
-  answer that never comes the same way. It does not send the write again. After a `favoriteAdd` for a song it reads the song's `inFavorites` once,
-  and after a `playlistAdd` it reads the playlist and looks for the songs at its end.
+  answer that never comes the same way. It does not send the write again. After a `favoriteAdd` or `favoriteRemove` for a song it reads
+  the song's `inFavorites` once, and after a `playlistAdd` it reads the playlist and looks for the songs at its end.
 
 Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
 one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that

@@ -1101,6 +1101,18 @@ pub enum AppleLibraryWrite {
     FavoriteArtist {
         artist: String,
     },
+    /// The listener clicked Unlike on a song: it leaves their Apple Music favorites too. A like is `appleFavorite`.
+    UnfavoriteSong {
+        song: String,
+    },
+    /// The way back from `Favorite`.
+    Unfavorite {
+        item: ResourceRef,
+    },
+    /// The way back from `FavoriteArtist`.
+    UnfavoriteArtist {
+        artist: String,
+    },
 }
 
 /// The name of a playlist is the listener's own text, so it is left out.
@@ -1113,6 +1125,9 @@ impl fmt::Debug for AppleLibraryWrite {
             Self::SaveAlbum { .. } => ("SaveAlbum", 0),
             Self::Favorite { .. } => ("Favorite", 0),
             Self::FavoriteArtist { .. } => ("FavoriteArtist", 0),
+            Self::UnfavoriteSong { .. } => ("UnfavoriteSong", 1),
+            Self::Unfavorite { .. } => ("Unfavorite", 0),
+            Self::UnfavoriteArtist { .. } => ("UnfavoriteArtist", 0),
         };
         f.debug_struct("AppleLibraryWrite")
             .field("action", &action)
@@ -1127,7 +1142,12 @@ impl AppleLibraryWrite {
             Self::AddToPlaylist { songs, .. }
             | Self::NewPlaylist { songs, .. }
             | Self::SaveSongs { songs } => songs,
-            Self::SaveAlbum { .. } | Self::Favorite { .. } | Self::FavoriteArtist { .. } => &[],
+            Self::UnfavoriteSong { song } => std::slice::from_ref(song),
+            Self::SaveAlbum { .. }
+            | Self::Favorite { .. }
+            | Self::FavoriteArtist { .. }
+            | Self::Unfavorite { .. }
+            | Self::UnfavoriteArtist { .. } => &[],
         }
     }
 
@@ -1150,7 +1170,7 @@ impl AppleLibraryWrite {
                 }
                 (None, 0)
             }
-            Self::SaveSongs { .. } => (None, 1),
+            Self::SaveSongs { .. } | Self::UnfavoriteSong { .. } => (None, 1),
             Self::SaveAlbum { album } => (
                 Some((
                     album,
@@ -1159,7 +1179,7 @@ impl AppleLibraryWrite {
                 )),
                 0,
             ),
-            Self::Favorite { item } => (
+            Self::Favorite { item } | Self::Unfavorite { item } => (
                 Some((
                     item,
                     ResourceNamespace::Catalog,
@@ -1167,7 +1187,7 @@ impl AppleLibraryWrite {
                 )),
                 0,
             ),
-            Self::FavoriteArtist { artist } => {
+            Self::FavoriteArtist { artist } | Self::UnfavoriteArtist { artist } => {
                 if !is_apple_path_id(artist) {
                     return Err(IpcError::Bounds);
                 }
@@ -1532,6 +1552,8 @@ pub enum AppleMixFailure {
 pub enum AppleFavoriteResult {
     /// Apple took it, or a later look showed that Apple has the like.
     Added,
+    /// The same for a favorite the listener took back.
+    Removed,
     /// Apple answered that it did not do it.
     Refused,
     /// Not done: Apple is limiting requests, or too many changes are waiting. The listener may try again.

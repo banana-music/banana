@@ -464,12 +464,16 @@ impl HelperLink for Link {
                 return Ok(id);
             }
             Command::FavoriteAdd { .. }
+            | Command::FavoriteRemove { .. }
             | Command::PlaylistAdd { .. }
             | Command::PlaylistCreate { .. }
             | Command::LibraryAdd { .. } => {
                 a.writes_sent.push(match command {
                     Command::FavoriteAdd { kind, id } => {
                         ("favorite", format!("{kind:?}"), vec![id.clone()])
+                    }
+                    Command::FavoriteRemove { kind, id } => {
+                        ("unfavorite", format!("{kind:?}"), vec![id.clone()])
                     }
                     Command::PlaylistAdd { id, songs } => ("add", id.clone(), songs.clone()),
                     Command::PlaylistCreate { name, songs } => {

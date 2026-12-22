@@ -281,7 +281,7 @@ impl BrowseRequest {
     }
 }
 
-/// What [`Command::FavoriteAdd`] can add. A closed list, as in the helper.
+/// What [`Command::FavoriteAdd`] and [`Command::FavoriteRemove`] can name. A closed list, as in the helper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FavoriteKind {
     Song,
@@ -376,6 +376,11 @@ pub enum Command {
     },
     /// Add one item to the listener's Apple Music favorites. The helper builds the request; nothing here names one.
     FavoriteAdd {
+        kind: FavoriteKind,
+        id: String,
+    },
+    /// Take one item out of those favorites again. A command of its own, so adding can never turn into removing.
+    FavoriteRemove {
         kind: FavoriteKind,
         id: String,
     },
@@ -550,6 +555,7 @@ impl Command {
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
             Self::FavoriteAdd { .. } => "favoriteAdd",
+            Self::FavoriteRemove { .. } => "favoriteRemove",
             Self::PlaylistAdd { .. } => "playlistAdd",
             Self::PlaylistCreate { .. } => "playlistCreate",
             Self::LibraryAdd { .. } => "libraryAdd",
@@ -598,7 +604,9 @@ impl Command {
                     })
             }
             Self::BrowseRequest { request } => request.validate(),
-            Self::FavoriteAdd { id, .. } => is_catalog_song_id(id),
+            Self::FavoriteAdd { id, .. } | Self::FavoriteRemove { id, .. } => {
+                is_catalog_song_id(id)
+            }
             Self::PlaylistAdd { id, songs } => is_apple_resource_id(id) && write_ids(songs, 1),
             Self::PlaylistCreate { name, songs } => is_playlist_name(name) && write_ids(songs, 0),
             Self::LibraryAdd { ids, .. } => write_ids(ids, 1),
@@ -695,7 +703,7 @@ impl Command {
                 request.encode_fields(&mut out)?;
                 out.push(b'}');
             }
-            Self::FavoriteAdd { kind, id } => {
+            Self::FavoriteAdd { kind, id } | Self::FavoriteRemove { kind, id } => {
                 out.extend_from_slice(format!("{{\"type\":\"{}\",\"id\":", kind.wire()).as_bytes());
                 serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
@@ -1452,6 +1460,39 @@ mod browse_protocol_tests {
         ] {
             assert!(
                 matches!(favorite(bad).encode(1), Err(ProtocolError::InvalidCommand)),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn favorite_remove_is_a_command_of_its_own_with_the_same_checks() {
+        let remove = |kind: FavoriteKind, id: &str| Command::FavoriteRemove {
+            kind,
+            id: id.into(),
+        };
+        for (kind, wire) in [
+            (FavoriteKind::Song, "songs"),
+            (FavoriteKind::Album, "albums"),
+            (FavoriteKind::Playlist, "playlists"),
+            (FavoriteKind::Artist, "artists"),
+        ] {
+            let command = remove(kind, "1440857781");
+            assert!(!command.needs_cdm() && !command.is_serial());
+            let line = command.encode(7).expect("valid");
+            assert_eq!(
+                std::str::from_utf8(line.as_bytes()).expect("utf8"),
+                format!(
+                    "{{\"v\":1,\"id\":7,\"op\":\"favoriteRemove\",\"payload\":{{\"type\":\"{wire}\",\"id\":\"1440857781\"}}}}\n"
+                )
+            );
+        }
+        for bad in ["", "..", "../1", "1,2", "1&x=2", &"1".repeat(65)] {
+            assert!(
+                matches!(
+                    remove(FavoriteKind::Song, bad).encode(1),
+                    Err(ProtocolError::InvalidCommand)
+                ),
                 "{bad:?}"
             );
         }

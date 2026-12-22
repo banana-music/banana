@@ -1,4 +1,4 @@
-import {closeNewApplePlaylist, createApplePlaylist, followOnApple} from './appleLibraryWrites.js';
+import {closeNewApplePlaylist, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
@@ -124,7 +124,7 @@ document.addEventListener('click', e => {
   case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(act === 'playCtx' ? (c.playIds || c.ids) : c.ids, 0, c.src, act === 'shuffleCtx'); break; }
   case 'playAlbum': { const a = album(id); if (a) A.playList(a.songIds, 0, {kind: 'album', id, title: a.title}); break; }
   case 'playPlaylist': { const p = Lib.playlists.get(id); if (p) A.playList(p.songIds, 0, {kind: 'playlist', id, title: p.title}); break; }
-  case 'follow': { if (store.follows.has(id)) store.follows.delete(id); else store.follows.add(id); save(); b.setAttribute('aria-pressed', store.follows.has(id)); b.textContent = store.follows.has(id) ? 'Following' : 'Follow'; followOnApple(id, b.dataset.name, store.follows.has(id)); break; }
+  case 'follow': { const on = !store.follows.has(id); setFollow(id, on); followOnApple(id, b.dataset.name, on); break; }
   case 'libToggle': {
    if (isLocal()) break;
    const ids = route.name === 'album' ? album(route.id).songIds : Lib.playlists.get(route.id).songIds;

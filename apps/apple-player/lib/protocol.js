@@ -166,13 +166,20 @@ function browseId(value) {
   return value;
 }
 
-// The closed list of what `favoriteAdd` can add to the listener's Apple Music favorites. One item per command.
+// The closed list of what `favoriteAdd` and `favoriteRemove` can name in the listener's Apple Music favorites. One item per command.
 const FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
 // What `libraryAdd` can save, and the most items any write names.
 const LIBRARY_TYPES = ['songs', 'albums'];
 const MAX_WRITE_ITEMS = 100;
 const MAX_PLAYLIST_NAME = 100;
 
+function favoriteItem(p) {
+  exactKeys(p, ['type', 'id']);
+  const type = oneOf(p.type, FAVORITE_TYPES);
+  const id = browseId(p.id);
+  if (id.length > 64) bad();
+  return { type, id };
+}
 function writeIds(value, min) {
   if (!Array.isArray(value) || value.length < min || value.length > MAX_WRITE_ITEMS) bad();
   return value.map((id) => {
@@ -268,13 +275,8 @@ const COMMAND_VALIDATORS = {
     if (out.language !== undefined) clean.language = out.language;
     return clean;
   },
-  favoriteAdd(p) {
-    exactKeys(p, ['type', 'id']);
-    const type = oneOf(p.type, FAVORITE_TYPES);
-    const id = browseId(p.id);
-    if (id.length > 64) bad();
-    return { type, id };
-  },
+  favoriteAdd: favoriteItem,
+  favoriteRemove: favoriteItem,
   playlistAdd(p) {
     exactKeys(p, ['id', 'songs']);
     return { id: browseId(p.id), songs: writeIds(p.songs, 1) };

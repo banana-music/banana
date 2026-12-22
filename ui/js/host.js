@@ -20,7 +20,7 @@ import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from '
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
-import {onAppleFavorite} from './appleFavorites.js';
+import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
 import {onAppleLibraryWrite} from './appleLibraryWrites.js';
 import {onApplePlaylistGenreKey} from './browse/responses.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
@@ -212,7 +212,7 @@ export function onBridge(m) {
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
    case WIRE.out.favorite: onAppleFavorite(m.payload); break;
-   case WIRE.out.libraryWrite: onAppleLibraryWrite(m.payload); break;
+   case WIRE.out.libraryWrite: onAppleLibraryWrite(m.payload); onAppleUnlike(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;
    case WIRE.out.browseState: onAppleBrowseState(m.payload); break;
    case WIRE.out.playlistGenreKey: onApplePlaylistGenreKey(m.payload); break;

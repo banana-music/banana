@@ -11,7 +11,7 @@ import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
-import {likesGoToApple, sendLikes} from './appleFavorites.js';
+import {sendLikes, sendUnlikes} from './appleFavorites.js';
 import {appleWritable, openApplePlaylistMenu, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
@@ -184,8 +184,8 @@ export function likeCurrentShortcut() {
 
 /* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
    browse songs are keyed by their stable catalog id in store.appleLikes, and SoundCloud songs by their public link in
-   store.scLikes. setLiked only changes Banana's own list, whoever calls it. A click that likes an Apple song also hands it to
-   sendLikes (appleFavorites.js), which asks Apple Music for it; nothing else sends a like. */
+   store.scLikes. setLiked only changes Banana's own list, whoever calls it. A click that likes or unlikes an Apple song also
+   hands it to sendLikes or sendUnlikes (appleFavorites.js), which ask Apple Music for it; nothing else does. */
 /* A song Banana can keep a like for: a local song, an Apple catalog song or a SoundCloud song (an unresolved Apple row and a
    SoundCloud playlist cannot, nor can a song only an add-on can play). */
 export const likeableSong = id => { const s = song(id); return !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !addonSong(s))); };
@@ -226,9 +226,9 @@ export function toggleLike(id) {
  setLiked(id, on);
  if (!slot) return;
  // Apple Music's answer brings its own message.
- const apple = on ? sendLikes([id]) > 0 : likesGoToApple(s);
+ const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: () => { if (route.name === 'liked') renderView({keepFocus: true}); }});
  toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
-  : apple ? 'Removed from Liked songs in Banana. Apple Music keeps its own favorite.' : 'Removed from Liked songs');
+  : 'Removed from Liked songs' + (apple ? '. Asking Apple Music too.' : ''));
 }
 function updateLikeControls(id, on) {
  const s = song(id);

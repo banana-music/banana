@@ -228,14 +228,14 @@
   // The writes. Each one is a command of its own, and the method, path and query are made here from checked fields. This
   // mirrors lib/protocol.js, like the reads above.
   var FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
-  function favoriteCall(p) {
+  function favoriteCall(method, p) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
     var keys = Object.keys(p);
     if (keys.length !== 2 || keys.indexOf('type') === -1 || keys.indexOf('id') === -1) return null;
     if (FAVORITE_TYPES.indexOf(p.type) === -1 || !browseIdValid(p.id) || p.id.length > 64) return null;
     var params = {};
     params['ids[' + p.type + ']'] = p.id;
-    return { method: 'POST', path: '/v1/me/favorites', params: params };
+    return { method: method, path: '/v1/me/favorites', params: params };
   }
 
   var LIBRARY_TYPES = ['songs', 'albums'];
@@ -273,7 +273,9 @@
     return { method: 'POST', path: '/v1/me/library', params: params };
   }
   var WRITES = {
-    favoriteAdd: favoriteCall,
+    favoriteAdd: function (p) { return favoriteCall('POST', p); },
+    // The only DELETE. Apple does not document it; its own web player sends the same request.
+    favoriteRemove: function (p) { return favoriteCall('DELETE', p); },
     playlistAdd: playlistAddCall,
     playlistCreate: playlistCreateCall,
     libraryAdd: libraryAddCall,
@@ -631,6 +633,7 @@
             return;
           }
           case 'favoriteAdd':
+          case 'favoriteRemove':
           case 'playlistAdd':
           case 'playlistCreate':
           case 'libraryAdd': {

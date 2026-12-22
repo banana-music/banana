@@ -159,6 +159,46 @@ fn a_lost_connection_or_sign_in_answers_every_waiting_change_and_frees_its_place
     }
 }
 
+/// Taking a favorite back follows the rules of adding one: a connection, and a song or artist the page was given.
+#[test]
+fn only_a_song_or_artist_the_page_was_given_can_stop_being_a_favorite() {
+    let (mut router, _) = router();
+    found(&mut router, &[apple("100", "Song")]);
+    router.apple.artists.insert(cid("5765"));
+    router.take_apple_requests();
+    let song = |id: &str| Write::UnfavoriteSong { song: id.into() };
+    let artist = |id: &str| Write::UnfavoriteArtist { artist: id.into() };
+    for (id, write) in [(3, song("999")), (4, artist("999"))] {
+        assert_eq!(told(&ask(&mut router, id, write)), [(id, Told::NotListed)]);
+    }
+    assert!(asked(&mut router).is_empty());
+    for (id, write) in [(5, song("100")), (6, artist("5765"))] {
+        assert!(ask(&mut router, id, write.clone()).is_empty());
+        assert_eq!(
+            asked(&mut router),
+            [AppleRequest::LibraryWrite { request: id, write }]
+        );
+    }
+    ask(&mut router, 7, song("100"));
+    let out = router.apple_event(AppleEvent::Status {
+        state: AppleState::Recovering,
+        reason: None,
+    });
+    assert_eq!(
+        told(&out),
+        [
+            (5, Told::Unconfirmed),
+            (6, Told::Unconfirmed),
+            (7, Told::AppleUnavailable)
+        ]
+    );
+    assert!(asked(&mut router).is_empty(), "taken back from the worker");
+    assert_eq!(
+        told(&ask(&mut router, 8, song("100"))),
+        [(8, Told::AppleUnavailable)]
+    );
+}
+
 #[test]
 fn only_an_artist_the_page_was_given_can_become_a_favorite() {
     let (mut router, _) = router();
