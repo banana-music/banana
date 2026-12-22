@@ -14,6 +14,7 @@ use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::common::Limit;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::FORMAT_ID_OGG;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
@@ -94,6 +95,10 @@ impl Decoder {
                     break;
                 }
             }
+        }
+        // A seek in the Ogg reader never ends once it meets a packet of another stream.
+        if reader.format_info().format == FORMAT_ID_OGG && reader.tracks().len() != 1 {
+            return Err(UnsupportedFormat);
         }
         let track = reader
             .default_track(TrackType::Audio)
