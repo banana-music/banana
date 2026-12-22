@@ -580,15 +580,13 @@ fn repeat_all_refills_in_advance_with_fresh_ids_and_never_repeats_picks() {
     }
     assert_eq!(titles(&s.queue.lane), ["A", "B", "C"]);
     assert!(s.queue.lane.iter().all(|entry| !ids.contains(&entry.id)));
+    repeat_off(&mut s);
+    assert!(s.queue.lane.is_empty(), "the next round has not begun");
+    repeat_all(&mut s);
     command(&mut s, Command::Next);
     let current = s.queue.current.clone();
-    command(
-        &mut s,
-        Command::SetRepeat {
-            mode: RepeatMode::Off,
-        },
-    );
-    assert!(s.queue.lane.is_empty());
+    repeat_off(&mut s);
+    assert_eq!(titles(&s.queue.lane), ["B", "C"], "this round plays on");
     assert_eq!(s.queue.current, current);
 }
 
@@ -2310,6 +2308,7 @@ fn extend_list(s: &mut Session, list: u32, names: &[&str]) -> Vec<Effect> {
         Command::ExtendList {
             list,
             tracks: metas(names),
+            earlier: false,
         },
     )
 }
@@ -2444,4 +2443,277 @@ fn songs_for_a_page_list_that_is_gone_are_ignored() {
         tracks: Vec::new(),
     };
     assert_eq!(s.validate(&empty), Err(CoreError::EmptyCollection));
+}
+
+fn repeat_off(s: &mut Session) {
+    command(
+        s,
+        Command::SetRepeat {
+            mode: RepeatMode::Off,
+        },
+    );
+}
+
+fn extend_earlier(s: &mut Session, list: u32, names: &[&str]) {
+    command(
+        s,
+        Command::ExtendList {
+            list,
+            tracks: metas(names),
+            earlier: true,
+        },
+    );
+}
+
+/// The titles that play in the next `count` steps, each song ending by itself.
+fn played(s: &mut Session, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|_| {
+            // Up next names the song that really plays.
+            let shown = s
+                .queue
+                .upcoming()
+                .next()
+                .map(|e| e.track.title.as_str().to_owned());
+            let entry = s.queue.current.as_ref().unwrap().id;
+            s.handle(Input::Player(PlayerReport::Ended { entry }));
+            s.handle(Input::Tick { now_ms: 0 });
+            if let Some(shown) = shown {
+                assert_eq!(playing(s), shown);
+            }
+            playing(s).to_owned()
+        })
+        .collect()
+}
+
+const FIVE: [&str; 5] = ["1", "2", "3", "4", "5"];
+
+/// Song 4 of five was clicked, as an album of the host and as a list of the page.
+fn from_the_middle() -> [Session; 2] {
+    let mut album = session();
+    start(&mut album, "list", &FIVE, 3);
+    let mut list = session();
+    start_list(&mut list, 1, "list", &["4", "5"]);
+    extend_earlier(&mut list, 1, &["1"]);
+    extend_earlier(&mut list, 1, &["2", "3"]);
+    [album, list]
+}
+
+#[test]
+fn repeat_all_goes_round_the_whole_list_from_a_song_in_the_middle() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        assert_eq!(
+            titles(&s.queue.lane),
+            ["5"],
+            "the first round leaves them out"
+        );
+        assert_eq!(
+            played(&mut s, 12),
+            ["5", "1", "2", "3", "4", "5", "1", "2", "3", "4", "5", "1"]
+        );
+    }
+}
+
+#[test]
+fn without_repeat_the_songs_before_the_start_never_play() {
+    for mut s in from_the_middle() {
+        assert_eq!(played(&mut s, 1), ["5"]);
+        assert!(s.queue.upcoming().next().is_none());
+        command(&mut s, Command::Next);
+        assert_eq!(playing(&s), "5");
+        // Previous stays among the songs that played.
+        s.position_ms = 0;
+        command(&mut s, Command::Previous);
+        assert_eq!(playing(&s), "4");
+        s.position_ms = 0;
+        command(&mut s, Command::Previous);
+        assert_eq!(playing(&s), "4");
+    }
+}
+
+#[test]
+fn repeat_all_works_from_the_moment_it_is_switched() {
+    for mut s in from_the_middle() {
+        played(&mut s, 1);
+        repeat_all(&mut s);
+        assert_eq!(titles(&s.queue.lane), FIVE);
+        repeat_off(&mut s);
+        assert!(s.queue.lane.is_empty());
+        repeat_all(&mut s);
+        assert_eq!(titles(&s.queue.lane), FIVE, "again after off and on");
+        played(&mut s, 2);
+        repeat_off(&mut s);
+        assert_eq!(titles(&s.queue.lane), ["3", "4", "5"]);
+        repeat_all(&mut s);
+        assert_eq!(
+            played(&mut s, 5),
+            ["3", "4", "5", "1", "2"],
+            "a round switched off and on again is still whole"
+        );
+    }
+}
+
+#[test]
+fn previous_across_the_start_of_a_round_adds_no_song_twice() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        played(&mut s, 2);
+        s.position_ms = 0;
+        command(&mut s, Command::Previous);
+        assert_eq!(playing(&s), "5");
+        assert_eq!(
+            played(&mut s, 10),
+            ["1", "2", "3", "4", "5", "1", "2", "3", "4", "5"]
+        );
+        // Back over the last song of a round, while the next one waits already.
+        s.position_ms = 0;
+        command(&mut s, Command::Previous);
+        assert_eq!(playing(&s), "4");
+        assert_eq!(
+            played(&mut s, 11),
+            ["5", "1", "2", "3", "4", "5", "1", "2", "3", "4", "5"]
+        );
+    }
+}
+
+#[test]
+fn with_shuffle_every_song_plays_once_in_each_round() {
+    let sorted = |mut songs: Vec<String>| {
+        songs.sort();
+        songs
+    };
+    for early in [true, false] {
+        let mut s = session();
+        repeat_all(&mut s);
+        if early {
+            command(&mut s, Command::SetShuffle { on: true });
+        }
+        start(&mut s, "list", &FIVE, 3);
+        if !early {
+            command(&mut s, Command::SetShuffle { on: true });
+        }
+        let mut first = vec![playing(&s).to_owned()];
+        first.extend(played(&mut s, 4));
+        assert_eq!(sorted(first), FIVE, "early {early}");
+        for _ in 0..3 {
+            assert_eq!(sorted(played(&mut s, 5)), FIVE, "early {early}");
+        }
+        // Off again: from the next round on, the order of the list.
+        command(&mut s, Command::SetShuffle { on: false });
+        played(&mut s, 5);
+        let round = played(&mut s, 5);
+        let at = round.iter().position(|title| title == "1").unwrap();
+        let turned: Vec<_> = round[at..].iter().chain(&round[..at]).collect();
+        assert_eq!(turned, FIVE.iter().collect::<Vec<_>>(), "early {early}");
+    }
+}
+
+#[test]
+fn shuffle_on_and_off_in_the_first_round_keeps_the_list_order() {
+    let mut s = session();
+    start(&mut s, "list", &FIVE, 2);
+    command(&mut s, Command::SetShuffle { on: true });
+    command(&mut s, Command::SetShuffle { on: false });
+    repeat_all(&mut s);
+    assert_eq!(played(&mut s, 7), ["4", "5", "1", "2", "3", "4", "5"]);
+}
+
+#[test]
+fn songs_the_listener_queued_play_once_and_join_no_round() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        pick(&mut s, "P");
+        command(&mut s, Command::AddToEnd { track: track("Z") });
+        assert_eq!(
+            played(&mut s, 9),
+            ["P", "5", "Z", "1", "2", "3", "4", "5", "1"]
+        );
+        // Added while the next round waits already: still before the list starts again.
+        played(&mut s, 4);
+        assert_eq!(playing(&s), "5");
+        command(&mut s, Command::AddToEnd { track: track("Y") });
+        assert_eq!(titles(&s.queue.tail), ["Y"]);
+        assert!(s.queue.lane.is_empty());
+        assert_eq!(played(&mut s, 7), ["Y", "1", "2", "3", "4", "5", "1"]);
+    }
+}
+
+#[test]
+fn a_round_covers_the_parts_of_a_list_that_have_arrived() {
+    let mut s = session();
+    repeat_all(&mut s);
+    // The last song so far is playing, so the next round waits already when more songs come.
+    start_list(&mut s, 1, "list", &["3"]);
+    assert_eq!(titles(&s.queue.lane), ["3"]);
+    extend_earlier(&mut s, 1, &["1", "2"]);
+    assert_eq!(titles(&s.queue.lane), ["1", "2", "3"]);
+    extend_list(&mut s, 1, &["4"]);
+    assert_eq!(titles(&s.queue.lane), ["4"], "this round goes on");
+    assert_eq!(played(&mut s, 6), ["4", "1", "2", "3", "4", "1"]);
+    extend_list(&mut s, 1, &["5"]);
+    assert_eq!(played(&mut s, 5), ["2", "3", "4", "5", "1"]);
+}
+
+#[test]
+fn jumping_into_the_next_round_begins_it_whole() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        played(&mut s, 1);
+        let third = s.queue.lane[2].id;
+        command(&mut s, Command::Jump { entry: third });
+        assert_eq!(playing(&s), "3");
+        assert_eq!(played(&mut s, 7), ["4", "5", "1", "2", "3", "4", "5"]);
+    }
+}
+
+#[test]
+fn a_song_removed_from_the_next_round_stays_away() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        played(&mut s, 1);
+        let second = s.queue.lane[1].id;
+        command(&mut s, Command::Remove { entry: second });
+        repeat_off(&mut s);
+        repeat_all(&mut s);
+        assert_eq!(played(&mut s, 5), ["1", "3", "4", "5", "1"]);
+        // All of it, one by one: the queue is empty and stays so.
+        played(&mut s, 3);
+        while let Some(entry) = s.queue.lane.first().map(|entry| entry.id) {
+            command(&mut s, Command::Remove { entry });
+        }
+        command(&mut s, Command::Next);
+        assert_eq!(playing(&s), "5");
+    }
+}
+
+#[test]
+fn clear_ends_the_rounds_and_undo_brings_them_back() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        command(&mut s, Command::ClearQueue);
+        command(&mut s, Command::Next);
+        assert_eq!(playing(&s), "4", "nothing plays that Up next did not show");
+        undo(&mut s, UndoScope::Global);
+        assert_eq!(played(&mut s, 6), ["5", "1", "2", "3", "4", "5"]);
+        // The same while the next round waits.
+        assert_eq!(titles(&s.queue.lane), FIVE);
+        command(&mut s, Command::ClearQueue);
+        assert!(s.queue.lane.is_empty());
+        undo(&mut s, UndoScope::Global);
+        assert_eq!(played(&mut s, 7), ["1", "2", "3", "4", "5", "1", "2"]);
+    }
+}
+
+#[test]
+fn undo_of_a_new_list_brings_back_the_round_before_it() {
+    let mut s = session();
+    repeat_all(&mut s);
+    start(&mut s, "old", &FIVE, 3);
+    let started = start_list(&mut s, 2, "new", &["Y"]);
+    extend_earlier(&mut s, 2, &["X"]);
+    assert_eq!(titles(&s.queue.lane), ["X", "Y"]);
+    undo(&mut s, UndoScope::Notice(notice(&started).undo.unwrap()));
+    assert_eq!(titles(&s.queue.lane), ["5"]);
+    assert_eq!(played(&mut s, 7), ["5", "1", "2", "3", "4", "5", "1"]);
 }

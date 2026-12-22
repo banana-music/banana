@@ -1110,9 +1110,14 @@ impl Router {
                 source,
                 tracks: self.prepare_list(tracks)?,
             },
-            Command::ExtendList { list, tracks } => Command::ExtendList {
+            Command::ExtendList {
+                list,
+                tracks,
+                earlier,
+            } => Command::ExtendList {
                 list,
                 tracks: self.prepare_list(tracks)?,
+                earlier,
             },
             Command::StartCollection {
                 source, start_at, ..
