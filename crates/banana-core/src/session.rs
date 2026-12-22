@@ -1418,6 +1418,8 @@ impl Session {
         let prev_neighbor = index.checked_sub(1).map(|previous| items[previous].id);
         let next_neighbor = items.get(index + 1).map(|entry| entry.id);
         let entry = items.remove(index);
+        // Previous can put an already played occurrence back in Up next.
+        let was_played = self.queue.played.contains(&entry.id);
         let title = entry.track.title.clone();
         let label = if skip {
             UndoLabel::SkipUnavailable {
@@ -1436,6 +1438,7 @@ impl Session {
                 prev_neighbor,
                 next_neighbor,
                 was_last: next_neighbor.is_none(),
+                was_played,
             },
         );
         self.refill();
@@ -1515,8 +1518,18 @@ impl Session {
                 skipped: (picks.len() + lane.len() + tail.len()) as u32,
                 first_title: first.track.title.clone(),
             });
-        let undo = label
-            .and_then(|label| self.record(label, UndoAction::RestoreSkipped { picks, lane, tail }));
+        let returned = self.played_among(&[&picks, &lane, &tail]);
+        let undo = label.and_then(|label| {
+            self.record(
+                label,
+                UndoAction::RestoreSkipped {
+                    picks,
+                    lane,
+                    tail,
+                    returned,
+                },
+            )
+        });
         let title = target.track.title.clone();
         self.start(target, true, changes);
         changes.say(NoticeKind::Jumped { title }, undo);
@@ -1660,9 +1673,15 @@ impl Session {
         if count == 0 {
             return;
         }
+        let returned = self.played_among(&[&picks, &lane, &tail]);
         let undo = self.record(
             UndoLabel::Clear { cleared: count },
-            UndoAction::RestoreSkipped { picks, lane, tail },
+            UndoAction::RestoreSkipped {
+                picks,
+                lane,
+                tail,
+                returned,
+            },
         );
         self.put_round_away(undo);
         changes.load();
@@ -1825,6 +1844,10 @@ impl Session {
         }
         self.history.remove(id);
         self.queue.played.insert(id);
+        // It plays again, so an earlier step must not put it back.
+        for step in &mut self.undo {
+            step.action.played_now(id);
+        }
         self.position_ms = 0;
         self.seek_preview = None;
         self.ended = false;
@@ -1987,6 +2010,14 @@ impl Session {
         } else {
             PlayerCommand::Pause
         });
+    }
+
+    /// The songs in `groups` that have played and are upcoming again, for an Undo step to put back.
+    fn played_among(&self, groups: &[&[Entry]]) -> BTreeSet<EntryId> {
+        (groups.iter().copied().flatten())
+            .map(|entry| entry.id)
+            .filter(|id| self.queue.played.contains(id))
+            .collect()
     }
 
     fn record(&mut self, label: UndoLabel, action: UndoAction) -> Option<UndoToken> {

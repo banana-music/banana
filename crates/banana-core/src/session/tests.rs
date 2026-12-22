@@ -411,6 +411,7 @@ fn would_change_is_pure_for_unavailable_reinsert_and_noop_source_restore() {
         prev_neighbor: None,
         next_neighbor: None,
         was_last: true,
+        was_played: false,
     };
     assert_eq!(
         action.would_change(&s.queue),
@@ -3354,4 +3355,119 @@ fn undo_of_a_new_start_never_leaves_the_song_it_brings_back_in_up_next_too() {
     let current = s.queue.current.as_ref().unwrap().id;
     let upcoming: Vec<_> = s.queue.upcoming().map(|entry| entry.id).collect();
     assert!(!upcoming.contains(&current), "{upcoming:?}");
+}
+
+/// A list of five with `presses` songs played and then gone back over, so Previous has put them back in Up next.
+fn returned_to_up_next(presses: usize) -> Session {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C", "D", "E"], 0);
+    for _ in 0..presses {
+        command(&mut s, Command::Next);
+    }
+    for _ in 0..presses {
+        command(&mut s, Command::Previous);
+    }
+    assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    s
+}
+
+#[test]
+fn undo_of_a_remove_brings_back_a_song_previous_put_back() {
+    for presses in 1..=3 {
+        let mut s = returned_to_up_next(presses);
+        let b = s.queue.lane[0].id;
+        let removed = command(&mut s, Command::Remove { entry: b });
+        undo(&mut s, UndoScope::Notice(notice(&removed).undo.unwrap()));
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    }
+}
+
+#[test]
+fn undo_of_a_clear_brings_back_the_songs_previous_put_back() {
+    for presses in 1..=3 {
+        let mut s = returned_to_up_next(presses);
+        let cleared = command(&mut s, Command::ClearQueue);
+        undo(&mut s, UndoScope::Notice(notice(&cleared).undo.unwrap()));
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    }
+}
+
+#[test]
+fn undo_of_a_jump_brings_back_the_songs_previous_put_back() {
+    for presses in 1..=3 {
+        let mut s = returned_to_up_next(presses);
+        let d = s.queue.lane[2].id;
+        let jumped = command(&mut s, Command::Jump { entry: d });
+        undo(&mut s, UndoScope::Notice(notice(&jumped).undo.unwrap()));
+        assert_eq!(titles(&s.queue.lane), ["B", "C", "E"], "{presses} presses");
+    }
+}
+
+#[test]
+fn undo_brings_back_an_autoplay_song_previous_put_back() {
+    for step in 0..3 {
+        let mut s = session();
+        start(&mut s, "base", &["A"], 0);
+        auto(&mut s, "M");
+        auto(&mut s, "N");
+        command(&mut s, Command::Next);
+        command(&mut s, Command::Previous);
+        let m = s.queue.tail[0].id;
+        let n = s.queue.tail[1].id;
+        let effects = command(
+            &mut s,
+            match step {
+                0 => Command::Remove { entry: m },
+                1 => Command::ClearQueue,
+                _ => Command::Jump { entry: n },
+            },
+        );
+        undo(&mut s, UndoScope::Notice(notice(&effects).undo.unwrap()));
+        let expected: &[&str] = if step < 2 { &["M", "N"] } else { &["M"] };
+        assert_eq!(titles(&s.queue.tail), expected, "step {step}");
+    }
+}
+
+#[test]
+fn undo_of_a_jump_does_not_bring_back_a_song_that_played_again() {
+    let mut s = returned_to_up_next(1);
+    let d = s.queue.lane[2].id;
+    let jumped = command(&mut s, Command::Jump { entry: d });
+    // Back through the songs jumped over: C, then B, which plays again. Then on to C.
+    command(&mut s, Command::Previous);
+    command(&mut s, Command::Previous);
+    assert_eq!(playing(&s), "B");
+    command(&mut s, Command::Next);
+    assert_eq!(playing(&s), "C");
+    undo(&mut s, UndoScope::Notice(notice(&jumped).undo.unwrap()));
+    let upcoming: Vec<_> = (s.queue.upcoming())
+        .map(|entry| entry.track.title.as_str())
+        .collect();
+    assert_eq!(upcoming, ["D", "E"]);
+}
+
+#[test]
+fn undo_after_a_song_plays_on_brings_the_returned_song_back_once() {
+    for step in 0..3 {
+        let mut s = returned_to_up_next(1);
+        let b = s.queue.lane[0].id;
+        let d = s.queue.lane[2].id;
+        let effects = command(
+            &mut s,
+            match step {
+                0 => Command::Remove { entry: b },
+                1 => Command::ClearQueue,
+                _ => Command::Jump { entry: d },
+            },
+        );
+        command(&mut s, Command::Next);
+        undo(&mut s, UndoScope::Notice(notice(&effects).undo.unwrap()));
+        let mut ids: Vec<_> = s.queue.upcoming().map(|entry| entry.id).collect();
+        assert!(ids.contains(&b), "step {step}");
+        ids.extend(s.queue.current.as_ref().map(|entry| entry.id));
+        let all = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all, "step {step}");
+    }
 }
