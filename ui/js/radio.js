@@ -225,6 +225,12 @@ function relatedPicks(tracks) {
   ({identity: {soundCloud: linkKey(t)}, title: String(t.title ?? ''), artist: String(t.artist ?? ''), album: null, durationMs: null}));
 }
 
+/* One more row that the next snapshots should mark as Banana's, and as a related song after a search pick. */
+function expectPick(key, related) {
+ RADIO.expect.set(key, (RADIO.expect.get(key) || 0) + 1);
+ if (related) RADIO.expectRelated.add(key);
+}
+
 function setNote(text) {
  RADIO.note = S.cur ? {key: S.cur.key, text} : null;
  repaint();
@@ -256,7 +262,10 @@ export function onProviderRelated(p) {
  const picks = relatedPicks(p.tracks);
  if (!picks.length) { setNote(SC_NONE); return; }
  const other = picks.filter(t => !pending.avoid.has(t.identity.soundCloud));
- A.appendRelated((other.length ? other : picks).slice(0, 25));
+ const list = (other.length ? other : picks).slice(0, 25);
+ // A SoundCloud row is known again by its link: its song id is made only when the host shows it.
+ for (const t of list) expectPick(t.identity.soundCloud, related);
+ A.appendRelated(list);
 }
 
 function mixFailureMessage(code) {
@@ -315,10 +324,7 @@ function appendAutoplay(ids, related = false) {
  const list = (Array.isArray(ids) ? ids : []).filter(id => id && song(id)).slice(0, 25);
  if (!list.length || !mayAdd(related) || S.repeat !== 'off' || S.up.length || !S.cur) return 0;
  const before = new Set(S.up.map(e => e.key));
- for (const id of list) {
-  RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
-  if (related) RADIO.expectRelated.add(id);
- }
+ for (const id of list) expectPick(id, related);
  A.appendAutoplay(list);
  if (!live) {
   markExpected(S.up, before);
@@ -329,11 +335,11 @@ function appendAutoplay(ids, related = false) {
 function markExpected(up, beforeKeys) {
  for (const e of up) {
   if (beforeKeys.has(e.key)) continue;
-  const left = RADIO.expect.get(e.song) || 0;
+  const pick = pickKey(e.song), left = RADIO.expect.get(pick) || 0;
   if (left <= 0) continue;
   RADIO.marks.add(e.key);
-  if (RADIO.expectRelated.has(e.song)) RADIO.relatedMarks.add(e.key);
-  if (left > 1) RADIO.expect.set(e.song, left - 1); else { RADIO.expect.delete(e.song); RADIO.expectRelated.delete(e.song); }
+  if (RADIO.expectRelated.has(pick)) RADIO.relatedMarks.add(e.key);
+  if (left > 1) RADIO.expect.set(pick, left - 1); else { RADIO.expect.delete(pick); RADIO.expectRelated.delete(pick); }
  }
 }
 

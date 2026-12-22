@@ -21,7 +21,7 @@ const { resetProviderState } = await import('../../ui/js/providers.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { localMix, LOCAL_MIX_LIMIT, LOCAL_MIX_PER_ARTIST } = await import('../../ui/js/logic/mix.js');
 const { WIRE, cleanMix, cleanMixFailed, MIX_FAILURES } = await import('../../ui/js/logic/appleWire.js');
-const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, SC_NEEDS, SC_NONE } = await import('../../ui/js/radio.js');
+const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, pickKind, SC_NEEDS, SC_NONE } = await import('../../ui/js/radio.js');
 const settings = await import('../../ui/js/views/settings.js');
 
 const toastEl = env.el('#toast'), npEl = env.el('#np');
@@ -392,6 +392,13 @@ test('the add-on names related songs: queued and played ones are left out, and a
  scAnswer(RADIO.pending.id, [1, 3]);
  assert.deepEqual(env.take(), []);
  assert.equal(autoplayNotice(), SC_NONE);
+ // After a search pick the rows are tagged Related, found again by their link.
+ reset(); scAddon('on'); window.banana.providerRelated = () => 60; env.take();
+ RADIO.related = { song: 'sc.none', link: scLinkAt(5), until: performance.now() + 1000 };
+ snapshot({ current: scEntry(820, 5) });
+ scAnswer(60, [6]);
+ snapshot({ current: scEntry(820, 5), tail: [scEntry(821, 6, 'auto')] });
+ assert.equal(pickKind(821), 'related');
  delete window.banana.providerRelated;
 });
 
