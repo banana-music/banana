@@ -61,6 +61,8 @@ The add-on operations (`providerSearch`, `providerSearchCatalog`, `providerArtis
 
 A library playlist track row in `appleBrowsePage` may include `genreNames` with up to eight Apple genre names, each at most 96 bytes. A local library song may carry the same field with its one file tag, and `performer`, the track artist, when it differs from the album artist that `artistId` names. Lists, search and playback show `performer` in that case. Empty lists are omitted. Pages without these fields still load normally.
 
+An Apple album song row may include `popular: true` when Apple marks the song as popular on that album. It is omitted otherwise.
+
 For a successful Apple library playlist read, the host may send `applePlaylistGenreKey {id, generation, key}` just before `appleBrowsePage`. The page accepts it only for the pending playlist request in the current Apple generation. The key is 64 lowercase hex characters. Windows Credential Manager holds the per-install HMAC secret. The key message contains no Apple playlist ID, name, or browse reference.
 
 The desktop host keeps up to 512 playlist genre choices in local preferences. The page reads one label with `requestPlaylistGenre { key }`, and changes or removes it with `setPlaylistGenre { key, genre }` (a null genre removes the choice). Both operations reply with `playlistGenre { key, genre }`. The browser preview uses its own local store. Each Apple choice stores only its opaque key and genre. Sign-out clears the browse data and leaves the choices on disk. Apple gives a playlist a new library ID if it is removed and added again. That new library entry has no saved genre.
