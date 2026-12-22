@@ -40,6 +40,8 @@ In the panel, synced lines slide up at each change, the current line's letters f
 
 In full screen, synced lyrics get a mode of their own: the player leaves and only the line being sung shows (`player/fullscreenLyrics.js`). `logic/fullscreenLyricsMotion.js` is the design's own code and returns every letter's look for a place in the song, so change the motion there and nowhere else. `logic/fullscreenLyricsLines.js` prepares the lines: it splits them into letters, or into whole words where the letters of a script join. Lyrics without times keep the list beside the cover, and so do SoundCloud songs, whose uploader and logo must stay in sight. Esc closes Up next when focus is in it, then this mode, then full screen.
 
+Where the words of a line have times, `logic/lyricWords.js` works out how far the line has been sung, and both views give that to the design's motion as its progress in place of the steady pace. The motion files stay as delivered. The fill and the wave each get their own progress, so both stand at the letter being sung. A word without an end lasts until the next word starts. If the last word has no end, it fills in a quarter of a second. Lines without word times are drawn as before, and a time is never guessed.
+
 A local song's lyrics come from the file's tags or a `.lrc` file with the same name beside it. With **Find lyrics online** on (Settings, Playback; off by default) other songs are looked up on LRCLIB as soon as they play, and the next song in Up next ahead of time, so lyrics are usually there when the view opens. The view says while it is looking and when LRCLIB cannot be reached, and credits LRCLIB under lyrics from there.
 
 ## Talking to the host

@@ -107,7 +107,15 @@ pub(crate) struct PresenceTrack {
 /// The lines of timed lyrics, for the card. Plain lyrics have no line being sung.
 pub(crate) fn timed_lines(lyrics: &Lyrics) -> Option<Arc<Vec<LyricLine>>> {
     match &lyrics.text {
-        LyricsText::Synced(lines) => Some(Arc::new(lines.clone())),
+        LyricsText::Synced(lines) => {
+            // The card changes line by line, so it needs no word times.
+            let line = |line: &LyricLine| LyricLine {
+                at_ms: line.at_ms,
+                text: line.text.clone(),
+                words: Vec::new(),
+            };
+            Some(Arc::new(lines.iter().map(line).collect()))
+        }
         LyricsText::Plain(_) => None,
     }
 }
@@ -2492,6 +2500,7 @@ mod tests {
         let line = |at_ms, text: &str| LyricLine {
             at_ms,
             text: text.into(),
+            words: Vec::new(),
         };
         PresenceTrack {
             playing: true,
