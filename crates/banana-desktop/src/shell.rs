@@ -49,6 +49,13 @@ impl StartupError {
     }
 }
 
+/// Whether a close request while the mini player is open asks Banana to end. The main window is hidden then, so its
+/// close button cannot have been clicked. A close button or Alt+F4 sends the message to its window; an installer or
+/// `taskkill` posts it to the queue, which also tells the mini window's requests apart.
+pub fn closed_from_outside(mini_open: bool, main_window: bool, posted: bool) -> bool {
+    mini_open && (main_window || posted)
+}
+
 /// What the shell does with the window when the user closes it. Closing hides
 /// the window only when a tray icon exists to bring it back and the "Keep in
 /// tray" setting is on; otherwise the session ends.
@@ -373,6 +380,21 @@ pub(crate) mod tests {
                 "tray={tray} keep={keep}"
             );
         }
+    }
+
+    #[test]
+    fn t_close_from_outside_is_told_apart_from_the_mini_players_close_button() {
+        // (mini open, main window, posted) -> Banana ends
+        assert!(
+            closed_from_outside(true, true, false),
+            "the main window is hidden"
+        );
+        assert!(closed_from_outside(true, false, true), "another program");
+        assert!(!closed_from_outside(true, false, false), "the close button");
+        assert!(
+            !closed_from_outside(false, true, true),
+            "the tray setting decides"
+        );
     }
 
     #[test]

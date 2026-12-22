@@ -154,6 +154,12 @@ html.mini-mode section.mini:not([hidden]){display:flex}
 .mini .ctl.big .pmbox{width:20px;height:20px}
 .mini-win{display:flex;gap:2px;flex:none}
 .mini-win .iconbtn[disabled]{opacity:.4}
+/* A notice takes the seek bar's row for as long as it shows: nowhere else is free of the title and the buttons. */
+html.mini-mode .mini .prog{anchor-name:--mini-prog}
+html.mini-mode:has(#toast:not([hidden])) .mini .prog{visibility:hidden}
+html.mini-mode #toast{position-anchor:--mini-prog;position-visibility:always;top:calc(anchor(top) - 4px);left:anchor(left);right:anchor(right);bottom:auto;height:calc(anchor-size(height) + 8px);box-sizing:border-box;max-width:none;justify-content:space-between;gap:8px;padding:0 0 0 10px;border-radius:8px;font-size:13px;line-height:18px;z-index:61}
+html.mini-mode #toast span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+html.mini-mode #toast button{flex:none;align-self:stretch;padding:0 10px;border-width:0 0 0 1px;border-radius:0 8px 8px 0}
 @media (max-width:340px){.mini [data-ctl="shuffle"],.mini [data-ctl="repeat"]{display:none}}
 @media (min-width:520px){section.mini{padding:16px calc(50% - 240px)}}
 
