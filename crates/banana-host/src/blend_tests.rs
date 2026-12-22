@@ -11,7 +11,7 @@ const LENGTH: u32 = 200_000;
 
 #[derive(Debug, PartialEq)]
 enum Told {
-    Command(PlayerCommand),
+    Command(Box<PlayerCommand>),
     Gain(u16),
 }
 
@@ -33,7 +33,7 @@ impl PlaybackEngine for Engine {
             .lock()
             .unwrap()
             .told
-            .push(Told::Command(command.clone()));
+            .push(Told::Command(Box::new(command.clone())));
         Ok(())
     }
 
@@ -198,7 +198,7 @@ impl Test {
         let commands: Vec<_> = told
             .iter()
             .filter_map(|told| match told {
-                Told::Command(command) => Some(command.clone()),
+                Told::Command(command) => Some((**command).clone()),
                 Told::Gain(_) => None,
             })
             .collect();

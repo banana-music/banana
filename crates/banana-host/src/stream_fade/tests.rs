@@ -712,7 +712,7 @@ fn a_next_song_that_loads_late_or_fails_lets_the_first_one_fade_to_its_end() {
 fn a_soundcloud_player_is_loaded_ahead_behind_a_song_of_another_player_once() {
     let mut t = Test::new();
     let next = slot(2, Some(Service::SoundCloud));
-    let mut ask = |t: &mut Test| {
+    let ask = |t: &mut Test| {
         let next = Next {
             entry: next.entry,
             track: &next.track.identity,
