@@ -22,8 +22,9 @@ const REST = .38, BACK = [.2, .6];
 const song = {key: '', entry: null, status: 'idle', data: null, online: '', asks: 0, timer: 0, version: 0};
 const songKey = () => { const s = curSong(); return s && S.cur ? S.cur.key + '|' + (s.sc ? s.sc.sound || '' : '') : ''; };
 
-/* Only LRCLIB is credited under the lines; the listener's own files need no note. */
-const from = value => value.source === 'lrclib' ? {source: 'lrclib'} : {};
+/* Lyrics from a service are credited under the lines; the listener's own files need no note. */
+const CREDITS = {lrclib: 'LRCLIB', appleMusic: 'Apple Music'};
+const from = value => Object.hasOwn(CREDITS, value.source) ? {source: value.source} : {};
 
 export function cleanLyrics(value) {
  if (!value || typeof value !== 'object') return null;
@@ -49,10 +50,10 @@ export function lineAt(lines, ms) {
 
 export function lyricsHtml(status, data, lookup = '') {
  if (status === 'idle') return '<p class="lyr-msg">Nothing playing.</p>';
- if (status === 'loading') return lookup === 'searching' ? '<p class="lyr-msg" role="status">Looking for lyrics on LRCLIB.</p>' : '';
+ if (status === 'loading') return lookup === 'searching' ? '<p class="lyr-msg" role="status">Looking for lyrics online.</p>' : '';
  if (!data) return '<p class="lyr-msg" role="status">' + (lookup === 'unreachable' ? 'Couldn\'t reach LRCLIB. Open lyrics again to retry.' : 'No lyrics for this song.') + '</p>';
  // Inside the list, so it follows the last line and not the room left under it.
- const credit = data.source === 'lrclib' ? '<p class="lyr-from">Lyrics from LRCLIB</p>' : '';
+ const credit = data.source ? '<p class="lyr-from">Lyrics from ' + CREDITS[data.source] + '</p>' : '';
  if (data.synced) return '<div class="lyr-lines">' + data.synced.map((l, i) => '<button class="lyr-line' + (l.text ? '' : ' lyr-gap') + '" data-act="lyricSeek" data-i="' + i + '" data-ms="' + l.atMs + '" tabindex="' + (i ? -1 : 0) + '"' +
   (l.text ? '>' + esc(l.text) : ' aria-label="Instrumental break"><span aria-hidden="true">• • •</span>') + '</button>').join('') + credit + '</div>';
  return '<div class="lyr-lines">' + data.plain.map(t => t ? '<p class="lyr-plain">' + esc(t) + '</p>' : '<p class="lyr-plain lyr-blank"></p>').join('') + credit + '</div>';

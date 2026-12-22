@@ -355,6 +355,7 @@ impl Router {
                 self.apple.library_requests.remove(at);
                 vec![Outbound::AppleLibraryWrite { request, result }]
             }
+            AppleEvent::Lyrics { entry, lyrics } => self.finish_apple_lyrics(entry, lyrics),
             AppleEvent::HiResArt {
                 request,
                 path,

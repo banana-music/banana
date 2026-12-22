@@ -2,15 +2,16 @@
 //! local song for the shell to read, and a song with no lyrics of its own for the shell to look up. The song that starts
 //! is looked up at once, with lyrics open or closed, and the next one as soon as that has its answer. The page gets an
 //! answer only for the current entry, and only once it has asked. The Discord card with live lyrics on reads the same
-//! answers, and has the song's own lyrics read while online lyrics are off.
+//! answers, except Apple Music's, and has the song's own lyrics read while online lyrics are off. An Apple Music song LRCLIB
+//! has nothing for is asked about at Apple, while the listener is signed in there.
 
-use super::{HostMode, Router};
-use banana_core::ids::{EntryId, LocalId, TrackIdentity};
+use super::{AppleRequest, HostMode, Router};
+use banana_core::ids::{CatalogId, EntryId, LocalId, TrackIdentity};
 use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText, SongNames};
 use banana_core::queue::RepeatMode;
 use banana_core::session::QueueSnapshot;
 use banana_core::track::TrackMeta;
-use banana_ipc::{LyricsOnline, MAX_FRAME_BYTES, Outbound};
+use banana_ipc::{AppleState, LyricsOnline, MAX_FRAME_BYTES, Outbound};
 use serde::Serialize;
 
 /// Room the message around the lines takes, generously.
@@ -42,6 +43,8 @@ enum Stage {
     Due(OnlineRequest),
     /// With the shell.
     Asked,
+    /// LRCLIB has none, so the Apple worker is asked about its song.
+    AskedApple,
     Ready(Option<Lyrics>),
     /// LRCLIB could not be asked. Tried again when the page asks, or when the next song becomes the current one.
     Failed,
@@ -109,7 +112,10 @@ impl Router {
             return None;
         }
         match self.lookups.stage(self.around()?.current.0) {
-            Some(Stage::Ready(lyrics)) => lyrics.as_ref(),
+            // Apple's lyrics are for the listener, not for everybody who sees the card.
+            Some(Stage::Ready(lyrics)) => lyrics
+                .as_ref()
+                .filter(|lyrics| lyrics.source != LyricsSource::AppleMusic),
             _ => None,
         }
     }
@@ -188,10 +194,58 @@ impl Router {
             return Vec::new();
         }
         let stage = match found {
+            Ok(None) => {
+                if let Some(song) = self.apple_song(&around, entry) {
+                    self.apple
+                        .requests
+                        .push(AppleRequest::Lyrics { entry, song });
+                    // The page already knows that Banana is looking.
+                    self.lookups.set(entry, Stage::AskedApple);
+                    return Vec::new();
+                }
+                Stage::Ready(None)
+            }
             Ok(lyrics) => Stage::Ready(lyrics),
             Err(()) => Stage::Failed,
         };
         self.lookups.set(entry, stage);
+        self.answer_and_go_on(entry)
+    }
+
+    /// The Apple Music song of `entry`, while the listener is signed in there.
+    fn apple_song(&self, around: &Around, entry: EntryId) -> Option<CatalogId> {
+        let connected = matches!(self.apple.state, Some((AppleState::Connected, _)));
+        let track = around
+            .next
+            .iter()
+            .chain([&around.current])
+            .find(|(id, _)| *id == entry)
+            .map(|(_, track)| track)?;
+        match &track.identity {
+            TrackIdentity::Catalog(song) if self.apple.enabled && connected => Some(song.clone()),
+            _ => None,
+        }
+    }
+
+    /// The Apple worker's answer for `entry`. That Apple could not be asked is not told apart from a song without lyrics:
+    /// LRCLIB has said that already.
+    pub(super) fn finish_apple_lyrics(
+        &mut self,
+        entry: EntryId,
+        lyrics: Option<LyricsText>,
+    ) -> Vec<Outbound> {
+        let Some(around) = self.around() else {
+            return Vec::new();
+        };
+        self.keep_around(&around);
+        if !matches!(self.lookups.stage(entry), Some(Stage::AskedApple)) {
+            return Vec::new();
+        }
+        let lyrics = lyrics.map(|text| Lyrics {
+            source: LyricsSource::AppleMusic,
+            text,
+        });
+        self.lookups.set(entry, Stage::Ready(lyrics));
         self.answer_and_go_on(entry)
     }
 
@@ -235,12 +289,14 @@ impl Router {
             !self.prefs.online_lyrics
                 && matches!(
                     self.lookups.stage(*entry),
-                    Some(Stage::Due(_) | Stage::Asked)
+                    Some(Stage::Due(_) | Stage::Asked | Stage::AskedApple)
                 )
         });
         self.lookups.songs.retain(|(_, stage)| match stage {
             Stage::Reading => true,
-            Stage::Ready(Some(lyrics)) => lyrics.source != LyricsSource::Lrclib,
+            Stage::Ready(Some(lyrics)) => {
+                matches!(lyrics.source, LyricsSource::File | LyricsSource::Tags)
+            }
             _ => false,
         });
         if waiting.is_some() {
@@ -339,7 +395,7 @@ impl Router {
     fn reply(&mut self, entry: EntryId) -> Vec<Outbound> {
         let message = match self.lookups.stage(entry) {
             None | Some(Stage::Reading) => return Vec::new(),
-            Some(Stage::Due(_) | Stage::Asked) => {
+            Some(Stage::Due(_) | Stage::Asked | Stage::AskedApple) => {
                 return vec![answer(entry, None, Some(LyricsOnline::Searching))];
             }
             Some(Stage::Ready(lyrics)) => answer(entry, lyrics.clone(), None),

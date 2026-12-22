@@ -117,6 +117,7 @@ test('the Apple Music card shows the plan\'s line and at most the plan\'s button
   }
   // Sign in is the one primary button; Retry and Sign out are the quiet ones.
   status('signedOut', { click: 1 });
+  assert.match(sectionHtml('playback'), /Apple is asked about its songs that LRCLIB has no lyrics for/, 'the lyrics switch names Apple too');
   assert.match(card(), /<button class="btn primary" data-act="appleSignIn">Sign in<\/button>/);
   status('cdmUnavailable');
   assert.match(card(), /<button class="btn ghost" data-act="appleRetry">Retry<\/button>/);

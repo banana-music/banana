@@ -140,6 +140,11 @@ pub enum AppleRequest {
         request: u32,
         path: String,
     },
+    /// Read the lyrics of a queue entry's song. Replaces the request before it. The answer is one `Lyrics` event.
+    Lyrics {
+        entry: EntryId,
+        song: CatalogId,
+    },
     /// The Apple songs of the queue, the playing one first. Replaces the list before it. The answers carry `account`.
     QueueArt {
         account: u32,
@@ -256,6 +261,11 @@ pub enum AppleEvent {
     /// place. The page keeps the cover it shows.
     HiResArtFailed {
         request: u32,
+    },
+    /// The answer to a `Lyrics` request. None when Apple has none or could not be asked.
+    Lyrics {
+        entry: EntryId,
+        lyrics: Option<banana_core::lyrics::LyricsText>,
     },
     /// The covers of the queue entries of the last `QueueArt` request.
     QueueArt {

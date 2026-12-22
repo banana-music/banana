@@ -319,6 +319,12 @@ const COMMAND_VALIDATORS = {
     if (out.language !== undefined) clean.language = out.language;
     return clean;
   },
+  songLyrics(p) {
+    exactKeys(p, ['storefront', 'id']);
+    const id = browseId(p.id);
+    if (id.length > 64) bad();
+    return { storefront: matching(p.storefront, STOREFRONT_RE), id };
+  },
   favoriteAdd: favoriteItem,
   favoriteRemove: favoriteItem,
   playlistAdd(p) {

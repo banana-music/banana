@@ -55,6 +55,7 @@ impl<P: HelperPort> Worker<P> {
         self.artist_play = None;
         self.artist_play_seeds.clear();
         self.artist_motion.clear();
+        self.lyrics.forget_account();
         self.account_gen = self.account_gen.wrapping_add(1);
         self.browse.generation = u64::from(self.account_gen);
         // Covers and in-flight artwork fetches of the retiring account do not survive the generation change: the

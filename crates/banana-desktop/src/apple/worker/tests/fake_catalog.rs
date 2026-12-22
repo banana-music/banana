@@ -489,6 +489,20 @@ impl HelperLink for Link {
                 }
                 return Ok(id);
             }
+            Command::SongLyrics {
+                storefront,
+                id: song,
+            } => {
+                a.lyrics_sent.push(format!("{storefront}/{song}"));
+                if !a.lyrics_silent {
+                    let reply = a.lyrics_replies.pop_front().expect("a scripted answer");
+                    a.inbox.push_back(match reply {
+                        Ok(data) => answer(id, None, data),
+                        Err(status) => answer(id, Some(status), Value::Null),
+                    });
+                }
+                return Ok(id);
+            }
             Command::FavoriteAdd {
                 kind: FavoriteKind::Song,
                 id: song,
