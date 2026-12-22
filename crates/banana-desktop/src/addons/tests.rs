@@ -2790,7 +2790,12 @@ fn an_add_on_whose_process_ends_is_started_again_twice_and_then_left_for_the_use
     };
     let restart = |harness: &mut Harness, at: Instant, pause: Duration| {
         let before = launches(harness);
-        assert!(harness.addons.tick(at + pause - Duration::from_millis(1)).is_empty());
+        assert!(
+            harness
+                .addons
+                .tick(at + pause - Duration::from_millis(1))
+                .is_empty()
+        );
         assert_eq!(launches(harness), before);
         harness.addons.tick(at + pause);
         assert_eq!(launches(harness), before + 1);
