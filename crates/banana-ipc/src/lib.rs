@@ -77,6 +77,8 @@ pub enum OpName {
     WindowMode,
     /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
     WatchLevels,
+    /// When the host pauses for the sleep timer, or that it no longer should.
+    SleepAt,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -178,6 +180,11 @@ pub enum Inbound {
     /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
     WatchLevels {
         on: bool,
+    },
+    /// Pause at this time, in milliseconds since 1970. `None` drops the sleep timer. The page draws the countdown; the
+    /// host keeps the time, because a hidden page's timers can run a minute late.
+    SleepAt {
+        at: Option<u64>,
     },
     AddFolder,
     RemoveFolder {
@@ -330,6 +337,7 @@ impl fmt::Debug for Inbound {
                 .field("on_top", on_top)
                 .finish(),
             Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
+            Self::SleepAt { at } => f.debug_struct("SleepAt").field("at", at).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -1505,6 +1513,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WindowTheme
                 | WindowMode
                 | WatchLevels
+                | SleepAt
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1652,6 +1661,14 @@ struct WindowModePayload {
 #[serde(deny_unknown_fields)]
 struct WatchLevelsPayload {
     on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SleepAtPayload {
+    // Required, so an empty payload never cancels a running timer.
+    #[serde(deserialize_with = "Option::deserialize")]
+    at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -2110,6 +2127,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WatchLevels => {
             let WatchLevelsPayload { on } = parse(payload)?;
             Inbound::WatchLevels { on }
+        }
+        SleepAt => {
+            let SleepAtPayload { at } = parse(payload)?;
+            Inbound::SleepAt { at }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {

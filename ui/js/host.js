@@ -43,6 +43,12 @@ const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'prev
 // `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
 const NEW_CHOICES = new Set(['playNow', 'startCollection']);
 export const songStarts = {n: 0, chosen: 0};
+/* The host pauses at the sleep timer's time. False when this host cannot, so the page does it. */
+export function holdSleepPause(at) {
+ if (!hasOp('sleepAt')) return false;
+ send('sleepAt', {at});
+ return true;
+}
 export function send(op, payload) {
  const instead = op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead';
  if (SONG_STARTS.has(op) || instead) songStarts.n++;
