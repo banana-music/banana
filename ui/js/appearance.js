@@ -6,6 +6,7 @@ import {settleSongPlace} from './player/songTransition.js';
 import {syncNPShown} from './player/nowplaying.js';
 import {zoomedViewport} from './shellZoom.js';
 import {curSong, store} from './state.js';
+import {activeTheme, paintTheme, themeColor} from './themes.js';
 import {coverTint, songCover} from './ui/art.js';
 import {$} from './ui/dom.js';
 import {measureShelves, renderView} from './views/index.js';
@@ -14,9 +15,12 @@ export const mqDark = matchMedia('(prefers-color-scheme: dark)');
 let lastWindowLight = null;
 export function applySettings() {
  const st = store.settings, root = document.documentElement;
- const light = st.theme === 'light' || (st.theme === 'system' && !mqDark.matches);
+ // A color theme from the listener's PC brings its own base and leaves the choice under Theme for later.
+ const pack = activeTheme();
+ const light = pack ? pack.light : st.theme === 'light' || (st.theme === 'system' && !mqDark.matches);
  const wasLight = root.classList.contains('light');
  root.classList.toggle('light', light);
+ const repainted = paintTheme(root);
  if (lastWindowLight !== light) {
   lastWindowLight = light;
   // The window frame follows the app's theme. Older hosts simply do not expose this local op.
@@ -29,7 +33,7 @@ export function applySettings() {
  // Now playing shown again: its cover is drawn again and asks for its large form only now.
  syncNPShown();
  applyAccent();
- if (wasLight !== light) renderView({keepFocus: true});
+ if (wasLight !== light || repainted) renderView({keepFocus: true});
  renderBar(); measureShelves();
 }
 /* Appearance zoom scales the whole page with CSS zoom on <html>. The app box is sized to the logical viewport
@@ -54,7 +58,7 @@ export function applyAccent() {
  const s = curSong();
  const src = s ? songCover(s.id) : null;
  const c = store.settings.accent === 'art' && src ? parseColor(coverTint(src)) : null;
- if (!c) { ['--accent', '--on-accent', '--accent-text', '--accent-soft'].forEach(p => root.removeProperty(p)); return; }
+ if (!c) { ['--accent', '--on-accent', '--accent-text', '--accent-soft'].forEach(p => { const own = themeColor(p); if (own) root.setProperty(p, own); else root.removeProperty(p); }); return; }
  let [h, sat] = rgbToHsl(c); sat = Math.max(sat, .5);
  const fill = hslToRgb(h, sat, .66), text = hslToRgb(h, sat, light ? .3 : .7);
  root.setProperty('--accent', 'rgb(' + fill.join(',') + ')');

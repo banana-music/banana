@@ -12,6 +12,7 @@ import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta, useH
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
+import {lookForThemes, onThemes} from './themes.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {onDiscordPreview} from './views/integrations.js';
@@ -192,6 +193,7 @@ export function onBridge(m) {
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
    case 'playlistGenre': onPlaylistGenre(m.payload); break;
+   case 'themes': onThemes(m.payload); break;
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
@@ -267,6 +269,7 @@ export const hasOp = op => live && typeof window.banana[op] === 'function';
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();
  window.banana.onMessage(onBridge);
+ window.addEventListener?.('focus', lookForThemes);
  if (!SAVED || !hasOp('saveListenerData')) return;
  listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
  tellListener(START_PROBLEMS[SAVED.state]);
