@@ -47,7 +47,7 @@ mod desktop {
         roots::validate_new_root,
         shell::{
             EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
-            route_tray,
+            closed_from_outside, route_tray,
         },
         soundcloud_signin::{self, CredentialSessions, SignInPoll, WindowOutcome},
         spotify_signin,
@@ -103,6 +103,7 @@ mod desktop {
         SoundCloud(Vec<PlayerCommand>),
         /// From the SoundCloud player view with this number.
         SoundCloudSignal(u32, WidgetSignal),
+        SoundCloudList(banana_host::ListRequest),
         Quit,
         PageLoad {
             generation: u64,
@@ -786,6 +787,9 @@ mod desktop {
         let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
         let slot: Rc<OnceCell<EventLoopProxy<UserEvent>>> = Rc::default();
         let hook_slot = Rc::clone(&slot);
+        // The window of the last close request that came through the queue, as another program's does.
+        let posted_close: Rc<Cell<Option<isize>>> = Rc::default();
+        let seen_close = Rc::clone(&posted_close);
         banana_win32::install_activation_hook(
             &mut builder,
             banana_win32::activate_message_id(),
@@ -794,6 +798,7 @@ mod desktop {
                     let _ = proxy.send_event(UserEvent::Activate);
                 }
             },
+            move |window| seen_close.set(Some(window)),
         );
         let mut event_loop = builder.build();
         let proxy = event_loop.create_proxy();
@@ -836,6 +841,7 @@ mod desktop {
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
+                        CoreEvent::SoundCloudList(request) => UserEvent::SoundCloudList(request),
                         CoreEvent::Settings {
                             keep_in_tray,
                             media_keys,
@@ -966,6 +972,9 @@ mod desktop {
                     if let Some(report) = soundcloud.tick(now, open) {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
                     // The sign-in window is read on this beat. A new session goes to the core thread, which hands it
                     // to the add-on; the window and its profile go at once.
                     if let Some(open) = &sc_sign_in
@@ -1062,6 +1071,17 @@ mod desktop {
                             let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                         }
                     }
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
+                }
+                Event::UserEvent(UserEvent::SoundCloudList(request)) => {
+                    soundcloud.list(request, |id| {
+                        open_soundcloud(id, target, &app_dir, &view.proxy)
+                    });
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
                 }
                 Event::UserEvent(UserEvent::SoundCloudSignal(id, signal)) => {
                     let report = match signal {
@@ -1079,6 +1099,9 @@ mod desktop {
                     };
                     if let Some(report) = report {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                    }
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
                     }
                 }
                 Event::UserEvent(UserEvent::Quit) => *control_flow = ControlFlow::Exit,
@@ -1333,6 +1356,23 @@ mod desktop {
                         ));
                     }
                     let _ = view.core.send(CoreMsg::SignInWindowClosed);
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    window_id,
+                    ..
+                } if closed_from_outside(
+                    view.modes.is_mini(),
+                    window_id == view.window.id(),
+                    view.modes.mini().is_some_and(|mini| {
+                        mini.id() == window_id && posted_close.take() == Some(mini.hwnd())
+                    }),
+                ) =>
+                {
+                    // Ends Banana whatever "Keep in tray" says; the mini window's place is saved on the way out.
+                    let _ = view.core.window_closed();
+                    let _ = view.core.quit();
+                    *control_flow = ControlFlow::Exit;
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,

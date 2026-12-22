@@ -4,6 +4,7 @@ import {parseColor} from '../logic/color.js';
 import {motionReduced} from '../motion.js';
 import {S} from '../state.js';
 import {artBroken, coverSvg, songCover} from '../ui/art.js';
+import {refitBlend, useBackdrop} from './crossfadeBlend.js';
 
 /* ---------- Full screen: drift and pulse (design handoff "Drift and pulse", 21 December) ----------
    Behind the player, three blurred copies of the cover drift (CSS, transform only). They are drawn from a 96 px copy of the
@@ -99,7 +100,7 @@ export const liveSong = s => !!s && heard && !s.apple && !s.sc && !s.service;
 export const motionState = () => ({levels, heard, running: !!frame, breath: M.breath, bars: M.bars.slice()});
 
 /* ---------- The open view ---------- */
-const M = {root: null, live: false, breath: 0, bars: [WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN], peaks: [], at: 0, written: {}, cover: undefined};
+const M = {root: null, live: false, breath: 0, bars: [WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN], peaks: [], at: 0, written: {}, cover: undefined, painted: undefined};
 let frame = 0;
 
 export function backgroundHtml() {
@@ -114,14 +115,15 @@ let watching = false;
 function watch(on) { if (on === watching) return; watching = on; send('watchLevels', {on}); }
 const pageHidden = () => typeof document !== 'undefined' && document.hidden === true;
 export function startMotion(root) {
- M.root = root; M.cover = undefined; M.written = {}; M.live = false;
+ useBackdrop(backdrop);
+ M.root = root; M.cover = M.painted = undefined; M.written = {}; M.live = false;
  M.breath = 0; M.bars = M.bars.map(() => WAVE_MIN); M.peaks = [];
  levels = null;
  watch(!pageHidden());
 }
 export function stopMotion() {
  if (frame) cancelAnimationFrame(frame);
- frame = 0; M.root = null; M.cover = undefined; M.live = false;
+ frame = 0; M.root = null; M.cover = M.painted = undefined; M.live = false;
  levels = null;
  watch(false);
 }
@@ -145,6 +147,7 @@ export function syncMotion(s) {
  const src = s ? songCover(s.id) : null, art = src ? artPath(src.art) : undefined;
  const coverKey = art && !artBroken(art) ? art : JSON.stringify(src ? src.cover : null);
  if (M.cover !== coverKey) { M.cover = coverKey; paintCopies(r, src, art && !artBroken(art) ? art : null, coverKey); }
+ else if (M.painted === coverKey) for (const c of copiesOf(r)) for (const held of c.querySelectorAll ? c.querySelectorAll(':scope > .fs-held') : []) held.remove();
  const live = liveSong(s);
  if (M.live && !live) {
   // Back to the board's timing: what the song drove is let go, and the CSS animations take over from rest.
@@ -160,12 +163,28 @@ export function syncMotion(s) {
 }
 
 function setGlow(r, rgb) { if (r.style) r.style.setProperty('--fs-glow', (rgb || DEFAULT_GLOW).join(' ')); }
+const copiesOf = r => typeof r.querySelectorAll === 'function' ? [...r.querySelectorAll('.fs-copy')] : [];
+/* What a crossfade needs to fade the old picture over the new one (crossfadeBlend.js): the drifting copies, the box of the glow
+   with its colour, and which cover they are for. Null while the view is closed. */
+function backdrop() {
+ const r = M.root;
+ return r ? {cover: M.cover, copies: copiesOf(r), art: r.querySelector('.fs-art'), glow: r.style.getPropertyValue('--fs-glow')} : null;
+}
+/* A new picture goes under the old one that is still fading, and replaces everything else. */
+function fillCopy(c, html) {
+ const fading = c.children ? [...c.children].filter(x => x.classList.contains('song-ghost')) : [];
+ c.innerHTML = html;
+ if (fading.length) c.append(...fading);
+}
+let drawn = 0;
 function paintCopies(r, src, art, key) {
- const copies = typeof r.querySelectorAll === 'function' ? [...r.querySelectorAll('.fs-copy')] : [];
+ const copies = copiesOf(r);
  if (!art) {
   // A drawn cover is a small vector: each copy draws it, and its brightest slot glows.
-  for (const c of copies) c.innerHTML = coverSvg(src && src.cover, {stretch: true});
+  // Its own name for the gradient, so the old picture on top keeps its colours.
+  for (const c of copies) fillCopy(c, coverSvg(src && src.cover, {stretch: true, uid: 'fs' + ++drawn}));
   setGlow(r, paletteGlow(src && src.cover));
+  M.painted = key; refitBlend();
   return;
  }
  setGlow(r, null);
@@ -176,14 +195,17 @@ function paintCopies(r, src, art, key) {
   if (M.root !== r || M.cover !== key) return;
   let data = null;
   copies.forEach((c, k) => {
-   c.innerHTML = '<canvas width="' + COPY_PX + '" height="' + COPY_PX + '"></canvas>';
+   fillCopy(c, '<canvas width="' + COPY_PX + '" height="' + COPY_PX + '"></canvas>');
    const cv = c.querySelector('canvas'), g = cv && cv.getContext ? cv.getContext('2d', {willReadFrequently: k === 0}) : null;
    if (!g) return;
    g.drawImage(img, 0, 0, COPY_PX, COPY_PX);
    if (k === 0) { try { data = g.getImageData(0, 0, COPY_PX, COPY_PX).data; } catch { data = null; } }
   });
   setGlow(r, data ? mostSaturated(data) : null);
+  M.painted = key; refitBlend();
  };
+ // A picture that is gone: the drawn cover, as in front.
+ img.onerror = () => { if (M.root === r && M.cover === key) paintCopies(r, src, null, key); };
  img.src = art;
 }
 
