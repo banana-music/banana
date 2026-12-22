@@ -1,8 +1,18 @@
 # Banana Privacy Policy
 
-Last updated: December 21, 2026
+Last updated: December 22, 2026
 
 This policy explains what the Banana app does with information. It describes the Banana source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
+
+## Coming changes
+
+Banana has no public release yet. It plans the changes below. They are not in effect yet, and each one takes effect when its code lands in this repository.
+
+- **Lyrics online:** a new **Find lyrics online** setting, off by default. When you turn it on and lyrics are on screen, Banana will send the song's title, artist, album and length over HTTPS to LRCLIB (`lrclib.net`). LRCLIB will see your IP address, and the request names Banana and its version. No file paths or names are sent, and lyrics stay in memory until Banana closes.
+- **Lyrics on Discord:** a new option to show lyric lines on your Discord profile, off by default. With it and Discord sharing on, the lyric lines will go to Discord as part of the card. With **Find lyrics online** also on, Banana will look up lyrics from LRCLIB for the card even while the lyrics view is closed.
+- **Apple Music account changes:** while Apple Music is connected, liking or unliking, following or unfollowing, saving to your library, adding or removing playlist songs, making, renaming or deleting playlists, and changing favorites will send Apple the catalogue and playlist IDs involved, any name you type, and a playlist's current description and visibility when renaming it. Changing a playlist's order reads the whole playlist and sends Apple its full song list in the new order. These changes will happen only when you choose them.
+- **Apple Music reading:** opening Liked songs while signed in to Apple Music will read your Favorite Songs playlist and your library playlist list. The songs stay in memory.
+- **SoundCloud account library:** if you connect the SoundCloud add-on and sign in, the add-on will send your SoundCloud session to SoundCloud's own API over HTTPS to read your liked songs, playlists (including private ones), liked playlists and followed artists, and show them in Banana. The lists stay in memory, and nothing is liked, followed or changed on SoundCloud.
 
 ## Who runs Banana
 
@@ -171,7 +181,7 @@ These links open the privacy policies of the services named in this policy. They
 
 ## Changes to this policy
 
-Banana is early software, so its data practices can change as features change. Material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
+Banana is early software, so its data practices can change as features change. Until Banana's first public release, a change to this policy is posted in this file together with the version of the code that makes it, and takes effect then. From the first public release on, material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
 
 ## Contact
 

@@ -33,6 +33,8 @@ pub(crate) struct Local {
     tracks: HashMap<String, TrackMeta>,
     search: SearchIndex,
     generation: u32,
+    /// Rises when a different library is installed, so the page asks for it again only then.
+    revision: u32,
     pages: VecDeque<Outbound>,
     /// Oversized album rows have a bounded prefix on the wire. Keep a map
     /// from a visible artist position to its actual position in those cases.
@@ -46,6 +48,7 @@ impl Default for Local {
             tracks: HashMap::new(),
             search: SearchIndex::new(local_account()),
             generation: 0,
+            revision: 0,
             pages: VecDeque::new(),
             album_wire_lengths: HashMap::new(),
         }
@@ -57,7 +60,16 @@ fn local_account() -> AccountId {
 }
 
 impl Local {
+    pub(crate) fn revision(&self) -> u32 {
+        self.revision
+    }
+
     pub(crate) fn set_library(&mut self, library: LocalLibrary) {
+        // A scan that found nothing new leaves the pages the page is being sent as they are.
+        if library == self.library {
+            return;
+        }
+        self.revision = self.revision.wrapping_add(1);
         self.invalidate_pages();
         let artists: HashMap<_, _> = library.artists.iter().map(|a| (&a.id, &a.name)).collect();
         let albums: HashMap<_, _> = library.albums.iter().map(|a| (&a.id, &a.title)).collect();

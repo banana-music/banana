@@ -775,6 +775,21 @@ mod wave5_local {
         assert!(!router.take_prefs_to_save().unwrap().media_keys);
     }
 
+    #[test]
+    fn a_scan_that_changes_nothing_keeps_the_library_number_and_its_pages() {
+        let mut router = Router::new(HostMode::Local);
+        // Enough songs that pages are still waiting after the first reply.
+        let library = || catalog(530, &"x".repeat(1024));
+        router.set_library(library());
+        let first = router.settings_snapshot().library_rev;
+        assert_eq!(page_count(&ui(&mut router, "requestLibrary", json!({}))), 8);
+        router.set_library(library());
+        assert_eq!(router.settings_snapshot().library_rev, first);
+        assert!(page_count(&router.tick(0)) > 0);
+        router.set_library(catalog(3, "Tide"));
+        assert_ne!(router.settings_snapshot().library_rev, first);
+    }
+
     fn saved(
         current: Option<usize>,
         position_ms: u32,
@@ -2129,6 +2144,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "openAtStartup": false,
                 "preferEmbedded": true,
                 "watchFolders": false,
+                "libraryRev": 0,
                 "discord": false,
                 "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
                                 "memberName": "song", "whenPaused": "show", "cover": true,
@@ -2895,4 +2911,32 @@ fn playlist_genre_is_read_from_reloaded_preferences() {
         &reply[..],
         [Outbound::PlaylistGenre { genre: None, .. }]
     ));
+}
+
+#[test]
+fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
+    let playing =
+        |router: &Router| matches!(router.snapshot(), QueueSnapshot::Open { playing: true, .. });
+    let (mut router, _) = demo_with_two_picks();
+    if !playing(&router) {
+        router.relay(Inbound::Command(Command::TogglePlay));
+    }
+    assert!(playing(&router));
+
+    router.relay(Inbound::SleepAt { at: Some(u64::MAX) });
+    router.tick(250);
+    assert!(playing(&router), "not yet");
+
+    router.relay(Inbound::SleepAt { at: Some(1) });
+    router.relay(Inbound::SleepAt { at: None });
+    router.tick(500);
+    assert!(playing(&router), "cancelled");
+
+    router.relay(Inbound::SleepAt { at: Some(1) });
+    router.tick(750);
+    assert!(!playing(&router));
+
+    router.relay(Inbound::SleepAt { at: Some(1) });
+    router.tick(1_000);
+    assert!(!playing(&router), "a paused song stays paused");
 }
