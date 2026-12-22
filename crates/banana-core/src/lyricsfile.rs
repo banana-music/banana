@@ -72,7 +72,9 @@ pub fn add_words(lines: &mut [LyricLine], file: &str, duration_ms: u32) {
         let to = from + lines[from..].partition_point(|line| line.at_ms == at);
         let start = found[from..to].iter().find_map(|words| words.first());
         let start = start.map(|word| word.at_ms).filter(|&start| {
-            before.is_none_or(|before| start > before)
+            // The file's line may be close by and its first word still far off.
+            start.abs_diff(at) <= MAX_APART_MS
+                && before.is_none_or(|before| start > before)
                 && lines.get(to).is_none_or(|after| start < after.at_ms)
         });
         if let Some(start) = start {
@@ -466,6 +468,16 @@ plain: |-
             line(1_000, "Paper boats, go"),
             "it would start after the next line"
         );
+        assert!(!lines[2].words.is_empty());
+    }
+
+    #[test]
+    fn a_line_never_moves_further_than_the_two_versions_may_be_apart() {
+        let late = FILE
+            .replace("    start_ms: 1200", "    start_ms: 1501")
+            .replace("    start_ms: 1500", "    start_ms: 1700");
+        let lines = with(&late);
+        assert_eq!(lines[0], line(1_000, "Paper boats, go"));
         assert!(!lines[2].words.is_empty());
     }
 
