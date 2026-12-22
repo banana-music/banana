@@ -3,6 +3,7 @@
 import {AP, appleConnected} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {hasOp, live} from '../host.js';
+import {showsLikedLibrary} from '../logic/appleLibrary.js';
 import {WIRE, cleanGenre, cleanRef, refKey} from '../logic/appleWire.js';
 import {identKey} from '../logic/clean.js';
 import {backStack, fwdStack, go, route} from '../router.js';
@@ -15,7 +16,8 @@ import {$$} from '../ui/dom.js';
    holds its own state, the loaded items in source order and the next cursor the host verified. AB.pending maps the message id
    of each request still waiting to its entry and the generation it was sent in; an id is in there only until its answer, a
    failure or the timeout, so a late answer has nothing to change. Everything here lives in memory only: a sign-out, a new
-   account or a new storefront clears it at once, and nothing is written to the page's saved state. */
+   account or a new storefront clears it at once, and nothing is written to the page's saved state.
+   AB.favorites holds the catalog ids of the favorites as they were last read, or null while they are not known. */
 
 /* Bounded like the host: at most eight collections, and a collection keeps at most eight pages of 25 rows in the worker.
    Page nine retires the oldest page and its play/open bindings, so the UI list cap is derived from those retained rows
@@ -24,9 +26,10 @@ export const COL_LIMIT = 8;
 export const LIST_MAX_PAGES = 8;
 export const LIST_PAGE_ROWS = 25;
 export const MAX_LIST_ITEMS = LIST_MAX_PAGES * LIST_PAGE_ROWS;
-/* Liked songs shows all of the listener's Apple Music favorites, so that one list may be longer. The host keeps as many pages of it. */
-export const FAVORITES_MAX_PAGES = 80;
-export const listPages = view => view === 'favorites' ? FAVORITES_MAX_PAGES : LIST_MAX_PAGES;
+/* The listener's Apple Music favorites and library songs are shown in full, so these two lists may be longer. The host keeps as many
+   pages of them. */
+export const LONG_LIST_MAX_PAGES = 80;
+export const listPages = view => view === 'favorites' || view === 'librarySongs' ? LONG_LIST_MAX_PAGES : LIST_MAX_PAGES;
 export const listRows = view => listPages(view) * LIST_PAGE_ROWS;
 
 export const HOME_FEEDS = ['recommendations', 'recent', 'charts'];
@@ -34,7 +37,7 @@ export const HOME_FEEDS = ['recommendations', 'recent', 'charts'];
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), countTimer: 0, countDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, cardArt: new Map(), cardToken: new Map()};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), favorites: null, pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), countTimer: 0, countDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, cardArt: new Map(), cardToken: new Map()};
 const CARD_ART_LIMIT = 256;
 
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
@@ -51,6 +54,9 @@ export const browseOn = () => live && appleConnected() && AB.gen !== null && AB.
 export const viewOn = view => browseOn() && AB.enabled[view] === true;
 /* Home shows its Apple section only when one of its feeds can be read for the confirmed account. */
 export const homeOn = () => HOME_FEEDS.some(viewOn);
+
+/* Liked songs shows the Apple Music library instead of the favorites. */
+export const likedLibraryOn = (r = route) => showsLikedLibrary(r) && viewOn('librarySongs');
 
 export const SIDEBAR_VIEW = 'libraryPlaylists';
 

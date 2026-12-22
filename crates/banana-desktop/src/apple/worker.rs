@@ -188,9 +188,9 @@ pub(crate) enum WorkerOut {
 pub(crate) const MAX_BROWSE_COLLECTIONS: usize = 16;
 pub(crate) const MAX_BROWSE_PAGES_PER_COLLECTION: usize = 8;
 pub(crate) const BROWSE_CACHE_BYTES: usize = 512 * 1024;
-/// Liked songs shows the whole list of favorites, so that one collection keeps up to 2,000 rows and is not counted against
-/// [`BROWSE_CACHE_BYTES`]: its own page limit and the bounded row texts hold it.
-pub(crate) const MAX_FAVORITES_PAGES: usize = 80;
+/// Liked songs shows the favorites and the songs of the Apple Music library in full, so these two collections keep up to 2,000
+/// rows each and are not counted against [`BROWSE_CACHE_BYTES`]: their own page limit and the bounded row texts hold them.
+pub(crate) const MAX_LONG_LIST_PAGES: usize = 80;
 /// Background collection reads use at most two of the four shared catalog slots.
 pub(crate) const MAX_BROWSE_IN_FLIGHT: usize = 2;
 /// Most accepted browse jobs waiting for a slot or coalesced at once.
@@ -329,6 +329,8 @@ pub(crate) struct Worker<P: HelperPort> {
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
     /// the page dropped its songs) names its artists without another lookup. Cleared with the account.
     artist_of: HashMap<CatalogId, Vec<AppleArtistCredit>>,
+    /// The album of each of those songs, where an answer named it.
+    album_of: HashMap<CatalogId, CatalogId>,
     /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
     artist_asked: HashSet<CatalogId>,
     /// The playing song while its artists still have to be asked for, because the catalog had no free request.
@@ -448,6 +450,7 @@ impl<P: HelperPort> Worker<P> {
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
+            album_of: HashMap::new(),
             artist_asked: HashSet::new(),
             playing_artists: None,
             artist_backlog: Vec::new(),
@@ -633,6 +636,9 @@ impl<P: HelperPort> Worker<P> {
             }
             AppleRequest::Gain(gain) => {
                 self.engine.set_gain(self.now(), gain, &mut self.port);
+            }
+            AppleRequest::Output(output) => {
+                self.send(&HelperCommand::Output(output), out);
             }
             AppleRequest::Equalizer(steps) => {
                 self.engine.set_equalizer(self.now(), steps, &mut self.port);

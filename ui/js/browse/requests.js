@@ -1,5 +1,6 @@
 // Request scheduling, sidebar refreshes and recovery when the host retires a reference.
 
+import {drawLibraryHearts} from '../actions.js';
 import {AP, appleConnected} from '../apple.js';
 import {live, send} from '../host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, sectionsFor, sidebarAppleRows} from '../logic/appleLibrary.js';
@@ -9,9 +10,9 @@ import {artKey} from '../ui/art.js';
 import {setSidebarApple} from '../providers.js';
 import {backStack, fwdStack, route, setRoute} from '../router.js';
 import {toast} from '../ui/toast.js';
-import {AB, HOME_FEEDS, SIDEBAR_VIEW, colKey, colOf, detailViewOf, homeOn, isSidebar, isStaleCode, listPages, listRows, newEntry, purgeSongs, retire, sideItems, touch, viewOn} from './collections.js';
+import {AB, HOME_FEEDS, SIDEBAR_VIEW, colKey, colOf, detailViewOf, homeOn, isSidebar, isStaleCode, likedLibraryOn, listPages, listRows, newEntry, purgeSongs, retire, sideItems, touch, viewOn} from './collections.js';
 import {relinkSaved, savedRowsFor} from './savedPlaylists.js';
-import {announceLoading, repaintFor} from './pageUpdates.js';
+import {announceLoading, nearListEnd, repaintFor} from './pageUpdates.js';
 
 /* ---------- The sidebar's Apple Music playlists ----------
    While an account is connected and the host advertises the libraryPlaylists read, the page reads the account's library
@@ -389,6 +390,7 @@ export function fail(entry, mode, code) {
  entry.state = 'failed';
  entry.error = code === 'ambiguous' ? 'ambiguous' : entry.detail ? (isStaleCode(code) ? 'notFound' : code) : (isStaleCode(code) ? 'unavailable' : code);
  entry.staleTries = 0;
+ if (entry.view === 'favorites') { AB.favorites = null; drawLibraryHearts(); }
  purgeSongs(oldSongs);
  for (const fn of after) if (typeof fn.fail === 'function') fn.fail(code);
  const actions = after.filter(fn => typeof fn.fail !== 'function');
@@ -435,20 +437,27 @@ export function ensureLiked(filter = 'all') {
  const e = ensureCol('favorites');
  if (!had && e && e.state === 'loading') announceLoading('liked');
 }
-/* Coming to Liked songs reads the Favorites again, unless they were asked for less than a minute ago. */
+/* Coming to the favorites on Liked songs reads them again, unless they were asked for less than a minute ago. */
 export const FAVORITES_FRESH_MS = 60000;
 export function refreshLiked() {
  const e = colOf('favorites');
  if (e && e.reqId === null && e.state !== 'idle' && Date.now() - (e.askedAt || 0) >= FAVORITES_FRESH_MS) request(e, 'refresh');
 }
-/* Library first loads quietly follow cursors until enough rows are loaded for the initial view, Liked until it has them all. The host cooldown
-   is respected through followLater; the page bound mirrors the sidebar follow. */
+/* Library first loads quietly follow cursors until enough rows are loaded for the initial view, the favorites until they are all
+   there. The library songs go on when the listener comes near the end of what is loaded. The host cooldown is respected through followLater; the page bound mirrors the sidebar follow. */
 export function autoFollow(entry) {
- const home = entry.view === 'recommendations', all = entry.view === 'favorites';
+ const home = entry.view === 'recommendations', songs = entry.view === 'librarySongs', all = entry.view === 'favorites';
  if (!(home || AUTO_FOLLOW_VIEWS.has(entry.view)) || entry.detail || isSidebar(entry)) return;
  if (!appleConnected() || entry.reqId !== null || entry.follow || entry.state !== 'done' || entry.more !== 'idle') return;
- if (entry.items.length >= (home ? HOME_GROUP_TARGET : all ? listRows(entry.view) : LIBRARY_FIRST_TARGET) || entry.cursor === null || (entry.pages || 1) >= (home ? HOME_FOLLOW_MAX_PAGES : all ? listPages(entry.view) : LIBRARY_FOLLOW_MAX_PAGES)) return;
+ if (entry.cursor === null || (entry.pages || 1) >= (home ? HOME_FOLLOW_MAX_PAGES : all || songs ? listPages(entry.view) : LIBRARY_FOLLOW_MAX_PAGES)) return;
+ const target = home ? HOME_GROUP_TARGET : all ? listRows(entry.view) : Math.max(LIBRARY_FIRST_TARGET, entry.redrawAt || 0);
+ if (entry.items.length >= target && !(songs && nearListEnd(entry))) return;
  followLater(entry, entry.cursor, true, false);
+}
+/* The page was scrolled. */
+export function followScroll() {
+ const songs = colOf('librarySongs');
+ if (songs) autoFollow(songs);
 }
 /* quiet: asked by the sidebar, so a page it brings moves no focus and says nothing. */
 export function retryCol(entry, {quiet = false} = {}) {

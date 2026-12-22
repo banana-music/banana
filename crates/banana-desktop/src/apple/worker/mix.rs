@@ -107,6 +107,7 @@ impl<P: HelperPort> Worker<P> {
             return;
         }
         self.register_artist_page(&page);
+        self.remember_albums(&page.songs);
         let pairs = artist_pairs(&page.songs);
         self.remember_artists(&pairs);
         match phase {

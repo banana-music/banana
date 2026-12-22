@@ -28,7 +28,7 @@ impl BridgeState {
                 | WidgetCommand::Tail => self.current.is_some(),
                 WidgetCommand::TailVolume { permille } => *permille <= 1_000,
                 WidgetCommand::Prepare { .. } | WidgetCommand::TailEnd => true,
-                WidgetCommand::Clear => true,
+                WidgetCommand::Clear | WidgetCommand::Output { .. } => true,
                 WidgetCommand::List { list_id, .. } => *list_id > self.last_list_id,
             }
     }
@@ -51,6 +51,9 @@ impl BridgeState {
     pub(super) fn admits_event(&mut self, event: &WidgetEvent) -> bool {
         if *event == (WidgetEvent::BridgeReady {}) {
             return !std::mem::replace(&mut self.ready, true);
+        }
+        if matches!(event, WidgetEvent::Output { .. }) {
+            return self.ready;
         }
         if let Some(id) = event.list_id() {
             return self.listing.take_if(|listing| *listing == id).is_some();

@@ -4,6 +4,22 @@
 
   const maxTime = 7 * 24 * 60 * 60 * 1000;
   let current;
+  // The output device Banana chose, once it sent one. Only the frames that play are told.
+  let output;
+  const widgetOrigin = "https://w.soundcloud.com";
+
+  function sendOutput(player = current) {
+    if (output && player) player.frame.contentWindow?.postMessage({ banana: "output", target: output }, widgetOrigin);
+  }
+
+  window.addEventListener?.("message", event => {
+    if (!current || event.origin !== widgetOrigin || event.source !== current.frame.contentWindow) return;
+    const data = event.data;
+    if (data?.banana === "outputHello") sendOutput();
+    else if (data?.banana === "outputStatus" && data.seq === output?.seq) {
+      emit("output", { seq: output.seq, ok: data.ok === true });
+    }
+  });
   // The next song's player, loaded during the last seconds of this one so the wait between them is shorter. Nothing plays
   // in it until its song is loaded.
   let prepared;
@@ -101,6 +117,8 @@
       player = open(command.permalink);
     }
     current = player;
+    // A player that was loaded ahead said hello before it was the current one, so it is told the device now.
+    sendOutput();
     player.loadId = command.loadId;
     player.volume = command.volume;
     if (player.ready) player.start();
@@ -110,7 +128,8 @@
   function open(permalink) {
     const frame = document.createElement("iframe");
     frame.title = "SoundCloud player";
-    frame.allow = "autoplay; encrypted-media";
+    // speaker-selection is only granted to this page while a device is chosen.
+    frame.allow = "autoplay; encrypted-media; speaker-selection";
     const source = new URL("https://w.soundcloud.com/player/");
     source.search = new URLSearchParams({
       url: permalink,
@@ -368,6 +387,13 @@
   }
 
   function receive(command) {
+    if (command.type === "output") {
+      output = { seq: command.seq, device: command.device };
+      sendOutput();
+      // The song that fades out goes along. Only the current one answers for the device.
+      if (tail) sendOutput(tail);
+      return;
+    }
     if (command.type === "list") {
       list(command);
       return;

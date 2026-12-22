@@ -41,7 +41,7 @@ mod pages;
 use self::pages::*;
 
 /// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
-pub const APPLE_ALLOWLIST_CAP: usize = 4_096;
+pub const APPLE_ALLOWLIST_CAP: usize = 6_144;
 
 /// How many of the latest searches may still receive covers. The page keeps the same number of searches.
 pub const SEARCH_ART_QUERIES: usize = 8;
@@ -84,6 +84,8 @@ pub enum AppleRequest {
     Player(PlayerCommand),
     /// How much of the listener's volume the Apple player gets, in thousandths. Less than all of it only during a fade.
     Gain(u16),
+    /// The output device the Apple player should use.
+    Output(banana_playback::WebOutput),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
     Equalizer(Steps),
     /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.
@@ -168,6 +170,11 @@ pub enum AppleEvent {
     AccountRefreshed(AccountEvidence),
     /// From the Apple engine, about an item it was given.
     Report(PlayerReport),
+    /// Whether the Apple player plays on the output it was given as number `seq`.
+    Output {
+        seq: u32,
+        ok: bool,
+    },
     Status {
         state: AppleState,
         reason: Option<AppleReason>,
@@ -275,6 +282,8 @@ pub enum AppleEvent {
     TrackArtists(Vec<(CatalogId, Vec<AppleArtistCredit>)>),
     /// The public address of a picture of the first artist of some songs, as `(song, address)`.
     ArtistPictures(Vec<(CatalogId, String)>),
+    /// The reference that opens the album of some songs. It reaches the page with their artists.
+    SongAlbums(Vec<(CatalogId, ResourceRef)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
@@ -365,6 +374,7 @@ pub(super) struct Apple {
     artist_order: VecDeque<CatalogId>,
     /// The address of a picture of each song's first artist (see `Router::artist_picture`).
     pub(super) artist_pictures: HashMap<CatalogId, String>,
+    pub(super) song_albums: HashMap<CatalogId, ResourceRef>,
     /// Searches the page made that no answer has settled yet, oldest first. Results or a failure are accepted only for a search
     /// in here, once, so a search an earlier account started cannot name songs or artists to the next one.
     search_requests: VecDeque<u32>,
@@ -527,6 +537,7 @@ impl Router {
                     muted: self.prefs.muted,
                 }));
         }
+        self.send_apple_output();
     }
 
     /// Work for the Apple worker since the last call, in order.

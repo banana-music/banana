@@ -16,6 +16,7 @@ function page({ widgetAvailable = true, location = "https://banana-soundcloud.lo
   let now = 0;
   const timers = new Map();
   const window = {
+    addEventListener: (name, handler) => listeners.set(name, handler),
     SC: widgetAvailable ? { Widget: Object.assign(createWidget, { Events: events }) } : undefined,
     ipc: { postMessage: message => messages.push(JSON.parse(message)) },
   };
@@ -54,7 +55,10 @@ function page({ widgetAvailable = true, location = "https://banana-soundcloud.lo
     clearTimeout: id => timers.delete(id),
     document: {
       body: { append() {} },
-      createElement: () => ({ remove() { this.removed = true; } }),
+      createElement: () => {
+        const posted = [];
+        return { posted, contentWindow: { postMessage: (data, origin) => posted.push([data, origin]) }, remove() { this.removed = true; } };
+      },
       addEventListener: (name, handler) => listeners.set(name, handler),
     },
   });
@@ -62,6 +66,7 @@ function page({ widgetAvailable = true, location = "https://banana-soundcloud.lo
     send: window.__bananaSoundCloudCommand,
     widgets,
     messages,
+    fromFrame: (frame, data, origin = "https://w.soundcloud.com") => listeners.get("message")?.({ origin, source: frame.contentWindow, data }),
     ready: () => listeners.get("DOMContentLoaded")?.(),
     advance: ms => {
       now += ms;
@@ -86,7 +91,7 @@ test("SoundCloud load delegates only to the official widget with autoplay off", 
     url: permalink, auto_play: "false", show_artwork: "false",
     show_user: "false", single_active: "false",
   });
-  assert.equal(widget.frame.allow, "autoplay; encrypted-media");
+  assert.equal(widget.frame.allow, "autoplay; encrypted-media; speaker-selection");
 });
 
 test("SoundCloud gets a fade in steps finer than one percent", () => {
@@ -579,4 +584,45 @@ test("SoundCloud never leaves the song before playing: its end, an error, anothe
   assert.equal(host.widgets[0].frame.removed, undefined);
   host.send({ type: "tailEnd" });
   assert.equal(host.widgets[0].frame.removed, true);
+});
+
+test("SoundCloud hands the chosen output to the song frame only, and passes its answer on", () => {
+  const host = page();
+  host.ready();
+  const device = { name: "Speakers", nth: 0, of: 1 };
+  host.send({ type: "load", loadId: 1, permalink, volume: 25 });
+  const [widget] = host.widgets;
+  // Nothing was chosen: the frame's hello is left unanswered.
+  host.fromFrame(widget.frame, { banana: "outputHello" });
+  assert.deepEqual(widget.frame.posted, []);
+  host.send({ type: "output", seq: 3, device });
+  host.fromFrame(widget.frame, { banana: "outputHello" });
+  const sent = [{ banana: "output", target: { seq: 3, device } }, "https://w.soundcloud.com"];
+  assert.deepEqual(JSON.parse(JSON.stringify(widget.frame.posted)), [sent, sent]);
+  host.fromFrame(widget.frame, { banana: "outputStatus", seq: 3, ok: false }, "https://example.test");
+  host.fromFrame(widget.frame, { banana: "outputStatus", seq: 2, ok: false });
+  host.fromFrame(widget.frame, { banana: "outputStatus", seq: 3, ok: false });
+  assert.deepEqual(host.messages.filter(m => m.type === "output"), [{ type: "output", seq: 3, ok: false }]);
+});
+
+test("SoundCloud moves both songs of a blend to a newly chosen output, and the current one answers for it", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "load", loadId: 1, permalink: "https://soundcloud.com/artist/one", volume: 800 });
+  const [first] = host.widgets;
+  first.emit("READY");
+  host.send({ type: "prepare", permalink: "https://soundcloud.com/artist/two" });
+  const second = host.widgets[1];
+  host.send({ type: "output", seq: 4, device: { name: "Speakers", nth: 0, of: 1 } });
+  assert.equal(first.frame.posted.length, 1);
+  assert.equal(second.frame.posted.length, 0, "the one that waits is told when its song comes");
+  host.send({ type: "tail" });
+  host.send({ type: "load", loadId: 2, permalink: "https://soundcloud.com/artist/two", volume: 0 });
+  assert.equal(second.frame.posted.length, 1);
+  host.send({ type: "output", seq: 5, device: { name: "Headphones", nth: 0, of: 1 } });
+  for (const widget of [first, second]) assert.equal(widget.frame.posted.at(-1)[0].target.seq, 5);
+  host.fromFrame(first.frame, { banana: "outputStatus", seq: 5, ok: false });
+  assert.equal(host.messages.filter(m => m.type === "output").length, 0);
+  host.fromFrame(second.frame, { banana: "outputStatus", seq: 5, ok: true });
+  assert.deepEqual(host.messages.filter(m => m.type === "output"), [{ type: "output", seq: 5, ok: true }]);
 });

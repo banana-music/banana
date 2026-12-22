@@ -1378,6 +1378,10 @@ impl AppleEngine {
                     out.push(EngineOut::Log("apple token: stored, no web player token"));
                 }
             },
+            Event::OutputStatus(status) => out.push(EngineOut::Event(AppleEvent::Output {
+                seq: status.seq,
+                ok: status.ok,
+            })),
             Event::Queue(_) | Event::ApiResult(_) | Event::SignInWindow(_) => {}
         }
     }

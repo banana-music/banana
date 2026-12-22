@@ -18,6 +18,8 @@ pub struct AppleSong {
     /// Every credited artist in Apple's order (`relationships.artists`), at most [`MAX_SONG_ARTISTS`], each id once, with
     /// its name when the response included the artist (`include=artists`).
     pub artists: Vec<SongArtist>,
+    /// The catalog id of the song's album (`relationships.albums`, which Apple sends with a song by default).
+    pub album_id: Option<CatalogId>,
     /// The release year, from the song's `releaseDate`, when Apple sent a usable one.
     pub year: Option<u16>,
 }
@@ -223,6 +225,7 @@ pub(super) fn song(item: &Value) -> Item {
         artwork,
         artist: artist_id,
         artists,
+        album_id: song_album(obj),
         year: release_of(attrs).0,
     })
 }
@@ -298,6 +301,23 @@ pub(super) fn song_artists(obj: &serde_json::Map<String, Value>) -> Vec<SongArti
         out.push(SongArtist { id, name, artwork });
     }
     out
+}
+
+/// The first album of a song resource (`relationships.albums.data`), when it has a catalog id.
+fn song_album(obj: &serde_json::Map<String, Value>) -> Option<CatalogId> {
+    let first = obj
+        .get("relationships")?
+        .get("albums")?
+        .get("data")?
+        .get(0)?;
+    if first.get("type")?.as_str()? != "albums" {
+        return None;
+    }
+    let id = first
+        .get("id")?
+        .as_str()
+        .filter(|s| is_catalog_song_id(s))?;
+    CatalogId::new(id).ok()
 }
 
 /// A catalog song's `playParams` names the same id as the resource and is not a library item: the id that plays is the id that

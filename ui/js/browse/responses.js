@@ -1,12 +1,13 @@
 // Host replies, cover metadata and account changes.
 
+import {drawLibraryHearts} from '../actions.js';
 import {appleConnected, appleTrackId} from '../apple.js';
 import {forgetArtistLinks} from '../appleArtist.js';
 import {dropHiRes} from '../appleHiRes.js';
 import {cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, refKey, sameRef} from '../logic/appleWire.js';
 import {identKey} from '../logic/clean.js';
 import {backStack, fwdStack, route, setRoute} from '../router.js';
-import {renderView} from '../views/index.js';
+import {drawMoreSongs, renderView} from '../views/index.js';
 import {AB, SIDEBAR_VIEW, clearReg, colOf, isSidebar, listPages, listRows, pruneOrigins, purgeSongs, retire, viewOn} from './collections.js';
 import {clearSavedSession, relinkSaved, savedRecords, savedRefs} from './savedPlaylists.js';
 import {announce, focusRow, pageRegion, repaintFor} from './pageUpdates.js';
@@ -37,14 +38,22 @@ export function onApplePlaylistGenreKey(p) {
  if (typeof p.key === 'string' && /^[a-f0-9]{64}$/.test(p.key)) pend.genreKey = p.key;
 }
 
-/* The favorites arrive as many pages nobody clicked for. Reading them again keeps the rows on screen until as many are back, so
-   the list does not shrink under the listener, and past the first hundred only every eighth page is drawn. */
+/* The favorites and the library songs can be many pages. Reading a list again keeps the rows on screen until as many are back, so it
+   does not shrink under the listener; a library nobody looks at starts over with its first rows. The favorites arrive without a
+   click, so past the first hundred only every eighth page of them is drawn. */
 function holdRedraw(entry, mode, quiet, before) {
- if (entry.view !== 'favorites' || entry.cursor === null || (mode === 'more' && !quiet)) { entry.redrawAt = 0; return false; }
- if (mode === 'refresh') entry.redrawAt = before;
+ const all = entry.view === 'favorites';
+ if (!(all || entry.view === 'librarySongs') || entry.cursor === null || (mode === 'more' && !quiet)) { entry.redrawAt = 0; return false; }
+ if (mode === 'refresh') entry.redrawAt = all || pageRegion(entry) !== null ? before : 0;
  if (entry.items.length < (entry.redrawAt || 0)) return true;
  entry.redrawAt = 0;
- return entry.items.length > 100 && entry.pages % 8 !== 0;
+ return all && entry.items.length > 100 && entry.pages % 8 !== 0;
+}
+/* Until all of them are read again, the ones known before still count. */
+function noteFavorites(entry) {
+ const ids = entry.items.map(it => it.track?.identity.catalog).filter(Boolean);
+ AB.favorites = new Set(entry.cursor === null ? ids : [...(AB.favorites || []), ...ids]);
+ drawLibraryHearts();
 }
 export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
@@ -95,12 +104,14 @@ export function onAppleBrowsePage(p) {
   entry.cursor = entry.items.length < rows && entry.pages < pages ? page.cursor : null;
   purgeSongs(oldSongs);
  }
+ if (entry.view === 'favorites') noteFavorites(entry);
  const sidebar = isSidebar(entry);
  const hasSaved = savedRecords().length > 0;
  if (hasSaved) { relinkSaved(); syncAppleSidebar(); }
  if (sidebar) { clearSideRetry(); syncAppleSidebar(); }
  const after = entry.after; entry.after = [];
- if (!holdRedraw(entry, mode, quiet, before)) repaintFor(entry);
+ const held = holdRedraw(entry, mode, quiet, before);
+ if (!held && !(mode === 'more' && entry.items.length > before && pageRegion(entry) !== null && drawMoreSongs(entry, before))) repaintFor(entry);
  if (mode === 'more' && !quiet) focusRow(entry);
  for (const run of after) run(entry);
  if (sidebar && AB.cols.get(entry.key) === entry) {
@@ -216,7 +227,7 @@ export function dropBrowse(accountEnded = true) {
  clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = [];
  // Large covers go with the account generation too: the host forgot them and their requests.
  if (accountEnded) { dropHiRes(); AB.played.clear(); savedRefs.clear(); clearSavedSession(); }
- AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
+ AB.cols.clear(); AB.favorites = null; AB.pending.clear(); AB.announced.clear();
  AB.origins.clear(); AB.cardArt.clear(); AB.cardToken.clear();
  clearReg();
  purgeSongs();

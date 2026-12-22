@@ -7,6 +7,7 @@ import {scLink, scLogoStatic, scSetLink, scUserLink} from '../soundcloud.js';
 import {Lib, S} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
+import {artistLinkHtml} from '../ui/links.js';
 import {MARK_SMALL, SERVICE_PATHS, icon} from '../ui/icons.js';
 import {arrangeListFor, listEmptyHtml, listToolbarHtml} from './listControls.js';
 import {heartBtn, likeableSong, overflowBtn, setTint} from './shared.js';
@@ -77,7 +78,7 @@ export function trackRowsHtml(rows, owner, first = 1, {hearts = true} = {}) {
   const heart = hearts && likeableSong(s) ? heartBtn(s.id) : '';
   const more = overflowBtn(s.title);
   const acts = heart + more;
-  const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? esc(s.artistName) : '';
+  const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? artistLinkHtml(s) : '';
   return '<div class="findRow' + (playing ? ' playing' : '') + '" data-song="' + esc(s.id) + '">' +
    '<button class="findNum" aria-label="Play ' + esc(s.title) + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
    '<div class="findTrack" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +

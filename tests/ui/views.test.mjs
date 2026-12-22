@@ -995,16 +995,17 @@ test('album cards without a year end at the artist name, with no loose dot', () 
   onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} } } });
   onBridge({ op: 'library', payload: localLibrary([{ id: 'al.undated', size: 1, title: 'The Test Kettles' }, { id: 'al.dated', size: 1, title: 'Dated Album' }]) });
   Lib.albums.get('al.undated').released = '';
+  const name = '<button class="textlink" data-act="go" data-route="artist" data-id="ar.one">Artist One</button>';
   const home = viewHome();
   const artist = viewArtist('ar.one');
-  for (const [name, html] of [['home', home], ['artist', artist]]) {
-    assert.ok(html.includes('<span class="s">Artist One</span>'), name + ': a yearless album card shows the artist alone');
-    assert.ok(!html.includes('Artist One ·</span>'), name + ': no dot trails the artist name');
-    assert.ok(html.includes('<span class="s">Artist One · 2020</span>'), name + ': a card with a year still shows the dot before it');
+  for (const [page, html, shown] of [['home', home, name], ['artist', artist, 'Artist One']]) {
+    assert.ok(html.includes('<span class="s">' + shown + '</span>'), page + ': a yearless album card shows the artist alone');
+    assert.ok(!html.includes(shown + ' ·</span>'), page + ': no dot trails the artist name');
+    assert.ok(html.includes('<span class="s">' + shown + ' · 2020</span>'), page + ': a card with a year still shows the dot before it');
   }
   Lib.albums.get('al.undated').released = null;
   Lib.albums.get('al.dated').released = '2021-05-02';
-  assert.ok(viewHome().includes('<span class="s">Artist One · 2021</span>'));
+  assert.ok(viewHome().includes('<span class="s">' + name + ' · 2021</span>'));
 });
 
 test('an artist on this PC shows Albums, then Singles and EPs, and only the files\' own tag makes a single', () => {

@@ -16,6 +16,8 @@ The page and the Rust side talk only through JSON messages. The types live in `c
 - `op` must be one of the `OpName` variants, and `allowed(sender, op)` must accept it for that sender.
 - `payload` is always an object. Operations in the `emptyOps` list in `bridge.js` send `{}` no matter what the caller passes.
 
+`appendAutoplay` takes a `track` Banana chose itself (Autoplay or related songs). It joins the end of the queue with the `auto` origin, without a notice or an Undo step. The next `playNow` or `startCollection` takes those songs out of Up next, and one Undo brings back the song and queue before it. Moving one with `move` or `moveTo` makes it `queued`.
+
 For a drop in Up next, `insertBefore` takes `tracks` in display order and `before`, the ID of the queue entry after the drop line. A missing or null ID appends. A stale ID, an empty list or a track the host cannot prepare rejects the whole edit. Each track goes through the same checks as `addToEnd`. The host assigns new entry IDs. Inside a collection, the `inserted` origin keeps its source and group for reordering without inventing an album position. The `inserted` notice includes a count, a one-based position and one Undo token. The page asks for a smaller selection if the payload exceeds 65,000 bytes.
 
 A list the host has no collection for, such as a playlist made in Banana, Liked songs or a filtered table, starts with `startList`: `{"list":3,"source":{"kind":"playlist","id":"p1","title":"Mine"},"tracks":[...]}`. The first track plays now and the others become the collection lane, so Repeat all and Shuffle work as for an album. It replaces what was left of the collection before it without a question, and the `started` notice carries the Undo token. Songs from Play next and Add to queue stay. The page sends at most 200 songs or 60,000 bytes per message, and the rest with `extendList`: `{"list":3,"tracks":[...]}`. When the listener clicked a song in the middle, the songs before it go last with `"earlier":true`: the first round leaves them out, and Repeat all plays them from the second round on. `list` is a number the page picks for each start. The host ignores songs for a list that was cleared, undone or replaced. A track the host cannot prepare is left out, and a message with none left is rejected.
@@ -66,6 +68,12 @@ The add-on operations (`providerSearch`, `providerSearchCatalog`, `providerArtis
 ## Missing music folders
 
 The settings snapshot may list `missing`: the entries of `folders` the last scan could not reach, such as a folder on an unplugged drive. Their songs stay as that folder was last seen. Removing the folder removes them. The field is omitted when every folder is there.
+
+## Output device
+
+`setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the Windows default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.
+
+Those two players are web pages and cannot take a Windows device id, so the router names the device (`WebOutput` in `banana-playback`): its Windows name and its place among devices with the same name. Before that it opens a shared stream on the device, and a device that refuses (one another program holds for itself) is not handed on, because Chromium would report success and stay on the default. The Apple helper takes it as its `output` command and SoundCloud's player page passes it into the song frame. Both run `apps/apple-player/web/output.js` and answer whether they use the device.
 
 ## Crossfade
 

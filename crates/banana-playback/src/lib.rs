@@ -91,12 +91,47 @@ pub struct NativeOutput {
     pub switch_failed: bool,
 }
 
+/// The output a web player (Apple Music, SoundCloud) should use. Those players cannot take Windows' device id, so the
+/// chosen device is named the way Windows names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebOutput {
+    /// Counts the choices, so a player's answer about an older one is ignored.
+    pub seq: u32,
+    /// None follows the Windows default.
+    pub device: Option<WebDevice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct WebDevice {
+    pub name: String,
+    /// Which of the `of` devices with this name, counted from 0 in Windows' own order.
+    pub nth: u32,
+    pub of: u32,
+}
+
+/// The place of `id` among `devices`, for [`WebOutput`].
+pub fn web_device(devices: &[OutputDevice], id: &str) -> Option<WebDevice> {
+    let name = &devices.iter().find(|device| device.id == id)?.name;
+    let mut same = devices.iter().filter(|device| device.name == *name);
+    let nth = same.clone().position(|device| device.id == id)?;
+    Some(WebDevice {
+        name: name.clone(),
+        nth: u32::try_from(nth).ok()?,
+        of: u32::try_from(same.by_ref().count()).ok()?,
+    })
+}
+
 pub trait PlaybackEngine {
     fn native_output(&self) -> Option<NativeOutput> {
         None
     }
     fn refresh_output_devices(&mut self) {}
     fn select_output_device(&mut self, _device: Option<String>) {}
+    /// The chosen device as a web player can find it, when it is there and takes a shared stream now. None means the
+    /// web players have to stay on the Windows default.
+    fn web_output_device(&mut self, _id: &str) -> Option<WebDevice> {
+        None
+    }
     /// Hands the engine the listener's output choices for local files: exclusive mode, rate, bit depth and resampler.
     /// An engine without its own output ignores them.
     fn set_output_quality(&mut self, _quality: OutputQuality) {}
