@@ -53,6 +53,7 @@ mod desktop {
         spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
+        themes::{self, InstalledThemes},
         tray::Tray,
         window_mode::WindowModes,
     };
@@ -286,6 +287,8 @@ mod desktop {
         art: Arc<ArtReader>,
         /// The listener's saved document, as every page load reads it.
         saved: SavedPage,
+        /// The color themes found at this start.
+        themes: InstalledThemes,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
         /// Owns the separate mini window and remembers its position and size.
@@ -333,6 +336,7 @@ mod desktop {
             let local_proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
             let saved = self.saved.clone();
+            let themes = self.themes.clone();
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.light).background;
             let window = self.modes.active_window(&self.window);
@@ -350,7 +354,10 @@ mod desktop {
                     move |_, request, responder| {
                         let uri = request.uri().to_string();
                         let method = request.method().as_str().to_owned();
-                        if let Some(module) = saved.serve(&method, &uri) {
+                        if let Some(module) = saved
+                            .serve(&method, &uri)
+                            .or_else(|| themes.serve(&method, &uri))
+                        {
                             responder.respond(ui_response(module));
                             return;
                         }
@@ -943,6 +950,7 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             saved,
+            themes: InstalledThemes::new(&themes::read(&app_dir)),
             light: false,
             modes: WindowModes::new(&app_dir),
         };

@@ -19,6 +19,8 @@ pub use local::LocalLibrary;
 
 pub mod settings;
 pub use settings::*;
+pub mod themes;
+pub use themes::*;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
@@ -91,6 +93,7 @@ pub enum OpName {
     RemoveFolder,
     Rescan,
     ClearArtCache,
+    RequestThemes,
     AppleSignIn,
     AppleSignOut,
     AppleRetry,
@@ -245,6 +248,8 @@ pub enum Inbound {
     },
     Rescan,
     ClearArtCache,
+    /// Read the themes folder and list what is in it.
+    RequestThemes,
     Activate,
     WindowClosed,
     Quit,
@@ -417,6 +422,7 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::Rescan => f.write_str("Rescan"),
             Self::ClearArtCache => f.write_str("ClearArtCache"),
+            Self::RequestThemes => f.write_str("RequestThemes"),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -582,6 +588,8 @@ pub enum AppleReason {
     SignInDenied,
     SignInUnsupported,
     SignInFailed,
+    /// With `connected`: Apple did not sign the account out.
+    SignOutFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -667,6 +675,8 @@ pub enum Outbound {
         key: String,
         genre: Option<String>,
     },
+    /// The color themes in the themes folder, and the folders Banana could not use.
+    Themes(ThemeList),
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
@@ -841,6 +851,9 @@ pub enum Outbound {
         reason: Option<AppleReason>,
         #[serde(skip_serializing_if = "Option::is_none")]
         click: Option<u32>,
+        /// The account's store country, for a song's public link. Only while connected and once Apple has answered it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        storefront: Option<String>,
     },
     /// Apple Music search results, at most [`MAX_APPLE_RESULTS`] tracks. `query_id` is the id of the `appleSearch` message.
     AppleSearchResults {
@@ -1954,6 +1967,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RemoveFolder
                 | Rescan
                 | ClearArtCache
+                | RequestThemes
                 | AppleSignIn
                 | AppleSignOut
                 | AppleRetry
@@ -2633,7 +2647,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let SleepAtPayload { at } = parse(payload)?;
             Inbound::SleepAt { at }
         }
-        AddFolder | Rescan | ClearArtCache => {
+        AddFolder | Rescan | ClearArtCache | RequestThemes => {
             match payload {
                 Value::Object(fields) if fields.is_empty() => {}
                 _ => return Err(IpcError::Schema),
@@ -2642,6 +2656,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 AddFolder => Inbound::AddFolder,
                 Rescan => Inbound::Rescan,
                 ClearArtCache => Inbound::ClearArtCache,
+                RequestThemes => Inbound::RequestThemes,
                 _ => unreachable!(),
             }
         }
