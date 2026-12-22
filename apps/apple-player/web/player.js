@@ -10,14 +10,40 @@
     bridge.send(ev);
   }
 
+  var equalizer = window.BananaEqualizer.createEqualizer({
+    findMedia: function () {
+      var all = Array.prototype.slice.call(document.querySelectorAll('audio,video'));
+      return all.filter(function (m) { return !m.paused; })[0] || null;
+    },
+    createContext: function () {
+      return new AudioContext();
+    },
+    // The sound then leaves through this context and no longer through the element, so the output device is set on it.
+    onContext: function (context) {
+      if (window.BananaOutput) window.BananaOutput.attach(context);
+    },
+  });
+
   var controller = window.BananaController.createController({
+    equalizer: equalizer,
     getMusicKit: function () {
       return window.MusicKit;
     },
     send: send,
   });
 
+  // Before MusicKit is loaded, so whatever it makes sound with is seen.
+  var output = window.BananaOutputKit.install(window, function (status) {
+    send('outputStatus', status);
+  });
+  // Other code in this page that makes its own AudioContext hands it in here.
+  window.BananaOutput = output;
+
   bridge.onCommand(function (cmd) {
+    if (cmd && cmd.op === 'output') {
+      output.set(cmd.payload);
+      return;
+    }
     controller.handleCommand(cmd);
   });
 

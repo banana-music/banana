@@ -13,7 +13,7 @@ use banana_api::{
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
-    queue::KeepQueueChoice,
+    queue::{KeepQueueChoice, Origin},
     session::{Command, Input, SoundCloudPlacement},
     track::TrackMeta,
 };
@@ -115,6 +115,8 @@ pub(super) struct SoundCloud {
     listing: Option<playlist::Waiting>,
     last_list: u32,
     in_flight: bool,
+    /// The song the bigger cover was last considered for.
+    cover_of: Option<EntryId>,
     epoch: u64,
     /// Counts the commands that start a song: a link asked for before one of them cannot start its own song after it.
     plays: u64,
@@ -153,6 +155,62 @@ impl Router {
                 code: IpcError::SoundCloudLookupFailed,
             }],
         }
+    }
+
+    /// Queues a song that an add-on listed at once: the router's copy of the answer already has its title and uploader, so
+    /// there is nothing to look up. `None` for a link no add-on named.
+    pub(super) fn queue_listed_link(
+        &mut self,
+        permalink: &Permalink,
+        placement: SoundCloudPlacement,
+    ) -> Option<Vec<Outbound>> {
+        let track = self
+            .addons
+            .allowed_track(&TrackIdentity::SoundCloud(permalink.clone()))?
+            .clone();
+        if placement == SoundCloudPlacement::Now {
+            // A link asked for before this one cannot start its own song after it.
+            self.soundcloud.plays = self.soundcloud.plays.wrapping_add(1);
+        }
+        Some(self.queue_resolved_link(Command::QueueSoundCloud {
+            track,
+            thumbnail_url: None,
+            placement,
+        }))
+    }
+
+    /// The song playing now, once, when it was queued by [`Self::queue_listed_link`]: the shell reads the cover a lookup
+    /// would have given, which is bigger than the one in a list, and answers with [`Self::finish_soundcloud_cover`]. `held`
+    /// says whether the picture at a path is still in memory.
+    pub fn take_soundcloud_cover(&mut self, held: impl Fn(&str) -> bool) -> Option<Permalink> {
+        if !self.soundcloud.enabled {
+            return None;
+        }
+        let (current, _) = self.session.queue_entries();
+        let entry = current?;
+        if self.soundcloud.cover_of == Some(entry.id) {
+            return None;
+        }
+        self.soundcloud.cover_of = Some(entry.id);
+        let (
+            TrackIdentity::SoundCloud(link),
+            Origin::SoundCloud {
+                thumbnail_url: None,
+                ..
+            },
+        ) = (&entry.track.identity, &entry.origin)
+        else {
+            return None;
+        };
+        self.addons
+            .wants_larger(&entry.track.identity, held)
+            .then(|| link.clone())
+    }
+
+    /// The bigger cover of `permalink` is here, under its local art path. The queue shows it from the next tick.
+    pub fn finish_soundcloud_cover(&mut self, permalink: Permalink, path: String) {
+        self.addons
+            .larger_cover(&TrackIdentity::SoundCloud(permalink), path);
     }
 
     fn queue_resolved_link(&mut self, command: Command) -> Vec<Outbound> {
@@ -281,9 +339,11 @@ impl SoundCloud {
                     if unavailable {
                         self.commands.push(PlayerCommand::ResetSession);
                     } else {
+                        // The song after it only when this player has it too: the regular engine takes over otherwise.
+                        let next = window.next[0].clone().filter(is_soundcloud);
                         self.commands.push(PlayerCommand::LoadWindow(PlayerWindow {
                             current: Some(slot.clone()),
-                            next: [None, None],
+                            next: [next, None],
                             ..window.clone()
                         }));
                     }
@@ -634,7 +694,9 @@ mod tests {
             .collect();
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].current.as_ref().unwrap().track, songs[0]);
-        assert_eq!(windows[0].next, [None, None]);
+        // It is told which one comes next, and nothing after that.
+        assert_eq!(windows[0].next[0].as_ref().unwrap().track, songs[1]);
+        assert_eq!(windows[0].next[1], None);
     }
 
     #[test]
@@ -704,6 +766,71 @@ mod tests {
             art(&router),
             [Some(LOCAL_ART.to_owned()), Some(LATER.to_owned())]
         );
+    }
+
+    #[test]
+    fn a_listed_song_plays_without_a_lookup_and_gets_the_bigger_cover_once() {
+        const BIG: &str = "/art/fedcba9876543210fedcba9876543210.png";
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        router.enable_addons();
+        router.allow_addon_tracks(&[
+            page(7, vec![song("one"), song("two")]),
+            cover(7, 1, LOCAL_ART),
+        ]);
+        let link = |name: &str| {
+            Permalink::parse(&format!("https://soundcloud.com/artist/{name}")).unwrap()
+        };
+        let art = |router: &Router| match router.current_with_art() {
+            QueueSnapshot::Open { current, .. } => current.unwrap().art_url,
+            QueueSnapshot::Locked { .. } => panic!("open snapshot"),
+        };
+        // A pasted link nobody listed is on its way: it does not start over the song chosen after it.
+        router.relay(Inbound::AddSoundCloudLink(
+            link("pasted"),
+            SoundCloudPlacement::Now,
+        ));
+        let pasted = router.take_soundcloud_link().expect("a lookup");
+        router.relay(Inbound::AddSoundCloudLink(
+            link("one"),
+            SoundCloudPlacement::Now,
+        ));
+        assert!(router.take_soundcloud_link().is_none(), "no lookup");
+        router.finish_soundcloud_link(resolve(pasted));
+        assert_eq!(current(&router).unwrap().0.entry.track, song("one"));
+        assert!(router.take_soundcloud_commands().iter().any(|command| {
+            matches!(command, PlayerCommand::LoadWindow(window) if window.playing)
+        }));
+
+        // The list's cover shows until the bigger one is in, and that is asked for once per play while it is held.
+        assert_eq!(art(&router).as_deref(), Some(LOCAL_ART));
+        assert_eq!(router.take_soundcloud_cover(|_| true), Some(link("one")));
+        assert_eq!(router.take_soundcloud_cover(|_| true), None);
+        router.finish_soundcloud_cover(link("one"), "https://i1.sndcdn.com/a.jpg".into());
+        assert_eq!(art(&router).as_deref(), Some(LOCAL_ART));
+        router.finish_soundcloud_cover(link("one"), BIG.into());
+        assert_eq!(art(&router).as_deref(), Some(BIG));
+        for (held, asked) in [(true, None), (false, Some(link("one")))] {
+            router.relay(Inbound::AddSoundCloudLink(
+                link("one"),
+                SoundCloudPlacement::Now,
+            ));
+            assert_eq!(router.take_soundcloud_cover(|_| held), asked);
+        }
+        assert_eq!(art(&router).as_deref(), Some(LOCAL_ART));
+
+        // A song waiting in the queue costs no request, and one whose link was looked up brought its own cover.
+        router.relay(Inbound::AddSoundCloudLink(
+            link("two"),
+            SoundCloudPlacement::End,
+        ));
+        assert_eq!(router.take_soundcloud_cover(|_| true), None);
+        router.relay(Inbound::Command(Command::Next));
+        assert_eq!(
+            current(&router).unwrap().0.entry.track.title.as_str(),
+            "Mix <live>"
+        );
+        assert_eq!(router.take_soundcloud_cover(|_| true), None);
     }
 
     #[test]

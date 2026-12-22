@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -722,6 +722,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AddToEnd,
         OpName::InsertBefore,
         OpName::AppendArtistTrack,
+        OpName::AppendAutoplay,
         OpName::PlayNow,
         OpName::StartCollection,
         OpName::StartList,
@@ -1485,6 +1486,7 @@ fn quiet_sound() -> SoundSnapshot {
         preset: banana_core::sound::EqPreset::Flat,
         steps: [0; 10],
         custom: [0; 10],
+        apple_eq: banana_core::sound::AppleEqualizer::Ask,
         normalization: banana_core::sound::Normalization::Off,
         crossfade: false,
         crossfade_secs: 6,
@@ -1515,6 +1517,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
     assert_eq!(value["preset"], "bassBoost");
     assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
     assert_eq!(value["normalization"], "album");
+    assert_eq!(value["appleEq"], "ask");
     assert_eq!(value["crossfade"], false);
     assert_eq!(value["crossfadeSecs"], 6);
     assert_eq!(
@@ -1633,6 +1636,7 @@ fn settings_serialize_to_the_agreed_json() {
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
         folders: Vec::new(),
+        missing: Vec::new(),
         scan: ScanStatus::Idle {
             songs: 0,
             skipped: Skipped::default(),
@@ -1644,7 +1648,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -2343,6 +2347,7 @@ fn apple_outbound_messages_have_exact_json() {
         tracks: vec![AppleTrackArtist {
             id: cid("100"),
             artist: cid("5765"),
+            album: None,
             artists: vec![
                 crate::AppleArtistCredit {
                     id: cid("5765"),

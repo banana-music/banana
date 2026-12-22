@@ -347,3 +347,20 @@ test('the players, the L key and the menu of the Favorites list go by the same r
  assert.equal(AB.favorites, null);
  status('notInstalled');
 });
+
+test('an album the host names later becomes a link in its cell', () => {
+ connectApple(BOTH);
+ openLikedLibrary();
+ page(lastId('librarySongs'), 'librarySongs', [songRow(1, { pos: 0, identity: { catalog: '9101' } })], { total: 1 });
+ const v = env.el('#view');
+ const rows = [...view().matchAll(/<tr [^>]*data-song="([^"]+)" data-ai="([^"]+)"/g)].map(([, sid, ai]) => {
+  const line = { contains: () => false, innerHTML: 'plain' }, cell = { contains: () => false, innerHTML: 'plain' };
+  return { dataset: { song: sid, ai }, cell, querySelector: sel => sel === '.ar' ? line : cell };
+ });
+ const real = v.querySelectorAll;
+ v.querySelectorAll = sel => sel === '.atable tr[data-ai]' ? rows : [];
+ const album = { provider: 'appleMusic', namespace: 'catalog', kind: 'album', id: 'd7' };
+ try { onBridge({ op: 'appleTrackArtists', payload: { tracks: [{ id: '9101', artist: '5765', artists: [{ id: '5765', name: 'Artist 1' }], album }] } }); } finally { v.querySelectorAll = real; }
+ assert.match(rows[0].cell.innerHTML, /data-act="appleAlbum"/);
+ status('notInstalled');
+});

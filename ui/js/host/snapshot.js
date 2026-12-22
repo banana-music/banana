@@ -12,6 +12,7 @@ import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../a
 import {onQueueSnapshot} from '../radio.js';
 import {settleQueueArt} from '../ui/artRegistry.js';
 import {played} from './preview.js';
+import {askAppleEqualizer} from '../appleEqualizer.js';
 
 export const L = {prompt: null, query: 0, results: null};
 /* Availability is internally tagged on the wire: {state:"queued"|"checking"|"confirmed"} or
@@ -20,7 +21,7 @@ export function entryOf(v) {
  const e = v && v.entry; if (!e) return null;
  const av = v.availability, state = av && typeof av === 'object' ? av.state : av;
  const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
- return {key: e.id, song: scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking'};
+ return {key: e.id, song: scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking', auto: e.origin === 'auto'};
 }
 /* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
    metadata-only snapshot that repeats the core's last position. */
@@ -118,4 +119,5 @@ export function applySnapshot(p) {
  // End of track is judged as soon as the host says the track changed: a minimised page's own timer can be a minute late.
  tickSleep();
  if (artChanged) refreshSearchArt();
+ askAppleEqualizer();
 }

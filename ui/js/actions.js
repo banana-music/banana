@@ -3,7 +3,8 @@ import {A} from './host.js';
 import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, albumTitle, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {openList} from './browse/collections.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits, spotifyCredits} from './ui/links.js';
@@ -79,7 +80,7 @@ export function songMenuItems(id, opts = {}) {
    for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
   }
   const nav = [];
-  if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
+  if (s.albumId || s.appleAlbum) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
   if (s.artistId || (apple && appleCredits(s).length > 0) || spotifyCredits(s).length > 0) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
   if (nav.length) items.push('-', ...nav);
  }
@@ -103,7 +104,6 @@ export function songMenuItems(id, opts = {}) {
  if (!s.sc) extra.push({id: 'copyInfo', label: 'Copy song info', icon: icon('copy')});
  extra.push({id: 'copyTitle', label: 'Copy title', icon: icon('copy')}, {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')});
  if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path', icon: icon('copy')});
- if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link', icon: icon('copy')});
  extra.push({id: 'share', label: 'Share', icon: icon('share')});
  addBlock(items, extra);
  // SoundCloud, Apple Music and Spotify songs open their own page in the default browser, never inside Banana.
@@ -122,7 +122,7 @@ export function runSongPick(id, pick, opts = {}) {
  }
  if (pick === 'open') return openProviderLink(id);
  if (pick === 'info') return openSongInfo(id);
- if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath' || pick === 'copyLink') { copySongField(id, pick); return true; }
+ if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath') { copySongField(id, pick); return true; }
  if (pick === 'share') { shareSong(id); return true; }
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }
@@ -146,6 +146,7 @@ export function runSongPick(id, pick, opts = {}) {
   return true;
  }
  if (pick === 'album' && s.albumId) { go({name: 'album', id: s.albumId}); return true; }
+ if (pick === 'album' && s.appleAlbum) { openList('albumTracks', s.appleAlbum, albumTitle(s)); return true; }
  if (pick === 'artist') {
   if (s.artistId) go({name: 'artist', id: s.artistId});
   else if (s.sc && canProviderBrowse('soundcloud')) {

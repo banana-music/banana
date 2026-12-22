@@ -44,7 +44,8 @@ import {playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
-import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
+import {openList} from './browse/collections.js';
+import {Lib, S, album, albumTitle, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -58,6 +59,7 @@ import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoo
 import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
+import {answerAppleEqualizer} from './appleEqualizer.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
 AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
@@ -96,6 +98,8 @@ document.addEventListener('click', e => {
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
+ const eqBtn = e.target.closest('[data-apple-eq]');
+ if (eqBtn) { answerAppleEqualizer(eqBtn.dataset.appleEq); return; }
  const clrBtn = e.target.closest('[data-clear]');
  if (clrBtn) { const d = $('#clearQ'); if (d && d.open) d.close(); if (clrBtn.dataset.clear === 'confirm') { focusHideOnQueueClear(); A.clear(); } return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
@@ -104,7 +108,8 @@ document.addEventListener('click', e => {
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
  switch (act) {
-  case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
+  case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; leaveOverlay(b); go(r); break; }
+  case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) { leaveOverlay(b); openList('albumTracks', s.appleAlbum, albumTitle(s)); } break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
   // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
   case 'libSource': go(libRoute(cleanLibSource(b.dataset.source))); break;
@@ -221,7 +226,7 @@ document.addEventListener('click', e => {
   case 'miniPin': setMiniPinned(!miniPinned()); break;
   case 'songInfo': openSongInfo(id || (S.cur && S.cur.song)); break;
   case 'closeInfo': closeSongInfo(); break;
-  case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
+  case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
   case 'lyrics': toggleNPLyrics(); break;
@@ -274,6 +279,11 @@ document.addEventListener('click', e => {
  // Merged search results change which version they play and the order of their logos at once.
  if (setEl.dataset.set === 'playFrom' && route.name === 'search') renderView({keepFocus: true});
 });
+/* A name link in the mini player or Song info covers the page it opens, so that cover goes first. */
+function leaveOverlay(el) {
+ if (el.closest?.('#mini')) exitMini();
+ else if (el.closest?.('#songInfo')) closeSongInfo();
+}
 document.addEventListener('dblclick', e => {
  if (e.ctrlKey || e.metaKey || e.shiftKey) return;
  const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;
@@ -419,7 +429,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open || $('#appleEq').open) return;
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.
@@ -470,6 +480,7 @@ bindSettingsDialog();
 bindShortcutSheet();
 initSliders();
 watchDialogs();
+$('#appleEq').addEventListener('close', () => answerAppleEqualizer('off'));
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.

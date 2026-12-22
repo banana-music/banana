@@ -154,3 +154,32 @@ fn a_response_that_is_not_an_object_is_refused() {
         );
     }
 }
+
+// ---------- the album of a song ----------
+
+#[test]
+fn a_song_names_its_catalog_album_only_when_apple_does() {
+    let song = |relationships: serde_json::Value| {
+        let list = parse_songs(&json!({"data": [{
+            "type": "songs", "id": "100",
+            "attributes": {"name": "Song", "artistName": "Artist", "durationInMillis": 1000,
+                "playParams": {"id": "100", "kind": "song"}},
+            "relationships": relationships
+        }]}))
+        .unwrap();
+        list.songs[0]
+            .album_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned())
+    };
+    let named = json!({"albums": {"data": [{"id": "1613600183", "type": "albums"}]}});
+    assert_eq!(song(named).as_deref(), Some("1613600183"));
+    for none in [
+        json!({}),
+        json!({"albums": {"data": []}}),
+        json!({"albums": {"data": [{"id": "l.abc", "type": "library-albums"}]}}),
+        json!({"albums": {"data": [{"id": "not a number", "type": "albums"}]}}),
+    ] {
+        assert_eq!(song(none.clone()), None, "{none}");
+    }
+}

@@ -13,7 +13,8 @@ import {S, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
-import {appleCredits, artistLinkHtml} from '../ui/links.js';
+import {creditSegments} from '../logic/artistCredits.js';
+import {appleCredits, appleLink, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listCountText, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 import {appleGenreRowHtml, appleGenreSkeletonHtml} from './genreTiles.js';
 import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
@@ -68,7 +69,7 @@ const pickArt = it => {
 /* `pick` is set for a Top picks card: {line} is Apple's group title, or empty. */
 export function appleCard(it, entry, fk, pick = null) {
  if (it.kind === 'card' && (it.ref.kind === 'artist' || it.ref.kind === 'genre')) return '';
- const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
+ const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = it.kind === 'song' ? rowArtist(it, it.availability === 'playable') : esc(subOf(it));
  const x = reg({item: it, entry});
  const more = '<button class="cardmore" data-act="appleMore" data-ai="' + x + '" data-fk="' + fk + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>';
  const heart = it.kind === 'song' ? songHeart(it, 'cardheart') : '';
@@ -331,11 +332,19 @@ function rowArtist(it, playable) {
  const s = playable && it.sid ? song(it.sid) : null;
  return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
 }
-/* The host names the artists of songs after their page. Their rows on Library and Liked songs get the links in place. */
+/* The album cell links the same way, once the host has named the album. */
+function rowAlbum(it, playable) {
+ const s = playable && it.sid ? song(it.sid) : null, name = it.track.album || '';
+ return name && s && s.apple && s.appleAlbum ? '<button class="textlink" data-act="appleAlbum" data-id="' + esc(it.sid) + '">' + esc(name) + '</button>' : esc(name);
+}
+/* The host names the artists and albums of songs after their page. Their rows on Library and Liked songs get the links in
+   place. */
 export function linkRowArtists(ids) {
  for (const row of $('#view').querySelectorAll?.('.atable tr[data-ai]') || []) {
   const item = ids.has(row.dataset.song) ? regOf(row)?.item : null, line = item && row.querySelector('.ar');
   if (line && !line.contains(document.activeElement)) line.innerHTML = rowArtist(item, item.availability === 'playable');
+  const cell = item && song(row.dataset.song)?.appleAlbum && row.querySelector('.al .ellipsis');
+  if (cell && !cell.contains(document.activeElement)) cell.innerHTML = rowAlbum(item, item.availability === 'playable');
  }
 }
 export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) {
@@ -349,7 +358,7 @@ export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) 
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (moves ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
-  '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
+  '<td class="al"><div class="ellipsis">' + rowAlbum(it, playable) + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
   '<td class="lk">' + (heart || more ? '<span class="appleacts">' + heart + more + '</span>' : '') + '</td></tr>';
 }
@@ -386,6 +395,21 @@ export function appleGridHtml(entry, keyPrefix = 'i') {
  return '<div class="shelf agrid" data-cols="' + shelfCols + '">' + entry.items.map((it, i) => appleCard(it, entry, keyPrefix + i)).join('') + '</div>';
 }
 
+/* An album's byline links the artists the host credited on its own songs, only where the byline writes that exact name. A
+   playlist's byline is its curator, which has no page. */
+function bylineHtml(r, entry, byline) {
+ if (!(r.ref && r.ref.kind === 'album') || entry.state !== 'done') return esc(byline);
+ const line = byline.toLowerCase(), named = new Map();
+ for (const it of entry.items) {
+  for (const c of it.kind === 'song' && it.sid ? appleCredits(song(it.sid)) : []) {
+   const name = c && c.id && c.name ? c.name.toLowerCase() : '';
+   // One name under two ids cannot say which artist it is.
+   if (name && line.includes(name)) named.set(name, named.has(name) && named.get(name)?.id !== c.id ? null : c);
+  }
+ }
+ return creditSegments(byline, [...named.values()].filter(Boolean)).map(p => p.id && named.get(p.text.toLowerCase())?.id === p.id ? appleLink(p.id, p.text) : esc(p.text)).join('');
+}
+
 /* The header of an Apple album or playlist detail, from values that are really known: the supplied subtitle, the loaded
    songs and the provider. No genre, year or total is made up when the host did not send one. */
 function detailHead(r, entry, tracks) {
@@ -404,7 +428,7 @@ function detailHead(r, entry, tracks) {
   ? playlistGenreChip('apple:' + entry.genreKey, () => entry.items.filter(it => it.kind === 'song').map(it => it.genreNames)) : '';
  const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('') + genreChip;
  return '<div class="colhead">' + bigArtHtml(cover, 'cover') + '<div class="info"><div class="kind">' + esc(meta.kind) + '</div><h1>' + esc(meta.title) + '</h1>' +
-  (meta.byline ? '<div class="madeby">' + esc(meta.byline) + '</div>' : '') +
+  (meta.byline ? '<div class="madeby">' + bylineHtml(r, entry, meta.byline) + '</div>' : '') +
   '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + (hint ? '<p class="plnote plhint">' + esc(hint) + '</p>' : '') + '</div></div>';
 }
 

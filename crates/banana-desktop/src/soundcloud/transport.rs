@@ -7,6 +7,7 @@ use banana_core::{
     track::PlainText,
 };
 use banana_host::{Access, ListRequest, Listing, Member};
+use banana_playback::WebOutput;
 use std::time::{Duration, Instant};
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -20,6 +21,9 @@ const QUIET_TICKS: u8 = 10;
 /// A player that answers but plays nothing for this many ticks, five minutes, counts as lost as well: its song may never
 /// go on by itself.
 const SILENT_TICKS: u8 = 150;
+
+/// How long before the end of a song the player of the next one is loaded. SoundCloud's player takes one to three seconds.
+const PREPARE_AHEAD_MS: u32 = 15_000;
 
 /// The hidden view that plays, as far as the transport needs it.
 pub trait Player {
@@ -66,6 +70,11 @@ struct Load {
     position_ms: u32,
     playing: bool,
     sent: bool,
+    /// Zero until the widget says how long the song is.
+    duration_ms: u32,
+    /// The song after this one, when SoundCloud plays it too, and the one whose player was loaded ahead.
+    next: Option<Permalink>,
+    prepared: Option<Permalink>,
     /// The song reached its end: silence is right until Play.
     ended: bool,
     /// The player was lost once during this song and started again. A second time ends the song.
@@ -90,6 +99,10 @@ pub struct WidgetTransport<V = WidgetView> {
     /// The playlist being read, and the answer waiting to be taken ([`Self::take_listing`]).
     listing: Option<ListLoad>,
     listed: Option<Listing>,
+    /// The output device to play on. A chosen device needs a view of another kind (see [`Self::wants_device`]).
+    output: WebOutput,
+    /// The player's answer about the output, waiting to be taken ([`Self::take_output_status`]).
+    output_status: Option<(u32, bool)>,
 }
 
 impl<V: Player> WidgetTransport<V> {
@@ -107,6 +120,8 @@ impl<V: Player> WidgetTransport<V> {
             volume: if muted { 0 } else { volume.min(100) },
             listing: None,
             listed: None,
+            output: WebOutput::default(),
+            output_status: None,
         }
     }
 
@@ -118,6 +133,11 @@ impl<V: Player> WidgetTransport<V> {
     ) -> Option<PlayerReport> {
         let widget_command = match command {
             PlayerCommand::LoadWindow(window) => {
+                let [next, _] = window.next;
+                let next = next.and_then(|slot| match slot.track.identity {
+                    TrackIdentity::SoundCloud(permalink) => Some(permalink),
+                    _ => None,
+                });
                 let slot = window.current?;
                 // A window that was on its way when the song failed still wants it to play. Retry asks for it paused.
                 if self.failed_entry == Some(slot.entry) && window.playing {
@@ -132,6 +152,8 @@ impl<V: Player> WidgetTransport<V> {
                     .filter(|load| load.entry == slot.entry)
                 {
                     load.rev = window.rev;
+                    load.next = next;
+                    self.prepare_next();
                     return None;
                 }
                 self.failed_entry = None;
@@ -149,6 +171,9 @@ impl<V: Player> WidgetTransport<V> {
                     position_ms: window.position_ms,
                     playing: window.playing,
                     sent: false,
+                    duration_ms: 0,
+                    next,
+                    prepared: None,
                     ended: false,
                     recovered: false,
                 });
@@ -200,6 +225,53 @@ impl<V: Player> WidgetTransport<V> {
         None
     }
 
+    /// True while a device other than the Windows default is chosen. The view opened then is the one that may use it.
+    pub fn wants_device(&self) -> bool {
+        self.output.device.is_some()
+    }
+
+    /// Takes the output to play on. A song goes on where it was. Going between the Windows default and a chosen device
+    /// needs a new view; between two devices the running one switches by itself.
+    pub fn set_output(
+        &mut self,
+        output: WebOutput,
+        open: impl FnOnce(u32) -> Option<V>,
+    ) -> Option<PlayerReport> {
+        let new_view = output.device.is_some() != self.wants_device();
+        self.output = output;
+        self.view.as_ref()?;
+        if new_view {
+            self.drop_view_keeping_listing();
+            if let Some(load) = &mut self.current {
+                load.sent = false;
+                // The player loaded ahead went with the old view.
+                load.prepared = None;
+            }
+            if self.current.is_none() && self.listing.is_none() {
+                return None;
+            }
+            return self.open_view(open);
+        }
+        if self.bridge_ready {
+            self.send_output();
+        }
+        None
+    }
+
+    /// The player's answer about the output of that number.
+    pub fn take_output_status(&mut self) -> Option<(u32, bool)> {
+        self.output_status.take()
+    }
+
+    fn send_output(&self) {
+        if self.output.seq != 0 {
+            self.send(&WidgetCommand::Output {
+                seq: self.output.seq,
+                device: self.output.device.clone(),
+            });
+        }
+    }
+
     /// Starts reading a playlist's songs. The answer comes from [`Self::take_listing`], exactly once for each request.
     pub fn list(&mut self, request: ListRequest, open: impl FnOnce(u32) -> Option<V>) {
         // The router asks for one playlist at a time. An older one that is somehow still open is given up.
@@ -246,8 +318,13 @@ impl<V: Player> WidgetTransport<V> {
         if event == (WidgetEvent::BridgeReady {}) {
             self.bridge_ready = true;
             self.bridge_deadline = None;
+            self.send_output();
             self.send_list();
             return if self.send_load() { None } else { self.fail() };
+        }
+        if let WidgetEvent::Output { seq, ok } = event {
+            self.output_status = Some((seq, ok));
+            return None;
         }
         match &event {
             WidgetEvent::Members {
@@ -283,8 +360,16 @@ impl<V: Player> WidgetTransport<V> {
             return None;
         }
         let entry = load.entry;
+        if let WidgetEvent::Duration { duration_ms, .. } = event {
+            load.duration_ms = duration_ms;
+        }
+        if let WidgetEvent::Progress { position_ms, .. } = event {
+            load.position_ms = position_ms;
+            self.prepare_next();
+        }
+        let load = self.current.as_mut()?;
         Some(match event {
-            WidgetEvent::BridgeReady {} => return None,
+            WidgetEvent::BridgeReady {} | WidgetEvent::Output { .. } => return None,
             WidgetEvent::Ready { .. } => PlayerReport::Accepted {
                 rev: load.rev,
                 entry,
@@ -293,7 +378,6 @@ impl<V: Player> WidgetTransport<V> {
                 PlayerReport::Duration { entry, duration_ms }
             }
             WidgetEvent::Progress { position_ms, .. } => {
-                load.position_ms = position_ms;
                 PlayerReport::Position { entry, position_ms }
             }
             WidgetEvent::Play { .. } if load.playing => PlayerReport::Started { entry },
@@ -374,6 +458,7 @@ impl<V: Player> WidgetTransport<V> {
         }
         load.recovered = true;
         load.sent = false;
+        load.prepared = None;
         if load.ended {
             load.ended = false;
             load.playing = false;
@@ -444,6 +529,28 @@ impl<V: Player> WidgetTransport<V> {
         loaded
     }
 
+    /// Near the end of a song, loads the player of the next one. When the queue changes after that, the new next song's
+    /// takes its place, or none when SoundCloud does not play what comes next.
+    fn prepare_next(&mut self) {
+        let Some(load) = self.current.as_mut() else {
+            return;
+        };
+        let near_end = load.sent
+            && load.playing
+            && load.duration_ms > 0
+            && load.position_ms.saturating_add(PREPARE_AHEAD_MS) >= load.duration_ms;
+        let wanted = load
+            .next
+            .clone()
+            .filter(|next| near_end || load.prepared.as_ref() == Some(next));
+        if wanted == load.prepared {
+            return;
+        }
+        load.prepared.clone_from(&wanted);
+        // A player that takes nothing any more is noticed by its silence.
+        self.send(&WidgetCommand::Prepare { permalink: wanted });
+    }
+
     fn send(&self, command: &WidgetCommand) -> bool {
         self.view.as_ref().is_some_and(|view| view.send(command))
     }
@@ -451,6 +558,14 @@ impl<V: Player> WidgetTransport<V> {
     fn drop_view(&mut self) {
         // A playlist being read lives in the page that is going away.
         self.give_up_listing();
+        self.drop_view_keeping_listing();
+    }
+
+    /// For a new view that takes over: a playlist being read is asked for again.
+    fn drop_view_keeping_listing(&mut self) {
+        if let Some(list) = &mut self.listing {
+            list.sent = false;
+        }
         self.view = None;
         self.bridge_deadline = None;
         self.bridge_ready = false;
@@ -520,6 +635,106 @@ mod tests {
             playing,
             position_ms: 0,
         })
+    }
+
+    #[test]
+    fn a_chosen_device_gets_a_new_view_that_goes_on_where_the_song_was() {
+        let (mut t, views) = playing();
+        let device = |name: &str| banana_playback::WebDevice {
+            name: name.into(),
+            nth: 0,
+            of: 1,
+        };
+        let output = |seq, device| WebOutput { seq, device };
+        assert_eq!(
+            t.set_output(output(1, Some(device("Speakers"))), |id| views.open(id)),
+            None
+        );
+        assert!(t.wants_device());
+        assert_eq!(views.count(), 2);
+        assert_eq!(t.event(2, WidgetEvent::BridgeReady {}), None);
+        let sent = views.last();
+        assert!(matches!(sent[0], WidgetCommand::Output { seq: 1, .. }));
+        assert!(matches!(sent[1], WidgetCommand::Load { .. }));
+        assert_eq!(
+            sent[2],
+            WidgetCommand::Seek {
+                position_ms: 60_000
+            }
+        );
+        assert_eq!(sent[3], WidgetCommand::Play);
+        // Between two devices the same view switches.
+        t.set_output(output(2, Some(device("Monitor"))), |id| views.open(id));
+        assert_eq!(views.count(), 2);
+        assert!(matches!(
+            views.last().last(),
+            Some(WidgetCommand::Output { seq: 2, .. })
+        ));
+        assert_eq!(t.event(2, WidgetEvent::Output { seq: 2, ok: false }), None);
+        assert_eq!(t.take_output_status(), Some((2, false)));
+        // Back to the Windows default is the private view again.
+        t.set_output(output(3, None), |id| views.open(id));
+        assert!(!t.wants_device());
+        assert_eq!(views.count(), 3);
+    }
+
+    /// `window(entry, true)` with the song after it.
+    fn followed_by(entry: u64, next: &str) -> PlayerCommand {
+        let PlayerCommand::LoadWindow(mut window) = window(entry, true) else {
+            unreachable!()
+        };
+        let mut slot = window.current.clone().unwrap();
+        slot.track.identity = TrackIdentity::SoundCloud(Permalink::parse(next).unwrap());
+        window.next[0] = Some(slot);
+        PlayerCommand::LoadWindow(window)
+    }
+
+    #[test]
+    fn the_player_of_the_next_song_is_loaded_near_the_end_and_once() {
+        let prepared = |views: &Views| -> Vec<Option<String>> {
+            let sent = views.last();
+            let links = sent.iter().filter_map(|command| match command {
+                WidgetCommand::Prepare { permalink } => {
+                    Some(permalink.as_ref().map(|link| link.as_str().to_owned()))
+                }
+                _ => None,
+            });
+            links.collect()
+        };
+        let (link_one, link_two) = (
+            "https://soundcloud.com/artist/one",
+            "https://soundcloud.com/artist/two",
+        );
+        let (mut t, views) = playing();
+        let open = |id| views.open(id);
+        assert_eq!(t.command(followed_by(1, link_one), open), None);
+        t.event(1, progress(1, 199_000));
+        assert!(prepared(&views).is_empty(), "the length is not known yet");
+        t.event(
+            1,
+            WidgetEvent::Duration {
+                load_id: 1,
+                duration_ms: 200_000,
+            },
+        );
+        t.event(1, progress(1, 184_000));
+        assert!(prepared(&views).is_empty(), "too early");
+        t.event(1, progress(1, 185_000));
+        t.event(1, progress(1, 186_000));
+        let (one, two) = (Some(link_one.to_owned()), Some(link_two.to_owned()));
+        assert_eq!(prepared(&views), std::slice::from_ref(&one));
+        // Another song is next now, then none: the player loaded ahead goes at once, and only once.
+        assert_eq!(t.command(followed_by(1, link_two), open), None);
+        assert_eq!(prepared(&views), [one.clone(), two.clone()]);
+        assert_eq!(t.command(window(1, true), open), None);
+        t.event(1, progress(1, 188_000));
+        assert_eq!(prepared(&views), [one.clone(), two.clone(), None]);
+        // Back to an earlier place: the one that is loaded stays, but another next song waits for the end again.
+        assert_eq!(t.command(followed_by(1, link_one), open), None);
+        t.event(1, progress(1, 60_000));
+        assert_eq!(prepared(&views).len(), 4);
+        assert_eq!(t.command(followed_by(1, link_two), open), None);
+        assert_eq!(prepared(&views), [one.clone(), two, None, one, None]);
     }
 
     fn link() -> Permalink {

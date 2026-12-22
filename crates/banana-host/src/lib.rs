@@ -8,7 +8,8 @@ use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
 use banana_core::sound::{
-    AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps,
+    AppleEqualizer, AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness,
+    clamp_steps,
 };
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
@@ -31,6 +32,7 @@ mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
+mod web_output;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
@@ -80,6 +82,7 @@ pub struct Router {
     local_engine: Option<Box<dyn PlaybackEngine + Send>>,
     local: local::Local,
     roots: Vec<PlainText>,
+    missing_roots: Vec<PlainText>,
     scan: ScanStatus,
     shell_requests: Vec<ShellRequest>,
     wiped: Vec<WipeReason>,
@@ -111,6 +114,7 @@ pub struct Router {
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
+    web: web_output::WebOutputs,
     /// The system's open-at-sign-in entry, when the shell supplies one.
     startup: Option<Box<dyn StartupRegistration>>,
     /// True when the build supplies a public Discord application ID for local RPC.
@@ -205,6 +209,7 @@ impl Router {
             local_engine,
             local: local::Local::default(),
             roots: Vec::new(),
+            missing_roots: Vec::new(),
             scan: idle_scan(),
             shell_requests: Vec::new(),
             wiped: Vec::new(),
@@ -224,6 +229,7 @@ impl Router {
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
+            web: web_output::WebOutputs::default(),
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
@@ -348,7 +354,11 @@ impl Router {
         };
         let mut up_next: VecDeque<_> = saved_up_next
             .iter()
-            .filter_map(|id| self.local.track(id).cloned())
+            .enumerate()
+            .filter_map(|(place, id)| {
+                let auto = state.auto.contains(&(place as u32));
+                Some((self.local.track(id).cloned()?, auto))
+            })
             .collect();
         let mut current = state
             .current
@@ -357,13 +367,18 @@ impl Router {
         let mut position_ms = state.position_ms;
         if current.is_none() {
             position_ms = 0;
-            current = up_next.pop_front();
+            current = up_next.pop_front().map(|(track, _)| track);
         }
+        let auto = (0..)
+            .zip(&up_next)
+            .filter_map(|(place, (_, auto))| auto.then_some(place))
+            .collect();
         let outbound = self
             .apply(Input::RestorePaused {
                 current,
                 position_ms,
-                up_next: up_next.into(),
+                up_next: up_next.into_iter().map(|(track, _)| track).collect(),
+                auto,
                 shuffle: state.shuffle,
                 repeat: state.repeat,
             })
@@ -402,6 +417,8 @@ impl Router {
     pub fn set_roots(&mut self, roots: Vec<PlainText>) -> Vec<Outbound> {
         self.roots = roots;
         self.roots.truncate(16);
+        self.missing_roots
+            .retain(|folder| self.roots.contains(folder));
         // With Apple Music on, the mode was decided at startup and stays Local.
         let switched = if self.apple.enabled {
             Vec::new()
@@ -415,6 +432,11 @@ impl Router {
         } else {
             switched
         }
+    }
+
+    /// The saved folders the last finished scan could not reach. The page learns of them with the next settings.
+    pub fn set_missing_folders(&mut self, folders: Vec<PlainText>) {
+        self.missing_roots = folders;
     }
 
     /// Returns the settings update for the page. A completed scan should
@@ -467,6 +489,7 @@ impl Router {
             engine.select_output_device(self.prefs.output_device.clone());
             engine.set_output_quality(self.prefs.output_quality);
         }
+        self.refresh_web_output();
         self.apply_saved_volume();
         self.apply_sound();
     }
@@ -563,6 +586,7 @@ impl Router {
             muted: self.prefs.muted,
             locked,
             folders: self.roots.clone(),
+            missing: self.missing_roots.clone(),
             scan: self.scan,
             library_rev: self.local.revision(),
             audio_output: self.audio_output(),
@@ -601,6 +625,7 @@ impl Router {
             preset: sound.preset,
             steps: sound.curve(),
             custom: sound.custom,
+            apple_eq: sound.apple_eq,
             normalization: sound.normalization,
             crossfade: sound.crossfade,
             crossfade_secs: sound.crossfade_secs,
@@ -622,6 +647,7 @@ impl Router {
         if let Some(engine) = self.local_engine.as_deref_mut() {
             engine.set_sound(&sound);
         }
+        self.sync_apple_equalizer();
     }
 
     /// The full screen player opened or closed. Opening starts afresh, so the first levels go out on the next tick;
@@ -639,10 +665,14 @@ impl Router {
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
         // The choices only mean something for audio that passes through Banana's engine. All are
         // refused, not stored, in the silent demo. The equalizer is set by ear, so it is also refused
-        // while a streaming source plays; the other choices count for the next song from the PC.
+        // while a source plays that it does not reach; the other choices count for the next song from the PC.
         let equalizer =
             change.eq_on.is_some() || change.preset.is_some() || change.custom.is_some();
-        if (equalizer && self.sound_lock().is_some()) || !self.engine_shapes_sound() {
+        let out_of_reach = match self.sound_lock() {
+            Some(SoundLock::Apple) => self.prefs.sound.apple_eq == AppleEqualizer::Off,
+            lock => lock.is_some(),
+        };
+        if (equalizer && out_of_reach) || !self.engine_shapes_sound() {
             return vec![
                 Outbound::Error {
                     code: IpcError::NotAllowed,
@@ -660,6 +690,13 @@ impl Router {
         }
         if let Some(custom) = change.custom {
             sound.custom = clamp_steps(custom);
+        }
+        if let Some(on) = change.apple_eq {
+            sound.apple_eq = if on {
+                AppleEqualizer::On
+            } else {
+                AppleEqualizer::Off
+            };
         }
         if let Some(mode) = change.normalization {
             sound.normalization = mode;
@@ -688,6 +725,7 @@ impl Router {
             switch_failed: path.is_some() && output.switch_failed,
             path,
             quality: self.prefs.output_quality,
+            web_fallback: self.web_fallback(),
         })
     }
 
@@ -737,6 +775,8 @@ impl Router {
             self.prefs.output_device = device;
             self.prefs_dirty = true;
         }
+        // Also when the same device is picked again: a player that could not use it gets another try.
+        self.refresh_web_output();
         vec![Outbound::Settings(self.settings_snapshot())]
     }
 
@@ -867,7 +907,9 @@ impl Router {
             Inbound::AddSoundCloudLink(permalink, placement)
                 if embedded && self.soundcloud.enabled =>
             {
-                return self.soundcloud.request_link(permalink, placement);
+                return self
+                    .queue_listed_link(&permalink, placement)
+                    .unwrap_or_else(|| self.soundcloud.request_link(permalink, placement));
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
@@ -915,6 +957,7 @@ impl Router {
                 if let Some(engine) = &mut self.local_engine {
                     engine.refresh_output_devices();
                 }
+                self.refresh_web_output();
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 outbound.extend(self.apple_browse_state());
@@ -1224,6 +1267,9 @@ impl Router {
             Command::PlayNextRun { track, join } => Command::PlayNextRun {
                 track: self.prepare_track(track)?,
                 join,
+            },
+            Command::AppendAutoplay { track } => Command::AppendAutoplay {
+                track: self.prepare_track(track)?,
             },
             Command::AppendArtistTrack { track } => {
                 if !self.apple.enabled || !matches!(&track.identity, TrackIdentity::Catalog(_)) {
@@ -1538,6 +1584,20 @@ impl Router {
     }
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
+        // A web player's song is on its way: the chosen device may have come or gone since it was last looked at.
+        if self.prefs.output_device.is_some()
+            && let PlayerCommand::LoadWindow(window) = command
+            && window.current.as_ref().is_some_and(|slot| {
+                matches!(
+                    slot.track.identity,
+                    TrackIdentity::Catalog(_)
+                        | TrackIdentity::LibraryUpload(_)
+                        | TrackIdentity::SoundCloud(_)
+                )
+            })
+        {
+            self.refresh_web_output();
+        }
         if !self.soundcloud.enabled && !self.addons.enabled {
             return self.apply_apple_then_base(command, None);
         }
