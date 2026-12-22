@@ -102,6 +102,7 @@
 .artistChip .findLogos>*{display:grid;place-items:center;width:24px;height:24px;border-radius:50%}
 .artistChip .textlink{vertical-align:top}
 .artistYear{margin-left:-2px;white-space:nowrap}
+.findCard .artistChip>.ellipsis{margin-left:6px}
 .artistSource:nth-child(2){--start:20px}
 .artistSource:nth-child(3){--start:44px}
 .artistSource:nth-child(4){--start:68px}
@@ -116,10 +117,10 @@
 .findTop .findHeart{position:absolute;top:22px;right:22px;width:36px;height:36px;background:var(--hover);z-index:1}
 .findTop .findHeart svg{width:19px;height:19px}
 .findCard .findPlay:hover{transform:scale(1.06)}
-.findRow{display:grid;grid-template-columns:40px minmax(0,1fr) 44px 68px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:14px;font-variant-numeric:tabular-nums}
-.full .findRow{grid-template-columns:48px minmax(0,1fr) minmax(0,.8fr) 54px 68px}
+.findRow{display:grid;grid-template-columns:52px minmax(0,1fr) 44px 68px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:14px;font-variant-numeric:tabular-nums}
+.full .findRow{grid-template-columns:60px minmax(0,1fr) minmax(0,.8fr) 54px 68px}
 /* A SoundCloud release or artist list without an Album column. */
-.full.noalbum .findRow{grid-template-columns:48px minmax(0,1fr) 54px 68px}
+.full.noalbum .findRow{grid-template-columns:60px minmax(0,1fr) 54px 68px}
 .findRow .heart{justify-self:center}
 .findRow .findacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
 .findRow .findacts .iconbtn{width:28px;height:28px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
@@ -132,11 +133,13 @@
 .findTrack>div{min-width:0}
 .findTrack>div>button{display:block;max-width:100%;color:var(--text);font-size:15px;font-weight:600;margin-bottom:3px}
 .findNum,.findHead>span:first-child{display:grid;place-items:center;height:100%}
-.findNum svg,.playing .findNum span,.findRow:hover .findNum span{display:none}
-.findRow:hover .findNum svg:not(.bn-np){display:block;width:16px;color:var(--text)}
+.findNum svg:not(.bn-still),.playing .findNum>span,.findRow:hover .findNum>span{display:none}
+.findRow:hover .findNum svg:not(.bn-np,.bn-still){display:block;width:16px;color:var(--text)}
 /* The playing song shows the brand mark in place of its number, as the other song lists do. */
+.findNum .bn-np{display:none}
 .playing:not(:hover) .findNum .bn-np{display:block}
 :root.light .findNum .bn-np g{fill:var(--accent-text)}
+:root.light .findNum .bn-np .bn-eq b{background:var(--accent-text)}
 .playing .findNum,.playing .findTrack>div>button{color:var(--accent-text)}
 .findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0;font-weight:600}
 .findEmpty{text-align:center;margin-top:120px;color:var(--text2);font-size:15px;overflow-wrap:anywhere}
@@ -147,15 +150,15 @@
 .findArt .scArtFallback svg{width:46px;height:46px}
 .findTrack .scArtFallback svg{width:22px;height:22px}
 /* The song's link is being read: its play button pulses until it starts. */
-[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:findBusy 1s ease-in-out infinite alternate}
-.findRow[aria-busy="true"] .findNum svg:not(.bn-np){display:block;width:16px;color:var(--text)}
-.findRow[aria-busy="true"] .findNum span{display:none}
+[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){animation:findBusy 1s ease-in-out infinite alternate}
+.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){display:block;width:16px;color:var(--text)}
+.findRow[aria-busy="true"] .findNum>span{display:none}
 @keyframes findBusy{to{opacity:.35}}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
-@container (max-width:600px){.findAlbum{display:none}.full .findRow,.full.noalbum .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
+@container (max-width:600px){.findAlbum{display:none}.full .findRow,.full.noalbum .findRow,.findRow{grid-template-columns:32px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters [role=tablist] button{padding:0 10px}.findTop strong{font-size:24px}}
 @container main (max-width:760px){.topbar .search{width:auto;flex:1;min-width:0}}
 @container main (max-width:560px){.srcpill .srcname{display:none}}
-@media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:none}}
+@media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np,.bn-still){animation:none}}
 .findActiveTags{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
 .findFieldLabel{font-size:12px;font-weight:600;color:var(--faint);letter-spacing:.02em}
 .findTagChip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 12px;border-radius:15px;background:var(--accent-soft);color:var(--accent-text);font-size:13px;font-weight:600}
@@ -179,6 +182,9 @@
 .qsuggest,.fmenu{box-sizing:border-box;display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:18px;background:var(--s4);border:1px solid var(--sg-line);box-shadow:0 18px 40px rgba(0,0,0,.55);transform-origin:top left}
 .qsuggest{position:absolute;z-index:30;left:-1px;right:-1px;top:calc(100% + 9px)}
 .qsuggest[hidden]{display:none}
+/* While the panel is open the field takes its solid colour, so the two read as one. */
+.topbar .search:has(>.qsuggest:not([hidden])){background:var(--s4);--src-ring:var(--s4)}
+.sgquiet{display:flex;align-items:center;flex:none;height:52px;padding:0 10px;font-size:13px;color:var(--text2)}
 .qsuggest.fresh,.fmenu.fresh{animation:sgIn 140ms cubic-bezier(.2,.8,.2,1)}
 @keyframes sgIn{from{opacity:0;transform:translateY(-6px) scale(.98)}}
 .sgrow{display:flex;align-items:center;gap:12px;flex:none;box-sizing:border-box;height:52px;padding:0 10px;border-radius:12px;cursor:pointer}
@@ -224,3 +230,12 @@
 @media(prefers-reduced-motion:reduce){.qsuggest.fresh,.fmenu.fresh{animation:none}.fpill,.frm{transition:none}}
 .reduce-motion .qsuggest.fresh,.reduce-motion .fmenu.fresh{animation:none}
 .reduce-motion .fpill,.reduce-motion .frm{transition:none}
+/* New results are laid out here, out of sight and without adding to the scroll height, until their covers are there
+   (views/resultHold.js). It has the place and the width of the page. */
+.findstage{position:absolute;top:76px;left:0;right:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none}
+.findstage .view{animation:none}
+/* The waiting line shows only when the wait is long enough to notice. */
+.findwait{animation:libloading-in .2s .25s both}
+/* A late cover: the placeholder lies on top of it and fades away. */
+.find .art>.under{position:absolute;inset:0;width:100%;height:100%;animation:coverout .24s .06s ease-out both;pointer-events:none}
+@keyframes coverout{to{opacity:0}}

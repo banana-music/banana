@@ -33,6 +33,8 @@ pub(crate) struct Local {
     tracks: HashMap<String, TrackMeta>,
     search: SearchIndex,
     generation: u32,
+    /// Rises when a different library is installed, so the page asks for it again only then.
+    revision: u32,
     pages: VecDeque<Outbound>,
     /// Oversized album rows have a bounded prefix on the wire. Keep a map
     /// from a visible artist position to its actual position in those cases.
@@ -46,6 +48,7 @@ impl Default for Local {
             tracks: HashMap::new(),
             search: SearchIndex::new(local_account()),
             generation: 0,
+            revision: 0,
             pages: VecDeque::new(),
             album_wire_lengths: HashMap::new(),
         }
@@ -57,7 +60,16 @@ fn local_account() -> AccountId {
 }
 
 impl Local {
+    pub(crate) fn revision(&self) -> u32 {
+        self.revision
+    }
+
     pub(crate) fn set_library(&mut self, library: LocalLibrary) {
+        // A scan that found nothing new leaves the pages the page is being sent as they are.
+        if library == self.library {
+            return;
+        }
+        self.revision = self.revision.wrapping_add(1);
         self.invalidate_pages();
         let artists: HashMap<_, _> = library.artists.iter().map(|a| (&a.id, &a.name)).collect();
         let albums: HashMap<_, _> = library.albums.iter().map(|a| (&a.id, &a.title)).collect();
@@ -80,7 +92,7 @@ impl Local {
                 identity: song.identity.clone(),
                 library_id: None,
                 title: song.title.clone(),
-                artist: (*artist).clone(),
+                artist: song.performer.as_ref().unwrap_or(artist).clone(),
                 album: Some((*album).clone()),
                 duration_ms: (song.duration_ms != 0).then_some(song.duration_ms),
             };
@@ -134,7 +146,7 @@ impl Local {
         .ok_or(ApiError::NotFound)?;
         // The page counts positions in the album song lists it received. When an album was cut to
         // fit a page, those positions skip the cut songs, so map them back to the full order.
-        let start_at = if self.album_wire_lengths.is_empty() {
+        let mut start_at = if self.album_wire_lengths.is_empty() {
             start_at as usize
         } else {
             match source.kind {
@@ -149,8 +161,21 @@ impl Local {
             }
             .ok_or(ApiError::NotFound)?
         };
+        // Files Banana cannot play yet (Opus) never enter a collection. The page's position counts the whole order, so
+        // map it to the same place among the playable songs.
+        let playable = |song_id: &str| {
+            self.library
+                .song(song_id)
+                .is_none_or(|song| song.unplayable.is_none())
+        };
+        start_at = order
+            .iter()
+            .take(start_at)
+            .filter(|song_id| playable(song_id))
+            .count();
         let tracks = order
             .iter()
+            .filter(|song_id| playable(song_id))
             .take(DEMO_COLLECTION_CAP)
             .map(|id| self.tracks.get(id).cloned())
             .collect::<Option<Vec<_>>>()

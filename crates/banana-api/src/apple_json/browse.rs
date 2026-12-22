@@ -22,6 +22,8 @@ pub struct Playlist {
     pub curator: Option<PlainText>,
     pub artwork: Option<ArtworkTemplate>,
     pub track_count: Option<u32>,
+    /// Apple's own description of a mix made for the listener (`playlistType` `personal-mix`), as plain text.
+    pub mix_line: Option<PlainText>,
 }
 
 /// One typed resource in a mixed Apple page, in Apple's order.
@@ -113,6 +115,23 @@ pub(super) fn playlist_from(obj: &Map<String, Value>) -> Option<Playlist> {
         curator,
         artwork: artwork_of(attrs),
         track_count,
+        mix_line: mix_line_of(attrs),
+    })
+}
+
+/// The description of a personal mix: `short`, else `standard`, as plain text. Any other playlist type, or
+/// a description in another shape, gives `None` and never drops the playlist.
+fn mix_line_of(attrs: &Map<String, Value>) -> Option<PlainText> {
+    if attrs.get("playlistType").and_then(Value::as_str) != Some("personal-mix") {
+        return None;
+    }
+    let description = attrs.get("description").and_then(Value::as_object)?;
+    ["short", "standard"].into_iter().find_map(|key| {
+        let Field::Value(raw) = text_field(description, key) else {
+            return None;
+        };
+        let text = clean_text(crate::editorial_to_plain(raw).as_str());
+        (!text.as_str().is_empty()).then_some(text)
     })
 }
 

@@ -62,6 +62,7 @@ pub(super) fn write_message(
     let tag = match message {
         Outbound::Player(_) => PLAYER,
         Outbound::Snapshot(_)
+        | Outbound::Position { .. }
         | Outbound::Notice(_)
         | Outbound::Prompt(_)
         | Outbound::SearchResults { .. }
@@ -69,9 +70,12 @@ pub(super) fn write_message(
         | Outbound::LibraryBegin { .. }
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
+        | Outbound::PlaylistGenre { .. }
         | Outbound::SettingsSaveFailed
+        | Outbound::ListenerSaved { .. }
         | Outbound::DiscordPreview(_)
         | Outbound::AudioLevels(_)
+        | Outbound::Lyrics { .. }
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
         | Outbound::AppleSearchFailed { .. }
@@ -84,12 +88,14 @@ pub(super) fn write_message(
         | Outbound::AppleTrackArtists { .. }
         | Outbound::AppleBrowseState { .. }
         | Outbound::AppleBrowsePage { .. }
+        | Outbound::ApplePlaylistGenreKey { .. }
         | Outbound::AppleBrowseFailed { .. }
         | Outbound::AppleBrowseMeta { .. }
         | Outbound::AppleHiResArt { .. }
         | Outbound::AppleArtBindings { .. }
         | Outbound::AppleArtPage { .. }
         | Outbound::AppleArtState { .. }
+        | Outbound::SoundCloudPlaylist { .. }
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }

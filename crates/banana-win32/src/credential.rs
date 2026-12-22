@@ -132,3 +132,72 @@ pub fn delete_generic_credential(target: &str) -> io::Result<bool> {
         Err(error) => Err(io::Error::other(error)),
     }
 }
+
+/// Derives a local key from Apple's library playlist ID. Windows keeps the install secret separate
+/// from the WebView profile and from the Apple credentials that sign-out removes.
+pub fn playlist_genre_key(id: &str) -> Option<String> {
+    use std::fmt::Write as _;
+    use std::sync::{Mutex, OnceLock};
+
+    const TARGET: &str = "Banana.PlaylistGenre.v1";
+    static KEY: OnceLock<Mutex<Option<Zeroizing<Vec<u8>>>>> = OnceLock::new();
+    let mut key = KEY.get_or_init(|| Mutex::new(None)).lock().ok()?;
+    if key.is_none() {
+        *key = match read_generic_credential(TARGET).ok()? {
+            Some(saved) if saved.len() == 32 => Some(saved),
+            Some(_) => None,
+            None => {
+                let random = genre_secret()?;
+                write_generic_credential(TARGET, "Banana playlist genre key", &random[..]).ok()?;
+                Some(Zeroizing::new(random.to_vec()))
+            }
+        };
+    }
+    let digest = genre_hmac(key.as_ref()?, id.as_bytes())?;
+    let mut encoded = String::with_capacity(64);
+    for byte in digest {
+        write!(encoded, "{byte:02x}").ok()?;
+    }
+    Some(encoded)
+}
+
+#[allow(unsafe_code)]
+fn genre_secret() -> Option<Zeroizing<[u8; 32]>> {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+
+    let mut bytes = Zeroizing::new([0; 32]);
+    // SAFETY: the system RNG takes no algorithm handle and writes only into the supplied slice.
+    unsafe { BCryptGenRandom(None, &mut bytes[..], BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+        .ok()
+        .ok()?;
+    Some(bytes)
+}
+
+#[allow(unsafe_code)]
+fn genre_hmac(key: &[u8], id: &[u8]) -> Option<[u8; 32]> {
+    use windows::Win32::Security::Cryptography::{BCRYPT_HMAC_SHA256_ALG_HANDLE, BCryptHash};
+
+    let mut digest = [0; 32];
+    // SAFETY: CNG owns the predefined HMAC handle. The key, input, and output slices live through this call.
+    unsafe { BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE, Some(key), id, &mut digest) }
+        .ok()
+        .ok()?;
+    Some(digest)
+}
+
+#[cfg(test)]
+mod genre_key_tests {
+    use super::genre_hmac;
+
+    #[test]
+    fn playlist_hmac_matches_the_rfc_4231_vector() {
+        let expected = [
+            0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b,
+            0xf1, 0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c,
+            0x2e, 0x32, 0xcf, 0xf7,
+        ];
+        assert_eq!(genre_hmac(&[0x0b; 20], b"Hi There"), Some(expected));
+    }
+}

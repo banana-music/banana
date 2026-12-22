@@ -22,6 +22,8 @@ pub use settings::*;
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
 pub const MAX_QUERY_BYTES: usize = 256;
+/// The most parts one `saveListenerData` document may come in.
+pub const MAX_LISTENER_PARTS: u16 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +46,8 @@ pub enum OpName {
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
+    StartList,
+    ExtendList,
     ResolveKeepQueue,
     Move,
     MoveTo,
@@ -67,7 +71,10 @@ pub enum OpName {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre,
+    SetPlaylistGenre,
     SetSetting,
+    SaveListenerData,
     /// The equalizer and loudness normalization for local playback.
     SetSound,
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
@@ -75,6 +82,10 @@ pub enum OpName {
     WindowMode,
     /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
     WatchLevels,
+    /// The lyrics of the queue entry that is playing. The answer is a `lyrics` message.
+    RequestLyrics,
+    /// When the host pauses for the sleep timer, or that it no longer should.
+    SleepAt,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -124,8 +135,47 @@ pub struct RawEnvelope {
     pub payload: serde_json::Value,
 }
 
+/// One part of the page's own document: likes, playlists, play counts and page settings. `text` is a piece of its JSON.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerPart {
+    /// Counts up with every save, from 1 for each page.
+    pub save: u32,
+    /// From 0, in order.
+    pub part: u16,
+    pub parts: u16,
+    pub text: String,
+}
+
+/// The text is the listener's own, so it never reaches a log line.
+impl fmt::Debug for ListenerPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveListenerData")
+            .field("part", &self.part)
+            .field("text_len", &self.text.len())
+            .finish()
+    }
+}
+
+/// What became of a `saveListenerData` document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListenerSave {
+    Saved,
+    /// A part did not arrive: send the whole document again.
+    Resend,
+    /// The disk refused it. The host keeps trying.
+    Failed,
+    TooLarge,
+    /// Not a document.
+    Refused,
+    /// The saved file is not Banana's to change in this run, so nothing is written.
+    Off,
+}
+
 /// Stage 2: typed. Each payload struct uses deny_unknown_fields.
 pub enum Inbound {
+    SaveListenerData(ListenerPart),
     Command(banana_core::session::Command),
     Search {
         query: String,
@@ -145,6 +195,11 @@ pub enum Inbound {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre(String),
+    SetPlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
@@ -171,6 +226,14 @@ pub enum Inbound {
     /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
     WatchLevels {
         on: bool,
+    },
+    RequestLyrics {
+        entry: banana_core::ids::EntryId,
+    },
+    /// Pause at this time, in milliseconds since 1970. `None` drops the sleep timer. The page draws the countdown; the
+    /// host keeps the time, because a hidden page's timers can run a minute late.
+    SleepAt {
+        at: Option<u64>,
     },
     AddFolder,
     RemoveFolder {
@@ -284,6 +347,7 @@ impl fmt::Debug for Inbound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Command(command) => f.debug_tuple("Command").field(command).finish(),
+            Self::SaveListenerData(part) => part.fmt(f),
             Self::Search { query } => f
                 .debug_struct("Search")
                 .field("query_len", &query.len())
@@ -305,6 +369,8 @@ impl fmt::Debug for Inbound {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
             Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
+            Self::RequestPlaylistGenre(_) => f.write_str("RequestPlaylistGenre"),
+            Self::SetPlaylistGenre { .. } => f.write_str("SetPlaylistGenre"),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -321,6 +387,11 @@ impl fmt::Debug for Inbound {
                 .field("on_top", on_top)
                 .finish(),
             Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
+            Self::RequestLyrics { entry } => f
+                .debug_struct("RequestLyrics")
+                .field("entry", entry)
+                .finish(),
+            Self::SleepAt { at } => f.debug_struct("SleepAt").field("at", at).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -532,6 +603,14 @@ pub enum IpcError {
     AppleBusy,
 }
 
+/// Where an online lyrics lookup stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricsOnline {
+    Searching,
+    Unreachable,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
@@ -552,9 +631,18 @@ pub enum Outbound {
     },
     /// The authoritative settings. The reply to `requestSettings` and `setSetting`.
     Settings(SettingsSnapshot),
+    PlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// The answer to a `saveListenerData` document, once it is on disk or cannot be.
+    ListenerSaved {
+        save: u32,
+        state: ListenerSave,
+    },
     /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
     /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
     DiscordPreview(serde_json::Value),
@@ -562,7 +650,21 @@ pub enum Outbound {
     /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
     /// not hear).
     AudioLevels(Option<banana_core::sound::AudioLevels>),
+    /// The answer to `requestLyrics`: the lyrics of that queue entry, or null when Banana has none for it. `online` says
+    /// that a lookup is still running (a second answer follows) or that LRCLIB could not be reached.
+    Lyrics {
+        entry: banana_core::ids::EntryId,
+        lyrics: Option<banana_core::lyrics::Lyrics>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        online: Option<LyricsOnline>,
+    },
     Snapshot(banana_core::session::QueueSnapshot),
+    /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
+    /// while the seek bar is dragged.
+    Position {
+        entry: banana_core::ids::EntryId,
+        position_ms: u32,
+    },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
     SearchResults {
@@ -658,6 +760,17 @@ pub enum Outbound {
     Error {
         code: IpcError,
     }, // serialize the variant name only
+    /// How a SoundCloud playlist link ended: `queued` songs joined Up next, in playlist order, each credited to its own
+    /// uploader. `total` is the playlist's song count as SoundCloud gave it. `skipped` names at most
+    /// [`MAX_SOUNDCLOUD_SKIPPED`] songs that were left out, with the reason; `omitted` counts the others left out.
+    /// `capped` is true when the playlist had more songs than the host takes from one link.
+    SoundCloudPlaylist {
+        queued: u32,
+        total: u32,
+        skipped: Vec<SoundCloudSkipped>,
+        omitted: u32,
+        capped: bool,
+    },
     /// Apple Music's state for the Settings card. `click` is present only while a Sign in button may render: the page sends
     /// it back with `appleSignIn`, once, as a render proof.
     AppleStatus {
@@ -763,6 +876,12 @@ pub enum Outbound {
         /// Apple's own `meta.total` for a library page when the response carried one.
         #[serde(skip_serializing_if = "Option::is_none")]
         total: Option<u32>,
+    },
+    /// Optional private metadata sent immediately before the library playlist page for this request.
+    ApplePlaylistGenreKey {
+        id: u32,
+        generation: u64,
+        key: String,
     },
     /// An `appleBrowse` that produced no page, with one of the closed [`AppleBrowseFailure`] codes.
     AppleBrowseFailed {
@@ -1217,12 +1336,20 @@ pub enum AppleRowAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseSongRow {
+    /// Apple marks this song as popular on its album.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popular: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre_names: Vec<banana_core::track::PlainText>,
     pub occurrence_key: String,
     pub position: u32,
     pub track: banana_core::track::TrackMeta,
     pub availability: AppleRowAvailability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
+    /// The song's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search song rows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
 }
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog
@@ -1246,6 +1373,9 @@ pub struct AppleBrowseCard {
     /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// Apple's description of a personal mix, at most [`MAX_APPLE_CARD_TEXT_BYTES`]. Catalog playlist cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_line: Option<String>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
@@ -1336,6 +1466,30 @@ pub enum AppleArtistFailure {
     /// The host no longer holds this artist: it was forgotten after the cap or with a sign out. Searching for a song of the
     /// artist names it again.
     NotListed,
+}
+
+/// The most skipped playlist songs one `soundCloudPlaylist` message names. The rest are only counted.
+pub const MAX_SOUNDCLOUD_SKIPPED: usize = 8;
+
+/// A playlist song that was left out: its place in the playlist (from 1), its title when SoundCloud gave one, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SoundCloudSkipped {
+    pub position: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<banana_core::track::PlainText>,
+    pub reason: SoundCloudSkipReason,
+}
+
+/// Why a playlist song was left out. A song is never queued with a missing or borrowed uploader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudSkipReason {
+    /// Private, removed, blocked in this region or otherwise not public.
+    Unavailable,
+    /// SoundCloud offers only a preview of it.
+    Preview,
+    /// Its uploader could not be confirmed.
+    Credit,
 }
 
 /// Why a Banana-built Similar artists mix could not be given. Wire names as in [`IpcError`], plus `empty`.
@@ -1454,6 +1608,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
+                | StartList
+                | ExtendList
                 | ResolveKeepQueue
                 | Move
                 | MoveTo
@@ -1477,11 +1633,16 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestDiagnostics
                 | RequestLibrary
                 | RequestSettings
+                | RequestPlaylistGenre
+                | SetPlaylistGenre
                 | SetSetting
+                | SaveListenerData
                 | SetSound
                 | WindowTheme
                 | WindowMode
                 | WatchLevels
+                | RequestLyrics
+                | SleepAt
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1629,6 +1790,20 @@ struct WindowModePayload {
 #[serde(deny_unknown_fields)]
 struct WatchLevelsPayload {
     on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestLyricsPayload {
+    entry: banana_core::ids::EntryId,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SleepAtPayload {
+    // Required, so an empty payload never cancels a running timer.
+    #[serde(deserialize_with = "Option::deserialize")]
+    at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1965,6 +2140,33 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::RequestLibrary
         }
+        RequestPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreKey {
+                key: String,
+            }
+            let GenreKey { key } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::RequestPlaylistGenre(key)
+        }
+        SetPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreChange {
+                key: String,
+                genre: Value,
+            }
+            let GenreChange { key, genre } = parse(payload)?;
+            let genre: Option<String> =
+                serde_json::from_value(genre).map_err(|_| IpcError::Schema)?;
+            if key.len() > 256 || genre.as_ref().is_some_and(|name| name.len() > 384) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetPlaylistGenre { key, genre }
+        }
         RequestSettings => {
             match payload {
                 Value::Null => {}
@@ -2049,6 +2251,13 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::SetSound(change)
         }
+        SaveListenerData => {
+            let part: ListenerPart = parse(payload)?;
+            if part.save == 0 || part.part >= part.parts || part.parts > MAX_LISTENER_PARTS {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SaveListenerData(part)
+        }
         WindowTheme => {
             let WindowThemePayload { light } = parse(payload)?;
             Inbound::WindowTheme { light }
@@ -2060,6 +2269,14 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WatchLevels => {
             let WatchLevelsPayload { on } = parse(payload)?;
             Inbound::WatchLevels { on }
+        }
+        RequestLyrics => {
+            let RequestLyricsPayload { entry } = parse(payload)?;
+            Inbound::RequestLyrics { entry }
+        }
+        SleepAt => {
+            let SleepAtPayload { at } = parse(payload)?;
+            Inbound::SleepAt { at }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {
@@ -2108,7 +2325,8 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
     let report = parse(payload)?;
     if matches!(
         report,
-        banana_core::player::PlayerReport::Duration { .. }
+        banana_core::player::PlayerReport::Crossfade { .. }
+            | banana_core::player::PlayerReport::Duration { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {
         return Err(IpcError::NotAllowed);
@@ -2156,9 +2374,11 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
             return Err(IpcError::Schema);
         }
     }
-    if let Some(source) = payload
+    for source in payload
         .get("origin")
         .and_then(|origin| origin.pointer("/source/source"))
+        .into_iter()
+        .chain(payload.get("source"))
     {
         parse::<StrictSource>(source.clone())?;
     }

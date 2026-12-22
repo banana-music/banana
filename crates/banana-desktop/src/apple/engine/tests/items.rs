@@ -180,3 +180,76 @@ fn ended_moves_the_target_to_the_next_apple_item_or_stops_it() {
         "a local item or nothing comes next"
     );
 }
+
+/// Repeat one plays the same occurrence again: a helper restart from then on must bring back that song, not the next one.
+#[test]
+fn a_song_played_again_after_its_end_is_the_one_a_restart_restores() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(1_000),
+        window(2, Some(slot(1, "a1")), [Some(slot(2, "a2")), None], true, 0),
+        &mut helper,
+    );
+    engine.notice(ms(180_000), state(Playback::Ended), &mut helper);
+    assert_eq!(helper.take(), ["target a2 0 playing"]);
+    // What the core sends for Repeat one.
+    engine.player(
+        ms(180_010),
+        window(
+            3,
+            Some(slot(1, "a1")),
+            [Some(slot(2, "a2")), None],
+            true,
+            180_000,
+        ),
+        &mut helper,
+    );
+    engine.player(
+        ms(180_010),
+        PlayerCommand::Seek { position_ms: 0 },
+        &mut helper,
+    );
+    engine.player(ms(180_010), PlayerCommand::Play, &mut helper);
+    let log = helper.take();
+    let target = log.iter().rfind(|line| line.starts_with("target"));
+    assert_eq!(
+        target.map(String::as_str),
+        Some("target a1 0 playing"),
+        "{log:?}"
+    );
+    assert!(
+        log.ends_with(&["seek 0".to_owned(), "play".to_owned()]),
+        "{log:?}"
+    );
+}
+
+/// The helper sends its state again after a volume change, and MusicKit reports `ended` for the song and `completed` for the
+/// queue. Until the song plays again, that is still the end it was started again after.
+#[test]
+fn an_old_end_reported_again_before_the_replay_starts_counts_once() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(1_000),
+        window(2, Some(slot(1, "a1")), [Some(slot(2, "a2")), None], true, 0),
+        &mut helper,
+    );
+    let out = engine.notice(ms(180_000), state(Playback::Ended), &mut helper);
+    assert_eq!(reports(&out), [PlayerReport::Ended { entry: entry(1) }]);
+    engine.player(
+        ms(180_010),
+        PlayerCommand::Seek { position_ms: 0 },
+        &mut helper,
+    );
+    engine.player(ms(180_010), PlayerCommand::Play, &mut helper);
+    helper.take();
+    for old in [Playback::Ended, Playback::Seeking, Playback::Completed] {
+        let out = engine.notice(ms(180_020), state(old), &mut helper);
+        assert!(reports(&out).is_empty(), "{old:?}: {out:?}");
+    }
+    assert!(helper.take().is_empty(), "the restart target stays");
+    let out = engine.notice(ms(180_100), state(Playback::Playing), &mut helper);
+    assert_eq!(reports(&out), [PlayerReport::Started { entry: entry(1) }]);
+    // The end of the second time counts again.
+    let out = engine.notice(ms(360_000), state(Playback::Ended), &mut helper);
+    assert_eq!(reports(&out), [PlayerReport::Ended { entry: entry(1) }]);
+}

@@ -1,10 +1,11 @@
 import {A} from './host.js';
+import {drawAllRows} from './listRows.js';
 import {sortStateOf} from './logic/listTools.js';
 import {moveItems, stepItems} from './logic/selection.js';
 import {fsOpen} from './player/fullscreen.js';
 import {route} from './router.js';
 import {ROW, isSelected, moveSelection} from './selection.js';
-import {Lib, S, loadLibrary, save, song, store} from './state.js';
+import {Lib, S, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {renderView} from './views/index.js';
 import {bindListDrag} from './views/sidebarMotion.js';
@@ -51,7 +52,7 @@ function stepQueue(button, delta) {
  const before = delta < 0 ? S.up[j].key : (S.up[j + 1] ? S.up[j + 1].key : null);
  if (!A.reorder(key, before)) return false;
  const moved = S.up.find(e => e.key === key), s = moved ? song(moved.song) : null;
- announce((s ? s.title : 'Song') + ' moved to position ' + (j + 1) + ' of ' + S.up.length + ' in Up next');
+ announce((s ? s.title : 'Song') + ' moved to position ' + (j + 1) + ' of ' + upTotal() + ' in Up next');
  refocusEntry(key);
  return true;
 }
@@ -161,6 +162,8 @@ export function initReorder(transfer) {
   scroller: () => $('#main'),
   inset: () => ({top: ($('#topbar') ? $('#topbar').getBoundingClientRect().height : 0)}),
   transfer,
+  // The dragged track can be dropped anywhere in the list, so all of it is there first.
+  prepare: drawAllRows,
   begin: markGroup,
   finish: unmarkGroup,
   onDrop: (ids, box, info) => { dropTrack(box, info); }

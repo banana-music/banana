@@ -44,13 +44,15 @@ export function rankAlbums(albums, plays, limit = MAX_COVERS, {playedOnly = fals
   .map(x => x.album);
 }
 
+export const genreKey = fold;
+
 /* The genres of the local albums as tiles, with no cap: a name, the number of songs, and the albums played most. The genres
    with most songs come first; the same tag in another case or accent is one genre. */
 export function localGenreTiles(albums, plays) {
  const by = new Map();
  for (const album of albums || []) {
   const name = typeof album?.genre === 'string' ? album.genre.replace(/\s+/g, ' ').trim() : '';
-  const key = fold(name);
+  const key = genreKey(name);
   if (!key) continue;
   let g = by.get(key);
   if (!g) { g = {key, name, songs: 0, albums: []}; by.set(key, g); }
