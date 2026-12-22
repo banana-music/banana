@@ -337,6 +337,10 @@ test('dist manifest: exact files and bytes pass, anything else is reported', () 
   const bad = distManifest.verifyDist(dir, manifest);
   assert.deepEqual([bad.ok, bad.mismatched, bad.extra, bad.missing], [false, ['locales/en-US.pak'], ['planted.dll'], ['version']]);
 
+  // A file named like something every object inherits is extra too.
+  for (const name of ['constructor', 'toString', '__proto__']) fs.writeFileSync(path.join(dir, name), 'x');
+  assert.deepEqual(distManifest.verifyDist(dir, manifest).extra, ['__proto__', 'constructor', 'planted.dll', 'toString']);
+
   // Packaging may remove default_app: only that listed path may be absent, and only when asked.
   const dir2 = fakeDist(files);
   fs.rmSync(path.join(dir2, 'resources', 'default_app.asar'));
@@ -397,4 +401,12 @@ test('verify-dist is an exposed command', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.scripts['verify-dist'], 'node scripts/verify-dist.mjs');
   assert.ok(fs.existsSync(path.join(root, 'scripts', 'verify-dist.mjs')));
+});
+
+test('every sign-in window is reported before it opens and after it closed', () => {
+  const main = read('main.js').replace(/\/\/.*$/gm, '');
+  assert.match(main, /signInWindows \+= 1;\s*reportSignInWindow\(\);\s*return openAuthPopup\(\);/);
+  assert.equal((main.match(/return openAuthPopup\(\)/g) || []).length, 1, 'no other way to a window');
+  assert.match(main, /child\.on\('closed', \(\) => \{[^}]*signInWindows -= 1;\s*reportSignInWindow\(\);\s*\}\)/);
+  assert.match(main, /emit\('ready', p\);\s*reportSignInWindow\(\);/);
 });

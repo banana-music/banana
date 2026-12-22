@@ -307,6 +307,7 @@ function cleanRow(t) {
  const ms = Number.isFinite(tr.durationMs) ? Math.round(tr.durationMs) : 0;
  const row = {kind: 'song', key: t.occurrenceKey, position: t.position, availability, track: {identity, title, artist: clip(tr.artist, MAX_ROW_TEXT), album: clip(tr.album, MAX_ROW_TEXT) || null, durationMs: ms > 0 ? Math.min(ms, 86400000) : null, libraryId: null}};
  if (handle(t.artKey)) row.artKey = t.artKey;
+ if (t.popular === true) row.popular = true;
  if (Array.isArray(t.genreNames)) {
   const genreNames = t.genreNames.slice(0, 8).map(cleanGenre).filter(Boolean);
   if (genreNames.length) row.genreNames = genreNames;

@@ -51,6 +51,11 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
 
+`catalogAlbumTracks` also sends `meta[albums:tracks]=popularity`, an undocumented parameter Apple's web player uses on
+album pages. Each track then carries `meta.popularity` (0 to 1), and the host marks a song popular above 0.7. A missing
+value means not popular. If Apple answers 400 or 403, the helper reads the album again without the parameter and stops
+sending it for the rest of the run.
+
 The host parses the returned Apple body (never a raw `next` link) into bounded typed pages. `apiRequest` stays only for the
 existing storefront, search, lookup and artist paths.
 
@@ -72,8 +77,9 @@ after the next command has started. At most 32 of these commands wait at once: t
 | op | payload |
 |---|---|
 | `ready` | `{cdm:"ready"\|"unavailable", reason?, cdmVersion?, helperVersion, electron, musickit:"loading"\|"loaded"\|"unavailable", musickitVersion?}`. Sent again whenever it changes. `reason` is `no-components-api`, `timeout` or `rejected`. The CDM wait has a 30 s limit, so the helper never hangs. |
-| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` or a `signOut` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. `signedIn` in answer to a `signOut` means Apple's script refused it. |
+| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` or a `signOut` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. So does the answer to a `getState`, which is no news about the account. `signedIn` in answer to a `signOut` means Apple's script refused it. |
 | `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
+| `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
 | `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null. |
 | `time` | `{s, durationS?}`, at most 4 per second |
@@ -108,7 +114,7 @@ Refusals that answer a command carry its id, so a host that waits for one reques
 - **Too large:** an `apiRequest` or `browseRequest` answer over 250 KiB (UTF-8 bytes of the event as the page sends it, below the 256 KiB event limit) is not sent. The page sends `error{code:"response-too-large"}` with the command's `replyTo` instead. The size is measured where the command id is known, in the player controller, and the id is never read out of the oversized text. An event that still arrives over 256 KiB from the page is refused as `error{code:"too-large"}` with no `replyTo`, which can only happen for events that answer no command.
 - **Rate limited:** a command refused by the 240 burst, 120 per second limit is answered with `error{code:"rate-limited"}`. It is not parsed, but its id is read from the fixed start of the line the host writes, `{"v":1,"id":<n>,"op":"` (the first 40 characters, no other layout), so the refusal carries `replyTo` whenever the line starts that way.
 
-No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`.
+No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`. When only some library album, artist or playlist items of an `apiResult`'s `data.data` list look like that, those items are left out and the rest is sent. Songs are never left out.
 
 ## Network policy
 

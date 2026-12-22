@@ -12,6 +12,7 @@ use super::token::StoredTokenSource;
 use super::worker::{ArtPipe, Worker, WorkerMsg, WorkerOut};
 use crate::art::MemoryArt;
 use crate::core_thread::{APPLE_ROUTE_READY, AppleSide, AppleStart, CoreMsg};
+use crate::{config, diag_log::DiagLog};
 use banana_apple::art::HttpFetcher;
 use banana_apple::machine::Policy;
 use banana_apple::process::SpawnSpec;
@@ -24,6 +25,7 @@ use banana_ipc::{AppleReason, AppleState};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{path::Path, time::SystemTime};
 
 /// What Apple Music does this run.
 #[derive(Debug)]
@@ -174,6 +176,11 @@ impl<T: TokenSource> TokenSource for ReportingTokens<T> {
     }
 }
 
+/// The worker lines written to the log file. They are made of fixed words and numbers, never a title, id or address.
+fn kept_in_the_log(line: &str) -> bool {
+    line.starts_with("apple browse ") || line.starts_with("apple cover lookup failed")
+}
+
 /// Starts the supervisor, the catalog and the worker thread.
 fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<Live> {
     let config = SupervisorConfig {
@@ -207,13 +214,26 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
         },
         tx.clone(),
     );
+    // A release build has no console: without the file, why a list or a cover failed would be gone.
+    let diag = std::env::var_os("LOCALAPPDATA").map(|local| {
+        DiagLog::new(&config::app_data_directory(
+            Path::new(&local),
+            std::env::var_os("BANANA_DATA_DIR").as_deref(),
+            cfg!(feature = "cdp-test"),
+        ))
+    });
     std::thread::Builder::new()
         .name("apple-worker".into())
         .spawn(move || {
             worker.run(rx, |out| {
                 core.send(match out {
                     WorkerOut::Event(event) => CoreMsg::Apple(event),
-                    WorkerOut::Log(line) => CoreMsg::AppleLog(line),
+                    WorkerOut::Log(line) => {
+                        if let Some(diag) = diag.as_ref().filter(|_| kept_in_the_log(&line)) {
+                            diag.write(SystemTime::now(), &line);
+                        }
+                        CoreMsg::AppleLog(line)
+                    }
                     WorkerOut::SignOutOwed(owed) => CoreMsg::AppleSignOutOwed(owed),
                 })
                 .is_ok()
