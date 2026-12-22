@@ -118,3 +118,25 @@ fn track_pages_preserve_order_duplicates_and_validate_each_route() {
         );
     }
 }
+
+#[test]
+fn playlist_tracks_keep_genres_when_apple_supplies_them() {
+    let mut catalog = song("1001", "Catalog song");
+    catalog["attributes"]["genreNames"] = json!(["Electronic", "Music"]);
+    let mut library = lib_song_item("i.abc", "Library song", Some("2002"));
+    library["attributes"]["genreNames"] = json!([" Samba ", "SAMBA", "Brazilian", 2, null]);
+    let no_genre = lib_song_item("i.def", "No genre", None);
+    let page = parse_library_playlist_tracks(
+        &browse_page(vec![catalog, library, no_genre], None),
+        "p.1",
+        25,
+        0,
+        None,
+    )
+    .expect("parses");
+    assert!(matches!(&page.tracks[0], BrowseTrack::Catalog(song)
+        if song.genre_names.iter().map(|genre| genre.as_str()).eq(["Electronic"])));
+    assert!(matches!(&page.tracks[1], BrowseTrack::Library(song)
+        if song.genre_names.iter().map(|genre| genre.as_str()).eq(["Samba", "Brazilian"])));
+    assert!(matches!(&page.tracks[2], BrowseTrack::Library(song) if song.genre_names.is_empty()));
+}

@@ -67,6 +67,8 @@ pub enum OpName {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre,
+    SetPlaylistGenre,
     SetSetting,
     /// The equalizer and loudness normalization for local playback.
     SetSound,
@@ -145,6 +147,11 @@ pub enum Inbound {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    RequestPlaylistGenre(String),
+    SetPlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
@@ -305,6 +312,8 @@ impl fmt::Debug for Inbound {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
             Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
+            Self::RequestPlaylistGenre(_) => f.write_str("RequestPlaylistGenre"),
+            Self::SetPlaylistGenre { .. } => f.write_str("SetPlaylistGenre"),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -552,6 +561,10 @@ pub enum Outbound {
     },
     /// The authoritative settings. The reply to `requestSettings` and `setSetting`.
     Settings(SettingsSnapshot),
+    PlaylistGenre {
+        key: String,
+        genre: Option<String>,
+    },
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
@@ -774,6 +787,12 @@ pub enum Outbound {
         /// Apple's own `meta.total` for a library page when the response carried one.
         #[serde(skip_serializing_if = "Option::is_none")]
         total: Option<u32>,
+    },
+    /// Optional private metadata sent immediately before the library playlist page for this request.
+    ApplePlaylistGenreKey {
+        id: u32,
+        generation: u64,
+        key: String,
     },
     /// An `appleBrowse` that produced no page, with one of the closed [`AppleBrowseFailure`] codes.
     AppleBrowseFailed {
@@ -1228,6 +1247,8 @@ pub enum AppleRowAvailability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseSongRow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre_names: Vec<banana_core::track::PlainText>,
     pub occurrence_key: String,
     pub position: u32,
     pub track: banana_core::track::TrackMeta,
@@ -1512,6 +1533,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestDiagnostics
                 | RequestLibrary
                 | RequestSettings
+                | RequestPlaylistGenre
+                | SetPlaylistGenre
                 | SetSetting
                 | SetSound
                 | WindowTheme
@@ -1999,6 +2022,33 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::RequestLibrary
+        }
+        RequestPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreKey {
+                key: String,
+            }
+            let GenreKey { key } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::RequestPlaylistGenre(key)
+        }
+        SetPlaylistGenre => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GenreChange {
+                key: String,
+                genre: Value,
+            }
+            let GenreChange { key, genre } = parse(payload)?;
+            let genre: Option<String> =
+                serde_json::from_value(genre).map_err(|_| IpcError::Schema)?;
+            if key.len() > 256 || genre.as_ref().is_some_and(|name| name.len() > 384) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetPlaylistGenre { key, genre }
         }
         RequestSettings => {
             match payload {
