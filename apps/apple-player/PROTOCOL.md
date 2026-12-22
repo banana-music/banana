@@ -119,6 +119,9 @@ Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/
 |---|---|---|
 | `js-cdn.music.apple.com` (`/musickit/`) | MusicKit JS | recorded in P0 |
 | `js-cdn.music.apple.com` (`/hls.js/`, scripts only) | the HLS player and stream reporter MusicKit loads at play time | confirm in P1 |
+| `activate.apple.com` | sign-in hand-off page | confirm in P1 |
+| `www.apple.com` (stylesheets and fonts only) | sign-in page assets | confirm in P1 |
+| `buy.itunes.apple.com`, `p<number>-buy.itunes.apple.com` | sign-in commerce and MusicKit token check; `p` plus one to three digits and a dash | confirm in P1 |
 | `authorize.music.apple.com`, `idmsa.apple.com`, `appleid.apple.com`, `appleid.cdn-apple.com` | sign-in popup | confirm in P1 |
 | `api.music.apple.com` | catalog and library API | confirm in P1 |
 | `amp-api.music.apple.com` | catalog reads with an `editorial` extension | confirm in P1 |
@@ -138,7 +141,7 @@ The web player's token is read in a second session, `apple-token`. It is in memo
 ## Windows
 
 - Player: hidden, sandboxed, context isolated, no Node, no devtools, preload exposes `send(event)` and `onCommand(cb)` only. IPC senders are checked against the player frame.
-- `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed with no preload and shares the player session. It may only navigate to auth hosts.
+- `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed, shares the player session, and uses `popup-preload.js` only (it sets the `ac` sessionStorage key on Apple's authorize page and exposes nothing). It may only navigate to auth hosts.
 - The player may only navigate to its own pages. Permissions: only `mediaKeySystem` for the player page.
 - Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
 - The sign-in popup is brought to the front and flashes the taskbar until it has focus.
