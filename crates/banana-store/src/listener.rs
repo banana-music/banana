@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use std::{
     fs, io,
     path::Path,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -18,6 +19,8 @@ const FILE: &str = "listener.json";
 const BACKUP_FILE: &str = "listener.backup.json";
 /// While Banana runs, the backup is replaced by the last saved document at most this often.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const READ_RETRIES: u32 = 5;
+const READ_PAUSE: Duration = Duration::from_millis(100);
 
 /// The only top-level names that reach the disk. Anything else the page sends is left out, so account rows, tokens or
 /// a provider's library cannot end up in the file by accident. `tests/ui/listenerData.test.mjs` pairs this list with
@@ -84,7 +87,16 @@ enum Found {
 }
 
 fn find(backend: &FileBackend) -> Found {
-    let bytes = match backend.read() {
+    // A virus scanner or a backup tool can hold the file for a moment.
+    let mut read = backend.read();
+    for _ in 0..READ_RETRIES {
+        if read.is_ok() {
+            break;
+        }
+        thread::sleep(READ_PAUSE);
+        read = backend.read();
+    }
+    let bytes = match read {
         Ok(None) => return Found::Missing,
         Ok(Some(bytes)) => bytes,
         Err(_) => return Found::Unreadable,
