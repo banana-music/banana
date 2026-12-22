@@ -195,8 +195,9 @@ export function onBridge(m) {
     }
     break;
    }
-   // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
+   // What became of the likes, playlists and page settings the page sent to be kept.
    case 'listenerSaved': listenerSaver?.answer(m.payload); break;
+   // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.
    case WIRE.out.status: onAppleStatus(m.payload); onRadioConnection(); break;

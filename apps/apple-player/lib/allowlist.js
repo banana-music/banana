@@ -29,9 +29,22 @@ const FRAME_TYPES = ['mainFrame', 'subFrame'];
 
 const HOSTS = Object.freeze([
   { host: 'js-cdn.music.apple.com', role: 'musickit', types: ['script', 'xhr', 'other'], pathPrefix: '/musickit/', status: 'recorded-p0' },
+  // MusicKit 3 loads its HLS player and stream reporter at play time from //js-cdn.music.apple.com/hls.js/<version>/
+  // (getHlsJsCdnConfig in musickit.js). Scripts only; the player builds its worker from a blob.
+  { host: 'js-cdn.music.apple.com', role: 'musickit', types: ['script'], pathPrefix: '/hls.js/', status: 'confirm-p1' },
   // Sign-in popup and the frames it embeds. Hosts from Apple's documented MusicKit auth flow, not yet recorded.
   { host: 'authorize.music.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
   { host: 'idmsa.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
+  // Seen in the personal-build smoke: authorize.music.apple.com sends the popup on to activate.apple.com/mkauth,
+  // which hands over to idmsa.apple.com. www.apple.com only serves the sign-in page's styles and fonts (no navigation).
+  { host: 'activate.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
+  { host: 'www.apple.com', role: 'auth-asset', types: ['stylesheet', 'font'], status: 'confirm-p1' },
+  // Seen in a real sign in (personal build): after the password or passkey the popup goes to
+  // https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken, and without it the popup stays on a spinner.
+  // Only the commerce hosts, never all of *.itunes.apple.com (that entry below stays for licence and media). `p#-` is a shard
+  // prefix: the letter p, one to three digits, then a dash. The types are what a validation page can need: frames, script and fetches.
+  { host: 'buy.itunes.apple.com', role: 'auth', types: [...FRAME_TYPES, 'script', 'xhr', 'other'], status: 'confirm-p1' },
+  { host: 'p#-buy.itunes.apple.com', role: 'auth', types: [...FRAME_TYPES, 'script', 'xhr', 'other'], status: 'confirm-p1' },
   { host: 'appleid.apple.com', role: 'auth', types: [...FRAME_TYPES, ...PAGE_TYPES], status: 'confirm-p1' },
   { host: 'appleid.cdn-apple.com', role: 'auth', types: ['script', 'stylesheet', 'image', 'font'], status: 'confirm-p1' },
   // Catalog and library API used by music.api.music(...).
@@ -53,6 +66,11 @@ const COMPONENT_UPDATER_HOSTS = Object.freeze([
 ]);
 
 function hostMatches(host, pattern) {
+  if (pattern.startsWith('p#-')) {
+    // Shard form: p<1 to 3 digits>-<rest>, and nothing before, between or after.
+    const m = /^p\d{1,3}-(.+)$/.exec(host);
+    return !!m && m[1] === pattern.slice(3);
+  }
   if (pattern.startsWith('*.')) {
     const base = pattern.slice(2);
     return host.length > base.length + 1 && host.endsWith('.' + base);
@@ -190,7 +208,8 @@ function buildCsp() {
     `script-src 'self' https://js-cdn.music.apple.com`,
     `connect-src 'self' ${unique(withType('xhr')).join(' ')}`.trim(),
     `img-src 'self' data: ${unique(withType('image')).join(' ')}`.trim(),
-    "media-src 'self' blob:",
+    // A preview or plain asset plays by giving the audio element an https src, so the media hosts must be here too.
+    `media-src 'self' blob: ${unique(withType('media')).join(' ')}`.trim(),
     "worker-src 'self' blob:",
     "style-src 'self'",
     "font-src 'self'",
