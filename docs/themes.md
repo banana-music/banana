@@ -2,6 +2,8 @@
 
 A color theme changes Banana's colors. It is a folder with one text file in it, `theme.json`. It can't change fonts, sizes or pictures, and it can't run code.
 
+One color theme comes with Banana: Blackout, in true black. It also turns off the light that covers throw on the page and the moving background in full screen. A theme of your own can't do that, because it can only change colors.
+
 ## Try the sample
 
 1. Press Win+R, enter `%LOCALAPPDATA%\Banana` and make a folder there called `themes`.

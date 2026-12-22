@@ -6,9 +6,7 @@ This policy explains what the Banana app does with information. It describes the
 
 ## Coming changes
 
-Banana has no public release yet. It plans the changes below. They are not in effect yet, and each one takes effect when its code lands in this repository.
-
-- **SoundCloud account library:** if you connect the SoundCloud add-on and sign in, the add-on will send your SoundCloud session to SoundCloud's own API over HTTPS to read your liked songs, playlists (including private ones), liked playlists and followed artists, and show them in Banana. The lists stay in memory, and nothing is liked, followed or changed on SoundCloud.
+Banana has no public release yet.
 
 ## Who runs Banana
 
@@ -101,9 +99,12 @@ Banana contacts SoundCloud when you use a public SoundCloud link:
 
 - When you paste a public link, or play a song from an add-on's search results, Banana asks SoundCloud's oEmbed service for the title, uploader and cover address. The request includes the public link. If a cover is offered, Banana downloads it from SoundCloud's picture server (a host ending in `sndcdn.com`).
 - When SoundCloud search results come through an installed add-on, Banana downloads their covers from the same picture server. The covers stay in memory only.
+- If you sign in to SoundCloud and the installed add-on supports it, the add-on asks SoundCloud for your account's liked songs, your playlists (private ones included), the playlists you liked and the artists you follow, and Banana shows them. The add-on sends your SoundCloud session with these requests, over HTTPS and only to SoundCloud's own API at `api-v2.soundcloud.com`. Playlists are read when you sign in and when Banana starts while you are signed in; liked songs and artists are read when you open them. Banana downloads their pictures from SoundCloud's picture server without the session. Banana only reads these lists. It never likes, follows or changes anything on SoundCloud.
 - When you play a SoundCloud link, a hidden SoundCloud player runs in its own WebView2 window. It loads SoundCloud's player script and player page from `w.soundcloud.com` and passes the public track or playlist link. In the last 15 seconds of a song it loads the player page of the next SoundCloud song in the queue the same way. SoundCloud then handles the stream, and it receives normal web request information such as your IP address, browser details and the link you played. SoundCloud's own policies apply to that.
 
 The separate SoundCloud widget profile is `%LOCALAPPDATA%\Banana\WebView2\soundcloud`, and the widget runs WebView2 in InPrivate mode. The verified SoundCloud add-on can also open SoundCloud's sign-in page in a separate WebView2 window with a temporary profile at `%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin`. You enter your password on SoundCloud's page. Banana reads the SoundCloud session cookie from that window, passes it to the verified add-on, and saves it in Windows Credential Manager as `Banana.Addon.soundcloud-web.Session` if the add-on accepts it. The saved session lets the add-on sign in again on startup. Banana attempts to clear the temporary profile when the window closes, and tries again at its next start if one was left behind (if the folder is still there after Banana quits, delete it). A crash, or a Windows sign-out, an update or the uninstaller ending Banana during a sign-in, skips the clean-up when the window closes. After an uninstall there is no next start, so delete the folder by hand. It attempts to remove the saved session when you disconnect, replace the sign-in or uninstall the add-on. If a saved session fails to restore, Settings offers **Forget saved sign-in**.
+
+The lists of your SoundCloud account stay in memory while Banana runs. Banana does not write them to its own files or to the page's web storage, and they are kept apart from likes and playlists you make in Banana. They disappear when you disconnect, sign in to another account or quit. Songs already in Up next stay there until you clear it or quit. A song you play or like in Banana is then handled like any other SoundCloud song.
 
 ### GitHub
 
@@ -169,7 +170,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 ## Sign-ins and accounts
 
 - **Banana:** no Banana account or sign-in exists.
-- **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in.
+- **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in. The add-on uses it to read your likes, playlists and followed artists, as described above.
 - **Spotify:** only through the optional Spotify add-on and its sign-in window described above. The add-on holds any sign-in it stores.
 - **Apple Music:** when the helper is installed and you sign in, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.

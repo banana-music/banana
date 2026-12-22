@@ -65,7 +65,7 @@ mod desktop {
     use banana_win32::Win32InstanceGuard;
     use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
-    use banana_win32::window_chrome;
+    use banana_win32::window_chrome::{self, Frame};
     use std::{
         borrow::Cow,
         cell::{Cell, OnceCell},
@@ -131,9 +131,7 @@ mod desktop {
             media_keys: bool,
         },
         /// The page switched between its dark and light theme; paint the native frame and window brush to match.
-        WindowTheme {
-            light: bool,
-        },
+        WindowTheme(Frame),
         /// The page entered or left the compact mini player, or changed whether it stays on top.
         WindowMode(WindowMode),
         /// Open the folder picker; carries the saved folders to check the pick against.
@@ -290,7 +288,7 @@ mod desktop {
         /// The color themes found at this start.
         themes: InstalledThemes,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
-        light: bool,
+        frame: Frame,
         /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
     }
@@ -338,7 +336,7 @@ mod desktop {
             let saved = self.saved.clone();
             let themes = self.themes.clone();
             let link_proxy = self.proxy.clone();
-            let background = window_chrome::for_theme(self.light).background;
+            let background = window_chrome::for_theme(self.frame).background;
             let window = self.modes.active_window(&self.window);
             let webview = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(background)
@@ -409,7 +407,7 @@ mod desktop {
                             &core,
                             move |frame| {
                                 let _ = local_proxy.send_event(match frame {
-                                    LocalFrame::Theme(light) => UserEvent::WindowTheme { light },
+                                    LocalFrame::Theme(frame) => UserEvent::WindowTheme(frame),
                                     LocalFrame::Window(mode) => UserEvent::WindowMode(mode),
                                 });
                             },
@@ -456,13 +454,13 @@ mod desktop {
 
         /// Paints the native caption/frame, rounded corners and window/webview brush with the page's theme, so no
         /// mismatched strip shows around the edges in either theme.
-        fn apply_window_theme(&mut self, light: bool) {
-            self.light = light;
-            let background = window_chrome::for_theme(light).background;
-            window_chrome::apply(&self.window, light);
+        fn apply_window_theme(&mut self, frame: Frame) {
+            self.frame = frame;
+            let background = window_chrome::for_theme(frame).background;
+            window_chrome::apply(&self.window, frame);
             self.window.set_background_color(Some(background));
             if let Some(mini) = self.modes.mini() {
-                window_chrome::apply(mini, light);
+                window_chrome::apply(mini, frame);
                 mini.set_background_color(Some(background));
             }
             if let Some(webview) = &self.webview {
@@ -497,7 +495,7 @@ mod desktop {
             };
             let result = (|| {
                 if mode.mini {
-                    self.modes.ensure_mini(target, &self.window, self.light)?;
+                    self.modes.ensure_mini(target, &self.window, self.frame)?;
                     if self.mini_taskbar.is_none()
                         && let Some(mini) = self.modes.mini()
                     {
@@ -850,7 +848,7 @@ mod desktop {
             .map_err(|_| StartupError::Setup("window"))?;
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
-        window_chrome::apply(&window, false);
+        window_chrome::apply(&window, Frame::Dark);
         app_icon::apply(&window, window.scale_factor());
 
         let taskbar = attach_taskbar(&window, &proxy, false);
@@ -970,7 +968,7 @@ mod desktop {
             art: Arc::new(art),
             saved,
             themes: InstalledThemes::new(&themes::read(&app_dir)),
-            light: false,
+            frame: Frame::Dark,
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1229,8 +1227,8 @@ mod desktop {
                         media.set_keys_enabled(media_keys);
                     }
                 }
-                Event::UserEvent(UserEvent::WindowTheme { light }) => {
-                    view.apply_window_theme(light);
+                Event::UserEvent(UserEvent::WindowTheme(frame)) => {
+                    view.apply_window_theme(frame);
                 }
                 Event::UserEvent(UserEvent::WindowMode(mode)) => {
                     view.apply_window_mode(target, mode, !hidden);

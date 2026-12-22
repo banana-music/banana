@@ -266,10 +266,19 @@ fn is_id(id: &str) -> bool {
         })
 }
 
-/// Control characters and the ones that turn the direction of the text around it.
+/// Control characters, invisible ones and the ones that turn the direction of the text around them.
 fn is_unprintable(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{feff}'
+        )
 }
 
 /// Text from outside, cut to a length that fits a line of Settings.
