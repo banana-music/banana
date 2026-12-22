@@ -204,6 +204,12 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     })
 }
 
+/// The same artwork check for a picture the official widget names for a playlist song: only a public `i<n>.sndcdn.com`
+/// address passes, so nothing else is ever fetched.
+pub fn public_thumbnail(value: &str) -> Option<String> {
+    thumbnail_url(value)
+}
+
 /// SoundCloud oEmbed often returns `"<title> by <author_name>"` while also returning
 /// `author_name` separately. Strip that exact trailing suffix when something remains.
 fn strip_author_suffix(title: &PlainText, author: &str) -> PlainText {

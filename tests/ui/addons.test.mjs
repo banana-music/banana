@@ -519,7 +519,7 @@ test('a request for artists that gets lost ends after a time limit and can be tr
     setRoute({name: 'search', q});
     resetProviderSearch();
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
     t.mock.timers.tick(150);
     songs(tracks);
     // A healthy request can wait 15 s for the one before it and then take 15 s of its own.
@@ -560,15 +560,18 @@ test('going back to a query without songs says it is searching until its artists
    selectSource('soundcloud');
    // Left before the artists were answered, and left after they failed.
    for (const [q, before] of [['quiet', () => {}], ['quiet too', () => found(true)]]) {
+    t.mock.timers.tick(500);
     asked = 0;
     setRoute({name: 'search', q});
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
     t.mock.timers.tick(150);
     songs();
     before();
     setRoute({name: 'search', q: 'other'});
     viewSearch('other');
+    // Long enough for the other query to be sent.
+    t.mock.timers.tick(500);
     setRoute({name: 'search', q});
     // The first drawing, before the request goes out, and the one after it.
     for (const wait of [0, 400]) {
@@ -577,7 +580,7 @@ test('going back to a query without songs says it is searching until its artists
      assert.match(html, /Searching SoundCloud\.\.\./);
      assert.doesNotMatch(html, /No results|Could not/);
     }
-    assert.equal(asked, 2);
+    assert.equal(asked, 3);
     found(false);
     const done = viewSearch(q);
     assert.match(done, /No results/);
@@ -609,7 +612,7 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
    for (const [q, tracks, shown] of [['plain', [track], /data-song=/], ['plain nothing', [], /No results/]]) {
     setRoute({name: 'search', q});
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
     t.mock.timers.tick(150);
     songs(tracks);
     // The answer is final at once: nothing more is on its way, and no time limit for artists runs out later.
@@ -621,19 +624,19 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
    }
    // Going back to a kept answer asks for nothing.
    setRoute({name: 'search', q: 'plain'});
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
    t.mock.timers.tick(150);
    assert.match(viewSearch('plain'), /data-song=/);
    assert.doesNotMatch(viewSearch('plain'), /Searching SoundCloud/);
    // A failed search is tried again as a search, as before.
    setRoute({name: 'search', q: 'plain broken'});
    viewSearch('plain broken');
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
    t.mock.timers.tick(150);
    songs([], true);
    assert.match(viewSearch('plain broken'), /Could not reach SoundCloud\./);
    searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
    t.mock.timers.tick(150);
    assert.deepEqual(asked, ['songs plain', 'songs plain nothing', 'songs plain broken', 'songs plain broken']);
   });
@@ -708,7 +711,7 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
  loadLibrary({artists: [], albums: [], songs: [1, 2].map(n => ({id: 's' + n, title: 'Local ' + n, artistName: 'L', durationMs: 1000, identity: {local: 'l.' + String(n).repeat(32)}})), playlists: []});
  Lib.songs.set(id, {id, transient: true, providerSearch: true, providerSource: 'soundcloud', title: 'Kept', artistName: 'Up & Co', albumName: '', durationMs: 90000, art: '/art/' + 'a'.repeat(32) + '.jpg', identity: {soundCloud: link}, sc: {link, sound: null}});
  try {
-  await withBridge({addSoundCloudLink: p => { sent.push(['link', p.permalink]); return 1; }, playNow: p => { sent.push(['playNow', p.track.title]); return 1; }, playNext: p => { sent.push(['playNext', p.track.title]); return 1; }}, () => {
+  await withBridge({addSoundCloudLink: p => { sent.push(['link', p.permalink]); return 1; }, startList: p => { sent.push(['list', ...p.tracks.map(t => t.title)]); return 1; }}, () => {
    toggleLike(id);
    assert.equal(isLikedSong(id), true);
    assert.deepEqual({...store.scLikes[link], likedAt: 0}, {title: 'Kept', artist: 'Up & Co', durationMs: 90000, likedAt: 0});
@@ -722,7 +725,7 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
    const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
    A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
    A.playList([likedId, local[0].id, local[1].id], 0, null);
-   assert.deepEqual(sent, [['link', link], ['playNow', local[0].title], ['playNext', local[1].title]]);
+   assert.deepEqual(sent, [['link', link], ['list', local[0].title, local[1].title]]);
    onLinkQueued([{id: 77, track: {identity: {soundCloud: link}}}]);
    // The row shows as playing though the queue has its own id for the song.
    Lib.songs.set('sc.77', {id: 'sc.77', title: 'Kept', artistName: 'Up & Co', sc: {link, sound: null}});
@@ -985,10 +988,10 @@ test('Transient provider search songs are evicted on replacement, reset, and lib
    viewSearch('alpha');
    assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
 
-   // Replacing the search with a new query evicts the old transient search song.
+   // The old songs stay until the new query is answered, then they are evicted.
    setRoute({name: 'search', q: 'beta'});
    viewSearch('beta');
-   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), false);
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
    assert.equal(Lib.songs.has('sc.queued-1'), true);
 
    await new Promise(resolve => setTimeout(resolve, 300));
@@ -1209,6 +1212,48 @@ test('Settings can forget a SoundCloud session that failed to restore', async ()
  });
  assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));
  resetAddons();
+});
+
+test('a SoundCloud uploader joins the artist card of the same name, or gets one for the exact search', async () => {
+ resetAddons();
+ const prevLib = Lib.data;
+ loadLibrary({artists: [{id: 'ar1', name: 'Inoqx', avatar: ['#2A2620', '#3A352C', '#4A4438']}], albums: [], songs: [], playlists: []});
+ let nextId = 4000;
+ const track = (path, title, artist) => ({identity: {soundCloud: 'https://soundcloud.com/' + path}, title, artist, durationMs: 100000});
+ try {
+  await withBridge({providerSearch: () => ++nextId}, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse'], disclaimer: 'x', state: 'on'}]});
+   const answered = async (q, tracks) => {
+    setRoute({name: 'search', q});
+    resetProviderSearch();
+    viewSearch(q);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks, failed: false}});
+    return viewSearch(q);
+   };
+   selectSource('all');
+   // Two profiles share the name: the one whose song the add-on ranks first is taken.
+   const joined = await answered('inoqx', [track('inoqx-first/a', 'One', 'inoqx'), track('inoqx-second/b', 'Two', 'inoqx')]);
+   // The card's button is labelled with the card's own spelling of the name; a song's link uses the uploader's.
+   assert.match(joined, /data-id="https:\/\/soundcloud\.com\/inoqx-first"[^>]*aria-label="Inoqx, SoundCloud artist page"/);
+   assert.match(joined, /data-route="artist" data-id="ar1"/, 'the local page keeps its button');
+   assert.doesNotMatch(joined, /inoqx-second"[^>]*aria-label="Inoqx,|data-sc-ref/);
+   // A partial name never joins.
+   const partial = await answered('inoqx e', [track('inoqxfan/a', 'Inoqx edit', 'inoqx fan')]);
+   assert.doesNotMatch(partial, /aria-label="Inoqx, SoundCloud artist page"/);
+   // No card of its own name elsewhere: the exact search text makes a SoundCloud card, a part of it does not.
+   const own = await answered('zzzm', [track('zzzm/a', 'Three', 'zzzm')]);
+   assert.match(own, /data-sc-ref="https:\/\/soundcloud\.com\/zzzm"/);
+   assert.doesNotMatch(await answered('zzz', [track('zzzm/a', 'Three', 'zzzm')]), /data-sc-ref/);
+   selectSource('soundcloud');
+   assert.match(await answered('inoqx', [track('inoqx-first/a', 'One', 'inoqx')]), /data-route="scArtist"/);
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+  if (prevLib) loadLibrary(prevLib);
+ }
 });
 
 test('a disclaimer is shown whole when its letters take two code units each', () => {
