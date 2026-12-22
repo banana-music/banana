@@ -7,6 +7,7 @@ import {WIRE, cleanGenre, cleanRef, refKey} from '../logic/appleWire.js';
 import {identKey} from '../logic/clean.js';
 import {backStack, fwdStack, go, route} from '../router.js';
 import {Lib, S} from '../state.js';
+import {$$} from '../ui/dom.js';
 
 /* ---------- Apple Music Home and list pages: the page side of appleBrowse ----------
    AB.gen is the account generation of the last appleBrowseState, AB.enabled its collection flags. Every collection the page
@@ -113,8 +114,18 @@ export const detailViewOf = ref => !ref ? null : ref.kind === 'album' ? 'albumTr
 
 /* Browse rows become page songs so the existing queue path can play them. They go with the account, or with the list that
    was evicted, unless the queue, a search, an artist page or another loaded list still shows the same recording. */
+/* Songs of an older search answer whose rows are still on screen: they go when those rows do (views/resultHold.js). */
+let stillShown = new Set();
+export function purgeLeftSongs() {
+ const ids = stillShown;
+ stillShown = new Set();
+ if (ids.size) purgeSongs(ids);
+}
 export function purgeSongs(ids = null) {
  const keep = new Set();
+ // An account that ended takes every song along, on screen or not.
+ if (ids) for (const el of $$('#view .find [data-song]')) if (AB.songs.has(el.dataset.song)) keep.add(el.dataset.song);
+ for (const id of ids || []) if (keep.has(id)) stillShown.add(id);
  if (S.cur) keep.add(S.cur.song);
  for (const e of S.up) keep.add(e.song);
  for (const e of AP.cache.values()) for (const id of e.ids || []) keep.add(id);

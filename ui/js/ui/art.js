@@ -2,6 +2,7 @@ import {artPath} from '../logic/clean.js';
 import {fallbackCover, parseColor} from '../logic/color.js';
 import {album, song} from '../state.js';
 import {esc} from './dom.js';
+import {motionReduced} from '../motion.js';
 
 /* ---------- Cover art ---------- */
 export function coverSvg(c, opts = {}) {
@@ -81,6 +82,16 @@ export function artHtml(src, cls = '', opts = {}) {
 export function hiImgHtml(hi, shown) {
  const path = artPath(hi);
  return path && !brokenArt.has(path) ? '<img class="hi' + (shown ? ' in' : '') + '" alt="" aria-hidden="true" src="' + esc(path) + '">' : '';
+}
+/* A cover that comes after its search result is on screen fades in: what was drawn before lies on top and fades away. */
+const FADE_MS = 400;
+export function fadeCover(el, old) {
+ if (!old || typeof old.cloneNode !== 'function' || !el?.closest?.('#view .find') || motionReduced()) return;
+ const over = old.cloneNode(true);
+ over.removeAttribute('data-art');
+ over.classList.add('under');
+ el.append(over);
+ setTimeout(() => over.remove(), FADE_MS);
 }
 export const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo} : {cover: fallbackCover('?')};
 
