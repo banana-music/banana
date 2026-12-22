@@ -291,9 +291,7 @@ impl<V: Player> WidgetTransport<V> {
         if self.bridge_ready
             && let Some(permalink) = self.wanted.take()
         {
-            let _ = self.send(&WidgetCommand::Prepare {
-                permalink: Some(permalink),
-            });
+            let _ = self.send(&WidgetCommand::Prepare { permalink });
         }
     }
 
@@ -969,6 +967,72 @@ mod tests {
         let sent = views.last().len();
         t.fade(SoundCloudFade::Gain(1_000), |id| views.open(id));
         assert_eq!(views.last().len(), sent);
+    }
+
+    #[test]
+    fn a_tail_has_its_own_share_of_the_listeners_volume_and_reports_nothing() {
+        let (mut t, views) = playing();
+        let step = |t: &mut Transport, step| {
+            assert_eq!(t.fade(step, |id| views.open(id)), None);
+        };
+        step(&mut t, SoundCloudFade::Tail);
+        step(&mut t, SoundCloudFade::Gain(0));
+        t.command(window(2, true), |id| views.open(id));
+        let sent = views.last();
+        let tail = sent.iter().position(|sent| *sent == WidgetCommand::Tail);
+        let load = sent.iter().position(|sent| {
+            matches!(
+                sent,
+                WidgetCommand::Load {
+                    load_id: 2,
+                    volume: 0,
+                    ..
+                }
+            )
+        });
+        assert!(tail.is_some() && tail < load, "{sent:?}");
+        assert_eq!(t.event(1, progress(1, 190_000)), None);
+        step(&mut t, SoundCloudFade::TailGain(500));
+        assert_eq!(
+            views.last().last(),
+            Some(&WidgetCommand::TailVolume { permille: 200 })
+        );
+        // The listener turns it up: both players follow.
+        t.command(
+            PlayerCommand::SetVolume {
+                percent: 80,
+                muted: false,
+            },
+            |id| views.open(id),
+        );
+        assert!(
+            views
+                .last()
+                .contains(&WidgetCommand::TailVolume { permille: 400 })
+        );
+        step(&mut t, SoundCloudFade::TailEnd);
+        step(&mut t, SoundCloudFade::TailEnd);
+        step(&mut t, SoundCloudFade::TailGain(100));
+        let sent = views.last();
+        let ends = sent.iter().filter(|sent| **sent == WidgetCommand::TailEnd);
+        assert_eq!(ends.count(), 1);
+        assert_eq!(sent.last(), Some(&WidgetCommand::TailEnd));
+    }
+
+    #[test]
+    fn a_player_for_a_song_behind_one_from_the_pc_is_loaded_in_a_view_opened_for_it() {
+        let views = Views::default();
+        let mut t = Transport::new(40, false);
+        let open = |id| views.open(id);
+        t.fade(SoundCloudFade::Prepare(None), open);
+        assert_eq!(views.count(), 0, "nothing to drop");
+        t.fade(SoundCloudFade::Prepare(Some(link())), open);
+        assert!(views.last().is_empty());
+        t.event(1, WidgetEvent::BridgeReady {});
+        let prepared = |permalink| WidgetCommand::Prepare { permalink };
+        assert_eq!(views.last(), [prepared(Some(link()))]);
+        t.fade(SoundCloudFade::Prepare(None), open);
+        assert_eq!(views.last().last(), Some(&prepared(None)));
     }
 
     #[test]
