@@ -40,6 +40,7 @@ mod browse_art;
 mod cache;
 mod catalog_search;
 mod diagnostics;
+mod evidence_refresh;
 mod fake_catalog;
 mod hires;
 mod mix;

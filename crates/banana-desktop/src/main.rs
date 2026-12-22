@@ -118,7 +118,7 @@ mod desktop {
         },
         Activate,
         Tray(TrayAction),
-        TaskbarCreated,
+        TaskbarCreated(bool),
         MediaKey(MediaKey),
         Settings {
             keep_in_tray: bool,
@@ -229,12 +229,46 @@ mod desktop {
             .pick_folder()
     }
 
+    fn attach_taskbar(
+        window: &Window,
+        proxy: &EventLoopProxy<UserEvent>,
+        mini: bool,
+    ) -> Option<ThumbnailToolbar> {
+        let taskbar_proxy = proxy.clone();
+        match ThumbnailToolbar::new(window, &taskbar::ICONS, move |event| {
+            let event = match event {
+                ThumbnailEvent::Created => UserEvent::TaskbarCreated(mini),
+                ThumbnailEvent::Click(id) => {
+                    let Some(action) = taskbar::action(id) else {
+                        return false;
+                    };
+                    UserEvent::Tray(action)
+                }
+            };
+            let _ = taskbar_proxy.send_event(event);
+            true
+        }) {
+            Ok(toolbar) => {
+                if toolbar.message_filter_failed() {
+                    log("taskbar message filter error ChangeWindowMessageFilterEx");
+                }
+                Some(toolbar)
+            }
+            Err(error) => {
+                log(&format!("taskbar unavailable {error}"));
+                None
+            }
+        }
+    }
+
     // Field order is drop order: native controls go before the webview and window.
     struct DesktopView {
         media: Option<MediaPipeline<SystemMediaControls>>,
         tray: Option<Tray>,
         taskbar: Option<ThumbnailToolbar>,
         taskbar_controls: TaskbarControls,
+        mini_taskbar: Option<ThumbnailToolbar>,
+        mini_taskbar_controls: TaskbarControls,
         shell_errors: HashSet<&'static str>,
         webview: Option<WebView>,
         context: WebContext,
@@ -247,7 +281,7 @@ mod desktop {
         art: Arc<ArtReader>,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
-        /// What the mini player remembers about the normal window (window_mode.rs).
+        /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
     }
 
@@ -293,6 +327,7 @@ mod desktop {
             let art_reader = Arc::clone(&self.art);
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.light).background;
+            let window = self.modes.active_window(&self.window);
             let webview = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(background)
                 .with_incognito(true)
@@ -371,10 +406,10 @@ mod desktop {
                         });
                     }
                 })
-                .with_bounds(view_bounds(self.window.inner_size()))
+                .with_bounds(view_bounds(window.inner_size()))
                 .with_url(config::INITIAL_URL)
                 // Wry destroys the container HWND on drop in child mode. The Tao window can stay.
-                .build_as_child(&self.window)?;
+                .build_as_child(window)?;
 
             let failed_proxy = self.proxy.clone();
             if on_process_failed(&webview.webview(), move |failure, exit_code| {
@@ -407,14 +442,64 @@ mod desktop {
             let background = window_chrome::for_theme(light).background;
             window_chrome::apply(&self.window, light);
             self.window.set_background_color(Some(background));
+            if let Some(mini) = self.modes.mini() {
+                window_chrome::apply(mini, light);
+                mini.set_background_color(Some(background));
+            }
             if let Some(webview) = &self.webview {
                 let _ = webview.set_background_color(background);
             }
         }
 
-        /// Shrinks the window into the compact mini player, or puts the normal window back (window_mode.rs).
-        fn apply_window_mode(&mut self, mode: WindowMode) {
-            self.modes.apply(&self.window, mode.mini, mode.on_top);
+        fn active_window(&self) -> &Window {
+            self.modes.active_window(&self.window)
+        }
+
+        fn request_page_window_mode(&self, mini: bool) {
+            if let Some(webview) = &self.webview {
+                let script = if mini {
+                    "document.dispatchEvent(new Event('banana:open-mini'))"
+                } else {
+                    "document.dispatchEvent(new Event('banana:close-mini'))"
+                };
+                let _ = webview.evaluate_script(&guard_delivery_script(script));
+            }
+        }
+
+        /// Moves the playing page into the mini window, or back to the main window.
+        fn apply_window_mode(
+            &mut self,
+            target: &EventLoopWindowTarget<UserEvent>,
+            mode: WindowMode,
+            show: bool,
+        ) {
+            let Some(webview) = &self.webview else {
+                return;
+            };
+            let result = (|| {
+                if mode.mini {
+                    self.modes.ensure_mini(target, &self.window, self.light)?;
+                    if self.mini_taskbar.is_none()
+                        && let Some(mini) = self.modes.mini()
+                    {
+                        self.mini_taskbar = attach_taskbar(mini, &self.proxy, true);
+                        self.mini_taskbar_controls = self.taskbar_controls.for_new_window();
+                    }
+                }
+                self.modes
+                    .apply(&self.window, webview, mode.mini, mode.on_top, show)
+            })();
+            if let Err(error) = result {
+                self.log_shell_error(error);
+                self.request_page_window_mode(self.modes.is_mini());
+            } else {
+                if self.modes.is_mini() {
+                    self.taskbar_controls.hidden();
+                } else {
+                    self.mini_taskbar_controls.hidden();
+                }
+                self.resize(self.active_window().inner_size());
+            }
         }
 
         fn deliver(&self, messages: Vec<Outbound>) {
@@ -476,6 +561,12 @@ mod desktop {
                         {
                             self.log_shell_error(error);
                         }
+                        if let Some(toolbar) = &self.mini_taskbar
+                            && let Err(error) =
+                                self.mini_taskbar_controls.on_snapshot(toolbar, snapshot)
+                        {
+                            self.log_shell_error(error);
+                        }
                         if let Some(media) = self.media.as_mut()
                             && let Some(error) = media.on_snapshot(snapshot, now_ms)
                         {
@@ -496,9 +587,10 @@ mod desktop {
         /// Shows, restores and focuses the window, then resyncs the page.
         fn show_window(&self) {
             self.set_page_visible(true);
-            self.window.set_visible(true);
-            self.window.set_minimized(false);
-            self.window.set_focus();
+            let window = self.active_window();
+            window.set_visible(true);
+            window.set_minimized(false);
+            window.set_focus();
             if let Some(webview) = &self.webview {
                 let _ = webview.focus();
             }
@@ -687,32 +779,7 @@ mod desktop {
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, false);
 
-        // Subclass the still-hidden window before Explorer creates its first taskbar button.
-        let taskbar_proxy = proxy.clone();
-        let taskbar = match ThumbnailToolbar::new(&window, &taskbar::ICONS, move |event| {
-            let event = match event {
-                ThumbnailEvent::Created => UserEvent::TaskbarCreated,
-                ThumbnailEvent::Click(id) => {
-                    let Some(action) = taskbar::action(id) else {
-                        return false;
-                    };
-                    UserEvent::Tray(action)
-                }
-            };
-            let _ = taskbar_proxy.send_event(event);
-            true
-        }) {
-            Ok(toolbar) => {
-                if toolbar.message_filter_failed() {
-                    log("taskbar message filter error ChangeWindowMessageFilterEx");
-                }
-                Some(toolbar)
-            }
-            Err(error) => {
-                log(&format!("taskbar unavailable {error}"));
-                None
-            }
-        };
+        let taskbar = attach_taskbar(&window, &proxy, false);
 
         // The Apple artwork shares the one in-memory art route with SoundCloud and the add-ons.
         let memory_art = Arc::new(MemoryArt::default());
@@ -807,6 +874,8 @@ mod desktop {
             tray,
             taskbar,
             taskbar_controls: TaskbarControls::default(),
+            mini_taskbar: None,
+            mini_taskbar_controls: TaskbarControls::default(),
             shell_errors: HashSet::new(),
             webview: None,
             context: WebContext::new(Some(data_dir)),
@@ -817,7 +886,7 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             light: false,
-            modes: WindowModes::default(),
+            modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
         let mut probe = Probe::default();
@@ -881,7 +950,7 @@ mod desktop {
                             ready = false;
                             note(
                                 &diag,
-                                &view.window,
+                                view.active_window(),
                                 hidden,
                                 &format!("webview rebuild count={count} {}", reason.describe()),
                             );
@@ -889,7 +958,7 @@ mod desktop {
                                 // No web view can be made at all: that is the one failure Banana stops for.
                                 note(
                                     &diag,
-                                    &view.window,
+                                    view.active_window(),
                                     hidden,
                                     &format!("webview rebuild failed count={count}, exiting"),
                                 );
@@ -909,7 +978,7 @@ mod desktop {
                                 held = true;
                                 note(
                                     &diag,
-                                    &view.window,
+                                    view.active_window(),
                                     hidden,
                                     &format!(
                                         "webview rebuild held wait_ms={} {}",
@@ -928,10 +997,16 @@ mod desktop {
                         view.deliver(messages);
                     }
                 }
-                Event::UserEvent(UserEvent::TaskbarCreated) => {
+                Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
+                    let (toolbar, controls) = if mini {
+                        (&view.mini_taskbar, &mut view.mini_taskbar_controls)
+                    } else {
+                        (&view.taskbar, &mut view.taskbar_controls)
+                    };
                     if !hidden
-                        && let Some(toolbar) = &view.taskbar
-                        && let Err(error) = view.taskbar_controls.created(toolbar)
+                        && mini == view.modes.is_mini()
+                        && let Some(toolbar) = toolbar
+                        && let Err(error) = controls.created(toolbar)
                     {
                         view.log_shell_error(error);
                     }
@@ -969,7 +1044,7 @@ mod desktop {
                     {
                         note(
                             &diag,
-                            &view.window,
+                            view.active_window(),
                             hidden,
                             &format!("webview slow answer waited_ms={waited_ms} page={page}"),
                         );
@@ -984,7 +1059,7 @@ mod desktop {
                     let code = exit_code.map_or_else(|| "none".to_owned(), |code| code.to_string());
                     note(
                         &diag,
-                        &view.window,
+                        view.active_window(),
                         hidden,
                         &format!(
                             "webview process failed kind={} exit_code={code} current={current}",
@@ -1004,7 +1079,7 @@ mod desktop {
                         if let Some(load_ms) = probe.page_loaded(generation, elapsed_ms(clock)) {
                             note(
                                 &diag,
-                                &view.window,
+                                view.active_window(),
                                 hidden,
                                 &format!(
                                     "webview page loaded generation={generation} load_ms={load_ms}"
@@ -1013,13 +1088,17 @@ mod desktop {
                         }
                         // A page that loads again (a rebuilt web view) starts in the normal window, so a window left
                         // small by the old page's mini player is put back.
-                        view.apply_window_mode(WindowMode {
-                            mini: false,
-                            on_top: false,
-                        });
+                        view.apply_window_mode(
+                            target,
+                            WindowMode {
+                                mini: false,
+                                on_top: false,
+                            },
+                            !hidden,
+                        );
                         // A rebuild while the window sits in the tray must not pop it open.
                         if !hidden {
-                            view.window.set_visible(true);
+                            view.active_window().set_visible(true);
                         } else {
                             view.set_page_visible(false);
                         }
@@ -1050,7 +1129,9 @@ mod desktop {
                 Event::UserEvent(UserEvent::WindowTheme { light }) => {
                     view.apply_window_theme(light);
                 }
-                Event::UserEvent(UserEvent::WindowMode(mode)) => view.apply_window_mode(mode),
+                Event::UserEvent(UserEvent::WindowMode(mode)) => {
+                    view.apply_window_mode(target, mode, !hidden);
+                }
                 Event::UserEvent(UserEvent::PickFolder(roots)) => {
                     // The dialog is modal over the window; it ends before the next event.
                     if let Some(picked) = pick_folder(&view.window) {
@@ -1164,37 +1245,29 @@ mod desktop {
                     }
                 }
                 Event::WindowEvent {
+                    window_id,
                     event: WindowEvent::Resized(size),
-                    window_id,
                     ..
-                } => {
-                    if window_id == view.window.id() {
-                        view.resize(size);
-                    }
-                }
+                } if window_id == view.active_window().id() => view.resize(size),
                 Event::WindowEvent {
+                    window_id,
                     event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
-                    window_id,
                     ..
-                } => {
-                    if window_id == view.window.id() {
-                        view.resize(*new_inner_size);
-                    }
+                } if window_id == view.active_window().id() => {
+                    view.resize(*new_inner_size);
                 }
                 Event::WindowEvent {
-                    event: WindowEvent::Focused(true),
                     window_id,
+                    event: WindowEvent::Focused(true),
                     ..
-                } => {
-                    if window_id == view.window.id()
-                        && let Some(webview) = &view.webview
-                    {
+                } if window_id == view.active_window().id() => {
+                    if let Some(webview) = &view.webview {
                         let _ = webview.focus();
                     }
                 }
                 Event::WindowEvent {
-                    event: WindowEvent::CloseRequested,
                     window_id,
+                    event: WindowEvent::CloseRequested,
                     ..
                 } if sign_in_window
                     .as_ref()
@@ -1213,14 +1286,30 @@ mod desktop {
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
+                    window_id,
                     ..
-                } => {
+                } if window_id == view.active_window().id() => {
+                    if view.modes.is_mini() {
+                        view.apply_window_mode(
+                            target,
+                            WindowMode {
+                                mini: false,
+                                on_top: false,
+                            },
+                            !hidden,
+                        );
+                        if !view.modes.is_mini() {
+                            view.request_page_window_mode(false);
+                        }
+                        return;
+                    }
                     let _ = view.core.window_closed();
                     match close_action(view.tray.is_some(), keep_in_tray) {
                         CloseOutcome::HideToTray => {
                             hidden = true;
                             view.taskbar_controls.hidden();
-                            view.window.set_visible(false);
+                            view.mini_taskbar_controls.hidden();
+                            view.active_window().set_visible(false);
                             view.set_page_visible(false);
                         }
                         CloseOutcome::EndSession => {
@@ -1233,6 +1322,9 @@ mod desktop {
             }
         });
 
+        if view.modes.is_mini() {
+            view.modes.remember();
+        }
         // A sign-in window still open at exit closes and takes its own profile folder with it.
         if let Some(open) = sc_sign_in.take() {
             close_sign_in(open);
@@ -1247,6 +1339,7 @@ mod desktop {
         drop(view.media.take());
         drop(view.tray.take());
         drop(view.taskbar.take());
+        drop(view.mini_taskbar.take());
         drop(view.webview.take());
         drop(view);
         drop(guard);
