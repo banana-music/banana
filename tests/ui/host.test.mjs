@@ -213,5 +213,5 @@ test('Opus songs never start or join the queue, and a library or artist with one
  A.playList(localLibraryIds(Lib), 0, { kind: 'artist', id: 'ar.one', title: 'Artist One' });
  const artistSent = env.take();
  assert.ok(!artistSent.some(([op]) => op === 'startCollection'));
- assert.deepEqual(plays(artistSent).map(([, id]) => id).sort(), [localId(2), localId(3), localId(4)].sort());
+ assert.deepEqual(eachSong(artistSent).map(([, p]) => p.track.identity.local).sort(), [localId(2), localId(3), localId(4)].sort());
 });
