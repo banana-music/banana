@@ -19,7 +19,7 @@ import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} fr
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
-import {appleConnected, appleSearch, appleSearchHtml} from '../apple.js';
+import {appleConnected, appleSearch, appleSearchHtml, appleStarting} from '../apple.js';
 import {appleGenreBrowseHtml} from './appleBrowse.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
@@ -646,6 +646,7 @@ function localGenreHtml() {
 function noSearchYet(id) {
  if (canProviderSearch(id)) return '';
  if (id === 'spotify' || id === 'soundcloud') return 'Banana can\'t search ' + sourceName(id) + ' yet. ';
+ if (id === 'apple' && appleStarting()) return 'Apple Music is still starting. ';
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
 }
