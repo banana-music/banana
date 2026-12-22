@@ -24,3 +24,6 @@ html.rz-active,html.rz-active *{cursor:col-resize!important;user-select:none!imp
    visibility keeps the layout, so the page measures itself as usual while it builds. */
 html:not(.ready) #app{visibility:hidden;animation:boot-reveal 0s 3s forwards!important}
 @keyframes boot-reveal{to{visibility:visible}}
+/* Before the host's library arrives. It waits a moment before it shows, so a quick start never flashes it. */
+.libloading{margin:0;padding:96px 0;text-align:center;color:var(--text2);animation:libloading-in .2s .4s both}
+@keyframes libloading-in{from{opacity:0}}
