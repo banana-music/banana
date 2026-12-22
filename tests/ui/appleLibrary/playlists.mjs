@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   env, browseAct, router, back, view, browses, lastId, ref, songRow, card, page, tok, el, connectApple,
-  openLibrary
+  openLibrary, GEN, onBridge, store, AB
 } from './fixture.mjs';
 
 test('Library Apple Music playlists use plcard tiles with Play and More, open their detail and share the sidebar read', () => {
@@ -62,4 +62,33 @@ test('a supplied Apple Music curator line becomes a genre chip, never a raw byli
  assert.match(html, /<div class="kind">Playlist<\/div><h1>Sunday mix<\/h1><div class="madeby">Curated by Sam<\/div><div class="chips"><span class="chip">Apple Music<\/span><\/div>/);
  assert.doesNotMatch(html, /<span class="chip">Curated by Sam<\/span>/);
  back();
+});
+
+test('a matching private key restores a genre for a newly opened Apple library playlist', () => {
+ connectApple();
+ openLibrary('playlists', 'apple');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [
+  card('playlist', 'old', 'Older host', null, {ns: 'library'}),
+  card('playlist', 'new', 'New ref', null, {ns: 'library'})
+ ]);
+ const key = '01234567'.repeat(8);
+ store.playlistGenres.set('apple:' + key, 'Samba');
+ try {
+  browseAct('appleOpen', el(tok('appleOpen', 'Open Older host')));
+  const oldId = lastId('playlistTracks');
+  onBridge({op: 'applePlaylistGenreKey', payload: {id: oldId, generation: GEN - 1, key}});
+  page(oldId, 'playlistTracks', [], {detail: ref('playlist', 'old', 'library')});
+  assert.doesNotMatch(view(), /data-act="playlistGenre"/);
+  back();
+
+  browseAct('appleOpen', el(tok('appleOpen', 'Open New ref')));
+  const id = lastId('playlistTracks');
+  onBridge({op: 'applePlaylistGenreKey', payload: {id, generation: GEN, key}});
+  const track = {...songRow(1, {pos: 0}), genreNames: [' Samba ', null, 'Latin']};
+  page(id, 'playlistTracks', [track], {detail: ref('playlist', 'new', 'library')});
+  assert.match(view(), /data-act="playlistGenre"[^>]*>Samba<\/button>/);
+  assert.deepEqual([...AB.cols.values()].find(entry => entry.reqId === null && entry.detail?.id === 'new').items[0].genreNames, ['Samba', 'Latin']);
+ } finally {
+  store.playlistGenres.delete('apple:' + key);
+ }
 });

@@ -1,7 +1,7 @@
 import {canBrowseTracks, feedHasMore, providerArtistState, providerCollectionState, providerFeedState, requestProviderArtistTracks} from './addons.js';
 import {scLink} from './logic/clean.js';
 import {filterListItems, listQueryOf} from './logic/listTools.js';
-import {playRun} from './soundcloud.js';
+import {playRun, queueRun} from './soundcloud.js';
 import {SC_ARTIST_TOP_ROWS} from './views/scArtist.js';
 import {moreOf, scItems, scList, scListMore} from './scLibrary.js';
 import {songFilterText} from './views/scCollection.js';
@@ -27,21 +27,43 @@ const keeping = (query, owner) => {
    list that is paged asks for its next page when the run needs more; an add-on that cannot list every song gives what its
    artist answer held. With a filter the top songs are not put first: the songs of the list that match come in list order, and
    later pages are asked for while the run needs more, so the whole catalog is searched. */
-export function artistRunSource(ref, top = SC_ARTIST_TOP_ROWS, query = '') {
+export const artistRunSource = (ref, top = SC_ARTIST_TOP_ROWS, query = '') => pagedRunSource({
+ ref,
+ query,
+ entryOf: providerArtistState,
+ ownerOf: entry => entry.artist && entry.artist.name,
+ pagedOf: () => true,
+ // The top songs come first, unless a filter is on: then only the list's matches play, as the list shows them.
+ headOf: (own, filtered) => (filtered ? [] : own.slice(0, top))
+});
+
+/* The songs of a release, in its own order: the ones its answer held (50), then the rest from the pages of its song list, when
+   the add-on has them and the release has more than the answer held. An add-on that cannot page a release gives the songs the
+   answer held, and the page says that is not all of them. */
+export const collectionRunSource = (ref, query = '') => pagedRunSource({
+ ref,
+ query,
+ entryOf: providerCollectionState,
+ // The songs of a release come from different uploaders, so every song's uploader counts, as in the list.
+ ownerOf: () => null,
+ pagedOf: entry => (entry.collection && entry.collection.trackCount || 0) > (entry.tracks || []).length,
+ headOf: own => own
+});
+
+function pagedRunSource({ref, query, entryOf, ownerOf, pagedOf, headOf}) {
  const filtered = !!String(query || '').trim();
  // `wantMore` is whether the run is short of songs: the next page is asked for only then, so a long list is paged in as it plays.
  return (wantMore = true) => {
-  const entry = providerArtistState('soundcloud', ref);
+  const entry = entryOf('soundcloud', ref);
   if (!entry || entry.state !== 'done') return {links: [], state: 'end'};
-  const keep = keeping(query, entry.artist && entry.artist.name);
+  const keep = keeping(query, ownerOf(entry));
   const own = linksOf(keep(entry.tracks));
-  if (!canBrowseTracks('soundcloud')) return {links: own, state: 'end'};
+  if (!canBrowseTracks('soundcloud') || !pagedOf(entry)) return {links: own, state: 'end'};
   let feed = providerFeedState('soundcloud', ref);
   if (!feed || feed.state === 'idle') feed = requestProviderArtistTracks('soundcloud', ref) || feed;
   if (!feed) return {links: own, state: 'failed'};
   const listed = feed.pages.flatMap(page => linksOf(keep(page.tracks)));
-  // The top songs come first, unless a filter is on: then only the list's matches play, as the list shows them.
-  const first = filtered ? [] : own.slice(0, top);
+  const first = headOf(own, filtered);
   // A first page that never came leaves the answer's own tracks as the whole list.
   if (feed.state === 'failed') return {links: listed.length ? first.concat(listed) : own, state: 'failed'};
   const links = first.concat(listed);
@@ -55,13 +77,9 @@ export function artistRunSource(ref, top = SC_ARTIST_TOP_ROWS, query = '') {
  };
 }
 
-/* The songs of a release the page holds. */
-export function collectionRunSource(ref, query = '') {
- return () => {
-  const entry = providerCollectionState('soundcloud', ref);
-  // The songs of a release come from different uploaders, so every song's uploader counts, as in the list.
-  return {links: linksOf(keeping(query, null)(entry && entry.tracks)), state: 'end'};
- };
+/* Add to queue on a release takes what the page lists, the same songs Play would. */
+export function queuePage(ref) {
+ if (ref) queueRun(collectionRunSource(ref, listQueryOf('scCollection:' + ref)));
 }
 
 /* The signed-in account's liked songs, newest first, a page at a time while the run needs more. */

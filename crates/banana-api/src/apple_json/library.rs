@@ -8,6 +8,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibrarySong {
     pub track: TrackMeta,
+    pub genre_names: Vec<PlainText>,
     /// Apple's `inFavorites` flag: `Some(true)` or `Some(false)` only when Apple sent a boolean; missing or null is `None`.
     pub in_favorites: Option<bool>,
     pub artwork: Option<ArtworkTemplate>,
@@ -149,6 +150,7 @@ pub(super) fn library_song_from(obj: &Map<String, Value>) -> Option<LibrarySong>
             duration_ms,
         },
         in_favorites,
+        genre_names: songs::song_genres(attrs),
         artwork: artwork_of(attrs),
     })
 }

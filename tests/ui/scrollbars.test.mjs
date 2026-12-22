@@ -23,14 +23,14 @@ function makeDoc() {
     fire(type, event) { for (const fn of listeners.get(type) || []) fn(event); }
   };
 }
-function makeList() {
+function makeList(selector = '.uplist') {
   const classes = new Set();
   const list = {
     kids: [],
     classes,
     classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
     contains(node) { return node === list || list.kids.includes(node); },
-    closest(sel) { return sel === '.uplist' ? list : null; }
+    closest(sel) { return sel === selector ? list : null; }
   };
   return list;
 }
@@ -90,6 +90,16 @@ test('moving between the panel and the full-screen queue shows only the hovered 
   assert.ok(fs.classes.has('scroll-on'));
   doc.fire('pointerout', { target: childOf(fs), relatedTarget: outside });
   assert.equal(fs.classes.has('scroll-on'), false);
+});
+
+test('the genre picker uses the shared scrollbar hover behavior', () => {
+  const doc = makeDoc(), list = makeList('.plgenreoptions');
+  initScrollbars(doc);
+  assert.equal(list.classes.has('scroll-on'), false);
+  doc.fire('pointerover', { target: list });
+  assert.ok(list.classes.has('scroll-on'));
+  doc.fire('pointerout', { target: list, relatedTarget: outside });
+  assert.equal(list.classes.has('scroll-on'), false);
 });
 
 test('the page preloads the scrollbar script and starts it beside the other page wiring', () => {
