@@ -71,6 +71,7 @@ fn a_page_at_every_in_bounds_count_with_quote_heavy_text_is_cut_to_fit_one_frame
             play_excluded: Vec::new(),
             motion: false,
             banner: false,
+            singles: None,
             request,
             artist,
             name,
