@@ -344,7 +344,6 @@ pub mod windows {
     /// A profile folder with nothing left in it. The player before this one may still hold its own, so that one is
     /// passed over and never used again while it has files.
     fn fresh_device_profile(app_data: &Path) -> Option<std::path::PathBuf> {
-        clear_device_profiles(app_data);
         (0..32u8)
             .map(|number| {
                 app_data
@@ -378,6 +377,8 @@ pub mod windows {
             let lost = Rc::clone(&deliver);
             // A chosen output device needs a profile that is not InPrivate, or WebView2 does not let the page use it.
             // It always starts in an empty folder of its own, so nothing of SoundCloud's is carried over.
+            // Also back on the Windows default, where the folders of an earlier choice have no more use.
+            clear_device_profiles(app_data);
             let profile = if device {
                 fresh_device_profile(app_data).ok_or(WidgetViewError::Profile)?
             } else {

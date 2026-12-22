@@ -440,7 +440,11 @@ mod tests {
         ));
         let output = |seq| AppleRequest::Output(banana_playback::WebOutput { seq, device: None });
         side.send(vec![volume(20), output(1), AppleRequest::Retry]);
-        side.send(vec![volume(30), output(2), AppleRequest::CancelArtistMotion]);
+        side.send(vec![
+            volume(30),
+            output(2),
+            AppleRequest::CancelArtistMotion,
+        ]);
         assert!(started.try_recv().is_err(), "nothing starts by itself");
         side.send(vec![AppleRequest::SignIn]);
         let first = started.try_recv().expect("started");
