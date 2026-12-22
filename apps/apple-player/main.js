@@ -393,9 +393,9 @@ ipcMain.on('banana:event', (event, json) => {
     state.musickitVersion = r.payload.version;
     return emitReady();
   }
-  if (signingOut && r.op === 'authStatus') {
+  if (signingOut && r.op === 'authStatus' && r.payload && r.payload.state === 'signedOut') {
     signingOut = false;
-    if (r.payload && r.payload.state === 'signedOut') forgetOtherSignIns();
+    forgetOtherSignIns();
   }
   return emit(r.op, r.payload, r.replyTo);
 });
