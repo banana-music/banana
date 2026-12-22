@@ -103,6 +103,7 @@ mod desktop {
         SoundCloud(Vec<PlayerCommand>),
         /// From the SoundCloud player view with this number.
         SoundCloudSignal(u32, WidgetSignal),
+        SoundCloudList(banana_host::ListRequest),
         Quit,
         PageLoad {
             generation: u64,
@@ -840,6 +841,7 @@ mod desktop {
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
+                        CoreEvent::SoundCloudList(request) => UserEvent::SoundCloudList(request),
                         CoreEvent::Settings {
                             keep_in_tray,
                             media_keys,
@@ -970,6 +972,9 @@ mod desktop {
                     if let Some(report) = soundcloud.tick(now, open) {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
                     // The sign-in window is read on this beat. A new session goes to the core thread, which hands it
                     // to the add-on; the window and its profile go at once.
                     if let Some(open) = &sc_sign_in
@@ -1066,6 +1071,17 @@ mod desktop {
                             let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                         }
                     }
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
+                }
+                Event::UserEvent(UserEvent::SoundCloudList(request)) => {
+                    soundcloud.list(request, |id| {
+                        open_soundcloud(id, target, &app_dir, &view.proxy)
+                    });
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
                 }
                 Event::UserEvent(UserEvent::SoundCloudSignal(id, signal)) => {
                     let report = match signal {
@@ -1083,6 +1099,9 @@ mod desktop {
                     };
                     if let Some(report) = report {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                    }
+                    if let Some(listing) = soundcloud.take_listing() {
+                        let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
                     }
                 }
                 Event::UserEvent(UserEvent::Quit) => *control_flow = ControlFlow::Exit,

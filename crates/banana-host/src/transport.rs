@@ -95,6 +95,7 @@ pub(super) fn write_message(
         | Outbound::AppleArtBindings { .. }
         | Outbound::AppleArtPage { .. }
         | Outbound::AppleArtState { .. }
+        | Outbound::SoundCloudPlaylist { .. }
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }

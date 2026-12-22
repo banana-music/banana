@@ -3501,6 +3501,45 @@ fn a_full_cover_message_has_the_agreed_shape_and_fits_one_frame() {
 }
 
 #[test]
+fn a_soundcloud_playlist_answer_names_what_was_queued_and_what_was_left_out() {
+    let answer = Outbound::SoundCloudPlaylist {
+        queued: 2,
+        total: 4,
+        skipped: vec![
+            SoundCloudSkipped {
+                position: 3,
+                title: Some(banana_core::track::PlainText::sanitize("Song")),
+                reason: SoundCloudSkipReason::Preview,
+            },
+            SoundCloudSkipped {
+                position: 4,
+                title: None,
+                reason: SoundCloudSkipReason::Credit,
+            },
+        ],
+        omitted: 0,
+        capped: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap(),
+        json!({"op": "soundCloudPlaylist", "payload": {
+            "queued": 2,
+            "total": 4,
+            "skipped": [
+                {"position": 3, "title": "Song", "reason": "preview"},
+                {"position": 4, "reason": "credit"},
+            ],
+            "omitted": 0,
+            "capped": false,
+        }})
+    );
+    assert_eq!(
+        serde_json::to_value(SoundCloudSkipReason::Unavailable).unwrap(),
+        json!("unavailable")
+    );
+}
+
+#[test]
 fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
     let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
 
