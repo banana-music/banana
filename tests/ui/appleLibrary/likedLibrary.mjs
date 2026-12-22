@@ -1,0 +1,190 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  env, libLogic, AB, browse, router, go, back, view, browses, lastId, ALL, status, songRow, page, failed, titlesOf,
+  connectApple, openLibrary, openLiked, store, read
+} from './fixture.mjs';
+const { selectionInfo, removeKind } = await import('../../../ui/js/batch.js');
+const { listenerDocument } = await import('../../../ui/js/state.js');
+
+// ---------- Liked songs: the switch from Apple Music Favorites to the Apple Music library ----------
+
+const BOTH = { ...ALL, favorites: true };
+const openLikedLibrary = () => go(libLogic.likedRoute('apple', 'library'));
+const songs = (from, n = 25) => Array.from({ length: n }, (_, i) => songRow(2000 + from + i, { pos: from + i, key: 'll' + (from + i) }));
+/* The window over a page that is `rows` songs of 56px long. */
+function windowAt(scrollTop, rows) {
+ Object.assign(env.el('#main'), { clientHeight: 900, getBoundingClientRect: () => ({ top: 0, bottom: 900 }) });
+ env.el('#view .amore').getBoundingClientRect = () => ({ top: 200 + rows * 56 - scrollTop });
+ env.el('#view .listq').value = '';
+}
+
+test('Apple Music on Liked songs is called Favorites and switches to the library, the same list as on the Library page', () => {
+ connectApple(BOTH);
+ openLiked('all');
+ assert.doesNotMatch(view(), /data-act="likedList"/, 'the switch belongs to Apple Music only');
+ openLiked('apple');
+ page(lastId('favorites'), 'favorites', [songRow(1, { pos: 0 }), songRow(2, { pos: 1 })], { total: 2 });
+ assert.match(view(), /<div class="pilltabs" role="group" aria-label="Apple Music list"><button class="pilltab" data-act="likedList" data-show="favorites" data-fk="liked:l:favorites" aria-pressed="true">Favorites<\/button><button class="pilltab" data-act="likedList" data-show="library" data-fk="liked:l:library" aria-pressed="false">Library<\/button><\/div>/);
+ assert.match(view(), /<h1>Liked songs<\/h1>[^]*<div class="meta">Apple Music Favorites · 2 songs<\/div>/);
+ env.take();
+ openLikedLibrary();
+ assert.deepEqual(browses(), [{ view: 'librarySongs', refresh: false }], 'only the library is read');
+ page(lastId('librarySongs'), 'librarySongs', songs(0), { total: 812, next_cursor: 'l1' });
+ const html = view();
+ assert.match(html, /data-show="library" data-fk="liked:l:library" aria-pressed="true"/);
+ assert.match(html, /<div class="meta">Apple Music library · 812 songs<\/div>/);
+ assert.match(html, /25 songs loaded<\/span>/, 'the filter and the sort name what they cover');
+ assert.match(html, /data-act="appleListPlay"[^]*data-act="appleListShuffle"/);
+ assert.match(html, /class="heart " data-act="like"[^>]*aria-pressed="false"/, 'a library song that is no favorite has an empty heart');
+ assert.equal(titlesOf(html).length, 25);
+ const table = /<table[^]*<\/table>/, plain = x => table.exec(x)[0].replace(/data-ai="a\d+"/g, '');
+ env.take();
+ openLibrary('songs');
+ assert.deepEqual(browses(), [], 'the Library page shows the list that is already there');
+ assert.equal(plain(view()), plain(html));
+ back();
+ assert.deepEqual(router.route, { name: 'liked', filter: 'apple', list: 'library' });
+ // An answer for the favorites does not redraw a page that does not show them.
+ openLiked('all');
+ assert.deepEqual(titlesOf(view().split('id="like-apple"')[1]), ['Song 1', 'Song 2'], 'All keeps to the favorites');
+ status('notInstalled');
+});
+
+test('without the library read there is no switch, and signing out leaves the library list', () => {
+ connectApple({ ...BOTH, librarySongs: false });
+ openLikedLibrary();
+ assert.doesNotMatch(view(), /data-act="likedList"/);
+ assert.ok(AB.cols.has('favorites'), 'the favorites stand in');
+ connectApple(BOTH);
+ openLikedLibrary();
+ failed(lastId('librarySongs'), 'librarySongs', 'offline');
+ assert.match(view(), /data-act="browseRetry"/);
+ status('signedOut');
+ assert.deepEqual(router.route, { name: 'liked', filter: 'all' });
+ status('notInstalled');
+});
+
+test('the library reads on near the end of what is loaded, up to 2,000 songs, and not while a filter is on', t => {
+ t.mock.timers.enable({ apis: ['setTimeout'] });
+ connectApple(BOTH);
+ openLikedLibrary();
+ const total = 2400, list = () => browse.colOf('librarySongs');
+ const answer = () => { const n = list().items.length; page(lastId('librarySongs'), 'librarySongs', songs(n), { hold: true, more: n > 0, total, next_cursor: 'l' + (n + 25) }); };
+ const step = () => { env.take(); t.mock.timers.tick(browse.BROWSE_FOLLOW_MS); return browses().length; };
+ windowAt(0, 100);
+ answer();
+ for (let i = 0; i < 3; i++) { assert.equal(step(), 1); answer(); }
+ assert.equal(list().items.length, 100);
+ assert.equal(step(), 0, 'nothing more is read before the listener scrolls');
+ browse.followScroll();
+ assert.equal(step(), 0, 'far from the end');
+ windowAt(4000, 100);
+ env.el('#view .listq').value = 'x';
+ browse.followScroll();
+ assert.equal(step(), 0, 'a filter shows few rows and reads no whole library');
+ env.el('#view .listq').value = '';
+ browse.followScroll(); browse.followScroll();
+ assert.equal(step(), 1, 'one read for many scroll events');
+ windowAt(5400, 125);
+ answer();
+ assert.equal(list().items.length, 125);
+ assert.equal(step(), 1, 'the end is still close');
+ answer();
+ while (list().cursor !== null) { browse.followScroll(); assert.equal(step(), 1); answer(); }
+ assert.equal(list().items.length, 2000);
+ assert.match(view(), /<div class="meta">Apple Music library · 2,000 of 2,400 songs loaded<\/div>/);
+ // On another page nothing is read, wherever that page is scrolled.
+ go({ name: 'home' });
+ browse.followScroll();
+ assert.equal(step(), 0);
+ status('notInstalled');
+});
+
+test('reading the library again keeps the rows on screen until as many are back', t => {
+ t.mock.timers.enable({ apis: ['setTimeout'] });
+ connectApple(BOTH);
+ openLikedLibrary();
+ windowAt(0, 1000);
+ const list = () => browse.colOf('librarySongs');
+ const answer = (n, more = n > 0) => page(lastId('librarySongs'), 'librarySongs', songs(n), { hold: true, more, total: 812, next_cursor: 'l' + (n + 25) });
+ answer(0);
+ for (let n = 25; n < 200; n += 25) { if (n >= 100) browse.request(list(), 'more'); else t.mock.timers.tick(browse.BROWSE_FOLLOW_MS); answer(n); }
+ assert.equal(titlesOf(view()).length, 200);
+ browse.request(list(), 'refresh');
+ answer(0);
+ assert.equal(titlesOf(view()).length, 200);
+ for (let n = 25; n < 200; n += 25) { t.mock.timers.tick(browse.BROWSE_FOLLOW_MS); answer(n); }
+ assert.equal(list().items.length, 200);
+ assert.equal(titlesOf(view()).length, 200);
+ env.take(); t.mock.timers.tick(browse.BROWSE_FOLLOW_MS);
+ assert.deepEqual(browses(), [], 'and no further');
+ go({ name: 'home' });
+ browse.request(list(), 'refresh');
+ answer(0);
+ for (let n = 25; n < 100; n += 25) { t.mock.timers.tick(browse.BROWSE_FOLLOW_MS); answer(n); }
+ env.take(); t.mock.timers.tick(browse.BROWSE_FOLLOW_MS);
+ assert.deepEqual(browses(), [], 'a list nobody looks at starts over with its first hundred');
+ status('notInstalled');
+});
+
+test('the last choice is kept with the listener\'s own data, and only its two values count', () => {
+ assert.equal(store.likedAppleList, 'favorites', 'the first time opens the Favorites');
+ store.likedAppleList = 'library';
+ assert.equal(listenerDocument(() => true).likedAppleList, 'library');
+ assert.deepEqual(libLogic.likedRoute('apple', store.likedAppleList), { name: 'liked', filter: 'apple', list: 'library' });
+ assert.deepEqual(libLogic.likedRoute('all', store.likedAppleList), { name: 'liked', filter: 'all' });
+ assert.deepEqual(libLogic.likedRoute('apple', 'nope'), { name: 'liked', filter: 'apple' });
+ store.likedAppleList = 'favorites';
+ assert.match(read('ui/js/main.js'), /case 'likedList': store\.likedAppleList = b\.dataset\.show === 'library' \? 'library' : 'favorites'; save\(\); go\(likedRoute\('apple', store\.likedAppleList\), \{focus: false\}\);/);
+});
+
+test('coming back from the library reads older favorites again, and Remove is not offered on either list', () => {
+ connectApple(BOTH);
+ openLiked('apple');
+ page(lastId('favorites'), 'favorites', [songRow(1, { pos: 0 })], { total: 1 });
+ browse.colOf('favorites').askedAt -= browse.FAVORITES_FRESH_MS;
+ env.take();
+ openLikedLibrary();
+ assert.deepEqual(browses(), [{ view: 'librarySongs', refresh: false }]);
+ page(lastId('librarySongs'), 'librarySongs', songs(0, 1), { total: 1 });
+ env.take();
+ openLiked('apple');
+ assert.deepEqual(browses(), [{ view: 'favorites', refresh: true }]);
+ openLikedLibrary();
+ assert.equal(removeKind(), null);
+ status('notInstalled');
+});
+
+test('a next page adds its rows to the table on screen, unless the list is sorted or filtered', () => {
+ connectApple(BOTH);
+ openLikedLibrary();
+ page(lastId('librarySongs'), 'librarySongs', songs(0), { total: 812, next_cursor: 'l25' });
+ const v = env.el('#view'), before = view(), real = v.querySelector, added = [];
+ const parts = {
+  '.atable tbody': { rows: { length: 25 }, insertAdjacentHTML: (where, html) => added.push([where, html]) },
+  '.amore': { contains: () => false }, '.listcount': {}, '.pagehead .meta': {}
+ };
+ v.querySelector = sel => parts[sel] || null;
+ try {
+  const list = browse.colOf('librarySongs');
+  list.follow = 0; // the fixture keeps the quiet first follow waiting
+  browse.request(list, 'more', null, { quiet: true });
+  page(lastId('librarySongs'), 'librarySongs', songs(25), { hold: true, more: true, total: 812, next_cursor: 'l50' });
+  assert.equal(view(), before, 'the page is not drawn again');
+  assert.equal(added.length, 1);
+  assert.equal(added[0][0], 'beforeend');
+  assert.equal(added[0][1].match(/<tr /g).length, 25);
+  assert.match(added[0][1], /data-fk="i25"[^]*<span class="num">26<\/span>[^]*data-fk="i49"/);
+  assert.equal(parts['.listcount'].textContent, '50 songs loaded');
+  assert.equal(parts['.pagehead .meta'].textContent, 'Apple Music library · 812 songs');
+  assert.match(parts['.amore'].outerHTML, /data-act="appleLoadMore"/);
+  clearTimeout(list.follow); list.follow = 0;
+  store.listSort.librarySongs = { key: 'title', dir: 'asc' };
+  browse.request(list, 'more', null, { quiet: true });
+  page(lastId('librarySongs'), 'librarySongs', songs(50), { hold: true, more: true, total: 812, next_cursor: 'l75' });
+  assert.equal(added.length, 1, 'a sorted list is drawn again, in its order');
+  assert.equal(titlesOf(view()).length, 75);
+ } finally { v.querySelector = real; delete store.listSort.librarySongs; }
+ status('notInstalled');
+});

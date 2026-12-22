@@ -5,7 +5,7 @@ import {BROWSE_LINES} from '../logic/appleText.js';
 import {focusView, route} from '../router.js';
 import {$} from '../ui/dom.js';
 import {renderView} from '../views/index.js';
-import {AB, HOME_FEEDS, isSidebar} from './collections.js';
+import {AB, HOME_FEEDS, isSidebar, likedLibraryOn} from './collections.js';
 
 /* ---------- Page announcements: one polite region outside the view, so a redraw never reads the page again ---------- */
 export function announce(text) {
@@ -32,7 +32,10 @@ export function pageRegion(entry) {
   const sec = activeSection(cleanLibSection(route.section), sectionsFor(AB.enabled));
   return SECTION_VIEWS[sec] === entry.view ? 'lib:' + entry.key : null;
  }
- if (route.name === 'liked' && !entry.detail && entry.view === 'favorites') return 'liked';
+ if (route.name === 'liked' && !entry.detail) {
+  if (likedLibraryOn()) return entry.view === 'librarySongs' ? 'lib:' + entry.key : null;
+  return entry.view === 'favorites' ? 'liked' : null;
+ }
  return null;
 }
 export const repaintFor = entry => {
@@ -41,6 +44,14 @@ export const repaintFor = entry => {
  if (entry.state !== 'loading') AB.announced.delete(region);
  renderView({keepFocus: true});
 };
+/* The end of the list on screen is close: the listener has scrolled there, or the list is shorter than the window. A filter shows
+   few rows, which is no reason to read a whole library, so the button stays the way on then. */
+const NEAR_END_PX = 1500;
+export function nearListEnd(entry) {
+ if (!pageRegion(entry) || $('#view .listq')?.value) return false;
+ const main = $('#main'), end = $('#view .amore');
+ return !!(main && end && main.clientHeight && end.getBoundingClientRect().top - main.getBoundingClientRect().bottom < NEAR_END_PX);
+}
 /* The focus target of item i on a list page: a track row has the key itself, and so does a song card that can't play; any
    other card is reached by its first control (the open button), whose key is the item key plus a suffix. */
 function itemTarget(v, i) {

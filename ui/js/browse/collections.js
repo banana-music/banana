@@ -3,6 +3,7 @@
 import {AP, appleConnected} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {hasOp, live} from '../host.js';
+import {showsLikedLibrary} from '../logic/appleLibrary.js';
 import {WIRE, cleanGenre, cleanRef, refKey} from '../logic/appleWire.js';
 import {identKey} from '../logic/clean.js';
 import {backStack, fwdStack, go, route} from '../router.js';
@@ -24,9 +25,10 @@ export const COL_LIMIT = 8;
 export const LIST_MAX_PAGES = 8;
 export const LIST_PAGE_ROWS = 25;
 export const MAX_LIST_ITEMS = LIST_MAX_PAGES * LIST_PAGE_ROWS;
-/* Liked songs shows all of the listener's Apple Music favorites, so that one list may be longer. The host keeps as many pages of it. */
-export const FAVORITES_MAX_PAGES = 80;
-export const listPages = view => view === 'favorites' ? FAVORITES_MAX_PAGES : LIST_MAX_PAGES;
+/* The listener's Apple Music favorites and library songs are shown in full, so these two lists may be longer. The host keeps as many
+   pages of them. */
+export const LONG_LIST_MAX_PAGES = 80;
+export const listPages = view => view === 'favorites' || view === 'librarySongs' ? LONG_LIST_MAX_PAGES : LIST_MAX_PAGES;
 export const listRows = view => listPages(view) * LIST_PAGE_ROWS;
 
 export const HOME_FEEDS = ['recommendations', 'recent', 'charts'];
@@ -51,6 +53,9 @@ export const browseOn = () => live && appleConnected() && AB.gen !== null && AB.
 export const viewOn = view => browseOn() && AB.enabled[view] === true;
 /* Home shows its Apple section only when one of its feeds can be read for the confirmed account. */
 export const homeOn = () => HOME_FEEDS.some(viewOn);
+
+/* Liked songs shows the Apple Music library instead of the favorites. */
+export const likedLibraryOn = (r = route) => showsLikedLibrary(r) && viewOn('librarySongs');
 
 export const SIDEBAR_VIEW = 'libraryPlaylists';
 

@@ -80,7 +80,7 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  setRoute({ name: 'liked', filter: 'apple' });
  renderView({ keepFocus: true });
  html = view();
- assert.match(html, /<div class="meta">4\+ songs<\/div>/);
+ assert.match(html, /<div class="meta">Apple Music Favorites · 4\+ songs<\/div>/);
  assert.match(html, /<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="a\d+" data-fk="liked:top:play">.*Play<\/button><button class="btn ghost" data-act="appleListShuffle" data-ai="a\d+" data-fk="liked:top:shuffle">.*Shuffle<\/button><\/div>/);
  assert.doesNotMatch(html, /like-pc|data-act="like"/);
  // Final cursor page still keeps bounded wording: a cleared cursor cannot prove there were no trimmed rows.
@@ -90,7 +90,7 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  page(next, 'favorites', [songRow(44, { pos: 4, key: 'f4', ms: 150000 })], { more: true });
  html = view();
  assert.match(html, /Play<\/button>.*Shuffle<\/button>/, 'list actions stay loaded-only');
- assert.match(html, /<div class="meta">5 songs loaded<\/div>/);
+ assert.match(html, /<div class="meta">Apple Music Favorites · 5 songs loaded<\/div>/);
  assert.doesNotMatch(html, /appleLoadMore/);
 });
 
@@ -127,7 +127,7 @@ test('Favorites states: empty, a host answering favoritesUnavailable, offline fa
  page(lastId('favorites'), 'favorites', [songRow(51, { pos: 0, key: 'x0', availability: 'unavailable' })]);
  html = view();
  assert.match(html, /class="off">.*aria-label="Play Song 51" disabled.*This song can&#39;t play in Banana\./);
- assert.match(html, /<div class="meta">1 song loaded<\/div>/);
+ assert.match(html, /<div class="meta">Apple Music Favorites · 1 song loaded<\/div>/);
  // Leaving the account clears every favorite row and returns Apple's views to their local parents in history.
  assert.ok(AB.songs.size > 0);
  status('signedOut');

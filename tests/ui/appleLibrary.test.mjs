@@ -9,6 +9,7 @@ import './appleLibrary/sidebar.mjs';
 import './appleLibrary/sidebarSync.mjs';
 import './appleLibrary/collections.mjs';
 import './appleLibrary/favorites.mjs';
+import './appleLibrary/likedLibrary.mjs';
 import './appleLibrary/recovery.mjs';
 import './appleLibrary/limits.mjs';
 import './appleLibrary/history.mjs';

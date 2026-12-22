@@ -40,7 +40,7 @@ mod pages;
 use self::pages::*;
 
 /// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
-pub const APPLE_ALLOWLIST_CAP: usize = 4_096;
+pub const APPLE_ALLOWLIST_CAP: usize = 6_144;
 
 /// How many of the latest searches may still receive covers. The page keeps the same number of searches.
 pub const SEARCH_ART_QUERIES: usize = 8;

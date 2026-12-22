@@ -6,7 +6,7 @@ import {fsOpen, fsQueueOpen} from '../player/fullscreen.js';
 import {UP_NEXT_CAP, npShown, onPlayerChange, upMoreHtml, upRowHtml, upShown} from '../player/nowplaying.js';
 import {AP, setThumb} from '../apple.js';
 import {AA} from '../appleArtist.js';
-import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
+import {AB, artItem, colOf, pageRegion, syncAppleSidebar} from '../appleBrowse.js';
 import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
 import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
@@ -26,8 +26,8 @@ import {artFailed, artNamed, watchCover} from '../views/index.js';
    spots: token -> the things on the pages that draw this cover (a card, an album, an artist's picture, a song). The host names
    them after each page (appleArtPage); nothing is downloaded until a cover is on screen. */
 export const MAX_ENTRIES = 1024;
-/* More than eight lists of 200 rows, eight artist pages and eight searches can name at once. */
-export const MAX_SPOTS = 4096;
+/* More than two lists of 2,000 songs, six of 200, eight artist pages and eight searches can name at once. */
+export const MAX_SPOTS = 8192;
 export const MAX_BATCH = 64;
 /* A row that scrolled away keeps its cover this long, so scrolling back and forth asks for nothing. */
 export const RELEASE_MS = 1000;
@@ -202,9 +202,21 @@ export function onArtPage(p) {
  if (reset || ART.revived || told.some(token => bound.has(token)) ||
      (songs.size && queueEntries().some(e => songs.has(e.song)))) afterRecords();
  else scheduleDemand();
- // The drawn covers may not carry their token yet: the page is drawn again once.
+ // The drawn covers may not carry their token yet: the page is drawn again once. A long list only gets the names.
+ const named = nameSongs(m.page, told);
  lay(told);
- artNamed();
+ if (!named) artNamed();
+}
+/* Gives the rows of the Apple Music library the names of their covers, so many hundreds of rows are not drawn again. */
+function nameSongs(page, tokens) {
+ const entry = colOf('librarySongs'), c = entry?.collection;
+ if (page.kind !== 'browse' || c?.key !== page.collection.key || pageRegion(entry) === null) return false;
+ const names = new Map(tokens.flatMap(token => ART.spots.get(token).map(([target]) => [target.id, token])));
+ for (const row of $$('#view .atable tr[data-song]')) {
+  const token = names.get(row.dataset.song);
+  if (token) row.querySelector('.art').setAttribute('data-art', token);
+ }
+ return true;
 }
 /* Lays covers that arrived on what the pages draw of them, only the picture. A large cover is drawn again, for its large
    form, and so is the page when `redraw` says so. */

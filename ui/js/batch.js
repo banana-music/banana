@@ -5,6 +5,7 @@ import {likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {applePlaylistItems, appleWritable} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
+import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {route} from './router.js';
 import {QUEUE_ROW, ROW, selectedEntries, selectedRows, clearSel, count, extendFrom, initSelection, watchSelection, selectEvery, selectRow, selectedIds, sel} from './selection.js';
 import {Lib, isLikedSong, isLocal, loadLibrary, metaOf, save, song, store} from './state.js';
@@ -22,7 +23,7 @@ const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 export function selectionInfo() {
  const picked = sel.queue ? selectedEntries() : selectedRows().map(row => ({
   song: row.dataset.song, unavailable: row.dataset.unavailable === 'true' || row.classList.contains('off'),
-  favorite: route.name === 'liked' && row.dataset.ai !== undefined
+  favorite: route.name === 'liked' && !showsLikedLibrary(route) && row.dataset.ai !== undefined
  }));
  const ids = picked.map(e => e.song);
  const playlist = !sel.queue && route.name === 'playlist' ? Lib.playlists.get(route.id) : null;

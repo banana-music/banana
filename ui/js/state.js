@@ -263,6 +263,7 @@ export const store = (() => {
    ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   coverInSidebar: s.coverInSidebar === true,
   npLyrics: s.npLyrics === true,
+  likedAppleList: s.likedAppleList === 'library' ? 'library' : 'favorites',
   miniOnTop: s.miniOnTop !== false,
   appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
@@ -288,7 +289,7 @@ export function listenerDocument(keep) {
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
   plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
   plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
-  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, likedAppleList: store.likedAppleList, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
 function write(urgent = false) {

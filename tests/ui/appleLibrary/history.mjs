@@ -36,7 +36,7 @@ test('Library source and section and Liked filters live in history; Back and For
  const main = read('ui/js/main.js');
  assert.match(main, /case 'libSource': go\(libRoute\(b\.dataset\.source === 'apple' \? 'apple' : 'pc', 'songs'\)\); break;/);
  assert.match(main, /case 'libSection': if \(route\.name === 'library' && route\.source === 'apple'\) go\(libRoute\('apple', b\.dataset\.section\)\); break;/);
- assert.match(main, /case 'likedFilter': go\(likedRoute\(b\.dataset\.filter\)\); break;/);
+ assert.match(main, /case 'likedFilter': go\(likedRoute\(b\.dataset\.filter, store\.likedAppleList\)\); break;/);
  // The single Apple Music shortcut is gone: sidebar Apple rows are browse controls handled by browseAct.
  assert.doesNotMatch(main, /appleSidebarPlaylists/);
  assert.doesNotMatch(main, /case 'appleSidebarOpen'|case 'appleSidebarRetry'/, 'they fall through to browseAct');
