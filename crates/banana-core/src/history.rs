@@ -22,6 +22,10 @@ impl History {
         }
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Entry> {
+        self.0.iter()
+    }
+
     pub(crate) fn last(&self) -> Option<EntryId> {
         self.0.back().map(|entry| entry.id)
     }

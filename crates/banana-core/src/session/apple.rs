@@ -15,8 +15,26 @@ pub(super) struct AppleSongs {
     history: RemovedRows,
     /// The newest entry that stayed in the history: the current song would have followed it.
     history_end: Option<EntryId>,
-    cycle_log: RemovedRows,
+    /// Those of the round of Repeat all: in front of the song it started on, and from there on.
+    round_ahead: RemovedRows,
+    round: RemovedRows,
+    /// Which songs of `lane` belong to a next round that had not begun.
+    waiting: BTreeSet<EntryId>,
     lane_source: Option<SourceRef>,
+    /// The Apple lists whose name was hidden, each with the nameless one that stands for it meanwhile.
+    hidden: Vec<(SourceRef, SourceRef)>,
+    /// The whole queue as it was and as it was left without them. A queue nobody touched meanwhile comes back exactly.
+    whole: Option<(Rounds, Rounds)>,
+}
+
+/// The queue with everything Repeat all knows about it.
+#[derive(Clone, PartialEq)]
+struct Rounds {
+    queue: QueueState,
+    round: Round,
+    next_round: BTreeMap<EntryId, EntryId>,
+    shuffle: bool,
+    repeat: RepeatMode,
 }
 
 /// The song that became current when the current one was taken out.
@@ -39,6 +57,7 @@ impl AppleSongs {
         self.picks = RemovedRows::default();
         self.lane = RemovedRows::default();
         self.tail = RemovedRows::default();
+        self.whole = None;
     }
 }
 
@@ -74,9 +93,22 @@ impl Session {
         if self.apple_aside.is_some() {
             return;
         }
-        self.apple_aside = Some(self.take_apple(changes));
+        let before = self.rounds();
+        let mut songs = self.take_apple(changes);
+        songs.whole = Some((before, self.rounds()));
+        self.apple_aside = Some(songs);
         changes.state = true;
         changes.say(NoticeKind::AppleSetAside, None);
+    }
+
+    fn rounds(&self) -> Rounds {
+        Rounds {
+            queue: self.queue.clone(),
+            round: self.round.clone(),
+            next_round: self.next_round.clone(),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+        }
     }
 
     /// Takes every Apple song out of whatever could show or play it. If one was current, the next song that is left takes its
@@ -96,6 +128,19 @@ impl Session {
                 .collect();
             RemovedRows::take(items, &apple, played)
         };
+        let waiting = self
+            .queue
+            .lane
+            .iter()
+            .filter(|entry| is_apple(&entry.track) && self.next_round.contains_key(&entry.id))
+            .map(|entry| entry.id)
+            .collect();
+        let mut from_start = self.round.songs.split_off(self.round.ahead);
+        let round_ahead = take(&mut self.round.songs);
+        let round = take(&mut from_start);
+        self.round.ahead = self.round.songs.len();
+        self.round.songs.append(&mut from_start);
+        self.round.apple_aside = true;
         let mut songs = AppleSongs {
             current,
             stand_in: None,
@@ -104,9 +149,16 @@ impl Session {
             tail: take(&mut self.queue.tail),
             history: self.history.edit(take),
             history_end: self.history.last(),
-            cycle_log: take(&mut self.cycle_log),
-            lane_source: self.queue.lane_source.clone(),
+            round_ahead,
+            round,
+            waiting,
+            lane_source: None,
+            hidden: Vec::new(),
+            whole: None,
         };
+        songs.hidden = self.nameless_lists(&songs);
+        self.rename_lists(&songs.hidden);
+        songs.lane_source = self.queue.lane_source.clone();
         // A late report about a song handed to a player before must not bring it back.
         for window in &mut self.windows {
             window.retain(|entry| !is_apple(&entry.track));
@@ -114,6 +166,7 @@ impl Session {
         self.unavailable.retain(|identity, _| !of_apple(identity));
         // The labels and the stored rows of these steps can hold Apple songs.
         self.undo.clear();
+        self.replaced_rounds.clear();
         self.evicted_through = self.last_undo;
         self.pending
             .take_if(|pending| pending.tracks.iter().any(is_apple));
@@ -146,7 +199,41 @@ impl Session {
         let Some(mut songs) = self.apple_aside.take() else {
             return;
         };
+        let untouched = songs.current.is_none() || self.stand_in_untouched(songs.stand_in.as_ref());
+        match songs.whole.take() {
+            Some((before, after)) if untouched && after == self.rounds() => {
+                self.queue = before.queue;
+                self.round = before.round;
+                self.next_round = before.next_round;
+                if let Some((_, position_ms)) = songs.current.take() {
+                    self.stand_still(position_ms);
+                }
+            }
+            _ => self.put_back(&mut songs),
+        }
+        let cap = self.config.history_cap.min(HISTORY_CAP);
+        self.history.edit(|items| {
+            songs.history.restore(items);
+            items.drain(..items.len().saturating_sub(cap));
+        });
+        for (name, nameless) in &mut songs.hidden {
+            std::mem::swap(name, nameless);
+        }
+        self.rename_lists(&songs.hidden);
+        changes.load();
+    }
+
+    /// The queue changed meanwhile: each song goes back next to the one it followed.
+    fn put_back(&mut self, songs: &mut AppleSongs) {
         let same_lane = songs.lane_source == self.queue.lane_source;
+        let still_waits = songs
+            .waiting
+            .iter()
+            .any(|id| self.next_round.contains_key(id));
+        if !still_waits {
+            // A next round made meanwhile lacks these songs: it is made again below.
+            self.take_back_next_round();
+        }
         if let Some((entry, position_ms)) = songs.current.take() {
             if self.stand_in_untouched(songs.stand_in.as_ref()) {
                 if let Some(stand_in) = songs.stand_in.take()
@@ -154,7 +241,7 @@ impl Session {
                 {
                     if !stand_in.was_played {
                         self.queue.played.remove(&stand_in.id);
-                        self.cycle_log.retain(|entry| entry.id != stand_in.id);
+                        self.round.retain(|id| id != stand_in.id);
                     }
                     self.queue.group_mut(stand_in.group).insert(0, waiting);
                 }
@@ -165,19 +252,117 @@ impl Session {
                 songs.history.push_last(entry, songs.history_end);
             }
         }
-        songs.picks.restore(&mut self.queue.picks);
-        songs.tail.restore(&mut self.queue.tail);
+        std::mem::take(&mut songs.picks).restore(&mut self.queue.picks);
+        std::mem::take(&mut songs.tail).restore(&mut self.queue.tail);
         // Another collection has replaced the lane these came from.
         if same_lane {
-            songs.lane.restore(&mut self.queue.lane);
-            songs.cycle_log.restore(&mut self.cycle_log);
+            if self.round.apple_aside && !still_waits {
+                // The next round they waited in was taken back, and they are still in the round it repeats.
+                songs.lane.retain(|id| !songs.waiting.contains(&id));
+            }
+            std::mem::take(&mut songs.lane).restore(&mut self.queue.lane);
         }
-        let cap = self.config.history_cap.min(HISTORY_CAP);
-        self.history.edit(|items| {
-            songs.history.restore(items);
-            items.drain(..items.len().saturating_sub(cap));
-        });
-        changes.load();
+        if std::mem::take(&mut self.round.apple_aside) {
+            let mut from_start = self.round.songs.split_off(self.round.ahead);
+            std::mem::take(&mut songs.round_ahead).restore(&mut self.round.songs);
+            std::mem::take(&mut songs.round).restore(&mut from_start);
+            self.round.ahead = self.round.songs.len();
+            self.round.songs.append(&mut from_start);
+        }
+        self.refill();
+    }
+
+    /// The lists that may be the Apple account's, such as one of its playlists: their name goes with their songs. A list that
+    /// still has a song of another source is the listener's own and keeps its name; a song dropped between the rows is not of
+    /// the list. One without any song left could be either, so its name goes too.
+    fn nameless_lists(&mut self, songs: &AppleSongs) -> Vec<(SourceRef, SourceRef)> {
+        let stay: Vec<&SourceRef> = self
+            .queue
+            .current
+            .iter()
+            .chain(self.queue.upcoming())
+            .chain(&self.round.songs)
+            .chain(self.history.iter())
+            .filter_map(|entry| match &entry.origin {
+                Origin::Source { source, .. } => Some(source),
+                _ => None,
+            })
+            .collect();
+        let rows = [
+            &songs.picks,
+            &songs.lane,
+            &songs.tail,
+            &songs.history,
+            &songs.round_ahead,
+            &songs.round,
+        ];
+        let mut lists: Vec<SourceRef> = Vec::new();
+        for source in rows
+            .into_iter()
+            .flat_map(RemovedRows::entries)
+            .chain(songs.current.iter().map(|(entry, _)| entry))
+            .chain(self.queue.current.iter())
+            .chain(self.queue.upcoming())
+            .chain(&self.round.songs)
+            .chain(self.history.iter())
+            .chain(self.windows.iter().flatten())
+            .filter_map(Entry::source)
+            .chain(&self.queue.lane_source)
+            .chain(self.open_list.iter().map(|open| &open.source))
+        {
+            if !stay.contains(&source) && !lists.contains(source) {
+                lists.push(source.clone());
+            }
+        }
+        // A number of its own, so that a later expiry does not take the rows of an earlier one for its own.
+        self.lane_seq += 1;
+        let seq = self.lane_seq;
+        lists
+            .into_iter()
+            .enumerate()
+            .map(|(index, list)| {
+                let nameless = SourceRef {
+                    kind: list.kind,
+                    id: SourceId::new(format!("list-{seq}-{index}")).expect("a short valid id"),
+                    title: PlainText::sanitize(""),
+                };
+                (list, nameless)
+            })
+            .collect()
+    }
+
+    /// Gives the lists of what is left in the session their second name.
+    fn rename_lists(&mut self, names: &[(SourceRef, SourceRef)]) {
+        if names.is_empty() {
+            return;
+        }
+        let rename = |source: &mut SourceRef| {
+            if let Some((_, name)) = names.iter().find(|(old, _)| old == source) {
+                *source = name.clone();
+            }
+        };
+        let of_entry = |entry: &mut Entry| {
+            if let Origin::Source { source, .. } | Origin::Inserted { source, .. } =
+                &mut entry.origin
+            {
+                rename(source);
+            }
+        };
+        self.queue.lane_source.iter_mut().for_each(rename);
+        self.open_list
+            .iter_mut()
+            .for_each(|open| rename(&mut open.source));
+        self.history
+            .edit(|items| items.iter_mut().for_each(of_entry));
+        self.queue
+            .current
+            .iter_mut()
+            .chain(&mut self.queue.picks)
+            .chain(&mut self.queue.lane)
+            .chain(&mut self.queue.tail)
+            .chain(&mut self.round.songs)
+            .chain(self.windows.iter_mut().flatten())
+            .for_each(of_entry);
     }
 
     fn stand_in_untouched(&self, stand_in: Option<&StandIn>) -> bool {
@@ -212,9 +397,10 @@ impl Session {
                 | Command::AppendArtistTrack { track }
                 | Command::QueueSoundCloud { track, .. }
                 | Command::PlayNow { track, .. } => is_apple(track),
-                Command::InsertBefore { tracks, .. } | Command::StartCollection { tracks, .. } => {
-                    tracks.iter().any(is_apple)
-                }
+                Command::InsertBefore { tracks, .. }
+                | Command::StartCollection { tracks, .. }
+                | Command::StartList { tracks, .. }
+                | Command::ExtendList { tracks, .. } => tracks.iter().any(is_apple),
                 // Named one by one, so a new command that adds songs has to be decided here. The pending question holds no
                 // Apple song by now: take_apple dropped it.
                 Command::ResolveKeepQueue { .. }

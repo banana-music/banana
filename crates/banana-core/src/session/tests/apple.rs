@@ -231,6 +231,118 @@ fn repeat_all_goes_on_with_the_songs_that_are_left() {
     assert_eq!(shown(&s), "l1* | l0 l1");
 }
 
+fn repeating(songs: &[&str], start_at: u32) -> Session {
+    let mut s = session();
+    command(
+        &mut s,
+        Command::SetRepeat {
+            mode: RepeatMode::All,
+        },
+    );
+    command(
+        &mut s,
+        Command::StartCollection {
+            source: source("list"),
+            tracks: songs.iter().map(|name| song(name)).collect(),
+            start_at,
+        },
+    );
+    s
+}
+
+/// The titles of the next `count` songs.
+fn coming(s: &mut Session, count: usize) -> String {
+    let titles: Vec<_> = (0..count)
+        .map(|_| {
+            next(s);
+            s.queue.current.as_ref().unwrap().track.title.to_string()
+        })
+        .collect();
+    titles.join(" ")
+}
+
+#[test]
+fn repeat_all_leaves_out_the_apple_songs_from_before_the_start_after_a_sign_out() {
+    let mut s = repeating(&["a0", "l1", "a2", "l3", "a4", "l5"], 3);
+    sign_out(&mut s);
+    assert_eq!(coming(&mut s, 7), "l5 l1 l3 l5 l1 l3 l5");
+}
+
+#[test]
+fn repeat_all_plays_the_whole_list_again_after_an_expired_sign_in() {
+    let list = ["a0", "l1", "a2", "l3", "a4"];
+    let whole = "a0 l1 a2 l3 a4";
+    // From the middle, before the next round waits in the lane.
+    let mut s = repeating(&list, 2);
+    event(&mut s, AccountEvent::AppleExpired);
+    event(&mut s, AccountEvent::AppleConfirmed);
+    assert_eq!(shown(&s), "a2 | l3 a4");
+    assert_eq!(coming(&mut s, 7), format!("l3 a4 {whole}"));
+
+    // While the next round waits: nothing happens, a song is added in front of it, or it begins.
+    let waiting = |list: &[&str]| {
+        let mut s = repeating(list, 0);
+        for _ in 1..list.len() {
+            next(&mut s);
+        }
+        event(&mut s, AccountEvent::AppleExpired);
+        s
+    };
+    let list = ["a0", "l1", "a2", "l3"];
+    let mut s = waiting(&list);
+    assert_eq!(shown(&s), "l3* | l1 l3");
+    event(&mut s, AccountEvent::AppleConfirmed);
+    assert_eq!(shown(&s), "l3* | a0 l1 a2 l3");
+    assert_eq!(coming(&mut s, 8), "a0 l1 a2 l3 a0 l1 a2 l3");
+
+    let mut s = waiting(&list);
+    add(&mut s, "t1");
+    event(&mut s, AccountEvent::AppleConfirmed);
+    assert_eq!(shown(&s), "l3* | t1");
+    assert_eq!(coming(&mut s, 9), "t1 a0 l1 a2 l3 a0 l1 a2 l3");
+
+    let mut s = waiting(&list);
+    next(&mut s);
+    assert_eq!(shown(&s), "l1* | l3");
+    event(&mut s, AccountEvent::AppleConfirmed);
+    let round = coming(&mut s, 3);
+    for name in ["a0", "a2", "l3"] {
+        assert!(round.contains(name), "{round}");
+    }
+
+    // The current one is an Apple song and the only other one stands in for it.
+    let mut s = waiting(&["l0", "a1"]);
+    event(&mut s, AccountEvent::AppleConfirmed);
+    assert_eq!(coming(&mut s, 4), "l0 a1 l0 a1");
+
+    // Every song left of the round is Apple's, so a next round began without them. Untouched, it all comes back.
+    let mut s = repeating(&["l1", "l2", "a1", "a2"], 2);
+    event(&mut s, AccountEvent::AppleExpired);
+    event(&mut s, AccountEvent::AppleConfirmed);
+    assert_eq!(shown(&s), "a1 | a2");
+    assert_eq!(coming(&mut s, 5), "a2 l1 l2 a1 a2");
+}
+
+#[test]
+fn a_list_that_arrives_in_parts_brings_in_no_apple_song_while_they_are_aside() {
+    let mut s = session();
+    event(&mut s, AccountEvent::AppleExpired);
+    for blocked in [
+        Command::StartList {
+            list: 1,
+            source: source("list"),
+            tracks: vec![song("l0"), song("a1")],
+        },
+        Command::ExtendList {
+            list: 1,
+            tracks: vec![song("a1")],
+            earlier: false,
+        },
+    ] {
+        assert_eq!(s.validate(&blocked), Err(CoreError::AccountLocked));
+    }
+}
+
 #[test]
 fn an_expired_sign_in_sets_the_apple_songs_aside_and_the_same_account_gets_them_back() {
     for first in ["a0", "l0"] {
@@ -243,7 +355,7 @@ fn an_expired_sign_in_sets_the_apple_songs_aside_and_the_same_account_gets_them_
             position_ms: 4_000,
         }));
         let before = shown(&s);
-        let (log, history) = (format!("{:?}", s.cycle_log), format!("{:?}", s.history));
+        let (round, history) = (format!("{:?}", s.round), format!("{:?}", s.history));
         let effects = event(&mut s, AccountEvent::AppleExpired);
         assert!(!format!("{effects:?}").contains("Catalog"), "{effects:?}");
         assert_eq!(
@@ -260,7 +372,7 @@ fn an_expired_sign_in_sets_the_apple_songs_aside_and_the_same_account_gets_them_
         assert_eq!(shown(&s), before.replace("a0*", "a0"));
         assert_eq!(window(&effects).playing, first == "l0");
         assert_eq!(s.position_ms, 4_000);
-        assert_eq!(format!("{:?}", s.cycle_log), log);
+        assert_eq!(format!("{:?}", s.round), round);
         assert_eq!(format!("{:?}", s.history), history);
     }
 }
@@ -478,5 +590,107 @@ fn the_notice_names_removed_songs_only_when_there_were_some() {
             let text = NoticeKind::AppleCleared { reason, removed }.text();
             assert_eq!(text.contains("removed from your queue"), removed > 0);
         }
+    }
+}
+
+fn start_list(s: &mut Session, name: &str, songs: &[&str]) {
+    command(
+        s,
+        Command::StartList {
+            list: 1,
+            source: source(name),
+            tracks: songs.iter().map(|name| song(name)).collect(),
+        },
+    );
+}
+
+fn ends() -> [AccountEvent; 2] {
+    [
+        AccountEvent::AppleRemoved {
+            reason: WipeReason::SignOut,
+        },
+        AccountEvent::AppleExpired,
+    ]
+}
+
+/// A PC song dropped between the songs of an Apple playlist knows its name, and it stays in the queue.
+#[test]
+fn an_apple_list_name_leaves_the_rows_that_stay() {
+    for ended in ends() {
+        let mut s = session();
+        start_list(&mut s, "amarkerlist", &["a1", "a2", "a3"]);
+        let before = s.queue.lane.last().unwrap().id;
+        command(
+            &mut s,
+            Command::InsertBefore {
+                tracks: vec![song("l1")],
+                before: Some(before),
+            },
+        );
+        let whole = format!("{:?}", s.queue.upcoming().collect::<Vec<_>>());
+        event(&mut s, ended.clone());
+        assert!(!format!("{s:?}").contains("amarkerlist"), "{ended:?}");
+        if ended == AccountEvent::AppleExpired {
+            event(&mut s, AccountEvent::AppleConfirmed);
+            assert_eq!(
+                format!("{:?}", s.queue.upcoming().collect::<Vec<_>>()),
+                whole
+            );
+        }
+    }
+}
+
+/// The step that puts back the collection before a new one names it, also when its songs were cleared before.
+#[test]
+fn an_apple_list_name_is_not_said_by_a_later_undo() {
+    for ended in ends() {
+        for cleared in [false, true] {
+            let mut s = session();
+            start_list(&mut s, "amarkerlist", &["a1", "a2", "a3"]);
+            if cleared {
+                command(
+                    &mut s,
+                    Command::PlayNow {
+                        track: song("l0"),
+                        origin: Origin::Pick,
+                    },
+                );
+                command(&mut s, Command::ClearQueue);
+                s.history = History::default();
+            }
+            add(&mut s, "l1");
+            add(&mut s, "l2");
+            event(&mut s, ended.clone());
+            assert!(!format!("{s:?}").contains("amarkerlist"), "{ended:?}");
+            let mut effects = collection(&mut s, "pclist", &["l3", "l4"]);
+            let prompt = s.pending.as_ref().unwrap().id;
+            effects.extend(command(
+                &mut s,
+                Command::ResolveKeepQueue {
+                    prompt,
+                    choice: KeepQueueChoice::StartInstead,
+                },
+            ));
+            let undone = command(
+                &mut s,
+                Command::Undo {
+                    scope: UndoScope::Global,
+                },
+            );
+            let text = notice(&undone).kind.text();
+            assert!(text.starts_with("Upcoming songs restored."), "{text}");
+            assert!(!format!("{effects:?}{undone:?}").contains("amarkerlist"));
+        }
+    }
+}
+
+/// The listener's own playlist, with songs of both kinds, keeps its name.
+#[test]
+fn a_mixed_list_keeps_its_name() {
+    for ended in ends() {
+        let mut s = session();
+        start_list(&mut s, "mine", &["a1", "l1", "a2"]);
+        event(&mut s, ended);
+        assert_eq!(s.queue.lane_source, Some(source("mine")));
     }
 }
