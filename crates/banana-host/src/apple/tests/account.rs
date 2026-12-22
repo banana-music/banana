@@ -226,6 +226,7 @@ fn status_in(out: &[Outbound]) -> Option<(AppleState, Option<AppleReason>, Optio
             state,
             reason,
             click,
+            ..
         } => Some((*state, *reason, *click)),
         _ => None,
     });
@@ -356,7 +357,7 @@ fn the_first_sign_in_keeps_the_queue_and_a_different_account_wipes_it() {
 }
 
 #[test]
-fn signing_out_wipes_and_reopens_and_an_expiry_suspends() {
+fn signing_out_removes_the_apple_songs_and_an_expiry_sets_them_aside() {
     let (mut router, _) = router();
     found(&mut router, &[apple("1", "One")]);
     play_now(&mut router, apple("1", "One"));
@@ -367,7 +368,11 @@ fn signing_out_wipes_and_reopens_and_an_expiry_suspends() {
         "us", "aa",
     ))));
     router.apple_event(AppleEvent::Account(AppleAccount::Expired));
-    assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
+    assert!(open(&router).0.is_none(), "set aside");
+    assert!(refused(
+        &play_now(&mut router, apple("1", "One")),
+        IpcError::NotAllowed
+    ));
     router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
         "us", "aa",
     ))));
@@ -450,13 +455,159 @@ fn a_refresh_that_does_not_fit_the_sign_in_changes_nothing() {
         sign_in(&mut router, "us", "aa").is_empty(),
         "still the first"
     );
-    // An expired sign-in stays suspended.
+    // The songs of an expired sign-in stay aside.
     router.apple_event(AppleEvent::Account(AppleAccount::Expired));
     refreshed(&mut router, "us", Some("aa"));
-    assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
+    assert!(open(&router).0.is_none(), "still set aside");
     // After a sign-out nothing is remembered, so the next account has nothing to be compared with.
     router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
     router.take_wiped();
     refreshed(&mut router, "us", Some("bb"));
     assert!(router.apple.evidence.is_none());
+}
+
+#[test]
+fn the_page_s_sign_out_is_marked_to_be_saved_until_it_is_done() {
+    let (mut router, _) = router();
+    router.take_prefs_to_save();
+    router.relay(Inbound::AppleSignOut);
+    let saved = router.take_prefs_to_save().expect("the mark is saved");
+    assert!(saved.apple_sign_out_owed);
+    router.set_apple_sign_out_owed(false);
+    let saved = router.take_prefs_to_save().expect("and cleared");
+    assert!(!saved.apple_sign_out_owed);
+    router.set_apple_sign_out_owed(false);
+    assert!(router.take_prefs_to_save().is_none());
+}
+
+#[test]
+fn the_sign_in_mark_follows_the_player_but_not_a_stray_signed_out_report() {
+    let (mut router, _) = router();
+    let mark = |router: &Router| router.preferences().apple_signed_in;
+    // Nothing known yet: the first word counts.
+    router.set_apple_signed_in(false);
+    assert_eq!(mark(&router), Some(false));
+    router.set_apple_signed_in(true);
+    assert_eq!(mark(&router), Some(true));
+    assert!(router.take_prefs_to_save().is_some());
+    router.set_apple_signed_in(false);
+    assert_eq!(mark(&router), Some(true), "it may still be there");
+    assert!(router.take_prefs_to_save().is_none());
+    // A sign out that is done, and one that Apple refused.
+    for still_signed_in in [false, true] {
+        router.set_apple_signed_in(true);
+        router.relay(Inbound::AppleSignOut);
+        assert_eq!(mark(&router), None);
+        router.set_apple_sign_out_owed(false);
+        router.set_apple_signed_in(still_signed_in);
+        assert_eq!(mark(&router), Some(still_signed_in));
+    }
+}
+
+/// The PC song that plays keeps its engine and its place, and what is saved for the next start holds no Apple song.
+#[test]
+fn a_pc_song_plays_on_when_apple_signs_out_or_expires() {
+    for account in [
+        AppleAccount::SignedOut,
+        AppleAccount::Expired,
+        AppleAccount::SignedIn(evidence("us", "bb")),
+        AppleAccount::SignedIn(None),
+    ] {
+        let (mut router, engine) = router();
+        assert!(sign_in(&mut router, "us", "aa").is_empty());
+        found(&mut router, &[apple("1", "One")]);
+        play_now(&mut router, local(1));
+        for track in [apple("1", "One"), local(2)] {
+            command(&mut router, Command::AddToEnd { track });
+        }
+        let playing = open(&router).0.unwrap().entry.id;
+        engine.take();
+        apple_players(&mut router);
+        router.apple_event(AppleEvent::Account(account));
+        assert_eq!(open(&router).0.unwrap().entry.id, playing);
+        let commands = engine.take();
+        assert!(
+            matches!(commands.as_slice(), [PlayerCommand::LoadWindow(window)]
+                if window.playing
+                    && window.current.as_ref().is_some_and(|slot| slot.entry == playing)
+                    && window.next[0].as_ref().is_some_and(|slot| slot.track.title.as_str() == "Local 2")),
+            "{commands:?}"
+        );
+        assert!(apple_window(&mut router).next.iter().all(Option::is_none));
+    }
+}
+
+/// An Apple song that plays stops at once, and the PC song after it waits for Play.
+#[test]
+fn an_apple_song_that_plays_stops_and_the_pc_song_after_it_waits() {
+    for account in [
+        AppleAccount::SignedOut,
+        AppleAccount::Expired,
+        AppleAccount::SignedIn(evidence("us", "bb")),
+        AppleAccount::SignedIn(None),
+    ] {
+        let (mut router, engine) = router();
+        assert!(sign_in(&mut router, "us", "aa").is_empty());
+        found(&mut router, &[apple("1", "One")]);
+        play_now(&mut router, apple("1", "One"));
+        command(&mut router, Command::AddToEnd { track: local(2) });
+        apple_players(&mut router);
+        router.apple_event(AppleEvent::Account(account));
+        assert_eq!(title(&open(&router).0.unwrap()), "Local 2");
+        assert!(apple_window(&mut router).current.is_none(), "Apple stops");
+        let window = engine.last_window().expect("loaded");
+        assert!(window.current.is_some() && !window.playing);
+        command(&mut router, Command::TogglePlay);
+        assert_eq!(engine.take().last(), Some(&PlayerCommand::Play));
+    }
+}
+
+/// The songs set aside come back for the evidence they were taken with, never for a newer one that arrives meanwhile.
+#[test]
+fn songs_set_aside_do_not_follow_a_refreshed_library() {
+    let (mut router, _) = router();
+    assert!(sign_in(&mut router, "us", "aa").is_empty());
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    router.apple_event(AppleEvent::Account(AppleAccount::Expired));
+    refreshed(&mut router, "us", Some("bb"));
+    assert_eq!(
+        sign_in(&mut router, "us", "bb"),
+        [WipeReason::AccountChanged]
+    );
+    assert!(open(&router).0.is_none());
+    // The page's Sign out while they are aside drops them as well.
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    router.apple_event(AppleEvent::Account(AppleAccount::Expired));
+    router.relay(Inbound::AppleSignOut);
+    assert_eq!(router.take_wiped(), [WipeReason::SignOut]);
+    assert!(sign_in(&mut router, "us", "bb").is_empty());
+    assert!(open(&router).0.is_none());
+}
+
+#[test]
+fn a_page_that_missed_the_connection_gets_it_with_the_settings() {
+    let (mut router, _) = router();
+    let ops = |router: &mut Router| -> Vec<String> {
+        json_out(&router.relay(Inbound::RequestSettings))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["op"].as_str().unwrap().to_owned())
+            .filter(|op| op.starts_with("apple"))
+            .collect()
+    };
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::Connected,
+        reason: None,
+    });
+    assert_eq!(ops(&mut router), ["appleStatus"], "nothing to read yet");
+    let state = browse_state(&mut router, 3, AppleBrowseEnabled::CONNECTED);
+    assert_eq!(ops(&mut router), ["appleStatus", "appleBrowseState"]);
+    // The same message as the first one: the page keeps what it read under this generation.
+    let again = json_out(&router.relay(Inbound::RequestSettings));
+    assert!(again.as_array().unwrap().contains(&json_out(&state)[0]));
+    router.relay(Inbound::AppleSignOut);
+    assert_eq!(ops(&mut router), ["appleStatus"], "not after a sign out");
 }

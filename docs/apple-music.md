@@ -2,7 +2,7 @@
 
 ## Status
 
-Apple Music support is on in every build. When the helper is installed next to Banana, startup starts it; without the helper, the Apple side reports that it is not installed. The tests use fakes and synthetic Apple data, and CI does not play music with a live Apple Music account.
+Apple Music support is on in every build. When the helper is installed next to Banana, it starts with Banana if somebody may be signed in, and otherwise when the listener presses Sign in; without the helper, the Apple side reports that it is not installed. The tests use fakes and synthetic Apple data, and CI does not play music with a live Apple Music account.
 
 The pieces:
 
@@ -54,7 +54,7 @@ Two constants turn Apple Music on:
 
 Both are `true` and must stay in sync; tests check that they agree. The `apple_host_is_on_and_references_stay_confined` test in `banana-apple` checks the host gate and fails if any crate or interface file outside `crates/banana-desktop/src/apple/` names `banana-apple`, except the desktop dependency declaration. Only the token importer and `core_thread.rs`'s single `apple::wiring::starter(` call reach the rest of the Apple module. The desktop's `apple` module carries `#[allow(dead_code)]` because some parts are used only by tests or later work, so the compiler does not warn about them. Check for callers by hand before you call Apple code dead.
 
-At startup, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides what this run can do. The helper starts only if both gates are on and the helper is found. Without the helper, the Settings card still shows its status in Demo mode, with sign-in, search and Apple items kept off.
+At startup, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides what this run can do. The helper can start only if both gates are on and the helper is found. It starts at once when a sign out is owed, or when its profile folder exists and `appleSignedIn` in `prefs.json` is not `false`. Otherwise `Waiting` in the same file shows signed out and starts it at the first Sign in, which goes out when the helper has said that nobody is signed in. Without the helper, the Settings card still shows its status in Demo mode, with sign-in, search and Apple items kept off.
 
 - **Finding the helper.** A release build looks for `apple-player\electron.exe` and `apple-player\app` next to `banana.exe`, and starts it only if every file there is the one it was packaged with ([windows-installer.md](windows-installer.md#the-apple-helper)). A debug build with the `apple-dev` feature uses `apps/apple-player` and the Electron build that `npm run setup` downloaded.
 
@@ -71,6 +71,8 @@ Every Apple Music request needs a developer token. The helper uses the one that 
 ### Signing in
 
 MusicKit files the listener's sign in under the issuer of the developer token. Renewing the web token keeps the issuer, so the listener stays signed in. A stored token from another issuer has its own sign in: the card shows Sign in, and the listener signs in once for it. The first sign in stays where it is and works again as soon as the web token does. Settings and local music are not affected. Sign out ends both.
+
+Signing out also takes the Apple Music songs out of the queue, the history and Undo. Songs of other sources stay in their order. If an Apple Music song was current, the next one left takes its place, paused. The same happens when another account signs in, or one that Banana cannot confirm as the same. When the sign in expires, the Apple Music songs are set aside in the same way and come back only when the same account is confirmed. `crates/banana-core/src/session/apple.rs` does this.
 
 ### Logos, banners and motion videos
 

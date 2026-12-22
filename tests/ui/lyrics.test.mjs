@@ -12,7 +12,7 @@ document.addEventListener = (type, fn) => { if (!handlers.has(type)) handlers.se
 document.querySelector = selector => selector === '.side' ? null : realQuery(selector);
 const savedGlobals = { ResizeObserver: globalThis.ResizeObserver, addEventListener: globalThis.addEventListener,
   setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
-Object.assign(globalThis, { ResizeObserver: class { observe() {} }, addEventListener() {}, setInterval() {}, setTimeout() {} });
+Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, addEventListener() {}, setInterval() {}, setTimeout() {} });
 try { await import('../../ui/js/main.js'); }
 finally { document.addEventListener = realAdd; document.querySelector = realQuery; Object.assign(globalThis, savedGlobals); }
 
