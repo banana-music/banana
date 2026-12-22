@@ -977,6 +977,7 @@ impl Router {
             | Inbound::AppleSearch { .. }
             | Inbound::AppleArtist { .. }
             | Inbound::AppleArtistPlay { .. }
+            | Inbound::AppleArtistMotion { .. }
             | Inbound::AppleMix { .. }
             | Inbound::AppleBrowse(_)
             | Inbound::AppleHiResArt { .. }

@@ -23,7 +23,11 @@ pub mod library_worker;
 pub mod media;
 pub mod roots;
 pub mod shell;
+#[cfg(windows)]
+pub mod signin_window;
 pub mod soundcloud;
+#[cfg(windows)]
+pub mod soundcloud_signin;
 #[cfg(windows)]
 pub mod spotify_signin;
 #[cfg(windows)]

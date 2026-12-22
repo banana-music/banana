@@ -266,6 +266,8 @@ impl<P: HelperPort> Worker<P> {
             similar,
             years,
             play_excluded,
+            motion: self.remember_motion(&page),
+            banner: editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false).is_some(),
         }));
         let pairs = artist_pairs(&page.songs);
         self.remember_artists(&pairs);

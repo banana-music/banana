@@ -129,6 +129,11 @@ pub trait ArtSource: Send + Sync {
     fn bytes(&self, _key: &ArtKey, _kind: ArtKind) -> Option<Arc<[u8]>> {
         None
     }
+
+    /// The motion header clip held in memory for `key`. Only [`ArtSources`] has one.
+    fn clip(&self, _key: &ArtKey) -> Option<Arc<[u8]>> {
+        None
+    }
 }
 
 /// How many remote artwork images stay in memory. The oldest goes first.
@@ -181,6 +186,26 @@ struct MemoryArtState {
     /// How many consumers (queue entries, visible covers) need the image of each source. Counted by source, so a lease can
     /// be taken before the bytes arrive and covers the image in both the main and the cover list.
     leases: HashMap<String, u32>,
+    /// The motion header of the artist page on screen.
+    motion: MotionSlot,
+}
+
+/// One artist page's motion header: its still frame and its clip. Only the page on screen has one; a new request, leaving
+/// the page or an account change drops it. A download carries the `ticket` it started with and stores nothing once that
+/// moved on.
+#[derive(Default)]
+struct MotionSlot {
+    ticket: u64,
+    still: Option<(ArtKey, ArtKind, Arc<[u8]>)>,
+    clip: Option<(ArtKey, Arc<[u8]>)>,
+}
+
+impl MotionSlot {
+    fn drop_media(&mut self) {
+        self.ticket = self.ticket.wrapping_add(1);
+        self.still = None;
+        self.clip = None;
+    }
 }
 
 impl MemoryArtState {
@@ -491,7 +516,53 @@ impl MemoryArt {
         state.hires.clear();
         state.entries.retain(|entry| !entry.apple);
         state.leases.clear();
+        state.motion.drop_media();
         state.epoch = state.epoch.wrapping_add(1);
+    }
+
+    /// Drops the motion header held and gives the ticket the next one is stored under.
+    pub fn begin_motion(&self) -> u64 {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.motion.drop_media();
+        state.motion.ticket
+    }
+
+    /// Whether the motion header of `ticket` is still the one wanted.
+    pub fn motion_wanted(&self, ticket: u64) -> bool {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state.motion.ticket == ticket
+    }
+
+    /// Stores the still frame of the motion header and returns its `/art/` path, or `None` when `ticket` moved on.
+    pub fn put_motion_still(&self, ticket: u64, kind: ArtKind, bytes: Vec<u8>) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if state.motion.ticket != ticket {
+            return None;
+        }
+        let key = self.fresh_key(&mut state);
+        state.motion.still = Some((key, kind, bytes.into()));
+        Some(route_path(&key, kind))
+    }
+
+    /// Stores the clip of the motion header and returns its `/media/` path, or `None` when `ticket` moved on.
+    pub fn put_motion_clip(&self, ticket: u64, bytes: Vec<u8>) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if state.motion.ticket != ticket {
+            return None;
+        }
+        let key = self.fresh_key(&mut state);
+        state.motion.clip = Some((key, bytes.into()));
+        Some(format!("/media/{}.mp4", key.to_hex()))
+    }
+
+    fn motion_clip(&self, key: &ArtKey) -> Option<Arc<[u8]>> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .motion
+            .clip
+            .as_ref()
+            .filter(|(held, _)| held == key)
+            .map(|(_, bytes)| Arc::clone(bytes))
     }
 
     /// What is held under `source`, judged for a search thumbnail: `Held::Path` only when the image is within `max_bytes`.
@@ -597,6 +668,10 @@ impl MemoryArt {
             .chain(state.hires.iter())
             .find(|entry| entry.key == *key && entry.kind == kind)
             .map(|entry| Arc::clone(&entry.bytes))
+            .or_else(|| {
+                let (held, held_kind, bytes) = state.motion.still.as_ref()?;
+                (held == key && *held_kind == kind).then(|| Arc::clone(bytes))
+            })
     }
 }
 
@@ -659,6 +734,10 @@ impl ArtSource for ArtSources {
 
     fn bytes(&self, key: &ArtKey, kind: ArtKind) -> Option<Arc<[u8]>> {
         self.memory.get(key, kind)
+    }
+
+    fn clip(&self, key: &ArtKey) -> Option<Arc<[u8]>> {
+        self.memory.motion_clip(key)
     }
 }
 
@@ -780,12 +859,95 @@ pub fn response_parts(
     }
 }
 
-type Reply = Box<dyn FnOnce(Option<ArtBody>) + Send>;
+/// Every motion clip URL starts with exactly this.
+pub const MEDIA_PREFIX: &str = "banana://localhost/media/";
+/// The most bytes one range answer carries. The video element asks for the rest itself.
+pub const MAX_RANGE_BYTES: usize = 4 * 1024 * 1024;
 
-struct ArtJob {
-    method: String,
-    uri: String,
-    reply: Reply,
+/// Matches `GET banana://localhost/media/<32 lowercase hex>.mp4` and nothing else, the same way artwork is matched.
+pub fn match_media_request(method: &str, uri: &str) -> Option<ArtKey> {
+    if method != "GET" {
+        return None;
+    }
+    let hex = uri
+        .as_bytes()
+        .strip_prefix(MEDIA_PREFIX.as_bytes())?
+        .strip_suffix(b".mp4")?;
+    ArtKey::from_hex_bytes(hex)
+}
+
+/// A served clip or part of one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClipBody {
+    pub status: u16,
+    /// `Content-Range` of a partial or refused answer.
+    pub range: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// Answers a video element: the whole clip without a `Range` header, else the one range asked for (status 206), at most
+/// [`MAX_RANGE_BYTES`] of it. A range that starts past the end, or one Banana does not read, gets 416.
+pub fn serve_clip(clip: &[u8], range: Option<&str>) -> ClipBody {
+    let Some(range) = range else {
+        return ClipBody {
+            status: 200,
+            range: None,
+            bytes: clip.to_vec(),
+        };
+    };
+    let len = clip.len();
+    let span = || -> Option<(usize, usize)> {
+        let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
+        let number = |text: &str| {
+            (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| text.parse::<usize>().ok())
+                .flatten()
+        };
+        let last = len.checked_sub(1)?;
+        // `bytes=-n` is the last n bytes.
+        if from.is_empty() {
+            let tail = number(to)?.min(len);
+            return (tail > 0).then(|| (len - tail, last));
+        }
+        let start = number(from)?;
+        let end = if to.is_empty() {
+            last
+        } else {
+            number(to)?.min(last)
+        };
+        (start <= end).then_some((start, end))
+    };
+    match span() {
+        Some((start, end)) => {
+            let end = end.min(start + (MAX_RANGE_BYTES - 1));
+            ClipBody {
+                status: 206,
+                range: Some(format!("bytes {start}-{end}/{len}")),
+                bytes: clip[start..=end].to_vec(),
+            }
+        }
+        None => ClipBody {
+            status: 416,
+            range: Some(format!("bytes */{len}")),
+            bytes: Vec::new(),
+        },
+    }
+}
+
+type Reply = Box<dyn FnOnce(Option<ArtBody>) + Send>;
+type ClipReply = Box<dyn FnOnce(Option<ClipBody>) + Send>;
+
+enum ArtJob {
+    Image {
+        method: String,
+        uri: String,
+        reply: Reply,
+    },
+    Clip {
+        key: ArtKey,
+        range: Option<String>,
+        reply: ClipReply,
+    },
 }
 
 /// One reader thread for artwork. Requests queue here, so file reads never run
@@ -807,8 +969,18 @@ impl ArtReader {
             .name("banana-art".into())
             .spawn(move || {
                 for job in queue {
-                    let served = serve_art(&*source, &job.method, &job.uri);
-                    (job.reply)(served);
+                    match job {
+                        ArtJob::Image { method, uri, reply } => {
+                            reply(serve_art(&*source, &method, &uri));
+                        }
+                        ArtJob::Clip { key, range, reply } => {
+                            reply(
+                                source
+                                    .clip(&key)
+                                    .map(|clip| serve_clip(&clip, range.as_deref())),
+                            );
+                        }
+                    }
                 }
             })?;
         Ok(Self { jobs })
@@ -823,13 +995,30 @@ impl ArtReader {
         uri: &str,
         reply: impl FnOnce(Option<ArtBody>) + Send + 'static,
     ) {
-        let job = ArtJob {
+        let job = ArtJob::Image {
             method: method.to_owned(),
             uri: uri.to_owned(),
             reply: Box::new(reply),
         };
-        if let Err(mpsc::SendError(job)) = self.jobs.send(job) {
-            (job.reply)(None);
+        if let Err(mpsc::SendError(ArtJob::Image { reply, .. })) = self.jobs.send(job) {
+            reply(None);
+        }
+    }
+
+    /// Queues a clip request, copied off the window thread like a picture. `reply` gets `None` for a clip not held.
+    pub fn submit_clip(
+        &self,
+        key: ArtKey,
+        range: Option<String>,
+        reply: impl FnOnce(Option<ClipBody>) + Send + 'static,
+    ) {
+        let job = ArtJob::Clip {
+            key,
+            range,
+            reply: Box::new(reply),
+        };
+        if let Err(mpsc::SendError(ArtJob::Clip { reply, .. })) = self.jobs.send(job) {
+            reply(None);
         }
     }
 }
