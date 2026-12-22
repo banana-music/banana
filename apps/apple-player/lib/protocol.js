@@ -106,8 +106,11 @@ function scrub(text) {
     .replace(/[A-Za-z0-9+/=_-]{120,}/g, '[redacted]');
 }
 
+// Apple's picture addresses can run past the blob limit (some artists' banners do), so their paths are left out of it.
+const ARTWORK_PATH_RE = /https:\/\/[a-z0-9-]+\.mzstatic\.com\/[A-Za-z0-9+/=_.{}-]*/g;
+
 function looksSecret(text) {
-  return JWT_LIKE_RE.test(text) || LONG_BLOB_RE.test(text);
+  return JWT_LIKE_RE.test(text) || LONG_BLOB_RE.test(String(text).replace(ARTWORK_PATH_RE, ''));
 }
 
 function artworkUrl(value) {

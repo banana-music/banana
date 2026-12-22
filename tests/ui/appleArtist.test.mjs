@@ -344,21 +344,23 @@ test('pictures follow the page: the artist, an album and a song, each from the l
   assert.doesNotMatch(view(), /https?:|mzstatic/);
 });
 
-test('editorial banner and wordmark replace the header visuals, keep the heading text and fall back on bad or foreign art', () => {
+test('the editorial banner and wordmark fill the wide header, keep the heading text and fall back on bad or foreign art', () => {
  reset();
  const { request } = open('5765');
  withTimers(() => page(request));
  let html = view();
  assert.match(html, /<div class="arthead"><span class="art avatar">/);
  assert.match(html, /<h1>The Band<\/h1>/);
- assert.doesNotMatch(html, /artistbanner|wordmark/);
+ assert.doesNotMatch(html, /heroart|wordmark/);
  withTimers(t => {
   art(request, 'banner', '5765', ART_A);
   art(request, 'logo', '5765', ART_B);
   fire(t);
  });
  html = view();
- assert.match(html, /<div class="arthead hasbanner"><span class="art artistbanner"(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg"/);
+ assert.match(html, /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><span class="art heroart"(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg"/);
+ assert.doesNotMatch(html, /art avatar/, 'the round picture gives way to the banner');
+ assert.match(html, /<div class="heroline"><h1>[^]*<\/h1><div class="artacts">/, 'the buttons sit beside the wordmark');
  assert.match(html, /<h1><span class="sr">The Band<\/span><span class="wordmark" aria-hidden="true"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/b{32}\.png"/);
  // Foreign ids, remote or malformed urls never replace the fallback.
  withTimers(t => {
@@ -379,8 +381,8 @@ test('a banner and a wordmark that finish downloading after the page was drawn s
   onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'artist', request }, items: ['banner', 'logo'].map(role => ({ slot: { kind: 'picture', role, id: '5765' }, art: { token: token(role), revision: 1, state: 'registered' } })) } });
   fire(t);
  });
- assert.doesNotMatch(view(), /artistbanner|wordmark/);
- for (const [role, url, drawn] of [['banner', ART_A, /class="art artistbanner"/], ['logo', ART_B, /class="wordmark"/]]) {
+ assert.doesNotMatch(view(), /heroart|wordmark/);
+ for (const [role, url, drawn] of [['banner', ART_A, /class="art heroart"/], ['logo', ART_B, /class="wordmark"/]]) {
   withTimers(t => {
    onBridge({ op: 'appleArtState', payload: { generation: 7, items: [{ token: token(role), revision: 1, state: 'ready', artUrl: url }] } });
    fire(t);
@@ -405,15 +407,15 @@ test('a broken wordmark or banner falls back to the visible artist name and the 
  let html = view();
  assert.match(html, /<div class="arthead"><span class="art avatar">/);
  assert.match(html, /<h1>The Band<\/h1>/, 'the visible heading is the artist name, not a placeholder image');
- assert.doesNotMatch(html, /artistbanner|wordmark|hasbanner/);
+ assert.doesNotMatch(html, /heroart|wordmark|hero/);
  // Only the wordmark is broken: the banner stays and the name is visible text again.
  artArrived(ART_A);
  renderView({keepFocus: true});
  html = view();
- assert.match(html, /<div class="arthead hasbanner"><span class="art artistbanner"(?: data-art="[0-9a-f]{32}")?>/);
+ assert.match(html, /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><span class="art heroart"/);
  assert.match(html, /<h1>The Band<\/h1>/);
- assert.doesNotMatch(html, /wordmark|hasbanner"><span class="art artistbanner"(?: data-art="[0-9a-f]{32}")?>[^]*?<span class="sr">The Band/);
- // Only the banner is broken: the wordmark keeps its screen-reader name and the header drops hasbanner.
+ assert.doesNotMatch(html, /wordmark|class="sr">The Band/);
+ // Only the banner is broken: the wordmark keeps its screen-reader name and the header is the centred one again.
  markArtBroken(ART_A);
  artArrived(ART_B);
  renderView({keepFocus: true});
@@ -1125,3 +1127,132 @@ test('artist Play starts before catalog reads and only the current request appen
     delete window.banana.appleArtistPlay;
   }
 });
+
+// ---------- the motion header ----------
+let nextMotion = 900;
+window.banana.appleArtistMotion = payload => { env.calls.push(['appleArtistMotion', payload]); return ++nextMotion; };
+const STILL = '/art/dddddddddddddddddddddddddddddddd.jpg';
+const CLIP = '/media/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.mp4';
+const motion = (request, extra = {}) => onBridge({ op: 'appleArtistMotion', payload: { request, ...extra } });
+const motionCalls = () => env.take().filter(c => c[0] === 'appleArtistMotion').map(c => c[1]);
+
+/* Draws the view with a header and a slot the page's script can find, and a video element that records what it is told. */
+function withStage(width, fn) {
+  const view$ = env.el('#view');
+  const realQuery = view$.querySelector, realCreate = document.createElement;
+  const videos = [];
+  const slot = { children: [], appendChild(el) { this.children.push(el); } };
+  view$.querySelector = sel => (sel === '.arthead.motion' && view$.innerHTML.includes('class="arthead hero motion"')
+    ? { clientWidth: width, querySelector: inner => (inner === '.motionslot' ? slot : null) } : null);
+  document.createElement = tag => {
+    const el = { tag, log: [], src: '', play() { this.log.push('play'); }, pause() { this.log.push('pause'); }, load() { this.log.push('load'); }, remove() { this.log.push('remove'); }, removeAttribute(name) { this.log.push('unset ' + name); } };
+    if (tag === 'video') videos.push(el);
+    return el;
+  };
+  try { return fn({ videos, slot }); } finally { view$.querySelector = realQuery; document.createElement = realCreate; }
+}
+function openPage(extra) {
+  reset();
+  const { request } = open();
+  env.take();
+  withTimers(() => page(request, extra));
+}
+
+test('a page without a motion header asks for none and keeps its layout', () => withStage(1100, () => {
+  openPage({});
+  assert.deepEqual(motionCalls(), []);
+  assert.match(view(), /class="arthead"/);
+  assert.match(view(), /class="art avatar/);
+  assert.doesNotMatch(view(), /motionslot/);
+}));
+
+test('the motion header shows the still, then one looping video that survives redraws, and is let go on leaving', () => withStage(1100, ({ videos, slot }) => {
+  openPage({ motion: true });
+  assert.deepEqual(motionCalls(), [{ artist: '5765', wide: false, still: false }]);
+  assert.match(view(), /class="arthead hero motion"><div class="heromedia" aria-hidden="true"><div class="motionslot"><\/div>/);
+  assert.doesNotMatch(view(), /class="art avatar/, 'the round picture gives way to the video');
+  assert.match(view(), /data-act="playCtx"[^]*data-act="follow"/);
+  assert.equal(videos.length, 0);
+
+  motion(nextMotion, { still: STILL });
+  assert.ok(view().includes('<img alt="" src="' + STILL + '">'));
+  assert.equal(videos.length, 0, 'no video before the clip is there');
+  motion(nextMotion, { still: STILL, video: CLIP });
+  assert.equal(videos.length, 1);
+  const [video] = videos;
+  assert.deepEqual([video.src, video.muted, video.loop, video.playsInline], [CLIP, true, true, true]);
+  assert.equal(video.log.at(-1), 'play');
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.equal(videos.length, 1, 'a redraw moves the same element back');
+  assert.equal(slot.children.at(-1), video);
+  assert.deepEqual(motionCalls(), [], 'and asks for nothing again');
+
+  withTimers(() => { go({ name: 'home' }); });
+  assert.deepEqual(motionCalls(), [{ wide: false, still: false }], 'leaving drops what the host holds');
+  assert.deepEqual(video.log.slice(-4), ['pause', 'unset src', 'load', 'remove']);
+  motion(nextMotion - 1, { still: STILL, video: CLIP });
+  assert.equal(videos.length, 1, 'a late answer changes nothing');
+}));
+
+test('a wide header asks for the large rendition', () => withStage(1500, () => {
+  openPage({ motion: true });
+  assert.deepEqual(motionCalls(), [{ artist: '5765', wide: true, still: false }]);
+}));
+
+test('with reduced motion only the still frame is asked for and no video is made', () => withStage(1100, ({ videos }) => {
+  env.classes.add('reduce-motion');
+  try {
+    openPage({ motion: true });
+    assert.deepEqual(motionCalls(), [{ artist: '5765', wide: false, still: true }]);
+    motion(nextMotion, { still: STILL, video: CLIP });
+    assert.ok(view().includes(STILL));
+    assert.equal(videos.length, 0);
+  } finally { env.classes.delete('reduce-motion'); }
+}));
+
+test('a header that cannot be had leaves the ordinary page', () => withStage(1100, ({ videos }) => {
+  openPage({ motion: true });
+  motionCalls();
+  motion(nextMotion);
+  assert.match(view(), /class="arthead"/);
+  assert.match(view(), /class="art avatar/);
+  assert.equal(videos.length, 0);
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.deepEqual(motionCalls(), [], 'and it is not asked for again while the page stays');
+}));
+
+test('only the app\'s own art and media paths are taken from a motion answer', () => {
+  assert.deepEqual(wire.cleanArtistMotion({ request: 3, still: STILL, video: CLIP }), { request: 3, still: STILL, video: CLIP });
+  for (const video of ['https://mvod.itunes.apple.com/a.mp4', CLIP + '?x', '/media/../x.mp4', STILL, BAD]) {
+    assert.equal(wire.cleanArtistMotion({ request: 3, video }).video, undefined, video);
+  }
+  assert.equal(wire.cleanArtistMotion({ request: -1 }), null);
+  assert.equal(wire.cleanArtistPage({ request: 1, artist: '1', name: 'X', motion: 'yes' }).motion, undefined);
+});
+
+test('a page told that a banner is coming draws the wide header at once, and gives it up if the banner cannot be had', () => {
+ reset();
+ const { request } = open('5765');
+ withTimers(() => page(request, { banner: true }));
+ assert.match(view(), /<div class="arthead hero"><div class="heromedia" aria-hidden="true"><\/div><div class="heroline"><h1>The Band<\/h1>/);
+ assert.doesNotMatch(view(), /art avatar/, 'no round picture first');
+ const token = tokenOf([request, 'banner', '5765'].join(' '));
+ withTimers(t => {
+  onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'artist', request }, items: [{ slot: { kind: 'picture', role: 'banner', id: '5765' }, art: { token, revision: 1, state: 'registered' } }] } });
+  fire(t);
+ });
+ assert.match(view(), /class="arthead hero"/);
+ withTimers(t => {
+  onBridge({ op: 'appleArtState', payload: { generation: 7, items: [{ token, revision: 2, state: 'failed' }] } });
+  fire(t);
+ });
+ assert.match(view(), /<div class="arthead"><span class="art avatar/);
+});
+
+test('a motion header that cannot be had gives way to the banner', () => withStage(1100, () => {
+ openPage({ motion: true, banner: true });
+ assert.match(view(), /class="arthead hero motion"/);
+ motion(nextMotion);
+ assert.match(view(), /<div class="arthead hero"><div class="heromedia"/);
+ assert.doesNotMatch(view(), /art avatar|motionslot/);
+}));
