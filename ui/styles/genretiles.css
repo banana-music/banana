@@ -29,7 +29,7 @@
 
 .gtile{position:relative;flex:none;width:calc((100% - (var(--gt-per) - 1) * var(--gt-gap)) / var(--gt-per));aspect-ratio:2/1;box-sizing:border-box;padding:0;border:1px solid var(--b2);border-radius:14px;background:var(--s4);overflow:hidden;color:var(--text);text-align:left;cursor:pointer;transition:background 160ms ease-out,border-color 160ms ease-out}
 .gtile:hover{background:var(--s5);border-color:var(--q-div)}
-.gtile:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.gtile:focus-visible{outline:2px solid var(--ring);outline-offset:3px}
 .gtile.skel{cursor:default;opacity:.55;pointer-events:none}
 
 .gname{position:absolute;left:18px;top:0;bottom:0;width:48%;display:flex;flex-direction:column;justify-content:center;gap:4px}

@@ -116,7 +116,8 @@ const panelShows = link => {
 function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
  const later = SC.later; SC.later = null;
- if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) SC.batch.length = 0;
+ if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) { SC.batch.length = 0; adds.length = 0; }
+ dropStaleAdds();
  const nextBatch = !later && SC.batch.length ? SC.batch.shift() : null;
  // A song row or menu asked: no panel shows the failure, so it is said once in a toast.
  if (state === 'failed' && error && !later && !nextBatch && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
@@ -124,7 +125,7 @@ function settle(state, error = null) {
  // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
  if (later) addLink(later.text, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
  else if (nextBatch) addLink(nextBatch, 'end');
- else runSettled(state, error);
+ else { runSettled(state, error); addsPump(); }
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 /* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
@@ -153,7 +154,8 @@ export function addLink(text, placement = 'next') {
 }
 /* The three things a page can do with a SoundCloud track link (a public https://soundcloud.com/<owner>/<track> address).
    Each reads the link through the host and answers through SC; none works outside the desktop app. */
-export const playLink = text => addLink(text, 'now');
+// Playing a song is a new choice: a Play, Shuffle or Add to queue that is still filling the queue stops.
+export const playLink = text => { cancelRun(); cancelAdds(); addLink(text, 'now'); };
 export const playNextLink = text => addLink(text, 'next');
 export const queueLink = text => addLink(text, 'end');
 /* Queues an ordered list of SoundCloud track links one at a time, preserving collection order. */
@@ -187,6 +189,7 @@ export function onLinkQueued(entries) {
  // The listener started another song while a link is being read: the songs the run has not sent yet are dropped now, so
  // the end of that lookup does not send the next of them.
  runCheck();
+ dropStaleAdds();
  if (SC.state !== 'adding' || !SC.link) { runPump(); return; }
  const holds = e => !!(e && e.track && e.track.identity && e.track.identity.soundCloud === SC.link);
  const now = entries[0];
@@ -273,10 +276,12 @@ export function playRun(source, {shuffle = false} = {}) {
  if (!run.pending.length) {
   // The first page is still on its way: the start waits for it, so the press is not lost.
   if (!run.loading) return false;
+  cancelAdds();
   run.wantStart = true;
   SC.run = run;
   return true;
  }
+ cancelAdds();
  SC.run = run;
  startRunSong(run);
  return true;
@@ -334,7 +339,59 @@ export function runWake() {
  }
  runPump();
 }
-runBus.wake = runWake;
+
+/* ---------- Add to queue for a whole page ----------
+   The songs the page holds are added at once and the rest as its pages arrive, in order. Moving about the queue does not
+   stop it; starting something else does (a Play or Shuffle, another song or list). A second Add to queue waits for the
+   first, so each release stays together. A page that fails keeps what was already added. */
+const adds = [];
+function dropAdds(stale) {
+ if (!stale.length) return;
+ for (const add of stale) adds.splice(adds.indexOf(add), 1);
+ SC.batch = SC.batch.filter(link => !stale.some(add => add.handed.has(link)));
+}
+export const cancelAdds = () => dropAdds(adds.slice());
+const dropStaleAdds = () => dropAdds(adds.filter(add => add.chosen !== songStarts.chosen));
+/* The songs of `links` this add has not sent yet, each once. */
+function unsent(add, links) {
+ const fresh = [];
+ for (const raw of links || []) {
+  const link = scLink(raw);
+  if (link && !add.handed.has(link)) { add.handed.add(link); fresh.push(link); }
+ }
+ return fresh;
+}
+/* Sends the next songs of the oldest add once the ones before them have been read. */
+function addsPump() {
+ dropStaleAdds();
+ while (adds.length && SC.state !== 'adding' && !SC.later && !SC.batch.length) {
+  const add = adds[0];
+  if (add.loading) return;
+  let res = add.source(false) || {links: [], state: 'end'};
+  let fresh = unsent(add, res.links);
+  if (!fresh.length && res.state === 'more') {
+   res = add.source(true) || {links: [], state: 'end'};
+   fresh = unsent(add, res.links);
+  }
+  add.loading = res.state === 'wait';
+  const over = res.state === 'end' || res.state === 'failed' || (res.state === 'more' && !fresh.length);
+  if (over) adds.shift();
+  if (res.state === 'failed') toast('Couldn\'t load the rest of the songs. The ones already added will still play.');
+  if (fresh.length) queueLinks(fresh);
+  else if (!over) return;
+ }
+}
+export function queueRun(source) {
+ dropStaleAdds();
+ adds.push({source, handed: new Set(), loading: false, chosen: songStarts.chosen});
+ addsPump();
+}
+function addsWake() {
+ if (!adds.length || !adds[0].loading) return;
+ adds[0].loading = false;
+ addsPump();
+}
+runBus.wake = () => { runWake(); addsWake(); };
 
 /* A song row waits here while its link is read, so it can say so. */
 export const scBusy = s => SC.state === 'adding' && !!SC.link && SC.link === scTrackLink(s);
@@ -351,7 +408,6 @@ export function scSong(e) {
  return id;
 }
 export const isSc = id => !!(song(id) && song(id).sc);
-
 /* The SoundCloud logo, linked. It opens in the browser: the desktop turns a new-window request for a
    SoundCloud page into the default browser and never opens it in Banana. A queue row has no room for the
    wordmark, so it passes mark and gets the small cloud with the same link and label. */

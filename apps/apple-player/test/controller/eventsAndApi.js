@@ -143,3 +143,22 @@ test('CSP violations report the directive and host only', async () => {
   t.ctl.reportViolation('script-src', 'inline');
   assert.equal(t.sent[1].payload.message, 'script-src inline');
 });
+
+test('CSP reports discard opaque and malformed URI contents', () => {
+  const t = setup();
+  for (const [uri, label] of [['data:text/plain,private', 'data'], ['blob:https://example.org/private', 'blob'],
+    ['/private', 'unknown'], ['https://example.org:1234/private', 'example.org']]) {
+    t.ctl.reportViolation('media-src private', uri);
+    assert.equal(t.sent.at(-1).payload.message, 'media-src ' + label);
+  }
+});
+
+test('playback errors carry only known labels', async () => {
+  const t = setup();
+  await t.ctl.handleCommand({ id: 1, op: 'configure', payload: { developerToken: 'test' } });
+  for (const [name, message, label] of [['NotAllowedError', 'private', 'NotAllowedError'],
+    ['private', 'private', 'unknown'], ['Error', 'offline private', 'network']]) {
+    t.fire('mediaPlaybackError', { name, message });
+    assert.equal(t.sent.at(-1).payload.message, label);
+  }
+});

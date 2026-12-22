@@ -197,9 +197,11 @@ pub(super) fn snapshot() -> LibrarySnapshot {
                 .iter()
                 .map(|&(song_id, title, duration_ms)| {
                     songs.push(LibSong {
+                        genre_names: Vec::new(),
                         id: song_id.into(),
                         title: PlainText::sanitize(title),
                         artist_id: artist.into(),
+                        performer: None,
                         album_id: id.into(),
                         duration_ms,
                         identity: TrackIdentity::Catalog(
@@ -291,7 +293,7 @@ pub(super) fn track(library: &LibrarySnapshot, song: &LibSong) -> Option<TrackMe
         identity: song.identity.clone(),
         library_id: None,
         title: song.title.clone(),
-        artist: artist.name.clone(),
+        artist: song.performer.as_ref().unwrap_or(&artist.name).clone(),
         album: Some(album.title.clone()),
         duration_ms: Some(song.duration_ms),
     })

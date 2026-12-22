@@ -5,8 +5,9 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, S, loadLibrary, metaOf, songFromMeta} from './state.js';
+import {H, Lib, S, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
+import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
@@ -19,6 +20,7 @@ import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from '
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
+import {onApplePlaylistGenreKey} from './browse/responses.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
 import {onArtBindings, onArtPage, onArtState} from './ui/artRegistry.js';
@@ -33,14 +35,26 @@ export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE
 
 // Only this module talks to the desktop bridge. It also handles library transfers and settings.
 export const live = typeof window.banana === 'object' && window.banana !== null && typeof window.banana.onMessage === 'function';
+// A host that serves a library sends it itself, the demo one included.
+export const servesLibrary = live && typeof window.banana.requestLibrary === 'function';
 
 /* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
    commands that start a song count, the same ones the host counts. */
 const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
-export const songStarts = {n: 0};
+// `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
+const NEW_CHOICES = new Set(['playNow', 'startCollection']);
+export const songStarts = {n: 0, chosen: 0};
+/* The host pauses at the sleep timer's time. False when this host cannot, so the page does it. */
+export function holdSleepPause(at) {
+ if (!hasOp('sleepAt')) return false;
+ send('sleepAt', {at});
+ return true;
+}
 export function send(op, payload) {
- if (SONG_STARTS.has(op) || (op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead')) songStarts.n++;
+ const instead = op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead';
+ if (SONG_STARTS.has(op) || instead) songStarts.n++;
+ if (NEW_CHOICES.has(op) || instead) songStarts.chosen++;
  try { const f = window.banana[op]; if (typeof f !== 'function') return null; return payload === undefined ? f.call(window.banana) : f.call(window.banana, payload); }
  catch { console.warn('banana bridge: ' + op + ' failed'); return null; }
 }
@@ -138,10 +152,19 @@ export function onSettings(p) {
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
- // A finished scan or a switch between the demo and local music means a new library: ask for it.
- if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning')))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
+ // A switch between the demo and local music, or a scan that changed the library, means a new one: ask for it. A host
+ // that sends no libraryRev is asked after every scan.
+ if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
  // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
+}
+
+/* The host refused while the first library was still awaited: say so instead of loading for ever. A library that does
+   arrive later replaces this like the loading state. */
+function libraryFailed() {
+ if (!Lib.data?.loading || LIB.got || PG.gen !== null) return;
+ Lib.data.failed = true;
+ renderView({keepFocus: true});
 }
 
 export function onBridge(m) {
@@ -157,6 +180,7 @@ export function onBridge(m) {
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
+   case 'playlistGenre': onPlaylistGenre(m.payload); break;
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
@@ -204,6 +228,7 @@ export function onBridge(m) {
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;
    case WIRE.out.browseState: onAppleBrowseState(m.payload); break;
+   case WIRE.out.playlistGenreKey: onApplePlaylistGenreKey(m.payload); break;
    case WIRE.out.browsePage: onAppleBrowsePage(m.payload); break;
    case WIRE.out.browseFailed: onAppleBrowseFailed(m.payload); break;
    case WIRE.out.browseMeta: onAppleBrowseMeta(m.payload); break;
@@ -211,7 +236,7 @@ export function onBridge(m) {
    case WIRE.out.artBindings: onArtBindings(m.payload); break;
    case WIRE.out.artPage: onArtPage(m.payload); break;
    case WIRE.out.artState: onArtState(m.payload); break;
-   case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
+   case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); else if (recentPull()) libraryFailed(); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
  // Any host message means delivery works now: ask again for what has not come yet.
@@ -221,4 +246,7 @@ export function onBridge(m) {
 
 export const hasOp = op => live && typeof window.banana[op] === 'function';
 // Host messages reach the page through here only.
-export function connectHost() { window.banana.onMessage(onBridge); }
+export function connectHost() {
+ if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();
+ window.banana.onMessage(onBridge);
+}

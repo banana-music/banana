@@ -52,13 +52,19 @@ pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
 
 /// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
 /// together with the helper gate in the Apple helper crate, in one commit; the Apple module's tests pair the two.
-pub(crate) const APPLE_ROUTE_READY: bool = false;
+pub(crate) const APPLE_ROUTE_READY: bool = true;
+
+/// The Apple side for [`CoreHandle::spawn_desktop_with_apple`], or `None` while either gate is off (then nothing about
+/// Apple Music is read or started). `local_app_data` is `%LOCALAPPDATA%`; `art` is the store served on the art route.
+pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Option<AppleStart> {
+    crate::apple::wiring::starter(local_app_data.to_path_buf(), art)
+}
 
 /// The Apple side as the core thread sees it: the worker that plays Apple items and reads the catalog. The desktop's Apple
-/// module builds it; nothing does while [`APPLE_ROUTE_READY`] is off.
+/// module builds it.
 pub trait AppleSide: Send {
     /// The helper starts this run, so the app starts in Local mode even with no folders. Otherwise the route only shows
-    /// the Apple status, and only in Local mode.
+    /// the Apple status, in Demo mode too.
     fn wants_local(&self) -> bool;
     /// Work the router queued for the Apple worker, in order.
     fn send(&mut self, requests: Vec<AppleRequest>);
@@ -227,7 +233,8 @@ impl CoreHandle {
     }
 
     /// Like [`CoreHandle::spawn`], with the preferences loaded at startup and
-    /// the backend that saves them. The core thread writes after every change.
+    /// the backend that saves them. The core thread writes after every change;
+    /// a volume change is written about a second after the last step and on quit.
     pub fn spawn_with_prefs(
         mode: HostMode,
         prefs: Preferences,
@@ -381,26 +388,86 @@ fn log_line(line: &str) {
     let _ = writeln!(io::stderr().lock(), "core {line}");
 }
 
-/// Hands a changed preference document to the main thread, then writes it.
-/// The change applies even when the write fails; the page is told once with
+/// How long a volume change waits before it is written, so a drag is one disk write.
+const PREFS_VOLUME_WRITE_DELAY: Duration = Duration::from_secs(1);
+
+/// What is on disk and the one volume change still waiting for its second.
+#[derive(Debug)]
+pub struct PrefsSave {
+    saved: Preferences,
+    pending: Option<(Preferences, Instant)>,
+}
+
+impl PrefsSave {
+    pub fn new(saved: Preferences) -> Self {
+        Self {
+            saved,
+            pending: None,
+        }
+    }
+}
+
+fn only_volume_changed(saved: &Preferences, next: &Preferences) -> bool {
+    let mut rest = next.clone();
+    rest.volume = saved.volume;
+    rest.muted = saved.muted;
+    rest == *saved
+}
+
+/// Hands a preference document to the main thread, then writes it. The change
+/// applies even when the write fails; the page is told once with
 /// `SettingsSaveFailed`. Returns false when the sink is gone.
-pub fn flush_prefs(
-    router: &mut Router,
+fn write_prefs(
+    prefs: &Preferences,
     store: &mut dyn PrefsBackend,
     sink: &mut impl FnMut(CoreEvent) -> bool,
 ) -> bool {
-    let Some(prefs) = router.take_prefs_to_save() else {
-        return true;
-    };
     if !sink(CoreEvent::Settings {
         keep_in_tray: prefs.close_to_tray,
         media_keys: prefs.media_keys,
     }) {
         return false;
     }
-    if save_prefs(store, &prefs).is_err() {
+    if save_prefs(store, prefs).is_err() {
         let _ = writeln!(io::stderr().lock(), "core settings save failed");
         return sink(CoreEvent::Deliver(vec![Outbound::SettingsSaveFailed]));
+    }
+    true
+}
+
+/// Flushes changed settings. A change that only moved the volume or mute is
+/// written about a second after the last step; any other setting is written at
+/// once, and `quitting` writes a waiting volume change straight away.
+pub fn flush_prefs(
+    router: &mut Router,
+    store: &mut dyn PrefsBackend,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+    save: &mut PrefsSave,
+    now: Instant,
+    quitting: bool,
+) -> bool {
+    if let Some(prefs) = router.take_prefs_to_save() {
+        if prefs == save.saved {
+            save.pending = None;
+        } else if only_volume_changed(&save.saved, &prefs) {
+            save.pending = Some((prefs, now + PREFS_VOLUME_WRITE_DELAY));
+        } else {
+            save.saved = prefs.clone();
+            save.pending = None;
+            if !write_prefs(&prefs, store, sink) {
+                return false;
+            }
+        }
+    }
+    if let Some((prefs, due)) = save.pending.take() {
+        if quitting || now >= due {
+            save.saved = prefs.clone();
+            if !write_prefs(&prefs, store, sink) {
+                return false;
+            }
+        } else {
+            save.pending = Some((prefs, due));
+        }
     }
     true
 }
@@ -849,6 +916,7 @@ fn run(
     let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
+    let mut prefs_save = PrefsSave::new(router.preferences().clone());
 
     loop {
         match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
@@ -873,13 +941,28 @@ fn run(
                 if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                     break;
                 }
-                if !flush_prefs(&mut router, &mut *store, &mut sink) {
+                if !flush_prefs(
+                    &mut router,
+                    &mut *store,
+                    &mut sink,
+                    &mut prefs_save,
+                    Instant::now(),
+                    false,
+                ) {
                     break;
                 }
                 if !apply_queued_requests(&mut router, &mut library, &mut gate, &mut sink) {
                     break;
                 }
                 if router.quit_requested() {
+                    let _ = flush_prefs(
+                        &mut router,
+                        &mut *store,
+                        &mut sink,
+                        &mut prefs_save,
+                        Instant::now(),
+                        true,
+                    );
                     if let Some(file) = &mut playback_file {
                         file.flush(&mut router, Instant::now(), true);
                     }
@@ -1129,7 +1212,25 @@ fn run(
             {
                 break;
             }
+            if !flush_prefs(
+                &mut router,
+                &mut *store,
+                &mut sink,
+                &mut prefs_save,
+                now,
+                false,
+            ) {
+                break;
+            }
             if router.quit_requested() {
+                let _ = flush_prefs(
+                    &mut router,
+                    &mut *store,
+                    &mut sink,
+                    &mut prefs_save,
+                    Instant::now(),
+                    true,
+                );
                 if let Some(file) = &mut playback_file {
                     file.flush(&mut router, Instant::now(), true);
                 }
@@ -1186,6 +1287,14 @@ fn run(
             side.send(requests);
         }
     }
+    let _ = flush_prefs(
+        &mut router,
+        &mut *store,
+        &mut sink,
+        &mut prefs_save,
+        Instant::now(),
+        true,
+    );
     if let Some(file) = &mut playback_file {
         file.flush(&mut router, Instant::now(), true);
     }

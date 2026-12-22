@@ -11,6 +11,15 @@
      like several artists (then it stays plain: one id cannot say which name it belongs to). */
 
 export const MAX_CREDITS = 6;
+
+/* What may follow the album artist's name in a track artist line that is that artist plus guests. */
+const GUESTS = /^(?:\s*[,;]|\s+(?:&|\/|and|x|×|with|vs\.?|feat\.?|ft\.?|featuring)\s|\s*[([]\s*(?:with|feat|ft|featuring)\b)/iu;
+
+/* True when a local song's track artist is the album artist plus guests ("A feat. B" on an album by A). */
+export function guestCredit(performer, albumArtist) {
+ const line = String(performer || ''), main = String(albumArtist || '');
+ return !!main && line.slice(0, main.length).toLowerCase() === main.toLowerCase() && GUESTS.test(line.slice(main.length));
+}
 const WORD = /[\p{L}\p{N}]/u;
 /* Separators that mark a line of several artists. Used only to refuse a single unnamed credit, never to split names. */
 const SEVERAL = /\s(?:&|and|x|×|with|vs\.?|feat\.?|ft\.?|featuring)\s|,\s|\s\/\s|;\s/iu;

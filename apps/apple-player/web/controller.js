@@ -37,8 +37,16 @@
   }
 
   function safeMessage(e) {
-    var m = e && typeof e.message === 'string' ? e.message : String(e);
-    return m.slice(0, 200);
+    // Keep the host's failure categories without forwarding arbitrary SDK text.
+    var m = typeof e === 'string' ? e : e && typeof e.message === 'string' ? e.message : '';
+    if (/subscription/i.test(m)) return 'subscription';
+    if (/authoriz|unauthenticated|not signed in/i.test(m)) return 'authorization';
+    if (/restrict|explicit|parental/i.test(m)) return 'restricted';
+    if (/network|connection|offline|timed out|timeout/i.test(m)) return 'network';
+    if (/not available in|storefront|region/i.test(m)) return 'storefront';
+    var names = ['AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'InvalidStateError', 'TypeError', 'MediaError'];
+    var name = e && e.name;
+    return names.includes(name) ? name : 'unknown';
   }
 
   // MusicKit's own reason code of an error (MKError.errorCode / reason, for example CONTENT_RESTRICTED), when it has one
@@ -522,7 +530,7 @@
               send('authStatus', { configured: false, state: 'signedOut', reason: 'not-configured' }, id);
               return;
             }
-            sendAuth();
+            sendAuth(undefined, undefined, id);
             sendState();
             sendNowPlaying();
             sendQueue();
@@ -553,13 +561,17 @@
 
     function reportViolation(directive, blockedUri) {
       var what = typeof blockedUri === 'string' ? blockedUri : '';
-      var host = what;
+      var host = ['inline', 'eval', 'wasm-eval', 'blob', 'data'].includes(what) ? what : 'unknown';
       try {
-        host = new URL(what).host || what;
+        var url = new URL(what);
+        if (url.protocol === 'https:' || url.protocol === 'http:') host = url.hostname;
+        else if (url.protocol === 'blob:' || url.protocol === 'data:') host = url.protocol.slice(0, -1);
       } catch (_) {
-        /* keyword such as inline or eval */
+        // Never fall back to the raw URI.
       }
-      send('error', { code: 'csp-violation', message: (text(directive) + ' ' + host).slice(0, 200) });
+      var rule = typeof directive === 'string' ? directive.split(/\s/)[0] : '';
+      if (!/^(?:[a-z]+-src(?:-elem|-attr)?|base-uri|form-action|frame-ancestors)$/.test(rule)) rule = 'unknown';
+      send('error', { code: 'csp-violation', message: (rule + ' ' + host).slice(0, 200) });
     }
 
     return { handleCommand: handleCommand, reportViolation: reportViolation, mapItem: mapItem };

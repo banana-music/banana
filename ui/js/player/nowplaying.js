@@ -17,6 +17,7 @@ import {S, album, albumTitle, artistName, curSong, scTrackLink, song, store} fro
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
@@ -39,7 +40,7 @@ export function mountSonicBrand() {
  sonicBrand = brand;
  sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced});
  // The blue copy uses the ring spin alone. Keep the normal equalizer on the original mark.
- const blueMark = $('.bn-brand__layer--blue .bn-brand__mark', sonicBrand);
+ const blueMark = $('.bn-brand__layer--blue .bn-np', sonicBrand);
  blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'brand-mark');
  syncSonicBrand(curSong());
 }
@@ -168,8 +169,8 @@ export function restoreUpRowFocus(np, spec, fallback = '[data-act="hideNP"]') {
  const find = sel => typeof np.querySelector === 'function' ? np.querySelector(sel) : null;
  const key = typeof spec.key === 'string' && /^\d+$/.test(spec.key) ? spec.key : null;
  let target = key && spec.act !== 'removeQ' ? find('[data-act="' + spec.act + '"][data-key="' + key + '"]') : null;
- if (!target && spec.act === 'removeQ') {
-  const rows = typeof np.querySelectorAll === 'function' ? np.querySelectorAll('[data-act="removeQ"]') : [];
+ if (!target && ['removeQ', 'rowMore', 'skipU', 'retryU'].includes(spec.act)) {
+  const rows = typeof np.querySelectorAll === 'function' ? np.querySelectorAll('[data-act="' + spec.act + '"]') : [];
   if (rows.length) target = rows[Math.min(spec.row, rows.length - 1)];
  }
  if (!target) target = find(fallback);
@@ -182,8 +183,11 @@ export function upFocusSpec(root) {
  const active = typeof document !== 'undefined' ? document.activeElement : null;
  if (!(active && root && typeof root.contains === 'function' && root.contains(active) && active.dataset)) return null;
  const act = active.dataset.act;
- if (act !== 'jump' && act !== 'removeQ' && act !== 'clearQ') return null;
+ const rowAct = act === 'rowMore' || act === 'skipU' || act === 'retryU';
+ if (act !== 'jump' && act !== 'removeQ' && act !== 'clearQ' && !rowAct) return null;
  const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
+ // Retry also sits beside the current song's warning, outside the list.
+ if (rowAct && !row) return null;
  const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
  return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
 }
@@ -214,7 +218,7 @@ export function renderNP() {
  const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
- np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
+ keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '[data-act="hideNP"]');
  afterQueueRender();
  restoreUpScroll(np, scrolled);
  if (focusHideAfterClear) {

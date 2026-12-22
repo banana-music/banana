@@ -12,6 +12,7 @@ use super::token::StoredTokenSource;
 use super::worker::{ArtPipe, Worker, WorkerMsg, WorkerOut};
 use crate::art::MemoryArt;
 use crate::core_thread::{APPLE_ROUTE_READY, AppleSide, AppleStart, CoreMsg};
+use crate::{config, diag_log::DiagLog};
 use banana_apple::art::HttpFetcher;
 use banana_apple::machine::Policy;
 use banana_apple::process::SpawnSpec;
@@ -24,6 +25,7 @@ use banana_ipc::{AppleReason, AppleState};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{path::Path, time::SystemTime};
 
 /// What Apple Music does this run.
 #[derive(Debug)]
@@ -174,6 +176,11 @@ impl<T: TokenSource> TokenSource for ReportingTokens<T> {
     }
 }
 
+/// The worker lines written to the log file. They are made of fixed words and numbers, never a title, id or address.
+fn kept_in_the_log(line: &str) -> bool {
+    line.starts_with("apple browse ") || line.starts_with("apple cover lookup failed")
+}
+
 /// Starts the supervisor, the catalog and the worker thread.
 fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<Live> {
     let config = SupervisorConfig {
@@ -207,13 +214,26 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
         },
         tx.clone(),
     );
+    // A release build has no console: without the file, why a list or a cover failed would be gone.
+    let diag = std::env::var_os("LOCALAPPDATA").map(|local| {
+        DiagLog::new(&config::app_data_directory(
+            Path::new(&local),
+            std::env::var_os("BANANA_DATA_DIR").as_deref(),
+            cfg!(feature = "cdp-test"),
+        ))
+    });
     std::thread::Builder::new()
         .name("apple-worker".into())
         .spawn(move || {
             worker.run(rx, |out| {
                 core.send(match out {
                     WorkerOut::Event(event) => CoreMsg::Apple(event),
-                    WorkerOut::Log(line) => CoreMsg::AppleLog(line),
+                    WorkerOut::Log(line) => {
+                        if let Some(diag) = diag.as_ref().filter(|_| kept_in_the_log(&line)) {
+                            diag.write(SystemTime::now(), &line);
+                        }
+                        CoreMsg::AppleLog(line)
+                    }
                 })
                 .is_ok()
             });
@@ -291,11 +311,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "apple-dev"))]
-    fn with_default_features_nothing_about_apple_starts() {
-        assert!(!std::hint::black_box(APPLE_ROUTE_READY));
-        assert!(!std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
-        assert!(starter(std::env::temp_dir(), Arc::new(MemoryArt::default())).is_none());
+    fn the_default_build_turns_both_gates_on() {
+        assert!(std::hint::black_box(APPLE_ROUTE_READY));
+        assert!(std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
+        // With both gates on, startup builds the Apple side even when no helper is installed; the plan then shows a status.
+        let started = starter(std::env::temp_dir(), Arc::new(MemoryArt::default()));
+        assert!(
+            started.is_some(),
+            "the route gate is on, so startup builds the Apple side"
+        );
         // Even with a helper, a gate that is off means no plan, so `supervisor::start` is never reached.
         for (route, host) in [(false, false), (true, false), (false, true)] {
             assert!(plan(route, host, Ok(spec())).is_none(), "{route} {host}");

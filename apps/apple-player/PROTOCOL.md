@@ -72,8 +72,9 @@ after the next command has started. At most 32 of these commands wait at once: t
 | op | payload |
 |---|---|
 | `ready` | `{cdm:"ready"\|"unavailable", reason?, cdmVersion?, helperVersion, electron, musickit:"loading"\|"loaded"\|"unavailable", musickitVersion?}`. Sent again whenever it changes. `reason` is `no-components-api`, `timeout` or `rejected`. The CDM wait has a 30 s limit, so the helper never hangs. |
-| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. |
+| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. So does the answer to a `getState`, which is no news about the account. |
 | `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
+| `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
 | `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null. |
 | `time` | `{s, durationS?}`, at most 4 per second |
@@ -108,7 +109,7 @@ Refusals that answer a command carry its id, so a host that waits for one reques
 - **Too large:** an `apiRequest` or `browseRequest` answer over 250 KiB (UTF-8 bytes of the event as the page sends it, below the 256 KiB event limit) is not sent. The page sends `error{code:"response-too-large"}` with the command's `replyTo` instead. The size is measured where the command id is known, in the player controller, and the id is never read out of the oversized text. An event that still arrives over 256 KiB from the page is refused as `error{code:"too-large"}` with no `replyTo`, which can only happen for events that answer no command.
 - **Rate limited:** a command refused by the 240 burst, 120 per second limit is answered with `error{code:"rate-limited"}`. It is not parsed, but its id is read from the fixed start of the line the host writes, `{"v":1,"id":<n>,"op":"` (the first 40 characters, no other layout), so the refusal carries `replyTo` whenever the line starts that way.
 
-No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`.
+No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`. When only some library album, artist or playlist items of an `apiResult`'s `data.data` list look like that, those items are left out and the rest is sent. Songs are never left out.
 
 ## Network policy
 
@@ -117,6 +118,10 @@ Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/
 | Host | Use | Status |
 |---|---|---|
 | `js-cdn.music.apple.com` (`/musickit/`) | MusicKit JS | recorded in P0 |
+| `js-cdn.music.apple.com` (`/hls.js/`, scripts only) | the HLS player and stream reporter MusicKit loads at play time | confirm in P1 |
+| `activate.apple.com` | sign-in hand-off page | confirm in P1 |
+| `www.apple.com` (stylesheets and fonts only) | sign-in page assets | confirm in P1 |
+| `buy.itunes.apple.com`, `p<number>-buy.itunes.apple.com` | sign-in commerce and MusicKit token check; `p` plus one to three digits and a dash | confirm in P1 |
 | `authorize.music.apple.com`, `idmsa.apple.com`, `appleid.apple.com`, `appleid.cdn-apple.com` | sign-in popup | confirm in P1 |
 | `api.music.apple.com` | catalog and library API | confirm in P1 |
 | `amp-api.music.apple.com` | catalog reads with an `editorial` extension | confirm in P1 |
@@ -124,7 +129,7 @@ Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/
 | `*.mzstatic.com` | artwork (images) | confirm in P1 |
 | `update.googleapis.com`, `clients2.google.com`, `*.gvt1.com`, `dl.google.com` | Widevine component updater, browser process only | confirm in P1 |
 
-The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, no inline script or style, no frames.
+The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, `media-src 'self' blob:` plus the table's media hosts (a preview or plain asset plays from an https `src`), no inline script or style, no frames.
 
 The hidden player's requests to `api.music.apple.com`, `amp-api.music.apple.com` and `*.itunes.apple.com` are sent with the web player's
 `Origin` and `Referer` (`https://music.apple.com`), which Apple requires for its token, and the answers are made readable for the
@@ -136,7 +141,7 @@ The web player's token is read in a second session, `apple-token`. It is in memo
 ## Windows
 
 - Player: hidden, sandboxed, context isolated, no Node, no devtools, preload exposes `send(event)` and `onCommand(cb)` only. IPC senders are checked against the player frame.
-- `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed with no preload and shares the player session. It may only navigate to auth hosts.
+- `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed, shares the player session, and uses `popup-preload.js` only (it sets the `ac` sessionStorage key on Apple's authorize page and exposes nothing). It may only navigate to auth hosts.
 - The player may only navigate to its own pages. Permissions: only `mediaKeySystem` for the player page.
 - Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
 - The sign-in popup is brought to the front and flashes the taskbar until it has focus.
