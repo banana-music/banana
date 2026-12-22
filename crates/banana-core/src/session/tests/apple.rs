@@ -465,3 +465,18 @@ fn no_apple_title_reaches_the_page_after_its_account_is_gone() {
         }
     }
 }
+
+/// A notice speaks of removed songs only when there were some.
+#[test]
+fn the_notice_names_removed_songs_only_when_there_were_some() {
+    for reason in [
+        WipeReason::SignOut,
+        WipeReason::AccountChanged,
+        WipeReason::AccountUnmatched,
+    ] {
+        for removed in [0, 1] {
+            let text = NoticeKind::AppleCleared { reason, removed }.text();
+            assert_eq!(text.contains("removed from your queue"), removed > 0);
+        }
+    }
+}

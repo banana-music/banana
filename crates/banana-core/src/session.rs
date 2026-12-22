@@ -80,6 +80,8 @@ pub enum Command {
         track: TrackMeta,
         origin: Origin,
     },
+    /// Only PC collections come here. Before an Apple one may, `take_apple` has to drop its name as well: the lane and the rows
+    /// that stay keep their source.
     StartCollection {
         source: SourceRef,
         tracks: Vec<TrackMeta>,

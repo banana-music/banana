@@ -154,8 +154,11 @@ impl NoticeKind {
                 (WipeReason::SignOut, 0) => "Signed out of Apple Music.",
                 (WipeReason::SignOut, _) =>
                     "Signed out of Apple Music. Its songs were removed from your queue.",
+                (WipeReason::AccountChanged, 0) => "A different Apple Music account signed in.",
                 (WipeReason::AccountChanged, _) =>
                     "A different Apple Music account signed in. The earlier account's songs were removed from your queue.",
+                (WipeReason::AccountUnmatched, 0) =>
+                    "Banana could not confirm this is the same Apple Music account.",
                 (WipeReason::AccountUnmatched, _) =>
                     "Banana could not confirm this is the same Apple Music account, so the earlier Apple songs were removed from your queue.",
             }.into(),

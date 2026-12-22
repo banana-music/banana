@@ -210,11 +210,32 @@ impl Session {
                 | Command::PlayNextRun { track, .. }
                 | Command::AddToEnd { track }
                 | Command::AppendArtistTrack { track }
+                | Command::QueueSoundCloud { track, .. }
                 | Command::PlayNow { track, .. } => is_apple(track),
                 Command::InsertBefore { tracks, .. } | Command::StartCollection { tracks, .. } => {
                     tracks.iter().any(is_apple)
                 }
-                _ => false,
+                // Named one by one, so a new command that adds songs has to be decided here. The pending question holds no
+                // Apple song by now: take_apple dropped it.
+                Command::ResolveKeepQueue { .. }
+                | Command::ClearQueue
+                | Command::Move { .. }
+                | Command::MoveTo { .. }
+                | Command::Remove { .. }
+                | Command::RemoveMany { .. }
+                | Command::Jump { .. }
+                | Command::Next
+                | Command::Previous
+                | Command::TogglePlay
+                | Command::SeekPreview { .. }
+                | Command::SeekCommit { .. }
+                | Command::SeekCancel
+                | Command::SetShuffle { .. }
+                | Command::SetRepeat { .. }
+                | Command::Undo { .. }
+                | Command::RetryEntry { .. }
+                | Command::SkipUnavailable { .. }
+                | Command::SetVolume { .. } => false,
             }
     }
 }
