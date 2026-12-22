@@ -132,6 +132,88 @@ fn groups_names_case_insensitively_and_orders_collections_by_file_name() {
 }
 
 #[test]
+fn album_added_is_the_newest_file_date() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    let old = music.join("01.wav");
+    let new = music.join("02.wav");
+    for (path, title) in [(&old, "Old"), (&new, "New")] {
+        synth::write_tagged_tone_wav(
+            path,
+            8000,
+            1.0,
+            440.0,
+            Some(title),
+            Some("An Artist"),
+            Some("An Album"),
+        )
+        .unwrap();
+    }
+    let stamp = |path: &Path, secs: u64| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    stamp(&old, 1_793_664_000); // 2026-11-03 UTC
+    stamp(&new, 1_796_860_800); // 2026-12-10 UTC
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let result = scan(
+        std::slice::from_ref(&music),
+        &ScanCache::default(),
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(result.library.albums.len(), 1);
+    let album = &result.library.albums[0];
+    assert_eq!(
+        album.released, "",
+        "the file date must not replace the release tag"
+    );
+    assert_eq!(
+        album.added, "2026-12-10",
+        "the album date is its newest file date"
+    );
+    // A cache built from this scan carries the same date without opening the files again.
+    assert_eq!(
+        result
+            .cache
+            .snapshot(std::slice::from_ref(&music), &art)
+            .unwrap()
+            .0,
+        result.library
+    );
+    // A newer file in the same album moves the date forward on the next scan.
+    stamp(&old, 1_797_292_800); // 2026-12-15 UTC
+    let updated = scan(
+        std::slice::from_ref(&music),
+        &result.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(updated.library.albums[0].added, "2026-12-15");
+}
+
+#[test]
+fn file_dates_are_utc_calendar_dates_and_unreadable_ones_are_empty() {
+    let at = |secs| Some(std::time::UNIX_EPOCH + Duration::from_secs(secs));
+    assert_eq!(crate::snapshot::file_date(None), "");
+    assert_eq!(
+        crate::snapshot::file_date(Some(std::time::UNIX_EPOCH - Duration::from_secs(1))),
+        ""
+    );
+    assert_eq!(crate::snapshot::file_date(at(0)), "1970-01-01");
+    assert_eq!(crate::snapshot::file_date(at(1_796_860_800)), "2026-12-10");
+    assert_eq!(crate::snapshot::file_date(at(253_402_300_800)), "");
+}
+
+#[test]
 fn cache_round_trip_reuses_unchanged_records_and_discards_bad_files() {
     let temp = TempDir::new();
     let music = temp.0.join("music");
