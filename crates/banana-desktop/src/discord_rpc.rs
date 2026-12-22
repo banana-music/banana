@@ -749,18 +749,20 @@ impl Pace {
     }
 }
 
-/// Waits for a free slot unless the card is about to be cleared anyway: false when Banana is quitting or Discord was
-/// turned off meanwhile.
-fn wait_for_slot(shared: &(Mutex<SharedState>, Condvar), pace: &mut Pace) -> bool {
+/// Waits for a free slot unless the frame is not wanted any more: false when Banana is quitting, Discord was turned off,
+/// or the wait outlived the card, which `version` names.
+fn wait_for_slot(shared: &(Mutex<SharedState>, Condvar), pace: &mut Pace, version: u64) -> bool {
     let (lock, cv) = shared;
     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut waited = false;
     loop {
-        if state.stop || !state.enabled {
+        if state.stop || !state.enabled || (waited && state.version != version) {
             return false;
         }
         let Some(wait) = pace.wait(Instant::now()) else {
             return true;
         };
+        waited = true;
         state = cv
             .wait_timeout_while(state, wait, |s| !s.stop && s.enabled)
             .unwrap_or_else(|e| e.into_inner())
@@ -770,7 +772,8 @@ fn wait_for_slot(shared: &(Mutex<SharedState>, Condvar), pace: &mut Pace) -> boo
 
 /// Shows `track`, or nothing. Discord refuses a whole card for one picture or button it does not accept, so the song and
 /// the artist alone are tried next. When it refuses those too, the card is cleared, so an earlier song never stays up, and
-/// the error makes the worker connect and try again after the usual wait.
+/// the error makes the worker connect and try again after the usual wait. `false` when `slot` stopped it before Discord
+/// took any form, so what was asked for is not on the card.
 fn send_activity(
     pipe: &mut (impl Read + Write),
     track: Option<&PresenceTrack>,
@@ -778,14 +781,17 @@ fn send_activity(
     now_unix: u64,
     // Asked before every frame; false stops without sending it.
     slot: &mut dyn FnMut() -> bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let mut payload = |track| {
         let payload = activity_payload(track, std::process::id(), *request, now_unix);
         *request = request.wrapping_add(1);
         payload
     };
-    if !slot() || send_payload(pipe, &payload(track))? {
-        return Ok(());
+    if !slot() {
+        return Ok(false);
+    }
+    if send_payload(pipe, &payload(track))? {
+        return Ok(true);
     }
     if track.is_some() {
         let mut plain = payload(track);
@@ -793,12 +799,16 @@ fn send_activity(
             card.remove("assets");
             card.remove("buttons");
         }
-        if !slot() || send_payload(pipe, &plain)? {
-            return Ok(());
+        if !slot() {
+            return Ok(false);
         }
-        if slot() {
-            send_payload(pipe, &payload(None))?;
+        if send_payload(pipe, &plain)? {
+            return Ok(true);
         }
+        if !slot() {
+            return Ok(false);
+        }
+        send_payload(pipe, &payload(None))?;
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidData,
@@ -990,7 +1000,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 
     loop {
         let now_unix = unix_now_ms();
-        let (enabled, track, stop) = {
+        let (enabled, track, stop, version) = {
             let (lock, cv) = &*shared;
             let mut state = match lock.lock() {
                 Ok(guard) => guard,
@@ -1028,7 +1038,12 @@ fn run_worker<P: Read + Write + Send + 'static>(
                     .wait_while(state, |s| !s.stop && s.version == seen)
                     .unwrap_or_else(|e| e.into_inner());
             }
-            (state.enabled, state.current_track(), state.stop)
+            (
+                state.enabled,
+                state.current_track(),
+                state.stop,
+                state.version,
+            )
         };
 
         if !enabled || stop {
@@ -1092,23 +1107,28 @@ fn run_worker<P: Read + Write + Send + 'static>(
 
         if let Some(handle) = pipe.as_mut() {
             let mut slot = || {
-                let free = wait_for_slot(&shared, &mut pace);
+                let free = wait_for_slot(&shared, &mut pace, version);
                 if free {
                     pace.note(Instant::now());
                 }
                 free
             };
-            if send_activity(handle, track.as_ref(), &mut request, send_unix, &mut slot).is_ok() {
-                last_sent_start = track.as_ref().and_then(|track| start_ms(track, send_unix));
-                last_sent = track;
-                sent_once = true;
-            } else {
-                // Pipe closed or errored, or every form refused: drop quietly and reconnect lazily later.
-                pipe = None;
-                last_sent = None;
-                last_sent_start = None;
-                sent_once = false;
-                next_connect = Instant::now() + reconnect_interval;
+            match send_activity(handle, track.as_ref(), &mut request, send_unix, &mut slot) {
+                Ok(true) => {
+                    last_sent_start = track.as_ref().and_then(|track| start_ms(track, send_unix));
+                    last_sent = track;
+                    sent_once = true;
+                }
+                // Given up before Discord took it: the next turn looks at the newest state.
+                Ok(false) => {}
+                Err(_) => {
+                    // Pipe closed or errored, or every form refused: drop quietly and reconnect lazily later.
+                    pipe = None;
+                    last_sent = None;
+                    last_sent_start = None;
+                    sent_once = false;
+                    next_connect = Instant::now() + reconnect_interval;
+                }
             }
         }
     }
@@ -2258,6 +2278,51 @@ mod tests {
         let held = next();
         let start = held["timestamps"]["start"].as_u64().expect("a start time");
         assert!(start.abs_diff(started) < 500, "{start} vs {started}");
+        drop(presence);
+    }
+
+    #[test]
+    fn a_refused_cards_second_try_is_dropped_when_the_song_changes_while_it_waits() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, updates) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut pipe, _) = listener.accept().expect("accept");
+            read_frame(&mut pipe).expect("handshake");
+            let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
+                .expect("encode ready");
+            pipe.write_all(&ready).expect("write ready");
+            while let Ok((_, message)) = read_frame(&mut pipe) {
+                let activity = message["args"]["activity"].clone();
+                let evt = (activity["details"] == "Song 5").then_some("ERROR");
+                let ack = encode_frame(
+                    OP_FRAME,
+                    &json!({"cmd": "SET_ACTIVITY", "evt": evt, "nonce": message["nonce"]}),
+                )
+                .expect("encode ack");
+                if pipe.write_all(&ack).is_err() || tx.send(activity).is_err() {
+                    break;
+                }
+            }
+        });
+        let presence = DiscordPresence::start_paced(
+            Some("1234567890".into()),
+            Box::new(move || std::net::TcpStream::connect(addr).ok()),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+        );
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(10))
+                .expect("update")
+        };
+        // The fifth card takes the last slot and is refused, so its second try has to wait.
+        for number in 1..=5 {
+            presence.update(true, Some(numbered(number)));
+            assert_eq!(next()["details"], format!("Song {number}"));
+        }
+        presence.update(true, Some(numbered(6)));
+        assert_eq!(next()["details"], "Song 6");
         drop(presence);
     }
 
