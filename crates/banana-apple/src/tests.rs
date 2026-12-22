@@ -4023,3 +4023,115 @@ fn a_try_that_works_gives_the_restarts_back_once() {
         }
     }
 }
+
+/// Ticks every half second from `from` to `to`, as the supervisor does or more often. Says when it asked and when it gave up.
+fn watch(m: &mut Machine, from: u64, to: u64) -> (Vec<u64>, Option<u64>) {
+    let mut asked = Vec::new();
+    for half in from * 2 + 1..=to * 2 {
+        let now = Duration::from_millis(half * 500);
+        let a = m.step(now, Input::Tick);
+        if has(&a, |x| matches!(x, Action::Send(Command::GetState))) {
+            asked.push(now.as_secs());
+        }
+        if kills(&a) {
+            return (asked, Some(now.as_secs()));
+        }
+    }
+    (asked, None)
+}
+
+#[test]
+fn a_player_that_stops_answering_while_music_plays_is_replaced() {
+    let mut m = machine_with_target(true);
+    // The last word of the helper came at 12 s.
+    assert_eq!(watch(&mut m, 12, 200), (vec![32, 42, 52], Some(62)));
+    assert_eq!(m.status(), Status::Recovering);
+    assert_eq!(m.restarts(), 1);
+    let at = m.next_deadline(secs(62)).expect("backoff");
+    assert!(spawns(&m.step(at, Input::Tick)));
+    m.step(at, Input::Spawned);
+    let a = reconfigure(&mut m, at + secs(3));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(at + secs(5), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"], "the music goes on");
+}
+
+/// Without a network the song stands still and nothing arrives by itself, but the page still answers.
+#[test]
+fn a_player_that_answers_is_kept_however_long_the_network_is_away() {
+    let mut m = machine_with_target(true);
+    let mut from = 12;
+    for _ in 0..100 {
+        let (asked, lost) = watch(&mut m, from, from + 25);
+        assert_eq!((asked, lost), (vec![from + 20], None));
+        from += 25;
+        m.step(secs(from), Input::Event(playback(Playback::Stalled)));
+    }
+    // An answer to the last question is early enough.
+    assert_eq!(watch(&mut m, from, from + 49).1, None);
+    m.step(secs(from + 49), Input::Event(playback(Playback::Stalled)));
+    assert_eq!(watch(&mut m, from + 49, from + 60), (vec![], None));
+}
+
+#[test]
+fn a_player_that_should_not_play_is_never_asked() {
+    let mut m = machine_with_target(false);
+    assert_eq!(watch(&mut m, 12, 5_000), (vec![], None));
+    // The next play starts the silence over, it does not count the quiet time before.
+    set_target(&mut m, secs(5_000), Some(target("b", 30.5, true)));
+    assert_eq!(watch(&mut m, 5_000, 5_019), (vec![], None));
+}
+
+/// The clock runs on while the computer sleeps. The helper slept as well, so it gets its full time again.
+#[test]
+fn sleep_is_not_silence() {
+    let mut m = machine_with_target(true);
+    assert_eq!(watch(&mut m, 12, 53), (vec![32, 42, 52], None));
+    assert!(!kills(&m.step(secs(4_000), Input::Tick)));
+    assert_eq!(
+        watch(&mut m, 4_000, 4_049),
+        (vec![4_020, 4_030, 4_040], None)
+    );
+    m.step(secs(4_049), Input::Event(time_at(31.0)));
+    assert_eq!(watch(&mut m, 4_049, 4_068), (vec![], None));
+}
+
+fn quick_to_ask() -> Policy {
+    Policy {
+        silence: Duration::from_millis(600),
+        answer_within: Duration::from_millis(500),
+        ..quick()
+    }
+}
+
+#[test]
+fn a_hung_helper_process_is_replaced_and_plays_on() {
+    let sb = Sandbox::new("hang-once");
+    let handle = start_unchecked(sb.config(quick_to_ask()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .set_restore_target(Some(target("b", 30.5, true)))
+        .expect("target");
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("play"));
+    assert_eq!(sb.runs(), 2);
+    assert_eq!(
+        handle.diagnostics(),
+        ["helper: no answer while music should play, replaced"]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_helper_process_that_answers_is_kept() {
+    let sb = Sandbox::new("answers-state");
+    let handle = start_unchecked(sb.config(quick_to_ask()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .set_restore_target(Some(target("b", 30.5, true)))
+        .expect("target");
+    eventually(|| sb.read("received.log").matches("getState").count() >= 4);
+    assert_eq!(handle.processes_started(), 1);
+    handle.shutdown();
+}

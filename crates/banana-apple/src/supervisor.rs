@@ -885,6 +885,7 @@ impl<T: TokenSource> Core<T> {
                         }
                         queue.push_back(Input::Exited(None));
                     }
+                    Action::Note(line) => self.record_diagnostics(vec![line.to_owned()]),
                     Action::Status(s) => {
                         if s != Status::Ready {
                             // A new helper run or page starts with an empty command queue and no play waiting for volume.

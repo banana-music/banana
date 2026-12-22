@@ -57,3 +57,21 @@ test('at most 32 player commands wait; the next one is answered busy and not run
   await t.ctl.handleCommand({ id: 1001, op: 'pause', payload: {} });
   assert.equal(log.at(-1), 'pause:start');
 });
+
+test('getState is answered while a play and an API read wait for the network', async () => {
+  // The host tells a hung page from a slow network by this answer, so nothing that waits may hold it back.
+  const never = new Promise(() => {});
+  const t = setup({
+    playbackState: 9,
+    play: () => never,
+    api: { music: () => never },
+  });
+  await configure(t.ctl);
+  t.ctl.handleCommand({ id: 2, op: 'play', payload: {} });
+  t.ctl.handleCommand({ id: 3, op: 'apiRequest', payload: { path: '/v1/me/storefront', params: {} } });
+  await flush();
+  t.sent.length = 0;
+  await t.ctl.handleCommand({ id: 4, op: 'getState', payload: {} });
+  assert.deepEqual(t.sent.map((e) => e.op), ['authStatus', 'state', 'nowPlaying', 'queue', 'time']);
+  assert.equal(t.sent[1].payload.playback, 'stalled');
+});
