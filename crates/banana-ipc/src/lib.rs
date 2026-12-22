@@ -550,6 +550,14 @@ pub enum IpcError {
     AppleBusy,
 }
 
+/// Where an online lyrics lookup stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricsOnline {
+    Searching,
+    Unreachable,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
@@ -584,10 +592,13 @@ pub enum Outbound {
     /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
     /// not hear).
     AudioLevels(Option<banana_core::sound::AudioLevels>),
-    /// The answer to `requestLyrics`: the lyrics of that queue entry, or null when Banana has none for it.
+    /// The answer to `requestLyrics`: the lyrics of that queue entry, or null when Banana has none for it. `online` says
+    /// that a lookup is still running (a second answer follows) or that LRCLIB could not be reached.
     Lyrics {
         entry: banana_core::ids::EntryId,
         lyrics: Option<banana_core::lyrics::Lyrics>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        online: Option<LyricsOnline>,
     },
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),

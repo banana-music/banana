@@ -18,6 +18,7 @@
 .lyr-plain{margin:0;padding:3px 8px;flex:none;overflow-wrap:anywhere;color:var(--text)}
 .lyr-blank{height:16px}
 .lyr-msg{margin:0;padding:8px;color:var(--text2)}
+.lyr-from{margin:0;padding:8px;flex:none;font-size:12px;color:var(--text2)}
 
 /* The panel: everything under the header, edge to edge. */
 .np .nplyrics{flex:1;min-height:0;display:flex;flex-direction:column;margin:0 -23px 0 -24px}
@@ -44,6 +45,7 @@
 .lyrics-fs .lyr-line.is-now{color:#FFFFFF}
 .lyrics-fs .lyr-line:focus-visible,.lyrics-fs:focus-visible{outline-color:var(--accent)}
 .lyrics-fs .lyr-plain{padding:4px 12px;font-size:clamp(17px,3cqi,24px);line-height:1.5;color:rgba(255,255,255,.92)}
+.lyrics-fs .lyr-from{padding:4px 12px;color:rgba(255,255,255,.6)}
 .lyrics-fs .lyr-msg{margin:auto;font-size:18px;color:rgba(255,255,255,.72)}
 .lyrics-fs:has(>.lyr-msg){display:flex}
 @container fsmain (min-width:820px){

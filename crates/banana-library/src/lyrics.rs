@@ -2,10 +2,10 @@
 //! beat plain ones; between equals the file beside the song wins. Nothing is ever written.
 
 use crate::media;
-use banana_core::lyrics::{self, Lyrics, LyricsSource, LyricsText, MAX_LYRICS_BYTES};
+use banana_core::lyrics::{self, Lyrics, LyricsSource, LyricsText, MAX_LYRICS_BYTES, SongNames};
 use lofty::{
     config::{ParseOptions, ParsingMode},
-    file::{AudioFile, FileType, TaggedFileExt},
+    file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
     flac::FlacFile,
     id3::v2::{Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat},
     iff::{aiff::AiffFile, wav::WavFile},
@@ -40,6 +40,22 @@ pub fn read_lyrics(path: &Path) -> Option<Lyrics> {
     }
 }
 
+/// The title, artist and album the song's own tags give, or None without both a title and an artist. A file name
+/// standing in for a title is never sent anywhere.
+pub fn read_names(path: &Path) -> Option<SongNames> {
+    catch_unwind(|| {
+        let (_, tagged, _) = probe(path)?;
+        let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+        let name = |key| media::field(tag, key).map(|text| text.as_str().to_owned());
+        Some(SongNames {
+            title: name(ItemKey::TrackTitle)?,
+            artist: name(ItemKey::TrackArtist)?,
+            album: name(ItemKey::AlbumTitle),
+        })
+    })
+    .unwrap_or_default()
+}
+
 /// `song.lrc` beside `song.flac`. A link, a hidden file and a file over the size cap are left alone.
 fn sidecar(path: &Path) -> Option<LyricsText> {
     let beside = path.with_extension("lrc");
@@ -57,9 +73,8 @@ fn sidecar(path: &Path) -> Option<LyricsText> {
     lyrics::parse(&lyrics::decode(&bytes))
 }
 
-/// The best lyrics in the song's own tags.
-fn embedded(path: &Path) -> Option<LyricsText> {
-    // The same limits and strictness as the scan that listed the song.
+/// The song's tags, read with the same limits and strictness as the scan that listed it.
+fn probe(path: &Path) -> Option<(File, TaggedFile, ParseOptions)> {
     media::configure_tags();
     let mut file = media::open_media(path).ok()?;
     media::check_id3_size(&mut file).ok()?;
@@ -73,6 +88,12 @@ fn embedded(path: &Path) -> Option<LyricsText> {
         .options(options)
         .read()
         .ok()?;
+    Some((file, tagged, options))
+}
+
+/// The best lyrics in the song's own tags.
+fn embedded(path: &Path) -> Option<LyricsText> {
+    let (mut file, tagged, options) = probe(path)?;
     let mut plain = None;
     // Two fields the generic tags leave out: ID3v2's timed lyrics frame and a common Vorbis comment.
     if let Some(text) = format_specific(&mut file, tagged.file_type(), options) {

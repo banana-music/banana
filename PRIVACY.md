@@ -1,6 +1,6 @@
 # Banana Privacy Policy
 
-Last updated: December 21, 2026
+Last updated: December 22, 2026
 
 This policy explains what the Banana app does with information. It describes the Banana source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
 
@@ -16,8 +16,8 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 - Banana runs on your device and has no Banana servers or accounts that collect data. It has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. Its window also uses browser web storage while it runs.
-- Banana talks to other services only for features you use. The main ones are Apple for Apple Music when its helper is installed, SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an add-on you installed.
-- Discord sharing is off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
+- Banana talks to other services only for features you use. The main ones are Apple for Apple Music when its helper is installed, SoundCloud for public links and artwork, LRCLIB for lyrics if you turn them on, GitHub for optional add-ons, and services you reach through an add-on you installed.
+- Discord sharing and online lyrics are off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
 
@@ -25,7 +25,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 
 | File or folder | What it holds |
 | --- | --- |
-| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord switch and whether the first-run tour was dismissed. |
+| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord and online lyrics switches and whether the first-run tour was dismissed. |
 | `library.json` | The music folder paths you added, up to 16. |
 | `library-cache.json` | A scan cache: file paths, file sizes and modification times, tags read from your files (title, album, artist, genre, release date, track and disc numbers, duration), cover references and counts of skipped files. |
 | `art\` | Cached cover images taken from your files or their folders. Banana does not look up local covers online. The cache is capped at about 512 MB. |
@@ -52,6 +52,12 @@ Banana only reads your music files. It does not edit them.
 ### Windows media controls
 
 Banana passes the current track's title, artist, album, duration and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them. Banana makes no internet request for this.
+
+### Online lyrics (LRCLIB)
+
+**Find lyrics online** in Settings is off by default. When it is on and lyrics are open, Banana asks [LRCLIB](https://lrclib.net) about the song that is playing if it has no lyrics of its own. It does so after about two seconds of playback and sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
+
+Banana does not send file paths or file names, and does not look up a local file whose tags lack a title or an artist. It does not look up a SoundCloud set, and private SoundCloud links cannot be added to Banana. Lyrics from LRCLIB are kept in memory until Banana closes. They are not written to disk or to the log. LRCLIB's handling of requests is its own; Banana does not control it.
 
 ## How to delete this information
 

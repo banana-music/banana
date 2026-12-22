@@ -168,8 +168,8 @@ mod wave5_local {
             text: parse("words of my own").unwrap(),
         };
         assert!(matches!(
-            router.finish_lyrics(first, Some(lyrics.clone())).as_slice(),
-            [Outbound::Lyrics { entry, lyrics: Some(_) }] if *entry == first
+            router.finish_lyrics(first, Some(lyrics.clone()), None).as_slice(),
+            [Outbound::Lyrics { entry, lyrics: Some(_), online: None }] if *entry == first
         ));
         // An answer that arrives after the song changed goes nowhere.
         ui(
@@ -178,7 +178,119 @@ mod wave5_local {
             json!({"track": play(1), "origin": "pick"}),
         );
         assert_ne!(current(&router), first);
-        assert!(router.finish_lyrics(first, Some(lyrics)).is_empty());
+        assert!(router.finish_lyrics(first, Some(lyrics), None).is_empty());
+    }
+
+    /// A local song playing, with the listener's online lyrics switch as given, and no lyrics in its file.
+    fn playing_without_lyrics(online: bool) -> (Router, banana_core::ids::EntryId) {
+        let mut router = Router::with_local(fake(), catalog(3, "Tide"));
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "onlineLyrics", "value": online}),
+        );
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(0), "origin": "pick"}),
+        );
+        let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = router.snapshot()
+        else {
+            panic!("a current song");
+        };
+        (router, view.entry.id)
+    }
+
+    fn names() -> Option<banana_core::lyrics::SongNames> {
+        Some(banana_core::lyrics::SongNames {
+            title: "Paper Boats".into(),
+            artist: "The Test Kettles".into(),
+            album: Some("Unknown Album".into()),
+        })
+    }
+
+    fn said(messages: &[Outbound]) -> Option<Option<banana_ipc::LyricsOnline>> {
+        match messages {
+            [Outbound::Lyrics { online, .. }] => Some(*online),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_song_is_looked_up_once_it_has_played_for_two_seconds() {
+        use banana_ipc::LyricsOnline;
+        let (mut router, entry) = playing_without_lyrics(true);
+        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        router.take_lyrics_request().expect("its own file first");
+        let waiting = router.finish_lyrics(entry, None, names());
+        assert_eq!(said(&waiting), Some(Some(LyricsOnline::Searching)));
+        router.tick(10_000);
+        router.tick(11_999);
+        assert!(router.take_online_lyrics_request().is_none());
+        // Asking again meanwhile starts nothing new.
+        let again = ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        assert_eq!(said(&again), Some(Some(LyricsOnline::Searching)));
+        assert!(router.take_lyrics_request().is_none());
+        router.tick(12_000);
+        let request = router.take_online_lyrics_request().expect("due");
+        assert_eq!(
+            (request.entry, request.duration_secs, request.names.album),
+            (entry, 120, None)
+        );
+        assert!(router.take_online_lyrics_request().is_none());
+        let failed = router.finish_online_lyrics(entry, Err(()));
+        assert_eq!(said(&failed), Some(Some(LyricsOnline::Unreachable)));
+        assert!(router.finish_online_lyrics(entry, Ok(None)).is_empty());
+    }
+
+    #[test]
+    fn a_skipped_song_and_a_late_answer_go_nowhere() {
+        let (mut router, entry) = playing_without_lyrics(true);
+        router.finish_lyrics(entry, None, names());
+        router.tick(0);
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(1), "origin": "pick"}),
+        );
+        router.tick(5_000);
+        assert!(router.take_online_lyrics_request().is_none());
+
+        let (mut router, entry) = playing_without_lyrics(true);
+        router.finish_lyrics(entry, None, names());
+        router.tick(0);
+        router.tick(2_000);
+        router.take_online_lyrics_request().expect("due");
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(1), "origin": "pick"}),
+        );
+        assert!(router.finish_online_lyrics(entry, Ok(None)).is_empty());
+    }
+
+    #[test]
+    fn nothing_is_looked_up_with_the_switch_off_or_without_names() {
+        let (mut router, entry) = playing_without_lyrics(false);
+        assert_eq!(
+            said(&router.finish_lyrics(entry, None, names())),
+            Some(None)
+        );
+        let (mut router, entry) = playing_without_lyrics(true);
+        assert_eq!(said(&router.finish_lyrics(entry, None, None)), Some(None));
+        // Turning the switch off forgets a lookup that has not been sent.
+        router.finish_lyrics(entry, None, names());
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "onlineLyrics", "value": false}),
+        );
+        router.tick(0);
+        router.tick(5_000);
+        assert!(router.take_online_lyrics_request().is_none());
     }
 
     #[test]
@@ -201,7 +313,7 @@ mod wave5_local {
             source: LyricsSource::File,
             text: LyricsText::Plain(vec!["\"made up\" ".repeat(40); 2_000]),
         };
-        let reply = router.finish_lyrics(view.entry.id, Some(long));
+        let reply = router.finish_lyrics(view.entry.id, Some(long), None);
         let [
             message @ Outbound::Lyrics {
                 lyrics: Some(sent), ..
@@ -2251,6 +2363,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
                                 "memberName": "song", "whenPaused": "show", "cover": true,
                                 "bananaButton": true, "songButton": true, "openSongIn": "match"},
+                "onlineLyrics": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],

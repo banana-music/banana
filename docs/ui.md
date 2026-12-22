@@ -36,7 +36,7 @@ With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to 
 
 The page asks the app once per queue entry, and only while a view is open. Each view keeps one element, so a redraw of the panel does not lose its scroll position or focus. Synced lyrics follow the playback clock, and clicking a line seeks to it. Scrolling by hand stops the following for a few seconds. With Reduce motion on, the view jumps instead of gliding.
 
-Only local songs have lyrics so far. They come from the file's tags or a `.lrc` file with the same name beside it.
+A local song's lyrics come from the file's tags or a `.lrc` file with the same name beside it. With **Find lyrics online** on (Settings, Playback; off by default) other songs are looked up on LRCLIB. The view says while it is looking and when LRCLIB cannot be reached, and credits LRCLIB under lyrics from there.
 
 ## Talking to the host
 

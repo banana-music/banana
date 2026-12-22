@@ -1,7 +1,10 @@
 //! Reads a song's lyrics on a thread of its own, so a slow disk never holds up the core thread. Only the newest
 //! request matters: the ones that pile up behind a read are dropped.
 
-use banana_core::{ids::EntryId, lyrics::Lyrics};
+use banana_core::{
+    ids::EntryId,
+    lyrics::{Lyrics, SongNames},
+};
 use std::{
     io,
     panic::{self, AssertUnwindSafe},
@@ -18,7 +21,7 @@ impl LyricsWorker {
     /// `report` runs on the worker thread. It returns false when nobody listens any more, which ends the worker.
     /// Dropping the worker ends it too.
     pub fn spawn(
-        report: impl Fn(EntryId, Option<Lyrics>) -> bool + Send + 'static,
+        report: impl Fn(EntryId, Option<Lyrics>, Option<SongNames>) -> bool + Send + 'static,
     ) -> io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<(EntryId, PathBuf)>();
         thread::Builder::new()
@@ -33,7 +36,12 @@ impl LyricsWorker {
                         banana_library::read_lyrics(&path)
                     }))
                     .unwrap_or_default();
-                    if !report(entry, lyrics) {
+                    // Only a song with none of its own may be looked up online, so only then are its names read.
+                    let names = lyrics
+                        .is_none()
+                        .then(|| banana_library::read_names(&path))
+                        .flatten();
+                    if !report(entry, lyrics, names) {
                         break;
                     }
                 }

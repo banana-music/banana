@@ -3,7 +3,7 @@ use banana_audio::PathResolver;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
     ids::{EntryId, TrackIdentity},
-    lyrics::Lyrics,
+    lyrics::{Lyrics, SongNames},
     session::ResumeState,
 };
 use banana_host::{
@@ -39,6 +39,7 @@ use crate::{
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
     lyrics_worker::LyricsWorker,
+    online_lyrics::{OnlineLyrics, Outcome},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -157,6 +158,12 @@ pub enum CoreMsg {
     Lyrics {
         entry: EntryId,
         lyrics: Option<Lyrics>,
+        names: Option<SongNames>,
+    },
+    /// From the LRCLIB worker: how the lookup for a queue entry ended.
+    OnlineLyrics {
+        entry: banana_core::ids::EntryId,
+        outcome: Outcome,
     },
     /// From the Apple worker.
     Apple(AppleEvent),
@@ -806,8 +813,21 @@ fn run(
     // live slice: take_wiped
     // Lyrics come from the files of the local library, so there is a reader only when there is one.
     let lyrics_reader = scan_tx.clone().and_then(|tx| {
-        LyricsWorker::spawn(move |entry, lyrics| tx.send(CoreMsg::Lyrics { entry, lyrics }).is_ok())
-            .ok()
+        LyricsWorker::spawn(move |entry, lyrics, names| {
+            tx.send(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            })
+            .is_ok()
+        })
+        .ok()
+    });
+    let online_lyrics = scan_tx.clone().and_then(|tx| {
+        OnlineLyrics::spawn(move |entry, outcome| {
+            tx.send(CoreMsg::OnlineLyrics { entry, outcome }).is_ok()
+        })
+        .ok()
     });
     let mut library = match (library, scan_tx) {
         (Some(setup), Some(tx)) => {
@@ -1039,8 +1059,17 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::Lyrics { entry, lyrics }) => {
-                if !deliver(&mut sink, router.finish_lyrics(entry, lyrics)) {
+            Ok(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            }) => {
+                if !deliver(&mut sink, router.finish_lyrics(entry, lyrics, names)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => {
+                if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
                     break;
                 }
             }
@@ -1176,7 +1205,26 @@ fn run(
             match (path, &lyrics_reader) {
                 (Some(path), Some(reader)) => reader.read(request.entry, path),
                 _ => {
-                    if !deliver(&mut sink, router.finish_lyrics(request.entry, None)) {
+                    if !deliver(&mut sink, router.finish_lyrics(request.entry, None, None)) {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(request) = router.take_online_lyrics_request() {
+            let entry = request.entry;
+            match &online_lyrics {
+                Some(worker) => worker.find(
+                    entry,
+                    banana_api::lrclib::Song {
+                        title: request.names.title,
+                        artist: request.names.artist,
+                        album: request.names.album,
+                        duration_secs: request.duration_secs,
+                    },
+                ),
+                None => {
+                    if !deliver(&mut sink, router.finish_online_lyrics(entry, Err(()))) {
                         break;
                     }
                 }

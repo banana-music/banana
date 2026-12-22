@@ -55,9 +55,11 @@ The add-on operations (`providerSearch`, `providerSearchCatalog`, `providerArtis
 
 ## Lyrics
 
-`requestLyrics {entry}` asks for the lyrics of the queue entry that is playing. A request for any other entry is dropped. The answer is `lyrics {entry, lyrics}`, where `lyrics` is null when Banana has none. Otherwise it names its source and holds either `synced`, a list of `{atMs, text}`, or `plain`, a list of lines.
+`requestLyrics {entry}` asks for the lyrics of the queue entry that is playing. A request for any other entry is dropped. The answer is `lyrics {entry, lyrics, online?}`, where `lyrics` is null when Banana has none. Otherwise it names its source (`file`, `tags` or `lrclib`) and holds either `synced`, a list of `{atMs, text}`, or `plain`, a list of lines.
 
 For a local song the app reads the lyrics on a thread of their own, from the file's tags or a `.lrc` file beside it. Synced lyrics win over plain ones. Banana never writes to either file. The limits (file size, line count and line length) are constants in `crates/banana-core/src/lyrics.rs`.
+
+With the `onlineLyrics` setting on, a song with no lyrics of its own is looked up on LRCLIB (`GET https://lrclib.net/api/get`, `crates/banana-api/src/lrclib.rs`). The first answer then carries `online: "searching"` and no lyrics. The request goes out once the song has played for two seconds, and a second `lyrics` message follows if the entry is still current. `online: "unreachable"` means LRCLIB could not be asked, including while it has asked Banana to wait. A local file is looked up only when its tags name both a title and an artist.
 
 ## Playlist genres
 

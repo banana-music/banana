@@ -4,7 +4,7 @@ import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
-import {onLyrics} from './player/lyrics.js';
+import {lyricsSettingChanged, onLyrics} from './player/lyrics.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {H, S, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
@@ -142,6 +142,7 @@ export function onLibraryPage(p) {
 export function onSettings(p) {
  const s = cleanSettings(p); if (!s) return;
  const prev = H.settings; H.settings = s; SET.got = true;
+ if (prev && prev.onlineLyrics !== s.onlineLyrics) lyricsSettingChanged();
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();

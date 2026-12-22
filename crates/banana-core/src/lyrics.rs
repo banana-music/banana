@@ -27,6 +27,8 @@ pub enum LyricsSource {
     File,
     /// A tag inside the song file.
     Tags,
+    /// LRCLIB, when the listener turned online lyrics on.
+    Lrclib,
 }
 
 /// One line with the time it starts. An empty line is an instrumental gap.
@@ -50,6 +52,20 @@ pub struct Lyrics {
     pub source: LyricsSource,
     #[serde(flatten)]
     pub text: LyricsText,
+}
+
+/// What a song is called, for looking its lyrics up online. `Debug` prints none of it, so it cannot reach a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SongNames {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+}
+
+impl fmt::Debug for SongNames {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SongNames")
+    }
 }
 
 impl fmt::Debug for LyricLine {

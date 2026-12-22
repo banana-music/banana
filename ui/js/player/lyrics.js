@@ -16,8 +16,11 @@ export const LYRIC_LINES = 2000, LYRIC_CHARS = 500, ASKS = 3, RETRY_MS = 1500, F
 const REST = .38, BACK = [.2, .6];
 
 /* The song the lyrics belong to: the queue entry (and, for a SoundCloud set that moves between sounds, the sound). */
-const song = {key: '', entry: null, status: 'idle', data: null, asks: 0, timer: 0, version: 0};
+const song = {key: '', entry: null, status: 'idle', data: null, online: '', asks: 0, timer: 0, version: 0};
 const songKey = () => { const s = curSong(); return s && S.cur ? S.cur.key + '|' + (s.sc ? s.sc.sound || '' : '') : ''; };
+
+/* Only LRCLIB is credited under the lines; the listener's own files need no note. */
+const from = value => value.source === 'lrclib' ? {source: 'lrclib'} : {};
 
 export function cleanLyrics(value) {
  if (!value || typeof value !== 'object') return null;
@@ -25,11 +28,11 @@ export function cleanLyrics(value) {
  if (Array.isArray(value.synced)) {
   const lines = value.synced.slice(0, LYRIC_LINES).filter(l => l && Number.isFinite(l.atMs) && l.atMs >= 0)
    .map(l => ({atMs: l.atMs, text: text(l.text)})).sort((a, b) => a.atMs - b.atMs);
-  return lines.some(l => l.text) ? {synced: lines} : null;
+  return lines.some(l => l.text) ? {synced: lines, ...from(value)} : null;
  }
  if (Array.isArray(value.plain)) {
   const lines = value.plain.slice(0, LYRIC_LINES).map(text);
-  return lines.some(Boolean) ? {plain: lines} : null;
+  return lines.some(Boolean) ? {plain: lines, ...from(value)} : null;
  }
  return null;
 }
@@ -41,13 +44,15 @@ export function lineAt(lines, ms) {
  return low - 1;
 }
 
-export function lyricsHtml(status, data) {
+export function lyricsHtml(status, data, lookup = '') {
  if (status === 'idle') return '<p class="lyr-msg">Nothing playing.</p>';
- if (status === 'loading') return '';
- if (!data) return '<p class="lyr-msg" role="status">No lyrics for this song.</p>';
+ if (status === 'loading') return lookup === 'searching' ? '<p class="lyr-msg" role="status">Looking for lyrics on LRCLIB.</p>' : '';
+ if (!data) return '<p class="lyr-msg" role="status">' + (lookup === 'unreachable' ? 'Couldn\'t reach LRCLIB. Open lyrics again to retry.' : 'No lyrics for this song.') + '</p>';
+ // Inside the list, so it follows the last line and not the room left under it.
+ const credit = data.source === 'lrclib' ? '<p class="lyr-from">Lyrics from LRCLIB</p>' : '';
  if (data.synced) return '<div class="lyr-lines">' + data.synced.map((l, i) => '<button class="lyr-line' + (l.text ? '' : ' lyr-gap') + '" data-act="lyricSeek" data-i="' + i + '" data-ms="' + l.atMs + '" tabindex="' + (i ? -1 : 0) + '"' +
-  (l.text ? '>' + esc(l.text) : ' aria-label="Instrumental break"><span aria-hidden="true">• • •</span>') + '</button>').join('') + '</div>';
- return '<div class="lyr-lines">' + data.plain.map(t => t ? '<p class="lyr-plain">' + esc(t) + '</p>' : '<p class="lyr-plain lyr-blank"></p>').join('') + '</div>';
+  (l.text ? '>' + esc(l.text) : ' aria-label="Instrumental break"><span aria-hidden="true">• • •</span>') + '</button>').join('') + credit + '</div>';
+ return '<div class="lyr-lines">' + data.plain.map(t => t ? '<p class="lyr-plain">' + esc(t) + '</p>' : '<p class="lyr-plain lyr-blank"></p>').join('') + credit + '</div>';
 }
 
 function ask() {
@@ -68,7 +73,7 @@ function want() {
  const key = songKey();
  if (key === song.key) return;
  clearTimeout(song.timer);
- Object.assign(song, {key, entry: key ? S.cur.key : null, status: key ? 'ready' : 'idle', data: null, asks: 0, version: song.version + 1});
+ Object.assign(song, {key, entry: key ? S.cur.key : null, status: key ? 'ready' : 'idle', data: null, online: '', asks: 0, version: song.version + 1});
  if (key && live && hasOp('requestLyrics') && keyOk(song.entry)) { song.status = 'loading'; ask(); }
 }
 
@@ -76,7 +81,9 @@ export function onLyrics(p) {
  if (!p || song.status === 'idle' || p.entry !== song.entry) return;
  clearTimeout(song.timer);
  song.data = cleanLyrics(p.lyrics);
- song.status = 'ready';
+ // While the app looks online a second answer follows, so nothing is asked again meanwhile.
+ song.online = p.online === 'searching' || p.online === 'unreachable' ? p.online : '';
+ song.status = song.online === 'searching' && !song.data ? 'loading' : 'ready';
  song.version++;
  redraw();
 }
@@ -143,7 +150,7 @@ function createView(variant) {
   if (drawn === song.version) return;
   drawn = song.version;
   const focused = focusInside();
-  el.innerHTML = lyricsHtml(song.status, song.data);
+  el.innerHTML = lyricsHtml(song.status, song.data, song.online);
   // Synced lines are the tab stop themselves; plain text takes focus so the keyboard can scroll it.
   el.tabIndex = synced() ? -1 : 0;
   el.classList.toggle('is-synced', synced());
@@ -220,6 +227,13 @@ function tick() {
   clock = setInterval(() => { for (const view of views) view.sync(); }, TICK_MS);
   if (clock && typeof clock.unref === 'function') clock.unref();
  } else if (!open && clock) { clearInterval(clock); clock = 0; }
+}
+
+/* Online lyrics were turned on or off: a song shown without lyrics is asked about again. */
+export function lyricsSettingChanged() {
+ if (song.data) return;
+ song.key = '';
+ syncLyrics();
 }
 
 /* Called with every player change (a new song, a seek, pause). Cheap and silent while no view shows lyrics. */

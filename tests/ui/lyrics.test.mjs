@@ -93,3 +93,34 @@ test('the full screen column fills the grid, which centres its other items', asy
   const css = await readFile(new URL('../../ui/styles/lyrics.css', import.meta.url), 'utf8');
   assert.match(css, /\.fs\.lyr \.fs-lyrics\{[^}]*align-self:stretch/);
 });
+
+test('an online lookup says it is looking, takes the second answer and credits LRCLIB', () => {
+  toggleNPLyrics(false);
+  play(4);
+  env.take();
+  toggleNPLyrics(true);
+  assert.deepEqual(asked(), [4]);
+  onBridge({ op: 'lyrics', payload: { entry: 4, lyrics: null, online: 'searching' } });
+  assert.match(drawn(), /Looking for lyrics on LRCLIB\./);
+  onBridge({ op: 'lyrics', payload: { entry: 4, lyrics: { source: 'lrclib', plain: ['A made up line'] } } });
+  assert.match(drawn(), /A made up line/);
+  assert.match(drawn(), /Lyrics from LRCLIB/);
+});
+
+test('an unreachable LRCLIB is not reported as a song without lyrics, and opening again asks again', () => {
+  toggleNPLyrics(false);
+  play(5);
+  env.take();
+  toggleNPLyrics(true);
+  env.take();
+  onBridge({ op: 'lyrics', payload: { entry: 5, lyrics: null, online: 'unreachable' } });
+  assert.match(drawn(), /reach LRCLIB/);
+  toggleNPLyrics(false);
+  toggleNPLyrics(true);
+  assert.deepEqual(asked(), [5]);
+  toggleNPLyrics(false);
+});
+
+test('a file’s own lyrics carry no credit', () => {
+  assert.equal(lyrics.cleanLyrics({ source: 'file', plain: ['mine'] }).source, undefined);
+});

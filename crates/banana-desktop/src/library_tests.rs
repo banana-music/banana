@@ -2142,6 +2142,7 @@ fn the_core_thread_answers_a_lyrics_request_from_the_file_beside_the_song() {
                 Outbound::Lyrics {
                     entry: answered,
                     lyrics,
+                    ..
                 } if answered == entry => Some(lyrics),
                 _ => None,
             })
