@@ -129,7 +129,7 @@ document.addEventListener('click', e => {
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
   case 'zoomOut': if (nudgeZoom(-1)) refreshSettings(); break;
   case 'zoomIn': if (nudgeZoom(1)) refreshSettings(); break;
-  case 'like': toggleLike(id); break;
+  case 'like': toggleLike(id, {library: b.dataset.library !== undefined}); break;
   case 'playSong': A.playSong(id); break;
   case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b), +tr.dataset.i); break; }
   case 'playTop': A.playSong(id, ctxFromEl(b)); break;

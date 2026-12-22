@@ -1,5 +1,5 @@
 import {appleConnected, appleOn} from '../apple.js';
-import {AB, announceLoading, browseSupported, colOf, ensureLiked, ensureLibrary, reg, viewOn} from '../appleBrowse.js';
+import {AB, announceLoading, browseSupported, colOf, ensureCol, ensureLiked, ensureLibrary, reg, viewOn} from '../appleBrowse.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, favoritesState, sectionsFor, sectionLabel, sectionMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
@@ -100,6 +100,8 @@ export function appleLibraryBody(route) {
  if (!e.items.length) return '<div class="empty"><p>' + esc(EMPTY[sec]) + '</p></div>';
  if (sec === 'artists') { const circles = artistCirclesHtml(e); return circles ? circles + appleMoreHtml(e, sectionLabel(sec)) : '<div class="empty"><p>' + esc(EMPTY.artists) + '</p></div>'; }
  let out;
+ // The hearts of the rows also show Apple's favorites, so that list is read once, behind the first songs.
+ if (sec === 'songs') ensureCol('favorites');
  if (sec === 'songs') out = appleTableHtml(e, sectionLabel(sec), L.provider + ' ' + sectionLabel(sec));
  else if (sec === 'playlists') out = '<div class="plcards">' + e.items.map((it, i) => applePlaylistCard(it, e, 'i' + i)).join('') + '</div>';
  else out = appleGridHtml(e);

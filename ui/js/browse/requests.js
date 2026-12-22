@@ -1,5 +1,6 @@
 // Request scheduling, sidebar refreshes and recovery when the host retires a reference.
 
+import {drawLibraryHearts} from '../actions.js';
 import {AP, appleConnected} from '../apple.js';
 import {live, send} from '../host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, sectionsFor, sidebarAppleRows} from '../logic/appleLibrary.js';
@@ -389,6 +390,7 @@ export function fail(entry, mode, code) {
  entry.state = 'failed';
  entry.error = code === 'ambiguous' ? 'ambiguous' : entry.detail ? (isStaleCode(code) ? 'notFound' : code) : (isStaleCode(code) ? 'unavailable' : code);
  entry.staleTries = 0;
+ if (entry.view === 'favorites') { AB.favorites = null; drawLibraryHearts(); }
  purgeSongs(oldSongs);
  for (const fn of after) if (typeof fn.fail === 'function') fn.fail(code);
  const actions = after.filter(fn => typeof fn.fail !== 'function');

@@ -8,14 +8,17 @@
    Undo of a like removes nothing at Apple, because the favorite may be older than the click.
    Nothing here reads the saved list to find work: likes from before are never sent, and a like that is merely missing, after
    a sign-out, a lost library or a restart, never removes a favorite. Apple does not document the removal.
+   In the Apple Music library a heart is also filled for a song that is only a favorite at Apple (isAppleFavorite). A click on it
+   removes that favorite and nothing else; until Apple said yes, any other answer fills the heart again.
    Songs go one at a time, each once. The host checks once itself when Apple's answer does not come; Banana sends a song again
    only when the listener asks for it. */
 
 import {isLikedSong, likeSlot, save, song, store} from './state.js';
 import {appleConnected} from './apple.js';
 import {rereadLater} from './appleLibraryWrites.js';
-import {AB, colOf, likedLibraryOn} from './browse/collections.js';
-import {setLiked} from './actions.js';
+import {AB, colOf, likedLibraryOn, viewOn} from './browse/collections.js';
+import {pageRegion} from './browse/pageUpdates.js';
+import {drawLibraryHearts, setLiked} from './actions.js';
 import {hasOp, send} from './host.js';
 import {route} from './router.js';
 import {WIRE, cleanFavorite} from './logic/appleWire.js';
@@ -40,6 +43,12 @@ export const likesGoToApple = s => !!(s && s.apple && likeSlot(s) && appleConnec
 /* The same for an unlike. */
 export const unlikesGoToApple = s => !!(s && s.apple && likeSlot(s) && appleConnected() && hasOp(WIRE.in.libraryWrite));
 
+/* Whether Apple's favorites, as last read, hold this song. Not while Apple is being asked to remove it. */
+export function isAppleFavorite(s) {
+ const catalog = s?.identity?.catalog;
+ return !!AB.favorites?.has(catalog) && viewOn('favorites') && unlikesGoToApple(s) && ![FAV.sent, ...FAV.waiting].some(job => job && !job.on && job.catalog === catalog);
+}
+
 /* Sends the likes just made with one click. Returns how many go to Apple Music. `quiet` leaves out the message that all went
    well, so the click's own message keeps its Undo. */
 export function sendLikes(ids, {quiet = false} = {}) {
@@ -60,9 +69,10 @@ export function sendLikes(ids, {quiet = false} = {}) {
 
 /* Asks Apple Music to remove the favorites of the songs just unliked with one click. Returns the click's group for
    likeAgain, or null when nothing goes to Apple Music. `ids` are all songs of the click, also those that stay in Banana, so
-   Undo on the closing message can like every one of them again; `after` runs then. */
-export function sendUnlikes(ids, {after = null} = {}) {
- const group = {on: false, ids: [...ids], left: 0, jobs: [], over: 0, session: likeSession(), after};
+   Undo on the closing message can like every one of them again; `after` runs then. `favoritesOnly`: none of them had a like in
+   Banana, so the messages speak of the favorites only. */
+export function sendUnlikes(ids, {after = null, favoritesOnly = false} = {}) {
+ const group = {on: false, ids: [...ids], left: 0, jobs: [], over: 0, session: likeSession(), after, favoritesOnly};
  for (const id of ids) {
   const s = song(id);
   if (!unlikesGoToApple(s) || isLikedSong(id)) continue;
@@ -74,6 +84,7 @@ export function sendUnlikes(ids, {after = null} = {}) {
  group.left = group.jobs.length;
  FAV.waiting.push(...group.jobs);
  next();
+ for (const job of group.jobs) drawLibraryHearts(job.catalog);
  return group;
 }
 /* Undo of an unlike: the likes come back in Banana, and Apple Music is asked only for the songs it was asked to remove. One
@@ -142,14 +153,23 @@ export function dropFavorites() {
 function takeBack(job) { if (!setLiked(job.id, false)) { delete store.appleLikes[job.catalog]; save(); } }
 function keep(job) { if (!isLikedSong(job.id) && !setLiked(job.id, true)) { store.appleLikes[job.catalog] = job.like; save(); } }
 /* Liked songs also lists the favorites Apple Music has. After a change it reads them again: soon while it is open, else the next
-   time it opens. */
+   time it opens. The library list shows them too: after an unlike its hearts wait for what Apple really has. */
 function rereadFavorites(g) {
  const e = g.session === likeSession() ? colOf('favorites') : null;
  if (!e) return;
  e.askedAt = 0;
- if (route.name === 'liked' && !likedLibraryOn()) rereadLater(() => [colOf('favorites')]);
+ const songs = colOf('librarySongs');
+ if ((route.name === 'liked' && !likedLibraryOn()) || (!g.on && songs && pageRegion(songs) !== null)) rereadLater(() => [colOf('favorites')]);
 }
 function done(job, result) {
+ if (AB.favorites && job.group.session === likeSession()) {
+  if (result === 'added') AB.favorites.add(job.catalog);
+  if (result === 'removed') AB.favorites.delete(job.catalog);
+ }
+ tally(job, result);
+ drawLibraryHearts(job.catalog);
+}
+function tally(job, result) {
  const g = job.group;
  if (result === 'added' || result === 'removed' || result === 'unconfirmed') g.changed = true;
  if (g.left === 1 && g.changed) rereadFavorites(g);
@@ -206,11 +226,22 @@ function sayRemoved(g) {
  const count = (...results) => g.jobs.filter(job => results.includes(job.result)).length;
  if (!g.jobs.some(job => job.result)) return;
  const current = g.session === likeSession();
- const undo = () => { likeAgain(g.ids, g); g.after?.(); };
+ // A favorite that Apple kept needs no way back.
+ const back = g.favoritesOnly ? g.jobs.filter(job => job.result === 'removed' || job.result === 'unconfirmed').map(job => job.id) : g.ids;
+ const undo = back.length ? () => { likeAgain(back, g); g.after?.(); } : undefined;
  if (g.ids.length === 1) {
   const result = g.jobs[0].result;
-  const again = () => { if (g.session !== likeSession() || !sendUnlikes(g.ids, {after: g.after})) toast('Nothing was sent, because the connection to Apple Music or your likes changed.'); };
-  if (result === 'removed') toast('Removed from Liked songs and your Apple Music favorites', undo);
+  const again = () => { if (g.session !== likeSession() || !sendUnlikes(g.ids, {after: g.after, favoritesOnly: g.favoritesOnly})) toast('Nothing was sent, because the connection to Apple Music or your likes changed.'); };
+  if (g.favoritesOnly) {
+   if (result === 'removed') toast('Removed from your Apple Music favorites', undo);
+   else if (result === 'refused') toast('Apple Music did not accept the change, so the song stays in your favorites.');
+   else if (result === 'notListed') toast('Banana could not remove this favorite. Remove it in Apple Music.');
+   else if (result === 'appleUnavailable') toast('Nothing was changed. Apple Music isn\'t connected.');
+   else {
+    const text = result === 'unconfirmed' ? 'Apple Music did not confirm that the song left your favorites.' : 'Nothing was changed. ' + (result === 'notSent' ? 'It was not sent to Apple Music.' : 'Apple Music is busy.');
+    if (current) toast(text, again, undefined, 'Try again'); else toast(text);
+   }
+  } else if (result === 'removed') toast('Removed from Liked songs and your Apple Music favorites', undo);
   else if (result === 'refused') toast('Removed from Liked songs in Banana. Apple Music did not accept the change, so your favorites there stay as they are.', undo);
   else if (result === 'appleUnavailable') toast('Removed from Liked songs in Banana only. Apple Music isn\'t connected.', undo);
   else if (result === 'notListed') toast('Removed from Liked songs in Banana only. If it is an Apple Music favorite, remove it there too.', undo);
@@ -225,17 +256,18 @@ function sayRemoved(g) {
  const removed = count('removed'), refused = count('refused'), unsure = count('unconfirmed'), off = count('appleUnavailable');
  const unsent = count('appleBusy', 'notSent') + g.over, unknown = count('notListed');
  const lead = 'Removed ' + songs(g.ids.length) + ' from Liked songs';
- if (removed === g.ids.length) { toast(lead + ' and your Apple Music favorites', undo); return; }
- const lines = [];
+ if (removed === g.ids.length) { toast(g.favoritesOnly ? 'Removed ' + songs(removed) + ' from your Apple Music favorites' : lead + ' and your Apple Music favorites', undo); return; }
+ const lines = g.favoritesOnly ? removed ? [were(removed) + ' removed from your Apple Music favorites.'] : [] : [lead + '.'];
+ const said = lines.length;
  if (refused) lines.push('Apple Music did not accept the change for ' + songs(refused) + '.');
  if (unsure) lines.push('Apple Music did not confirm ' + songs(unsure) + '.');
  if (unsent) lines.push(were(unsent) + ' not sent to Apple Music' + (count('appleBusy') ? ', because it is busy.' : g.over ? ', which takes up to ' + FAVORITES_WAITING + ' at a time.' : '.'));
  if (off) lines.push('Apple Music isn\'t connected, so ' + were(off) + ' not removed there.');
  if (unknown) lines.push('Banana could not remove ' + songs(unknown) + ' from Apple Music.');
- if (!lines.length) lines.push(were(removed) + ' removed from your Apple Music favorites too.');
+ if (lines.length === said) lines.push(were(removed) + ' removed from your Apple Music favorites too.');
  // Songs over the limit would be left out again, so they get no such hint.
- if (current && (unsure || count('appleBusy', 'notSent'))) lines.push('To try again, undo and remove them again.');
- toast(lead + '. ' + lines.join(' '), undo);
+ if (current && undo && (unsure || count('appleBusy', 'notSent'))) lines.push('To try again, undo and remove them again.');
+ toast(lines.join(' '), undo);
 }
 
 export function resetFavorites() {
