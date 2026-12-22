@@ -124,7 +124,8 @@ test('SoundCloud artist and collection pages render standard layout with attribu
    assert.match(artistHtml, /aria-label="SoundCloud"/);
    assert.match(artistHtml, /Night Drive/);
    assert.match(artistHtml, /data-route="scCollection" data-id="https:\/\/soundcloud\.com\/uploader\/sets\/night-ep"/);
-   assert.match(artistHtml, /Albums and EPs/);
+   assert.match(artistHtml, /aria-label="Singles and EPs"/);
+   assert.doesNotMatch(artistHtml, /aria-label="Albums"/, 'an artist with no album has no empty shelf');
    assert.match(artistHtml, /Playlists/);
    // Attribution rules: no repeated "Uploaded by" and no visible "Open on SoundCloud" link.
    assert.doesNotMatch(artistHtml, /Uploaded by/i);

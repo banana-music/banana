@@ -1,0 +1,76 @@
+# Make a color theme
+
+A color theme changes Banana's colors. It is a folder with one text file in it, `theme.json`. It can't change fonts, sizes or pictures, and it can't run code.
+
+One color theme comes with Banana: Blackout, in true black. It also turns off the light that covers throw on the page and the moving background in full screen. A theme of your own can't do that, because it can only change colors.
+
+## Try the sample
+
+1. Press Win+R, enter `%LOCALAPPDATA%\Banana` and make a folder there called `themes`.
+2. Copy [`docs/themes/harbor`](themes/harbor) into it. You now have `themes\harbor\theme.json`.
+3. Go back to Banana, open Settings > Appearance and choose Harbor under **Color theme**.
+
+Banana looks in the folder when it starts and each time you come back to its window. Save a change to the file, switch to Banana and you see it.
+
+## Make your own
+
+Copy the `harbor` folder, rename it and change `id` to the new folder name. Then change the colors.
+
+```json
+{
+  "id": "my-theme",
+  "name": "My theme",
+  "author": "Your name",
+  "version": "1.0.0",
+  "base": "dark",
+  "colors": {
+    "--bg": "#101418",
+    "--accent": "#FF8A5C",
+    "--on-accent": "#1A0E08",
+    "--accent-text": "#FF8A5C"
+  }
+}
+```
+
+| Field | What goes in it |
+|---|---|
+| `id` | The folder name: small letters, digits and single hyphens, 40 characters at most |
+| `name`, `author` | 1 to 60 characters |
+| `version` | Up to 20 letters, digits, dots, `+` and `-` |
+| `base` | `dark` or `light`. Every color you leave out comes from this built-in theme, and the window frame follows it |
+| `colors` | Color variables and their values |
+
+A color is `#RGB`, `#RRGGBB`, or one of those with an alpha value at the end, such as `#E8F0FA17`. Names like `red`, `rgb()` and `var()` don't work.
+
+## The colors
+
+| Variables | Where you see them |
+|---|---|
+| `--bg`, `--side-bg`, `--np-bg`, `--bar-bg` | The page, the sidebar, the Now playing panel and the player bar |
+| `--s1` to `--s5` | Cards, menus and Settings, from the lowest layer to the highest |
+| `--b1`, `--b2`, `--b3`, `--bar-line` | Lines and borders. `--b2` is also a background in the search menu |
+| `--text`, `--text-soft`, `--text2`, `--faint`, `--placeholder`, `--nav-text` | Text, from the strongest to hints |
+| `--accent`, `--on-accent` | Main buttons and switches, and what is written on them |
+| `--accent-text`, `--accent-soft`, `--ring` | Accent color as text, as a light wash, and around the focused control |
+| `--hover`, `--hover2`, `--row-hover`, `--nav-on` | Rows and buttons under the pointer, and the current page in the sidebar |
+| `--track-off`, `--knob-off`, `--knob-on` | Sliders and switches |
+| `--ghost-bg`, `--ghost-line`, `--chip-bg`, `--chip-line`, `--circle`, `--circle-off` | Outlined buttons, chips and round buttons |
+| `--field`, `--field-line`, `--kbd-bg`, `--kbd-line`, `--src-dot`, `--src-ring`, `--src-pill`, `--src-pill-on` | The search field and what is in it |
+| `--ctl-line`, `--ctl-sel`, `--q-div`, `--scrim` | Controls in Integrations, the line in Up next and the shade behind buttons on covers |
+
+Backgrounds, text and accent colors have to be solid. Lines, hover colors and washes may be see-through. The built-in values are in [`ui/styles/tokens.css`](../ui/styles/tokens.css).
+
+Full screen stays dark in every theme and shows the current cover. It takes only the accent colors from yours, so pick an accent that also shows on black. If **Accent color** is set to From album art, the cover's color replaces your accent.
+
+## When Banana refuses a theme
+
+Settings names the folder and the reason. The usual ones:
+
+- **Hard to read.** `--text`, `--text2`, `--text-soft` and `--nav-text` need a contrast of 4.5 to 1 on every background, and so does `--on-accent` on `--accent`. `--faint`, `--placeholder` and `--accent-text` need 3 to 1. The message names the color to change.
+- **Wrong name.** The folder name and `id` have to be the same.
+- **A color it can't use.** Check the `#` and the number of digits.
+- **Not a valid theme file.** Look for a missing comma or quote, or a field that is not in the table above.
+
+The file can be 16 KB at most, and Banana reads the first 24 folders. If the theme you chose is removed or breaks, Banana shows its own colors until the theme is back.
+
+The checks are in `crates/banana-desktop/src/themes.rs`.

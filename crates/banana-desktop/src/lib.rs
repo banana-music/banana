@@ -40,6 +40,7 @@ pub mod spotify_signin;
 pub mod startup;
 #[cfg(windows)]
 pub mod taskbar;
+pub mod themes;
 #[cfg(windows)]
 pub mod tray;
 #[cfg(windows)]

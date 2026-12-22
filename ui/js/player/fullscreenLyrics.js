@@ -1,5 +1,6 @@
 import {fslLayers} from '../logic/fullscreenLyricsMotion.js';
 import {focusLines} from '../logic/fullscreenLyricsLines.js';
+import {wordLayer} from '../logic/lyricWords.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {S, curSong, position} from '../state.js';
 import {$} from '../ui/dom.js';
@@ -125,7 +126,7 @@ function draw(now) {
  for (const scene of V.scenes) {
   const {s, on, off} = clockOf(scene, now, song);
   scene.drawn = s;
-  const layers = scene.lines.length ? fslLayers(scene.lines, s, on, off, still) : [];
+  const layers = scene.lines.length ? fslLayers(scene.lines, s, on, off, still).map(layer => wordLayer(scene.lines, layer, s, on, off, still)) : [];
   for (const [k, view] of scene.layers) if (!layers.some(l => l.index === k)) { view.el.remove(); scene.layers.delete(k); }
   for (const layer of layers) {
    let view = scene.layers.get(layer.index);

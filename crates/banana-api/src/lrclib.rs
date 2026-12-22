@@ -1,8 +1,12 @@
 //! One lookup on LRCLIB (<https://lrclib.net/docs>): the lyrics of a song by its title, artist, album and length. No
 //! search: a wrong song's lyrics are worse than none. HTTPS to that one host, no redirects, a short timeout and a size
-//! cap. What comes back is untrusted and goes through the same reader as a lyrics file.
+//! cap. What comes back is untrusted and goes through the same reader as a lyrics file. The times of the words, when LRCLIB
+//! has them, come in the same answer (`lyricsfile`).
 
-use banana_core::lyrics::{self, Lyrics, LyricsSource, LyricsText};
+use banana_core::{
+    lyrics::{self, Lyrics, LyricsSource, LyricsText},
+    lyricsfile,
+};
 use serde::Deserialize;
 use std::{fmt, io::Read, time::Duration};
 use ureq::Agent;
@@ -104,11 +108,11 @@ impl Lrclib {
         if read.is_err() || bytes.len() as u64 > MAX_RESPONSE_BYTES {
             return Answer::Failed;
         }
-        answer(&bytes)
+        answer(&bytes, song.duration_secs)
     }
 }
 
-fn answer(bytes: &[u8]) -> Answer {
+fn answer(bytes: &[u8], duration_secs: u32) -> Answer {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Record {
@@ -116,6 +120,11 @@ fn answer(bytes: &[u8]) -> Answer {
         instrumental: bool,
         plain_lyrics: Option<String>,
         synced_lyrics: Option<String>,
+        // Of any type: whatever is wrong with the word times must not cost the lines.
+        #[serde(default)]
+        has_word_sync: serde_json::Value,
+        #[serde(default)]
+        lyricsfile: serde_json::Value,
     }
     let Ok(record) = serde_json::from_slice::<Record>(bytes) else {
         return Answer::Failed;
@@ -125,7 +134,14 @@ fn answer(bytes: &[u8]) -> Answer {
     }
     let read = |text: Option<String>| text.as_deref().and_then(lyrics::parse);
     let text = match read(record.synced_lyrics) {
-        Some(text @ LyricsText::Synced(_)) => Some(text),
+        Some(LyricsText::Synced(mut lines)) => {
+            if record.has_word_sync == true
+                && let Some(file) = record.lyricsfile.as_str()
+            {
+                lyricsfile::add_words(&mut lines, file, duration_secs.saturating_mul(1_000));
+            }
+            Some(LyricsText::Synced(lines))
+        }
         other => read(record.plain_lyrics).or(other),
     };
     text.map_or(Answer::Missing, |text| {
@@ -235,6 +251,32 @@ mod tests {
         ));
         let instrumental = r#"{"instrumental":true,"plainLyrics":null,"syncedLyrics":null}"#;
         assert_eq!(ask(reply("200 OK", "", instrumental)), Answer::Missing);
+    }
+
+    #[test]
+    fn word_times_come_with_the_same_answer() {
+        let body = |sync: bool, file: &str| {
+            let file = file.replace('\n', "\\n");
+            format!(
+                r#"{{"syncedLyrics":"[00:01.00] my own line","hasWordSync":{sync},"lyricsfile":"{file}"}}"#
+            )
+        };
+        let file = "lines:\n- text: my own line\n  start_ms: 1100\n  end_ms: 2000\n  words:\n  - text: 'my own '\n    start_ms: 1100\n  - text: line\n    start_ms: 1500\n";
+        let words = |body: &str| match ask(reply("200 OK", "", body)) {
+            Answer::Found(Lyrics {
+                text: LyricsText::Synced(lines),
+                ..
+            }) => (lines[0].at_ms, lines[0].words.len()),
+            other => panic!("expected timed lines, got {other:?}"),
+        };
+        assert_eq!(words(&body(true, file)), (1_100, 2));
+        assert_eq!(words(&body(false, file)), (1_000, 0));
+        // A file that cannot be read leaves the lines as they are.
+        assert_eq!(words(&body(true, "lines: {}")), (1_000, 0));
+        assert_eq!(
+            words(r#"{"syncedLyrics":"[00:01.00] my own line","hasWordSync":true,"lyricsfile":7}"#),
+            (1_000, 0)
+        );
     }
 
     #[test]

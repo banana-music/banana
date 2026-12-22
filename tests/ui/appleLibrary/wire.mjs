@@ -7,7 +7,7 @@ import {
 // ---------- pure rules and the page wire ----------
 
 test('library views, sections and references are cleaned and gated; Favorites states are explicit', () => {
- assert.deepEqual(wire.BROWSE_VIEWS, ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'search', 'genres', 'charts']);
+ assert.deepEqual(wire.BROWSE_VIEWS, ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'artistSingles', 'search', 'genres', 'charts']);
  assert.ok(wire.REF_KINDS.includes('artist'), 'artist cards can carry a typed reference');
  assert.deepEqual(wire.browsePayload('librarySongs'), { view: 'librarySongs', refresh: false });
  assert.deepEqual(wire.browsePayload('libraryPlaylists', null, 'k2'), { view: 'libraryPlaylists', cursor: 'k2', refresh: false });

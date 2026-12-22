@@ -56,3 +56,44 @@ test('browseRequest calls MusicKit with only the closed typed endpoints and no c
     assert.equal(JSON.stringify(t.sent).includes(secret), false);
   }
 });
+
+const favorites = (music) => setup({ api: { music } });
+const askFavorites = async (t, id, extra = {}) => {
+  await t.ctl.handleCommand({ id, op: 'browseRequest', payload: { shape: 'favoriteTracks', limit: 25, offset: 0, ...extra } });
+  return t.sent.at(-1);
+};
+
+test('favoriteTracks finds the playlist tagged favorited, whatever it is called, and reads its songs page by page', async () => {
+  const calls = [];
+  const t = favorites(async (path, params) => {
+    calls.push([path, params]);
+    if (path !== '/v1/me/library/playlists') return { data: { data: [{ id: 'i.1' }] } };
+    if (params.offset === 0) return { data: { data: [{ id: 'p.other', attributes: { name: 'Favorite Songs' } }], next: '/more' } };
+    return { data: { data: [{ id: 'p.fav', attributes: { name: 'Musicas favoritas', tags: ['favorited'] } }] } };
+  });
+  await configure(t.ctl);
+  await t.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
+  const event = await askFavorites(t, 3);
+  assert.deepEqual(event, { op: 'apiResult', payload: { ok: true, data: { data: [{ id: 'i.1' }] } }, replyTo: 3 });
+  assert.equal(calls[0][1]['extend[library-playlists]'], 'tags');
+  assert.deepEqual(calls.map((c) => c[0]), ['/v1/me/library/playlists', '/v1/me/library/playlists', '/v1/me/library/playlists/p.fav/tracks']);
+  calls.length = 0;
+  await askFavorites(t, 4, { offset: 25 });
+  assert.deepEqual(calls, [['/v1/me/library/playlists/p.fav/tracks', { limit: 25, offset: 25 }]], 'a later page does not look again');
+});
+
+test('favoriteTracks says not found without a tagged playlist, and is empty when the playlist has no songs', async () => {
+  const none = favorites(async () => ({ data: { data: [{ id: 'p.1', attributes: {} }] } }));
+  await configure(none.ctl);
+  await none.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
+  assert.deepEqual((await askFavorites(none, 3)).payload, { ok: false, code: 'api-failed', status: 404 });
+
+  const empty = favorites(async (path) => {
+    if (path === '/v1/me/library/playlists') return { data: { data: [{ id: 'p.fav', attributes: { tags: ['favorited'] } }] } };
+    throw Object.assign(new Error('none'), { status: 404 });
+  });
+  await configure(empty.ctl);
+  await empty.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
+  assert.deepEqual((await askFavorites(empty, 3)).payload, { ok: true, data: { data: [] } });
+  assert.deepEqual((await askFavorites(empty, 4, { offset: 800 })).payload, { ok: true, data: { data: [] } }, 'a page behind the last song ends the list');
+});
