@@ -149,7 +149,11 @@ impl Router {
         self.wanted
             .found
             .as_ref()
-            .filter(|(entry, _)| *entry == current)
+            .filter(|(entry, lyrics)| {
+                // With online lyrics off, the lines LRCLIB gave are not shown either.
+                *entry == current
+                    && (lyrics.source != LyricsSource::Lrclib || self.prefs.online_lyrics)
+            })
             .map(|(_, lyrics)| lyrics)
     }
 

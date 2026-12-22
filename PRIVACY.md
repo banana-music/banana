@@ -57,7 +57,7 @@ Banana passes the current track's title, artist, album, duration and playback st
 
 **Find lyrics online** in Settings is off by default. When it is on and lyrics are on screen, or the Discord card shows live lyrics, Banana asks [LRCLIB](https://lrclib.net) about the song that is playing if it has no lyrics of its own. It does so after about two seconds of playback and sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
 
-Closing lyrics or turning the switch off before then means nothing is sent; a request already on its way cannot be taken back.
+Turning the switch off before then means nothing is sent. So does closing lyrics, unless the Discord card shows live lyrics; then closing them does not stop the lookup, but turning off Discord status or Live lyrics does. A request already on its way cannot be taken back.
 
 Banana does not send file paths or file names, and does not look up a local file whose tags lack a title or an artist. It does not look up a SoundCloud set, and private SoundCloud links cannot be added to Banana. Lyrics from LRCLIB are kept in memory until Banana closes. They are not written to disk or to the log. LRCLIB's handling of requests is its own; Banana does not control it.
 
@@ -125,7 +125,7 @@ The Discord switch is optional and off by default. It works only in a build that
 
 When the switch is on and Discord is running on the same PC, Banana sends the current song to the Discord app through Discord's local named pipe. The information is the song title, artist, album, whether it is playing or paused, and the playback position and length used to draw a time bar. Depending on your choices under Settings > Integrations, it also includes the public web address of the album cover or artist picture at Apple or SoundCloud, which Discord then downloads, the address of Banana's logo on GitHub, and buttons that link to Banana's page and to the song's public page or a search for its title and artist. Banana makes no internet request of its own for this and sends no Banana account, token, library or history. When nothing is playing, or you turn the switch off, Banana clears the activity.
 
-**Live lyrics** is a further switch, off by default. With it on, lines from timed lyrics of the song playing appear on your Discord profile, where others who can see your activity can read them. If **Find lyrics online** is also on, a song that has no lyrics of its own is then looked up on LRCLIB while it plays, even with lyrics closed in Banana.
+**Live lyrics** is a further switch, off by default. With it on, lines from timed lyrics of the song playing appear on your Discord profile, where others who can see your activity can read them. If **Find lyrics online** is also on, a song that has no lyrics of its own is then looked up on LRCLIB while it plays, even with lyrics closed in Banana and even when Discord is not running.
 
 Discord receives that information on your PC and may share it according to your Discord activity settings and Discord's privacy policy. Banana does not control what Discord does with it. Turning the switch off stops further updates.
 

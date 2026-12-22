@@ -323,6 +323,41 @@ mod wave5_local {
     }
 
     #[test]
+    fn with_online_lyrics_off_the_card_keeps_only_the_songs_own_lines() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText};
+        let made_up = |source| Lyrics {
+            source,
+            text: LyricsText::Plain(vec!["A made up line".into()]),
+        };
+        let off = |router: &mut Router| {
+            ui(
+                router,
+                "setSetting",
+                json!({"key": "onlineLyrics", "value": false}),
+            );
+        };
+
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        router.finish_lyrics(entry, None, names());
+        router.tick(1_000);
+        router.tick(3_000);
+        router.take_online_lyrics_request().expect("due");
+        router.finish_online_lyrics(entry, Ok(Some(made_up(LyricsSource::Lrclib))));
+        assert!(router.card_lyrics().is_some());
+        off(&mut router);
+        assert!(router.card_lyrics().is_none());
+
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        router.finish_lyrics(entry, Some(made_up(LyricsSource::Tags)), names());
+        off(&mut router);
+        assert!(router.card_lyrics().is_some());
+    }
+
+    #[test]
     fn with_any_switch_off_a_waiting_lookup_for_the_card_is_not_sent() {
         for (key, value) in [
             ("discord", json!(false)),
