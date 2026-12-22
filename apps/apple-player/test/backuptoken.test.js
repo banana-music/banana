@@ -106,6 +106,11 @@ test('a web token that comes late is still used when the server has nothing to g
   assert.equal(site.asked(), 1);
 });
 
+test('a web token that came while the server used up the time is still taken', async () => {
+  const site = world({ web: 'late', answer: async () => { await new Promise((r) => setTimeout(r, 400)); return new Response(null, { status: 503 }); } });
+  assert.deepEqual(used(await keeper(site, { budgetMs: 50 }).tokens.prepare(CONFIGURE)), ['web', WEB, undefined]);
+});
+
 test('a server token that Apple refuses is not used', async () => {
   const site = world({ web: 'missing', refuses: [BACKUP] });
   assert.equal((await keeper(site).tokens.prepare(CONFIGURE)).info.source, 'stored');

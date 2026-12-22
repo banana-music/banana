@@ -232,7 +232,8 @@ class TokenKeeper {
       web = await within(search, this.server ? this.askServerMs : this.budgetMs);
       if (!web) server = await this.serverToken();
       const left = this.budgetMs - (performance.now() - began);
-      if (!web && !server && left > 0) web = await within(search, left);
+      // With no time left this still takes a web token that came while the server was asked.
+      if (!web && !server) web = await within(search, Math.max(0, left));
     }
     const found = web || server;
     const token = found ? found.token : payload.developerToken;
