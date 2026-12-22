@@ -103,6 +103,17 @@ pub fn clear_profile_dir(app_data: &Path) -> io::Result<()> {
     remove_profile_dir(&profile_dir(app_data))
 }
 
+/// Deletes at start-up a profile that a crash or a failed cleanup left. A profile a web view is using is left alone:
+/// its browser process holds `EBWebView\lockfile` open, so that file cannot be removed. That covers a second Banana in
+/// another Windows session of the same account, which the single instance check does not see.
+pub fn clear_leftover_at_start(app_data: &Path) -> io::Result<()> {
+    let lock = profile_dir(app_data).join("EBWebView").join("lockfile");
+    match std::fs::remove_file(lock) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => clear_profile_dir(app_data),
+    }
+}
+
 /// Makes room for a fresh sign-in profile. A missing folder needs nothing. A leftover folder must be removed, and a
 /// failed removal returns [`SignInError::Profile`] so the open stops instead of reusing a possibly authenticated
 /// profile.
@@ -382,6 +393,38 @@ mod tests {
             Ok(())
         );
         assert!(removed && !leftover.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_start_up_cleanup_leaves_a_profile_in_use_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let app_data =
+            std::env::temp_dir().join(format!("banana-spotify-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app_data);
+        assert!(clear_leftover_at_start(&app_data).is_ok(), "no profile");
+
+        let web_view = profile_dir(&app_data).join("EBWebView");
+        let cookies = web_view.join("Default").join("Cookies");
+        std::fs::create_dir_all(web_view.join("Default")).unwrap();
+        std::fs::write(&cookies, b"session").unwrap();
+        // As the browser process holds it: open, and shared with nobody.
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(web_view.join("lockfile"))
+            .unwrap();
+        assert!(clear_leftover_at_start(&app_data).is_err());
+        assert!(cookies.exists(), "nothing of a profile in use is removed");
+
+        // The same folder once its process is gone, as after a crash.
+        drop(lock);
+        clear_leftover_at_start(&app_data).unwrap();
+        assert!(!profile_dir(&app_data).exists());
+        std::fs::remove_dir_all(&app_data).unwrap();
     }
 
     #[test]
