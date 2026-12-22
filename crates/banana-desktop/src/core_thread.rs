@@ -9,8 +9,8 @@ use banana_host::{
     resolve_link,
 };
 use banana_ipc::{
-    IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
-    encode_shell_tray_action, encode_shell_window_closed,
+    IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
+    encode_shell_quit, encode_shell_tray_action, encode_shell_window_closed,
 };
 use banana_store::{
     FileBackend, MemoryPrefsBackend, Preferences, PrefsBackend, load_resume, resume_backend,
@@ -36,6 +36,7 @@ use crate::{
     },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
+    listener::ListenerData,
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -132,6 +133,8 @@ pub enum CoreMsg {
     Frame(Sender, Vec<u8>),
     /// The shell's open-at-sign-in control. Without one the setting stays locked.
     Startup(StartupControl),
+    /// The file that keeps the listener's likes, playlists and page settings. Without one nothing the page sends is kept.
+    Listener(Box<ListenerData>),
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
     /// The artist picture for the Discord preview was downloaded, or could not be.
@@ -433,6 +436,33 @@ fn write_prefs(
         return sink(CoreEvent::Deliver(vec![Outbound::SettingsSaveFailed]));
     }
     true
+}
+
+/// Hands the page's newest document to the file and writes it when it is due. Returns the answers for the page.
+fn flush_listener(
+    router: &mut Router,
+    listener: &mut Option<Box<ListenerData>>,
+    now: Instant,
+    quitting: bool,
+) -> Vec<Outbound> {
+    let sent = router.take_listener_text();
+    let Some(listener) = listener else {
+        return sent
+            .map(|sent| Outbound::ListenerSaved {
+                save: sent.save,
+                state: ListenerSave::Off,
+            })
+            .into_iter()
+            .collect();
+    };
+    let refused = sent.and_then(|sent| listener.accept(&sent));
+    let written = listener.flush(now, quitting);
+    if let Some(Outbound::ListenerSaved { state, .. }) = &written
+        && *state != ListenerSave::Saved
+    {
+        log_line("listener data save failed");
+    }
+    refused.into_iter().chain(written).collect()
 }
 
 /// Flushes changed settings. A change that only moved the volume or mute is
@@ -901,6 +931,7 @@ fn run(
         router.stage_resume(saved.clone());
         PlaybackFile::new(backend, saved, enabled)
     });
+    let mut listener: Option<Box<ListenerData>> = None;
     let mut gate = RequestGate::default();
     let discord = if crate::discord_rpc::configured_client_id().is_some() {
         router.enable_discord();
@@ -967,6 +998,7 @@ fn run(
                     if let Some(file) = &mut playback_file {
                         file.flush(&mut router, Instant::now(), true);
                     }
+                    flush_listener(&mut router, &mut listener, Instant::now(), true);
                     let _ = sink(CoreEvent::Quit);
                     return;
                 }
@@ -1005,6 +1037,7 @@ fn run(
                 }
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
+            Ok(CoreMsg::Listener(data)) => listener = Some(data),
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
             Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
                 preview.picture.arrived(&address, path);
@@ -1235,12 +1268,17 @@ fn run(
                 if let Some(file) = &mut playback_file {
                     file.flush(&mut router, Instant::now(), true);
                 }
+                flush_listener(&mut router, &mut listener, Instant::now(), true);
                 let _ = sink(CoreEvent::Quit);
                 return;
             }
         }
         if let Some(file) = &mut playback_file {
             file.flush(&mut router, now, false);
+        }
+        let saved = flush_listener(&mut router, &mut listener, now, false);
+        if !deliver(&mut sink, saved) {
+            break;
         }
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
@@ -1299,4 +1337,5 @@ fn run(
     if let Some(file) = &mut playback_file {
         file.flush(&mut router, Instant::now(), true);
     }
+    flush_listener(&mut router, &mut listener, Instant::now(), true);
 }

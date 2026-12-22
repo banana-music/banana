@@ -71,6 +71,16 @@ The desktop host keeps up to 512 playlist genre choices in local preferences. Th
 
 An older page ignores the key message. With an older host, the Apple playlist page still opens and omits the editable chip.
 
+## What the listener made
+
+Likes, playlists, folders, follows, play counts, page settings and layout live in the page's `store` (`ui/js/state.js`). The window runs in private mode, so the browser's own storage does not outlive a quit. The host keeps this state in `listener.json` in the data folder.
+
+- **Saving.** The page sends the whole document with `saveListenerData {save, part, parts, text}`. `text` is a piece of the JSON, because a message holds 65,536 bytes at most. Parts arrive in order, up to 512 of them and 8 MiB in all. The host answers each complete document with `listenerSaved {save, state}`: `saved`, `failed` (the disk refused it and the host tries again), `resend` (a part is missing), `tooLarge`, `refused` or `off`.
+- **On disk.** `ListenerFile` in `crates/banana-store/src/listener.rs` writes `{"version": 1, "data": {...}}` to a temporary file and renames it, at most once a second and once more on quit. `listener.backup.json` is an older good copy, renewed at each start and every ten minutes of changes.
+- **Reading.** The page imports `js/saved.js`. In the repository that file is empty, for the browser preview. The desktop answers the same address with `{state, data}` from memory, always the newest document, so a web view that is rebuilt after a crash loses nothing.
+- **Damage.** A damaged or oversized file is renamed to `listener.json.damaged` and the backup takes its place. A file from a newer version, or one Windows will not open, is left alone and nothing is saved in that run. The page tells the listener in each case.
+- **What may go in.** `LISTENER_KEYS` in the same file lists the allowed top-level names, and the host drops every other name. Account names, tokens and rows that a provider account returned do not belong here. To save something new, add its name to `LISTENER_KEYS` and to `listenerDocument` in `state.js`; a test compares the two. Ids made up for one run (`x1`) are left out, because they name another song after a restart.
+
 ## Adding a command
 
 A command from the page touches these places, in this order:
