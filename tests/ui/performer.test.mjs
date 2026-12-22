@@ -41,4 +41,6 @@ test('a song is still found by its album artist', () => {
   const songs = [{ id: 'c', title: 'Dawn', artist: 'Kade', albumArtist: 'Various Artists', album: 'Sampler', src: 'local', pop: 0, len: 10 }];
   const catalog = { songs, artists: [], albums: [], playlists: [] };
   for (const q of ['various artists', 'artist:"Various Artists"', 'kade']) assert.equal(search(catalog, q, 'all').songs.length, 1, q);
+  const plain = { songs: [{ id: 'd', title: 'Dawn', artist: 'Kade', album: 'Sampler', src: 'local', pop: 0, len: 10 }], artists: [], albums: [], playlists: [] };
+  for (const q of ['fine', 'define']) assert.equal(search(plain, q, 'all').songs.length, 0, q);
 });

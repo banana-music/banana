@@ -210,7 +210,7 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
   const scored = catalog.songs.filter(ok).filter((s) => byFields('song', s)).map((s) => {
     if (browseAll) return {...s, kind: 'song', score: 1};
     const cover = coverOf([s.title, s.artist, s.album, s.albumArtist || '']);
-    const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album) || hasContains(s.albumArtist);
+    const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album) || hasContains(s.albumArtist || '');
     let score = 0;
     if (qualifies(cover, allStop) || whole) {
       const full = fullCover(cover) || whole;
