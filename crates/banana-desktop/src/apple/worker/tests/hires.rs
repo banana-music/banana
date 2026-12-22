@@ -124,7 +124,9 @@ fn a_large_cover_is_derived_from_the_shown_cover_and_downloaded_once() {
 fn a_large_cover_that_cannot_be_used_keeps_the_thumbnail_and_is_not_asked_for_again() {
     let mut rig = signed_in_rig(&[]);
     let shown = show_cover(&rig, "bb");
-    *rig.fetcher.fail_contains.lock().unwrap() = Some("10000x10000".into());
+    rig.fetcher
+        .size
+        .store(MAX_HIRES_ART_BYTES as usize + 1, Ordering::SeqCst);
     rig.send(ask_hires(1, &shown));
     let out = rig.until(|seen| hires_failed(seen, 1));
     assert!(hires_answer(&out, 1).is_none());
@@ -137,16 +139,21 @@ fn a_large_cover_that_cannot_be_used_keeps_the_thumbnail_and_is_not_asked_for_ag
         Some(cover_url("bb").as_str()),
         "the thumbnail stays"
     );
-    // An image too large for the cap, or not a picture at all, is a failure too.
+    assert_eq!(rig.worker.art.store.find_hires(&large_url("bb")), None);
+}
+
+#[test]
+fn a_large_cover_the_network_missed_is_downloaded_when_asked_again() {
+    let mut rig = signed_in_rig(&[]);
+    let shown = show_cover(&rig, "cc");
+    *rig.fetcher.fail_contains.lock().unwrap() = Some("10000x10000".into());
+    rig.send(ask_hires(1, &shown));
+    rig.until(|seen| hires_failed(seen, 1));
     *rig.fetcher.fail_contains.lock().unwrap() = None;
-    let big = show_cover(&rig, "cc");
-    rig.fetcher
-        .size
-        .store(MAX_HIRES_ART_BYTES as usize + 1, Ordering::SeqCst);
-    rig.send(ask_hires(3, &big));
-    let out = rig.until(|seen| hires_failed(seen, 3));
-    assert!(hires_answer(&out, 3).is_none());
-    assert_eq!(rig.worker.art.store.find_hires(&large_url("cc")), None);
+    let mut out = rig.send(ask_hires(2, &shown));
+    assert!(!hires_failed(&out, 2), "refused from memory: {out:?}");
+    out.extend(rig.until(|seen| hires_answer(seen, 2).is_some()));
+    assert_eq!(large_fetches(&rig, "cc"), 2);
 }
 
 #[test]

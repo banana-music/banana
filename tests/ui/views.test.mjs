@@ -244,7 +244,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  assert.match(p, /<div class="dcline first">Lovers Rock<\/div><div class="dcline">TV Girl<\/div><div class="dcline">Who Really Cares<\/div>/);
  assert.match(p, new RegExp('<img alt="" src="' + art + '">'), 'the cover Banana holds, not the web address');
  assert.doesNotMatch(p, /mzstatic|x\.test/, 'no web address reaches the page');
- assert.match(p, /class="dcsmall dcwave"><svg class="bn-np bn-np--s"/, 'the still mark, not the playing one');
+ assert.match(p, /class="dcsmall dcwave"><span class="bn-np bn-np--s"/, 'the still mark, not the playing one');
  assert.match(p, /<span class="dcnow">1:24<\/span>[\s\S]*<span>3:33<\/span>/);
  assert.match(p, /<span class="dcbutton">Listen on Banana<\/span><span class="dcbutton">Open Song<\/span>/);
  assert.match(p, /Listening to Lovers Rock/);
@@ -256,7 +256,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  assert.deepEqual(env.take(), []);
  assert.match(p, /TV Girl \u00b7 Paused/);
  assert.doesNotMatch(p, /dcbar|elapsed/);
- assert.match(p, /class="dcsmall dcwave"><svg class="bn-np bn-np--s"/, 'the same picture while paused');
+ assert.match(p, /class="dcsmall dcwave"><span class="bn-np bn-np--s"/, 'the same picture while paused');
  assert.equal(discordPreviewState().mode, 'paused');
  // Hidden while paused: Discord shows nothing, and the member list says Online.
  send({ playing, paused: null, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
@@ -487,14 +487,14 @@ test('reduced motion follows the app setting or the OS preference, live', () => 
 });
 
 test('the supplied small and medium playing marks and Shuffle glyph are inline SVG with nothing to inject', () => {
-  assert.match(MARK_SMALL, /^<svg class="bn-np bn-np--s" width="24" height="17\.5" viewBox="8 14 104 76" aria-hidden="true"><g fill="#FFD23F">/);
+  assert.match(MARK_SMALL, /^<span class="bn-np bn-np--s" aria-hidden="true"><svg class="bn-still" width="24" height="17\.5" viewBox="8 14 104 76"><g fill="#FFD23F">/);
   assert.equal((MARK_SMALL.match(/<rect /g) || []).length, 5, 'five small-cut bars');
   for (let i = 0; i < 5; i++) assert.match(MARK_SMALL, new RegExp('<rect class="b' + i + '" '));
-  assert.match(MARK_MEDIUM, /^<svg class="bn-np bn-np--m brand-mark" width="170" height="136\.0" viewBox="10 12 100 80" aria-hidden="true"><g fill="#FFD23F">/);
+  assert.match(MARK_MEDIUM, /^<span class="bn-np bn-np--m brand-mark" aria-hidden="true"><svg class="bn-still" width="170" height="136\.0" viewBox="10 12 100 80"><g fill="#FFD23F">/);
   assert.equal((MARK_MEDIUM.match(/<rect /g) || []).length, 7, 'seven medium-cut bars');
   for (let i = 0; i < 7; i++) assert.match(MARK_MEDIUM, new RegExp('<rect class="b' + i + '" '));
   assert.equal((MARK.match(/<rect /g) || []).length, 7, 'blank placeholder keeps the static wave');
-  assert.doesNotMatch(MARK_SMALL + MARK_MEDIUM + icon('shuffle'), /style|<i>|<span/);
+  assert.doesNotMatch(MARK_SMALL + MARK_MEDIUM + icon('shuffle'), /style|<script| on\w+=/);
   const shuffle = icon('shuffle');
   assert.equal((shuffle.match(/<path /g) || []).length, 2);
   assert.match(shuffle, /M4 4\.5 19\.5 20M4 19\.5 9\.6 14M14\.4 10 19\.5 4\.5/, 'two crossing arrows with a gap where they meet');

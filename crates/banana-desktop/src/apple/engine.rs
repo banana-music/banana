@@ -119,6 +119,8 @@ struct Current {
     /// `Started` was reported: playback actually reached Playing for this occurrence.
     started: bool,
     ended: bool,
+    /// Started again after its end, and not reported Playing since: an end reported now is still the old one.
+    replaying: bool,
     position_ms: u32,
 }
 
@@ -270,8 +272,13 @@ impl AppleEngine {
             PlayerCommand::Seek { position_ms } => {
                 if let Some(current) = &mut self.current {
                     current.position_ms = position_ms;
-                    current.ended = false;
+                    let again = std::mem::take(&mut current.ended);
+                    current.replaying |= again;
                     self.seek_settle = Some((position_ms, now + SEEK_SETTLE));
+                    if again {
+                        // The end moved the restore target on to the next item, but it is this one that plays.
+                        self.feed_target(helper);
+                    }
                     if self
                         .last_seek
                         .is_some_and(|at| now.saturating_sub(at) < SEEK_SPACING)
@@ -696,6 +703,7 @@ impl AppleEngine {
             accepted: false,
             started: false,
             ended: false,
+            replaying: false,
             position_ms: window.position_ms,
         });
         self.pending_since = window.playing.then_some(now);
@@ -969,6 +977,11 @@ impl AppleEngine {
             }
             Event::NowPlaying(NowPlaying::Cleared) => {}
             Event::State(state) => {
+                if state.playback == Playback::Playing
+                    && let Some(current) = &mut self.current
+                {
+                    current.replaying = false;
+                }
                 let before = self.reported.replace(state.playback);
                 self.reported_volume = Some(state.volume);
                 self.on_playback(now, before, state.playback, helper, out);
@@ -1054,7 +1067,7 @@ impl AppleEngine {
                 (
                     current.entry,
                     current.position_ms,
-                    current.ended,
+                    current.ended || current.replaying,
                     current.started,
                 )
             })
