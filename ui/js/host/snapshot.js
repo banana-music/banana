@@ -64,6 +64,8 @@ export function applyPosition(p) {
  if (S.locked || !S.cur || !p || S.cur.key !== p.entry || !(ms >= 0) || seekDrag) return;
  setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now());
  tickProgress();
+ // With Repeat one, End of track knows the end only by the place just before it. A minimised page's own timer is too slow for that.
+ tickSleep();
 }
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
