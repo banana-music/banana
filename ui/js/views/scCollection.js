@@ -1,6 +1,6 @@
-import {canProviderBrowse, providerCollectionState, requestProviderCollection} from '../addons.js';
+import {canBrowseTracks, canProviderBrowse, feedCapped, feedHasMore, providerCollectionState, requestProviderArtistTracks, requestProviderCollection} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
-import {normalizeListValue} from '../logic/listTools.js';
+import {listQueryOf, normalizeListValue} from '../logic/listTools.js';
 import {dateHeading, dateLabel} from '../logic/trackDates.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {scLink, scLogoStatic, scSetLink, scUserLink} from '../soundcloud.js';
@@ -103,6 +103,26 @@ export function songListHtml(key, label, rows, owner) {
  return listToolbarHtml(key, label, info) + (info.items.length ? trackRowsHtml(info.items, owner) : listEmptyHtml(key, info.query, label));
 }
 
+/* The rows of a list of songs that comes a page at a time (every track of an artist, or every song of a release). */
+export const feedRowsOf = feed => feed.pages.flatMap(page => page.tracks.map((track, i) => ({s: registerBrowseTrack(track, page.art[1 + i], page.dates?.[i]), at: 'p' + page.answered + '.' + (1 + i)}))).filter(row => row.s);
+
+/* What is said, or offered, under such a list: that more is on its way, that it failed (and a way to try again), how many are
+   shown of how many, a button for the next page, or that the list stops short on purpose. `count` is the rows shown, `have` the
+   rows that came a page at a time, `total` what the page says it holds, and `unit` what to call them. */
+export function pagedFootHtml({feed, count, have, total, ref, unit}) {
+ const retry = '<button class="linkbtn" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Try again</button>';
+ if (feed.state === 'loading') return '<p class="scmsg" role="status">' + (count ? 'Loading more songs...' : 'Loading songs...') + '</p>';
+ if (feed.state === 'failed') return '<p class="scmsg" role="status">Could not load ' + (have ? 'more' : 'all') + ' songs. ' + retry + '</p>';
+ if (feedHasMore(feed)) {
+  const left = total > count && count ? '<p class="scmsg">Showing ' + count + ' of ' + total + ' ' + unit + '.</p>' : '';
+  return left + '<button class="btn ghost scmore" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Show more songs</button>';
+ }
+ // The list stops at the page limit on purpose; saying so is better than a button that does nothing.
+ if (feedCapped(feed)) return '<p class="scmsg" role="status">Showing the first ' + count.toLocaleString('en-US') + (total > count ? ' of ' + total.toLocaleString('en-US') : '') + ' songs. The rest are not listed here.</p>';
+ if (feed.partial) return '<p class="scmsg" role="status">Some songs could not be listed.</p>';
+ return '';
+}
+
 export function viewScCollection(rawRef) {
  const ref = scSetLink(rawRef);
  if (!ref) {
@@ -124,7 +144,17 @@ export function viewScCollection(rawRef) {
  }
 
  const col = entry.collection;
- const rows = (entry.tracks || []).map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i], entry.dates?.[i]), at: 1 + i})).filter(row => row.s);
+ const heldRows = (entry.tracks || []).map((track, i) => ({s: registerBrowseTrack(track, entry.art?.[1 + i], entry.dates?.[i]), at: 1 + i})).filter(row => row.s);
+ // An add-on sends the first 50 songs of a release with its answer. One that lists `browseTracks` has the rest, a page at a time:
+ // the first page is asked for as soon as the page knows there is more, and the button asks for each page after it. The list is
+ // the pages once the first has come, which hold the songs of the answer again.
+ const paged = canBrowseTracks('soundcloud') && (col.trackCount || 0) > heldRows.length;
+ const feed = paged ? entry.feed || requestProviderArtistTracks('soundcloud', ref) : null;
+ const feedRows = feed ? feedRowsOf(feed) : [];
+ const rows = feedRows.length ? feedRows : heldRows;
+ const key = 'scCollection:' + ref;
+ // The filter looks through the whole list, so while words are typed the rest of the pages are asked for as well.
+ if (feed && feedHasMore(feed) && feed.state === 'ready' && listQueryOf(key).trim()) requestProviderArtistTracks('soundcloud', ref);
  const tracks = rows.map(row => row.s);
  const cover = coverSource(entry, ref);
  setTint(coverTint(cover));
@@ -148,15 +178,17 @@ export function viewScCollection(rawRef) {
   : '';
  const moreBtn = '<button class="roundbtn" data-act="scCollectionMore" data-id="' + esc(ref) + '" data-title="' + esc(col.title) + '"' + (artistRef ? ' data-artist-ref="' + esc(artistRef) + '"' : '') + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(col.title) + '">' + icon('more') + '</button>';
 
- // An add-on sends at most 50 songs of a release. The length is of the songs shown, so it is left out when they are not all.
+ // The length is of the songs shown, so it is left out when they are not all.
  const partial = totalCount > tracks.length;
  const totalDur = tracks.reduce((sum, s) => sum + (s.durationMs || 0), 0);
  const foot = [col.releaseYear || '', totalCount ? plural(totalCount, 'song', 'songs') + (totalDur && !partial ? ', ' + fmtTotal(totalDur) : '') : ''].filter(Boolean).map(esc).join(' · ');
- const shown = partial && tracks.length ? '<p class="scmsg">Showing ' + tracks.length + ' of ' + totalCount + ' songs.</p>' : '';
+ const shown = feed
+  ? pagedFootHtml({feed, count: tracks.length, have: feedRows.length, total: totalCount, ref, unit: 'songs'})
+  : partial && tracks.length ? '<p class="scmsg">Showing ' + tracks.length + ' of ' + totalCount + ' songs.</p>' : '';
 
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  songListHtml('scCollection:' + ref, col.title, rows, null) + shown +
+  songListHtml(key, col.title, rows, null) + shown +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }

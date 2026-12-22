@@ -95,6 +95,16 @@ pub enum AppleRequest {
         artist: CatalogId,
     },
     CancelArtistPlay,
+    /// The motion header of an artist page for the `appleArtistMotion` with this id: the still frame, then the clip
+    /// unless `still_only`. It replaces the header held before.
+    ArtistMotion {
+        request: u32,
+        artist: CatalogId,
+        wide: bool,
+        still_only: bool,
+    },
+    /// No artist page with a motion header is on screen: what is held is dropped.
+    CancelArtistMotion,
     /// Build a Banana Similar artists mix around one artist for the `appleMix` message with this id.
     Mix {
         request: u32,
@@ -161,6 +171,14 @@ pub enum AppleEvent {
         similar: Vec<AppleSimilarArtist>,
         years: Vec<AppleSongYear>,
         play_excluded: Vec<CatalogId>,
+        motion: bool,
+        banner: bool,
+    },
+    /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
+    ArtistMotion {
+        request: u32,
+        still: Option<String>,
+        video: Option<String>,
     },
     ArtistFailed {
         request: u32,
@@ -242,6 +260,7 @@ pub enum AppleEvent {
     /// the worker evicts or replaces that record; `collection` is the provider-qualified collection key and revision.
     BrowsePage {
         id: u32,
+        playlist_genre_key: Option<Box<str>>,
         generation: u64,
         scope: u64,
         collection: CollectionScope,
@@ -286,6 +305,8 @@ pub enum AppleAccount {
 #[derive(Default)]
 pub(super) struct Apple {
     pub(super) enabled: bool,
+    /// Demo with Apple Music present: the card shows its status, and nothing else of the route is on.
+    status_only: bool,
     /// The Apple entry that is `current`, when there is one.
     pub(super) active: Option<EntryId>,
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
@@ -312,6 +333,8 @@ pub(super) struct Apple {
     /// artist page or failure is accepted only for a request in here, once, and only for the artist that was asked for.
     artist_requests: VecDeque<(u32, CatalogId)>,
     artist_play: Option<u32>,
+    /// The `appleArtistMotion` whose header the page waits for or shows. Only its answers are passed on.
+    artist_motion: Option<u32>,
     /// Similar-artists mix requests waiting for an answer, as (request id, seed song, credited artist), oldest first.
     mix_requests: VecDeque<(u32, CatalogId, CatalogId)>,
     /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
@@ -379,6 +402,17 @@ pub(super) fn is_apple(slot: &WindowSlot) -> bool {
 }
 
 /// An art route path: `/art/` then 32 lowercase hex digits and `.jpg` or `.png`, nothing else.
+pub(super) fn is_media_path(path: &str) -> bool {
+    path.strip_prefix("/media/")
+        .and_then(|rest| rest.strip_suffix(".mp4"))
+        .is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
 pub(super) fn is_art_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/art/") else {
         return false;
@@ -410,9 +444,11 @@ fn one_shot() -> u32 {
 
 impl Router {
     /// Turns the Apple route on. Only in Local mode, so Apple items never mix with Demo's mock catalog; returns whether it
-    /// is on. The mode does not change afterwards while the route is on.
+    /// is on. The mode does not change afterwards while the route is on. In Demo the card still shows its status and setup
+    /// line (status only: no sign in, search or Apple items), so someone with no music folders is not left without it.
     pub fn enable_apple(&mut self) -> bool {
         self.apple.enabled = self.mode == super::HostMode::Local;
+        self.apple.status_only = !self.apple.enabled;
         self.apple.enabled
     }
 
@@ -445,13 +481,16 @@ impl Router {
         std::mem::take(&mut self.apple.requests)
     }
 
-    /// The Apple card's status message, when the route is on and the worker has reported one.
+    /// The Apple card's status message, when the route is on (or shows status only) and the worker has reported one.
     pub fn apple_status(&self) -> Option<Outbound> {
-        let (state, reason) = self.apple.state.filter(|_| self.apple.enabled)?;
+        let (state, reason) = self
+            .apple
+            .state
+            .filter(|_| self.apple.enabled || self.apple.status_only)?;
         Some(Outbound::AppleStatus {
             state,
             reason,
-            click: self.apple.click,
+            click: self.apple.click.filter(|_| self.apple.enabled),
         })
     }
 

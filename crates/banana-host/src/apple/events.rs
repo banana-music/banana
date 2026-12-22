@@ -6,7 +6,15 @@ impl Router {
     /// Feeds one report from the Apple worker.
     pub fn apple_event(&mut self, event: AppleEvent) -> Vec<Outbound> {
         if !self.apple.enabled {
-            return Vec::new();
+            // Status only: the card's state, never a Sign in value; everything else stays off.
+            return match event {
+                AppleEvent::Status { state, reason } if self.apple.status_only => {
+                    self.apple.state = Some((state, reason));
+                    self.apple.click = None;
+                    self.apple_status().into_iter().collect()
+                }
+                _ => Vec::new(),
+            };
         }
         match event {
             AppleEvent::Report(report) => self.report_apple(report),
@@ -72,6 +80,8 @@ impl Router {
                 similar,
                 years,
                 play_excluded,
+                motion,
+                banner,
             } => {
                 // Only the answer to a live request: a late one (after a sign out) or one nobody asked for changes nothing.
                 let Some(asked) = self.take_artist_request(request) else {
@@ -134,6 +144,8 @@ impl Router {
                         similar,
                         years,
                         play_excluded,
+                        motion,
+                        banner,
                     },
                     cap,
                 )
@@ -185,6 +197,26 @@ impl Router {
                     similar,
                     years,
                     play_excluded,
+                    motion,
+                    banner,
+                }]
+            }
+            AppleEvent::ArtistMotion {
+                request,
+                still,
+                video,
+            } => {
+                // Only the header the page asked for last; the paths are the app's own routes.
+                if self.apple.artist_motion != Some(request)
+                    || !still.as_deref().is_none_or(is_art_path)
+                    || !video.as_deref().is_none_or(is_media_path)
+                {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleArtistMotion {
+                    request,
+                    still,
+                    video,
                 }]
             }
             AppleEvent::ArtistFailed { request, failure } => {
@@ -411,6 +443,7 @@ impl Router {
             }
             AppleEvent::BrowsePage {
                 id,
+                playlist_genre_key,
                 generation,
                 scope,
                 collection,
@@ -446,7 +479,26 @@ impl Router {
                 self.remember_browse_art(scope, generation, &collection, &items);
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
-                vec![Outbound::AppleBrowsePage {
+                let mut out = Vec::new();
+                if request.view == AppleBrowseView::PlaylistTracks
+                    && request.detail.as_ref().is_some_and(|detail| {
+                        detail.namespace == ResourceNamespace::Library
+                            && detail.kind == ResourceKind::Playlist
+                    })
+                    && let Some(key) = playlist_genre_key.filter(|key| {
+                        key.len() == 64
+                            && key
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                {
+                    out.push(Outbound::ApplePlaylistGenreKey {
+                        id,
+                        generation,
+                        key: key.into_string(),
+                    });
+                }
+                out.push(Outbound::AppleBrowsePage {
                     id,
                     provider: ResourceProvider::AppleMusic,
                     generation,
@@ -456,7 +508,8 @@ impl Router {
                     items,
                     next_cursor,
                     total,
-                }]
+                });
+                out
             }
             AppleEvent::BrowseScopeRetired { generation, scope } => {
                 if generation == self.apple.browse_generation {

@@ -13,12 +13,13 @@
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
 use banana_addon::{
-    AccountAction, AccountNeed, AccountState, AccountView, AddonArtist, AddonCollection,
-    AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG, Capability, Check,
-    Discovered, ENABLED_FILE, Enabled, ErrorCode, FrameReader, HostMessage, MAX_IN_FLIGHT,
-    PROTOCOL, PlaybackState, ProviderArtistView, ProviderCollectionSummaryView,
+    AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
+    AddonCollection, AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG,
+    Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FrameReader, HostMessage,
+    MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView, ProviderCollectionSummaryView,
     ProviderCollectionView, browse_ref, catalog_view, discover, executable_path, hash_file,
-    official, to_artist_view, to_collection_summary_view, to_collection_view, view, write_message,
+    is_account_token, official, to_artist_view, to_collection_summary_view, to_collection_view,
+    version_at_least, view, write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -74,6 +75,42 @@ const SOURCE_TAKEN: &str = "sourceTaken";
 /// Account `problem` codes.
 const SIGN_IN_FAILED: &str = "signInFailed";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
+const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
+/// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
+const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
+/// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
+/// answer of a sign-in that ended without an account, as before.
+pub const SIGN_IN_WINDOW_ADDON: &str = "soundcloud-web";
+/// The first [`SIGN_IN_WINDOW_ADDON`] version that reads `signInWindow` in Banana's `hello`. Releases before it reject a
+/// `hello` with a field they do not know, so they never get it.
+pub const SIGN_IN_WINDOW_MIN_ADDON: &str = "0.2.0";
+
+/// Whether Banana's `hello` tells add-on `id` at manifest `version` that the sign-in window is there.
+pub fn offers_sign_in_window(id: &str, version: &str) -> bool {
+    id == SIGN_IN_WINDOW_ADDON && version_at_least(version, SIGN_IN_WINDOW_MIN_ADDON)
+}
+
+/// Where the web session captured in the sign-in window is kept between runs. On Windows that is Credential Manager
+/// under the add-on's own target (`soundcloud_signin::CredentialSessions`); tests use a fake, and without one nothing is
+/// kept.
+pub trait SessionStore: Send {
+    /// Keeps `token` after the add-on said it signed in with it.
+    fn save(&mut self, token: &AccountToken) -> io::Result<()>;
+    /// The session kept from an earlier run, if any.
+    fn read(&mut self) -> io::Result<Option<AccountToken>>;
+    /// Disconnect and Uninstall: deletes the kept session and the sign-in window's browsing data.
+    fn forget(&mut self) -> io::Result<()>;
+}
+
+/// What the shell should do with the sign-in window, taken with [`Addons::take_sign_in_window`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignInWindowCommand {
+    /// Open the window for add-on `id`, or bring it to the front when it is open.
+    Open(String),
+    /// Close the window and clear its browsing data: the sign-in was cancelled, timed out or its add-on stopped.
+    Close,
+}
+
 /// The official Spotify add-on whose device-code sign-in opens in Banana's Spotify sign-in window.
 pub const SPOTIFY_ADDON: &str = "spotify-librespot";
 
@@ -166,6 +203,18 @@ pub struct Addons {
     manual_check: bool,
     /// A sign-in link the user asked to open, for the shell to take.
     open_link: Option<String>,
+    /// The add-on whose sign-in window the shell was told to open, until it was told to close it.
+    window_shown: Option<String>,
+    /// Set when the user asked to see the open sign-in window again.
+    window_raise: bool,
+    /// Set when the shell was told to close the sign-in window, until it says the window is gone.
+    window_closing: bool,
+    /// An Uninstall that waits for the open sign-in window to close and its profile folder to be cleared.
+    uninstall_after_window: Option<String>,
+    /// The kept web session of [`SIGN_IN_WINDOW_ADDON`]. None in tests of the rest.
+    sessions: Option<Box<dyn SessionStore>>,
+    /// Cleanup succeeded while the SoundCloud add-on was absent or being uninstalled.
+    missing_session_cleaned: bool,
     /// The track an add-on plays now.
     play: Option<playback::Play>,
     /// The volume each play starts with, 0 to 100, and 0 while muted.
@@ -236,6 +285,9 @@ struct Running {
     waiting_catalog: Option<(u32, String)>,
     /// Set once an add-on with an account answered `hello`.
     account: Option<Account>,
+    /// Banana's `hello` said `signInWindow: true`: the signed release (`verified`) of an add-on that reads it
+    /// ([`offers_sign_in_window`]).
+    sign_in_window: bool,
     /// Ids of recent plays: what an add-on still says about an old one is ignored.
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
@@ -262,6 +314,9 @@ enum Request {
     ArtistTracks(u32),
     /// An account request. Its answer counts only while `epoch` is still the account's.
     Account { action: AccountAction, epoch: u32 },
+    /// An `accountToken`: the session from the sign-in window (`restore` false) or the one kept from an earlier run
+    /// (`restore` true). Answered with an `account` message.
+    Token { epoch: u32, restore: bool },
 }
 
 #[derive(Default)]
@@ -271,12 +326,20 @@ struct Account {
     epoch: u32,
     /// Set while a sign-in waits for the user.
     wait: Option<Wait>,
+    /// True for [`SIGN_IN_WINDOW_ADDON`]: it may ask for the sign-in window.
+    window_ok: bool,
+    /// The session sent in an `accountToken` that is still out, kept only until the add-on answers.
+    token: Option<AccountToken>,
+    /// Set once the kept session was offered in this run, so a failing one is not sent again and again.
+    restored: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Wait {
     next_poll: Instant,
     give_up: Instant,
+    /// The user signs in in Banana's window: nothing to ask the add-on until the window hands over a session.
+    window: bool,
 }
 
 impl Account {
@@ -284,10 +347,17 @@ impl Account {
         self.wait = None;
         self.view.url = None;
         self.view.code = None;
+        self.view.window = false;
+    }
+
+    /// True while the sign-in window should be open for this account.
+    fn wants_window(&self) -> bool {
+        self.wait.is_some_and(|wait| wait.window) && self.view.window
     }
 
     fn signed_out(&mut self, problem: Option<&'static str>) {
         self.end_wait();
+        self.token = None;
         self.view.state = AccountState::SignedOut;
         self.view.display = None;
         if problem.is_some() {
@@ -295,7 +365,12 @@ impl Account {
         }
     }
 
-    /// An `account` answer to `action`.
+    /// An `account` answer to `action`. `window` is the answer's `signInWindow`: only a sign-in of the add-on allowed
+    /// the window starts it, with no link to show and nothing to ask until the window hands over a session.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of one account answer"
+    )]
     fn answered(
         &mut self,
         action: AccountAction,
@@ -303,6 +378,7 @@ impl Account {
         display: Option<&str>,
         needs: Option<AccountNeed>,
         link: Option<(String, Option<String>)>,
+        window: bool,
         now: Instant,
     ) {
         self.view.needs = needs.map(|AccountNeed::Premium| "premium");
@@ -313,6 +389,16 @@ impl Account {
                 .map(PlainText::sanitize)
                 .filter(|name| !name.as_str().is_empty());
             self.view.problem = None;
+        } else if window && self.window_ok && action == AccountAction::SignIn {
+            self.end_wait();
+            self.view.state = AccountState::SigningIn;
+            self.view.display = None;
+            self.view.window = true;
+            self.wait = Some(Wait {
+                next_poll: now + SIGN_IN_TIMEOUT,
+                give_up: now + SIGN_IN_TIMEOUT,
+                window: true,
+            });
         } else if let Some((url, code)) = link.filter(|_| action != AccountAction::SignOut) {
             self.view.state = AccountState::SigningIn;
             self.view.display = None;
@@ -321,11 +407,24 @@ impl Account {
             self.wait.get_or_insert(Wait {
                 next_poll: now + SIGN_IN_POLL,
                 give_up: now + SIGN_IN_TIMEOUT,
+                window: false,
             });
         } else {
             // A sign-in that ends without an account did not work.
             let failed = action == AccountAction::SignIn || self.wait.is_some();
             self.signed_out(failed.then_some(SIGN_IN_FAILED));
+        }
+    }
+
+    /// An `accountToken` that got an `error`, no answer in time, or could not be sent. A session from the window was a
+    /// sign-in that failed; a kept session that could not be checked leaves the account signed out, and is kept for
+    /// the next run in case the add-on or the network was only briefly unable.
+    fn token_failed(&mut self, restore: bool) {
+        self.token = None;
+        if restore {
+            self.signed_out(Some(SESSION_RESTORE_FAILED));
+        } else {
+            self.signed_out(Some(SIGN_IN_FAILED));
         }
     }
 
@@ -461,14 +560,36 @@ impl Running {
         }
     }
 
-    /// Whether an account question of the current epoch is out.
+    /// Whether an account question (or session hand-over) of the current epoch is out.
     fn asking_account(&self) -> bool {
         let Some(account) = &self.account else {
             return false;
         };
-        self.pending.values().any(
-            |pending| matches!(pending.request, Request::Account { epoch, .. } if epoch == account.epoch),
-        )
+        self.pending.values().any(|pending| match pending.request {
+            Request::Account { epoch, .. } | Request::Token { epoch, .. } => epoch == account.epoch,
+            Request::Search(_)
+            | Request::Catalog(_)
+            | Request::Artist(_)
+            | Request::Collection(_)
+            | Request::ArtistTracks(_) => false,
+        })
+    }
+
+    /// Hands a web session to the add-on in an `accountToken`, answered with an `account` message. A frame that
+    /// cannot be written ends a sign-in as failed and a restore as signed out.
+    fn send_token(&mut self, token: AccountToken, restore: bool, now: Instant) {
+        let Some(account) = &self.account else {
+            return;
+        };
+        let epoch = account.epoch;
+        let sent = self.send(
+            Request::Token { epoch, restore },
+            |id| HostMessage::AccountToken { id, token },
+            now,
+        );
+        if !sent && let Some(account) = &mut self.account {
+            account.token_failed(restore);
+        }
     }
 }
 
@@ -554,6 +675,12 @@ impl Addons {
         self
     }
 
+    /// Where the web session of [`SIGN_IN_WINDOW_ADDON`] is kept between runs.
+    pub fn with_sessions(mut self, sessions: Box<dyn SessionStore>) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
     /// The picture address of the artist whose profile the SoundCloud song at `link` belongs to, when their page was opened.
     pub fn artist_picture(&self, link: &str) -> Option<&str> {
         let owner = link
@@ -597,6 +724,12 @@ impl Addons {
             checking: false,
             manual_check: false,
             open_link: None,
+            window_shown: None,
+            window_raise: false,
+            window_closing: false,
+            uninstall_after_window: None,
+            sessions: None,
+            missing_session_cleaned: false,
             play: None,
             volume: 100,
             reports: Vec::new(),
@@ -751,12 +884,16 @@ impl Addons {
             }
             AddonRequest::Account { id, sign_in } => self.account(&id, sign_in, now),
             AddonRequest::OpenSignIn { id } => {
-                self.open_link = self
+                let account = self
                     .slots
                     .get(&id)
                     .and_then(|slot| slot.running.as_ref())
-                    .and_then(|running| running.account.as_ref())
-                    .and_then(|account| account.view.url.clone());
+                    .and_then(|running| running.account.as_ref());
+                if account.is_some_and(Account::wants_window) {
+                    self.window_raise = true;
+                } else {
+                    self.open_link = account.and_then(|account| account.view.url.clone());
+                }
                 Vec::new()
             }
         }
@@ -775,6 +912,119 @@ impl Addons {
     /// The sign-in link to open in the user's browser, once, after they asked for it.
     pub fn take_sign_in_link(&mut self) -> Option<String> {
         self.open_link.take()
+    }
+
+    /// What the shell should do with the sign-in window now, if anything. Ask after every request, add-on event and
+    /// tick: the window opens when an add-on starts a window sign-in, and closes when that sign-in ends any other way
+    /// than through the window (Cancel, the time limit, the add-on stopping or being removed). While a Close is on its
+    /// way to the shell nothing new is sent: a new window opens only after [`Self::sign_in_window_cleared`], so each
+    /// acknowledgement belongs to the one window that was open.
+    pub fn take_sign_in_window(&mut self) -> Option<SignInWindowCommand> {
+        if self.window_closing {
+            return None;
+        }
+        let wanted = self.slots.iter().find_map(|(id, slot)| {
+            slot.running
+                .as_ref()
+                .and_then(|running| running.account.as_ref())
+                .filter(|account| account.wants_window())
+                .map(|_| id.clone())
+        });
+        let raise = std::mem::take(&mut self.window_raise);
+        match (wanted, &self.window_shown) {
+            (Some(id), None) => {
+                self.window_shown = Some(id.clone());
+                Some(SignInWindowCommand::Open(id))
+            }
+            (Some(id), Some(_)) if raise => Some(SignInWindowCommand::Open(id)),
+            (None, Some(_)) => {
+                self.window_shown = None;
+                self.window_closing = true;
+                Some(SignInWindowCommand::Close)
+            }
+            _ => None,
+        }
+    }
+
+    /// The sign-in window of add-on `id` captured a session. It goes to the add-on in an `accountToken`, and is kept
+    /// once the add-on says it signed in with it. Ignored unless that add-on's window sign-in is still waiting.
+    pub fn sign_in_token(&mut self, id: &str, token: AccountToken, now: Instant) -> Vec<Outbound> {
+        let mut out = self.hand_over_token(id, token, now);
+        out.extend(self.finish_uninstall_after_window(now));
+        out
+    }
+
+    fn hand_over_token(&mut self, id: &str, token: AccountToken, now: Instant) -> Vec<Outbound> {
+        if self.window_shown.as_deref() == Some(id) {
+            // The shell closed the window itself.
+            self.window_shown = None;
+        }
+        let Some(running) = self
+            .slots
+            .get_mut(id)
+            .and_then(|s| s.running.as_mut())
+            .filter(|running| running.verified && running.sign_in_window)
+        else {
+            return Vec::new();
+        };
+        let Some(account) = running.account.as_mut().filter(|a| a.wants_window()) else {
+            return Vec::new();
+        };
+        if !is_account_token(token.expose()) {
+            account.signed_out(Some(SIGN_IN_FAILED));
+            return self.views();
+        }
+        // The page shows the sign-in as still going while the add-on checks the session.
+        account.view.window = false;
+        account.token = Some(token.clone());
+        running.send_token(token, false, now);
+        self.views()
+    }
+
+    /// The sign-in window of add-on `id` closed without a session: the user closed it (`failed` false) or it could not
+    /// open (`failed` true). The sign-in ends; the add-on had nothing waiting, so it is not asked anything.
+    pub fn sign_in_window_closed(&mut self, id: &str, failed: bool, now: Instant) -> Vec<Outbound> {
+        if self.window_shown.as_deref() == Some(id) {
+            self.window_shown = None;
+        }
+        let mut out = if self.end_window_sign_in(id, failed.then_some(SIGN_IN_FAILED)) {
+            self.views()
+        } else {
+            Vec::new()
+        };
+        out.extend(self.finish_uninstall_after_window(now));
+        out
+    }
+
+    /// The shell closed the sign-in window after [`SignInWindowCommand::Close`] and cleared its profile folder, or
+    /// tried to. An Uninstall that waited for the window goes on now, and deletes the kept session and the profile
+    /// folder like any other.
+    pub fn sign_in_window_cleared(&mut self, now: Instant) -> Vec<Outbound> {
+        self.window_closing = false;
+        self.finish_uninstall_after_window(now)
+    }
+
+    fn finish_uninstall_after_window(&mut self, now: Instant) -> Vec<Outbound> {
+        match self.uninstall_after_window.take() {
+            Some(id) => self.uninstall(&id, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// Ends add-on `id`'s waiting window sign-in, showing `problem`. False when none was waiting.
+    fn end_window_sign_in(&mut self, id: &str, problem: Option<&'static str>) -> bool {
+        let Some(account) = self
+            .slots
+            .get_mut(id)
+            .and_then(|s| s.running.as_mut())
+            .and_then(|running| running.account.as_mut())
+            .filter(|account| account.wants_window())
+        else {
+            return false;
+        };
+        account.epoch = account.epoch.wrapping_add(1);
+        account.signed_out(problem);
+        true
     }
 
     /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the official
@@ -810,24 +1060,69 @@ impl Addons {
 
     /// The user's sign-in or sign-out. Signing out while a sign-in waits cancels it.
     fn account(&mut self, id: &str, sign_in: bool, now: Instant) -> Vec<Outbound> {
-        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
+        let Some(running) = self.slots.get(id).and_then(|s| s.running.as_ref()) else {
             return self.views();
         };
-        let busy = running.asking_account();
-        let Some(account) = &mut running.account else {
+        let Some(account) = &running.account else {
             return self.views();
         };
-        if sign_in {
-            if !busy && account.view.state == AccountState::SignedOut {
-                running.ask_account(AccountAction::SignIn, now);
+        let action = if sign_in {
+            if running.asking_account() || account.view.state != AccountState::SignedOut {
+                return self.views();
             }
-        } else if account.wait.is_some() || account.view.state == AccountState::SignedIn {
-            if account.wait.is_some() {
+            // A new sign-in replaces a former session even if the new attempt is cancelled.
+            if account.window_ok
+                && self
+                    .sessions
+                    .as_mut()
+                    .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)))
+                && self.forget_session().is_err()
+            {
+                self.set_problem(id, SIGN_OUT_FAILED);
+                return self.views();
+            }
+            AccountAction::SignIn
+        } else {
+            if !account.window_ok
+                && account.wait.is_none()
+                && account.view.state != AccountState::SignedIn
+            {
+                return self.views();
+            }
+            // The shell clears an open window. Otherwise forget any saved session before asking the add-on to sign out.
+            if account.window_ok && !account.wants_window() && self.forget_session().is_err() {
+                self.set_problem(id, SIGN_OUT_FAILED);
+                return self.views();
+            }
+            AccountAction::SignOut
+        };
+        if let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) {
+            if action == AccountAction::SignOut
+                && let Some(account) = running.account.as_mut().filter(|a| a.wait.is_some())
+            {
                 account.signed_out(None);
             }
-            running.ask_account(AccountAction::SignOut, now);
+            running.ask_account(action, now);
         }
         self.views()
+    }
+
+    /// Deletes the kept web session and the sign-in window's browsing data. Nothing to do without a store.
+    fn forget_session(&mut self) -> io::Result<()> {
+        self.sessions
+            .as_mut()
+            .map_or(Ok(()), |sessions| sessions.forget())
+    }
+
+    fn set_problem(&mut self, id: &str, problem: &'static str) {
+        if let Some(account) = self
+            .slots
+            .get_mut(id)
+            .and_then(|s| s.running.as_mut())
+            .and_then(|running| running.account.as_mut())
+        {
+            account.view.problem = Some(problem);
+        }
     }
 
     /// Something an add-on's reader thread saw. Events of a run that was stopped since are dropped.
@@ -900,7 +1195,10 @@ impl Addons {
                 running.hello_by = None;
                 running.capabilities = capabilities;
                 if running.capabilities.contains(&Capability::Account) {
-                    running.account = Some(Account::default());
+                    running.account = Some(Account {
+                        window_ok: running.sign_in_window,
+                        ..Account::default()
+                    });
                     running.ask_account(AccountAction::Status, now);
                 }
                 self.views()
@@ -983,12 +1281,14 @@ impl Addons {
                 needs,
                 auth_url,
                 user_code,
+                sign_in_window,
             } => {
                 let reply = Reply::Account {
                     signed_in,
                     display: display.as_deref(),
                     needs,
                     link: auth_url.map(|url| (url, user_code)),
+                    window: sign_in_window,
                 };
                 self.answer(&id, request, reply, now)
             }
@@ -1052,6 +1352,14 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.failed(action);
+                            flag_kept_session(&mut self.sessions, account, action);
+                        }
+                    }
+                    Request::Token { epoch, restore } => {
+                        if let Some(account) = &mut running.account
+                            && account.epoch == epoch
+                        {
+                            account.token_failed(restore);
                         }
                     }
                 }
@@ -1073,7 +1381,7 @@ impl Addons {
                     if let Some(account) = &mut running.account {
                         account.view.problem = Some(SIGN_IN_FAILED);
                     }
-                } else if now >= wait.next_poll && !asking {
+                } else if !wait.window && now >= wait.next_poll && !asking {
                     account.wait = Some(Wait {
                         next_poll: now + SIGN_IN_POLL,
                         ..wait
@@ -1139,6 +1447,14 @@ impl Addons {
             !found.iter().any(|f| f.id == id)
                 && matches!(fs::symlink_metadata(dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
         };
+        if deleted(SIGN_IN_WINDOW_ADDON) {
+            if !self.missing_session_cleaned && self.window_shown.is_none() && !self.window_closing
+            {
+                self.missing_session_cleaned = self.forget_session().is_ok();
+            }
+        } else {
+            self.missing_session_cleaned = false;
+        }
         let removed = self.enabled.remove_deleted(deleted);
         for id in &removed.sandboxes {
             self.launcher.remove_sandbox(id);
@@ -1414,6 +1730,29 @@ impl Addons {
         let mut out = self.refresh();
         let installed = self.found.iter().any(|one| one.id == id);
         if installed && !self.installing.iter().any(|one| one == id) {
+            // An open or still closing sign-in window uses its profile folder. Its sign-in is cancelled, the shell
+            // closes it and clears the folder, and the uninstall goes on from `sign_in_window_cleared` with the checks
+            // below. A repeated Uninstall meanwhile keeps waiting.
+            let window_busy = self.window_shown.as_deref() == Some(id)
+                || self.window_closing
+                || self.uninstall_after_window.is_some();
+            if id == SIGN_IN_WINDOW_ADDON && window_busy {
+                self.end_window_sign_in(id, None);
+                self.uninstall_after_window = Some(id.to_owned());
+                out.extend(self.views());
+                return out;
+            }
+            // The session Banana kept for it and the window's profile folder go first. When they cannot be deleted the
+            // add-on stays installed and running, so no session outlives it; the user can try again.
+            if id == SIGN_IN_WINDOW_ADDON && self.forget_session().is_err() {
+                self.install_problems
+                    .insert(id.to_owned(), SESSION_NOT_REMOVED);
+                out.extend(self.views());
+                return out;
+            }
+            if id == SIGN_IN_WINDOW_ADDON {
+                self.missing_session_cleaned = true;
+            }
             self.install_problems.remove(id);
             self.updates.remove(id);
             out.extend(self.stop_now(id));
@@ -1532,6 +1871,13 @@ impl Addons {
             .as_ref()
             .map(|manifest| manifest.provider.capabilities.clone())
             .unwrap_or_default();
+        // The window, and the session it captures or keeps, are only for the signed official release: a folder copied in
+        // by hand with the official id gets neither, so it never sees the user's SoundCloud session.
+        let sign_in_window = verified
+            && found
+                .manifest
+                .as_ref()
+                .is_ok_and(|manifest| offers_sign_in_window(&found.id, &manifest.version));
         let Launched {
             stdin,
             stdout,
@@ -1560,6 +1906,7 @@ impl Addons {
         let hello = HostMessage::Hello {
             protocol: PROTOCOL,
             banana: self.banana.clone(),
+            sign_in_window,
         };
         if !threads.iter().all(|&ok| ok) || writer.send(hello).is_err() {
             process.kill();
@@ -1580,6 +1927,7 @@ impl Addons {
             waiting: None,
             waiting_catalog: None,
             account: None,
+            sign_in_window,
             plays: BTreeSet::new(),
             events: (now, 0),
         })
@@ -1870,6 +2218,7 @@ impl Addons {
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
         let mut out = Vec::new();
+        let mut session = None;
         match (asked, reply) {
             (Request::Search(query_id), Reply::Tracks(tracks)) => {
                 let listed = listed::from_addon(&source, tracks, plays);
@@ -2035,12 +2384,25 @@ impl Addons {
                     display,
                     needs,
                     link,
+                    window,
                 },
             ) => {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
-                    account.answered(action, signed_in, display, needs, link, now);
+                    account.answered(action, signed_in, display, needs, link, window, now);
+                    // Signed out, and able to take a session from the window: offer the one kept from an earlier run,
+                    // once per run.
+                    if action == AccountAction::Status
+                        && window
+                        && !signed_in
+                        && account.window_ok
+                        && !account.restored
+                        && account.wait.is_none()
+                    {
+                        account.restored = true;
+                        session = Some(Session::Restore);
+                    }
                 }
             }
             (Request::Account { action, epoch }, Reply::Error(_)) => {
@@ -2048,18 +2410,112 @@ impl Addons {
                     && account.epoch == epoch
                 {
                     account.failed(action);
+                    flag_kept_session(&mut self.sessions, account, action);
+                }
+            }
+            (
+                Request::Token { epoch, restore },
+                Reply::Account {
+                    signed_in,
+                    display,
+                    needs,
+                    ..
+                },
+            ) => {
+                if let Some(account) = &mut running.account
+                    && account.epoch == epoch
+                {
+                    let token = account.token.take();
+                    if signed_in {
+                        account.answered(
+                            AccountAction::SignIn,
+                            true,
+                            display,
+                            needs,
+                            None,
+                            false,
+                            now,
+                        );
+                        session = token.filter(|_| !restore).map(Session::Save);
+                    } else if restore {
+                        // The kept session no longer works: it is deleted, and the account is simply signed out.
+                        account.view.state = AccountState::SignedOut;
+                        session = Some(Session::Forget);
+                    } else {
+                        account.signed_out(Some(SIGN_IN_FAILED));
+                    }
+                }
+            }
+            (Request::Token { epoch, restore }, Reply::Error(_)) => {
+                if let Some(account) = &mut running.account
+                    && account.epoch == epoch
+                {
+                    account.token_failed(restore);
                 }
             }
             // An answer of the wrong kind breaks the protocol.
             _ => return self.stop_failed(id, STOPPED, now),
         }
         running.pending.remove(&request);
+        match session {
+            // Best effort: when it cannot be kept, the add-on still has the session for this run.
+            Some(Session::Save(token)) => {
+                if let Some(sessions) = self.sessions.as_mut() {
+                    let _ = sessions.save(&token);
+                }
+            }
+            Some(Session::Forget) => {
+                if let Some(sessions) = self.sessions.as_mut()
+                    && sessions.forget().is_err()
+                    && let Some(account) = &mut running.account
+                {
+                    account.view.problem = Some(SIGN_OUT_FAILED);
+                }
+            }
+            Some(Session::Restore) => {
+                match self.sessions.as_mut().map(|sessions| sessions.read()) {
+                    Some(Ok(Some(token))) if is_account_token(token.expose()) => {
+                        if let Some(account) = &mut running.account {
+                            account.view.state = AccountState::Checking;
+                        }
+                        running.send_token(token, true, now);
+                    }
+                    Some(Err(_) | Ok(Some(_))) => {
+                        if let Some(account) = &mut running.account {
+                            account.token_failed(true);
+                        }
+                    }
+                    None | Some(Ok(None)) => {}
+                }
+            }
+            None => {}
+        }
         out.extend(Self::send_waiting(running, now));
         out.extend(Self::send_waiting_catalog(running, now));
         if before != running.account.as_ref().map(|account| account.view.clone()) {
             out.extend(self.views());
         }
         out
+    }
+}
+
+/// A first status check that failed leaves a kept session untried. The row says so, which is also what offers to
+/// forget it.
+fn flag_kept_session(
+    sessions: &mut Option<Box<dyn SessionStore>>,
+    account: &mut Account,
+    action: AccountAction,
+) {
+    if action == AccountAction::Status
+        && account.window_ok
+        && !account.restored
+        && account.wait.is_none()
+        && account.view.state == AccountState::SignedOut
+        && sessions
+            .as_mut()
+            .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)))
+    {
+        account.view.problem = Some(SESSION_RESTORE_FAILED);
     }
 }
 
@@ -2100,8 +2556,20 @@ enum Reply<'a> {
         display: Option<&'a str>,
         needs: Option<AccountNeed>,
         link: Option<(String, Option<String>)>,
+        /// The answer's `signInWindow`.
+        window: bool,
     },
     Error(ErrorCode),
+}
+
+/// What an answer does to the kept web session, once the add-on's state is updated.
+enum Session {
+    /// The add-on signed in with the session from the window: keep it.
+    Save(AccountToken),
+    /// The kept session was refused: delete it.
+    Forget,
+    /// The add-on is signed out and can take a session: offer the kept one.
+    Restore,
 }
 
 /// A successful `providerSearchResults`, with tracks left out from the end until the page message fits in
@@ -2331,7 +2799,7 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
                 Some(failed_collection(&source, query_id, why))
             }
             Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
-            Request::Account { .. } => None,
+            Request::Account { .. } | Request::Token { .. } => None,
         })
         .collect();
     out.extend(

@@ -115,6 +115,39 @@ impl Router {
                     }]
                 }
             }
+            Inbound::AppleArtistMotion {
+                artist,
+                wide,
+                still,
+            } => {
+                let connected = matches!(self.apple.state, Some((AppleState::Connected, _)));
+                match artist {
+                    Some(artist) if connected && self.apple.artists.contains(artist) => {
+                        self.apple.artist_motion = Some(id);
+                        self.apple.requests.push(AppleRequest::ArtistMotion {
+                            request: id,
+                            artist: artist.clone(),
+                            wide: *wide,
+                            still_only: *still,
+                        });
+                        Vec::new()
+                    }
+                    _ => {
+                        self.apple.artist_motion = None;
+                        self.apple.requests.push(AppleRequest::CancelArtistMotion);
+                        // An artist this router does not hold has no header; leaving a page needs no answer.
+                        artist
+                            .as_ref()
+                            .map(|_| Outbound::AppleArtistMotion {
+                                request: id,
+                                still: None,
+                                video: None,
+                            })
+                            .into_iter()
+                            .collect()
+                    }
+                }
+            }
             Inbound::AppleMix { seed, artist } => {
                 // Seed song and credited artist must both be ids the host already gave the page.
                 if !self.apple.artists.contains(artist)

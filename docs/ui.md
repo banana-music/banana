@@ -48,11 +48,11 @@ The app serves every file with this Content Security Policy, set in `crates/bana
 
 ```
 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self';
-connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none';
+connect-src 'none'; media-src 'self'; object-src 'none'; frame-src 'none'; worker-src 'none';
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 ```
 
-So the page has no inline scripts or styles, no `style` or event handler attributes, no remote files and no network requests. Covers come from the app's own `/art/` route. `tests/ui/static.test.mjs` checks the shipped files for these rules.
+So the page has no inline scripts or styles, no `style` or event handler attributes, no remote files and no network requests. Covers come from the app's own `/art/` route. An artist page's motion header comes from the `/media/` route: the app downloads Apple's clip into memory and drops it when the page is left. `tests/ui/static.test.mjs` checks the shipped files for these rules.
 
 ## Adding a file
 

@@ -58,6 +58,9 @@ export function settleArt(s) {
 const ART_TOKEN = /^[0-9a-f]{32}$/;
 /* token -> the path the host holds that cover at now. Kept by ui/artRegistry.js. */
 export const tokenArt = new Map();
+/* Tokens whose picture the host says it cannot give, so the artist header stops waiting for its banner. Kept by
+   ui/artRegistry.js too. */
+export const goneArt = new Set();
 export function artHtml(src, cls = '', opts = {}) {
  // Only same-origin artwork paths of the host's own form become an image; anything else, and a path that failed to load,
  // draws the cover.

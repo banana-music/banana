@@ -21,6 +21,8 @@ fn heavy_page(request: u32, quotes: usize) -> AppleEvent {
     };
     AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
+        motion: false,
+        banner: false,
         request,
         artist: cid("5765"),
         name: PlainText::sanitize(&text),
@@ -66,6 +68,8 @@ fn a_page_at_every_in_bounds_count_with_quote_heavy_text_is_cut_to_fit_one_frame
         };
         Outbound::AppleArtistPage {
             play_excluded: Vec::new(),
+            motion: false,
+            banner: false,
             request,
             artist,
             name,

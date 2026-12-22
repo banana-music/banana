@@ -462,7 +462,8 @@ fn frames_carry_one_known_message_each_within_their_limits() {
     assert_eq!(
         serde_json::to_value(HostMessage::Hello {
             protocol: PROTOCOL,
-            banana: "0.0.0".into()
+            banana: "0.0.0".into(),
+            sign_in_window: false,
         })
         .unwrap(),
         json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})

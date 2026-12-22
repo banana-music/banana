@@ -113,6 +113,10 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 let id = song.id.as_str().to_owned();
                 paths.0.insert(id.clone(), song.path.to_owned());
                 library.songs.push(LibSong {
+                    genre_names: [song.record.genre.clone()]
+                        .into_iter()
+                        .filter(|genre| !genre.as_str().is_empty() && genre.as_str().len() <= 96)
+                        .collect(),
                     id,
                     title,
                     artist_id: artist_id.clone(),

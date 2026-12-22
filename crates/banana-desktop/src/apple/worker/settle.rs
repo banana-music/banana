@@ -161,6 +161,9 @@ impl<P: HelperPort> Worker<P> {
                         if extras.logo.is_some() {
                             page.logo = extras.logo;
                         }
+                        if extras.motion.is_some() {
+                            page.motion = extras.motion;
+                        }
                         page.similar = extras.similar;
                         page.settle_latest_art();
                         self.emit_artist_page(request, page, out);

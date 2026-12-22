@@ -698,3 +698,132 @@ test('songs of an add-on that sends no days are listed as before', async () => {
   assert.match(html, /findRows full noalbum/);
  }, {feed: true});
 });
+
+/* Opens a release page whose answer holds `held` songs of `total`. `feed` is an add-on that lists a release a page at a time
+   (`browseTracks`): `asked` holds each page request the page sent, and `answer` replies to the newest. */
+const RELEASE = 'https://soundcloud.com/uploader/sets/long-mix';
+async function withRelease({total = 74, held = 50, feed = true}, fn) {
+ resetAddons();
+ let request = 700;
+ const asked = [];
+ try {
+  await withBridge({providerCollection: () => ++request, providerArtistTracks: payload => { asked.push({...payload, query: request + 1}); return ++request; }, addSoundCloudLink: () => 1}, () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud (unofficial)', source: 'soundcloud', capabilities: ['search', 'resolve', 'browse', ...(feed ? ['browseTracks'] : [])], state: 'on'}]});
+   setRoute({name: 'scCollection', id: RELEASE});
+   viewScCollection(RELEASE);
+   onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: request, failed: false, collection: {id: 'soundcloud:playlists:7', title: 'Long Mix', kind: 'playlist', artist: 'Uploader', permalink: RELEASE, trackCount: total}, tracks: numbered(1, held)}});
+   fn({asked, draw: () => viewScCollection(RELEASE),
+    answer: payload => onBridge({op: 'providerArtistTracks', payload: {source: 'soundcloud', query_id: asked[asked.length - 1].query, failed: false, ...payload}})});
+  });
+ } finally {
+  clearListQuery('scCollection:' + RELEASE);
+  setRoute({name: 'home'});
+  resetAddons();
+ }
+}
+const askedWith = asked => asked.map(({query, ...ask}) => ask);
+
+test('a release of more songs than its answer held is listed a page at a time, from the pages once the first has come', async () => {
+ await withRelease({}, ({asked, draw, answer}) => {
+  // The 50 songs of the answer show at once; the first page of the full list is asked for as the page opens.
+  let html = draw();
+  draw();
+  assert.equal(songRows(html), 50);
+  assert.deepEqual(askedWith(asked), [{source: 'soundcloud', ref: RELEASE}], 'once, however often it is drawn');
+  assert.match(html, /Loading more songs\.\.\./);
+
+  answer({tracks: numbered(1, 50), next: 'set~50'});
+  html = draw();
+  assert.equal(songRows(html), 50, 'the first page holds the songs of the answer again: they are not listed twice');
+  assert.match(html, /Showing 50 of 74 songs\./);
+  assert.match(html, /data-act="scArtistSongs" data-id="https:\/\/soundcloud\.com\/uploader\/sets\/long-mix"[^>]*>Show more songs</);
+  assert.equal(asked.length, 1, 'the next page waits for the click');
+  assert.doesNotMatch(html, /74 songs, \d/, 'no length is claimed for a list that is not all here');
+
+  // The click asks with the cursor the page named, and the next page is added after the first.
+  requestProviderArtistTracks('soundcloud', RELEASE);
+  assert.deepEqual(askedWith(asked)[1], {source: 'soundcloud', ref: RELEASE, cursor: 'set~50'});
+  assert.match(draw(), /Loading more songs\.\.\./);
+  answer({tracks: numbered(51, 24)});
+  html = draw();
+  assert.equal(songRows(html), 74);
+  assert.doesNotMatch(html, /Show more songs|Showing 50 of|Loading/);
+  assert.match(html, /74 songs, \d/, 'every song is here, so the length is told');
+  assert.equal(asked.length, 2, 'nothing more is asked for after the last page');
+ });
+});
+
+test('a release of an add-on that cannot page it, or of no more songs than the answer held, asks for no pages and says what it shows', async () => {
+ await withRelease({feed: false}, ({asked, draw}) => {
+  const html = draw();
+  assert.equal(songRows(html), 50);
+  assert.match(html, /Showing 50 of 74 songs\./);
+  assert.doesNotMatch(html, /Show more songs|scArtistSongs/);
+  assert.deepEqual(asked, []);
+ });
+ await withRelease({total: 4, held: 4}, ({asked, draw}) => {
+  const html = draw();
+  assert.equal(songRows(html), 4);
+  assert.doesNotMatch(html, /Showing|Show more songs|Loading/);
+  assert.deepEqual(asked, [], 'a release the answer held whole needs no pages');
+ });
+});
+
+test('a first page that fails keeps the songs of the answer and can be tried again, and a later page that fails keeps the earlier ones', async () => {
+ await withRelease({}, ({asked, draw, answer}) => {
+  draw();
+  answer({tracks: [], failed: true});
+  let html = draw();
+  assert.equal(songRows(html), 50, 'the songs of the answer stay');
+  assert.match(html, /Could not load all songs\. <button class="linkbtn" data-act="scArtistSongs"[^>]*>Try again</);
+  requestProviderArtistTracks('soundcloud', RELEASE);
+  assert.deepEqual(askedWith(asked)[1], {source: 'soundcloud', ref: RELEASE}, 'the retry asks for the first page again');
+  answer({tracks: numbered(1, 50), next: 'set~50'});
+  requestProviderArtistTracks('soundcloud', RELEASE);
+  answer({tracks: [], failed: true});
+  html = draw();
+  assert.equal(songRows(html), 50);
+  assert.match(html, /Could not load more songs\./);
+  requestProviderArtistTracks('soundcloud', RELEASE);
+  assert.deepEqual(askedWith(asked)[3], {source: 'soundcloud', ref: RELEASE, cursor: 'set~50'}, 'and asks again for the page that failed');
+ });
+});
+
+test('the filter of a release asks for the rest of the pages while words are typed, and finds a song that was on a later page', async () => {
+ await withRelease({}, ({asked, draw, answer}) => {
+  draw();
+  answer({tracks: numbered(1, 50), next: 'set~50'});
+  setListQuery('scCollection:' + RELEASE, 'track 70');
+  let html = draw();
+  assert.equal(asked.length, 2, 'a word typed asks for the next page');
+  assert.deepEqual(askedWith(asked)[1], {source: 'soundcloud', ref: RELEASE, cursor: 'set~50'});
+  assert.equal(songRows(html), 0);
+  assert.match(html, /No songs match "track 70"/);
+  answer({tracks: numbered(51, 24)});
+  html = draw();
+  assert.equal(songRows(html), 1, 'Track 70 was on the second page');
+  assert.equal(asked.length, 2);
+ });
+});
+
+test('pictures of a page of a release land on its rows', async () => {
+ await withRelease({}, ({asked, draw, answer}) => {
+  draw();
+  answer({tracks: numbered(1, 50), next: 'set~50'});
+  const html = draw();
+  assert.match(html, new RegExp('data-scart="p' + asked[0].query + '\\.1"'));
+  onBridge({op: 'providerBrowseArt', payload: {source: 'soundcloud', query_id: asked[0].query, covers: [{index: 1, art_url: art(31)}]}});
+  assert.equal(Lib.songs.get('sc.browse.https://soundcloud.com/uploader/track-1').art, art(31));
+  assert.match(draw(), new RegExp(art(31)));
+ });
+});
+
+test('a release listed a page at a time keeps the day of each song', async () => {
+ await withRelease({}, ({draw, answer}) => {
+  draw();
+  answer({tracks: numbered(501, 2), dates: [{day: '2003-06-02'}, null], next: 'set~50'});
+  const html = draw();
+  assert.equal(heading(html), 'Released');
+  assert.deepEqual(dayCells(html), ['2 Jun 2003', '']);
+ });
+});

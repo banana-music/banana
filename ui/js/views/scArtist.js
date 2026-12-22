@@ -1,4 +1,4 @@
-import {canBrowseTracks, canProviderBrowse, feedCapped, feedHasMore, providerArtistState, requestProviderArtist, requestProviderArtistTracks} from '../addons.js';
+import {canBrowseTracks, canProviderBrowse, feedHasMore, providerArtistState, requestProviderArtist, requestProviderArtistTracks} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
 import {listQueryOf} from '../logic/listTools.js';
 import {fmt, plural} from '../logic/util.js';
@@ -7,7 +7,7 @@ import {S} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
-import {kindLabel, registerBrowseTrack, songListHtml} from './scCollection.js';
+import {feedRowsOf, kindLabel, pagedFootHtml, registerBrowseTrack, songListHtml} from './scCollection.js';
 import {heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
 
 /* ---------- SoundCloud artist page ----------
@@ -71,28 +71,16 @@ const shelf = (title, list) => list.length
 function songsHtml(entry, a, rows, ref) {
  const feed = canBrowseTracks('soundcloud') ? entry.feed : null;
  const key = 'scSongs:' + ref;
- const retry = '<button class="linkbtn" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Try again</button>';
  const section = (list, foot) => '<section class="sec scall" aria-label="Songs"><div class="sechead"><h2>Songs</h2></div>' + list + foot + '</section>';
  if (feed) {
-  const feedRows = feed.pages.flatMap(page => page.tracks.map((track, i) => ({s: registerBrowseTrack(track, page.art[1 + i], page.dates?.[i]), at: 'p' + page.answered + '.' + (1 + i)}))).filter(row => row.s);
+  const feedRows = feedRowsOf(feed);
   // A first page that failed leaves the artist answer's own tracks, so the list is never empty because of a failure alone.
   const shown = feedRows.length ? feedRows : feed.state === 'failed' && rows.length > SC_ARTIST_TOP_ROWS ? rows : [];
   const more = feedHasMore(feed);
   // The filter looks through the whole list, so while words are typed the rest of the pages are asked for as well.
   if (more && feed.state === 'ready' && listQueryOf(key).trim()) requestProviderArtistTracks('soundcloud', ref);
   const list = shown.length ? songListHtml(key, 'songs by ' + a.name, shown, a.name) : '';
-  let foot = '';
-  if (feed.state === 'loading') foot = '<p class="scmsg" role="status">' + (shown.length ? 'Loading more songs...' : 'Loading songs...') + '</p>';
-  else if (feed.state === 'failed') foot = '<p class="scmsg" role="status">Could not load ' + (feedRows.length ? 'more' : 'all') + ' songs. ' + retry + '</p>';
-  else if (more) {
-   const left = a.trackCount > shown.length && shown.length ? '<p class="scmsg">Showing ' + shown.length + ' of ' + a.trackCount + ' tracks.</p>' : '';
-   foot = left + '<button class="btn ghost scmore" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Show more songs</button>';
-  } else if (feedCapped(feed)) {
-   // The list stops at the page limit on purpose; saying so is better than a button that does nothing.
-   foot = '<p class="scmsg" role="status">Showing the first ' + shown.length.toLocaleString('en-US') + (a.trackCount > shown.length ? ' of ' + a.trackCount.toLocaleString('en-US') : '') + ' songs. The rest are not listed here.</p>';
-  } else if (feed.partial) {
-   foot = '<p class="scmsg" role="status">Some songs could not be listed.</p>';
-  }
+  const foot = pagedFootHtml({feed, count: shown.length, have: feedRows.length, total: a.trackCount || 0, ref, unit: 'tracks'});
   return list || foot ? section(list, foot) : '';
  }
  if (rows.length <= SC_ARTIST_TOP_ROWS) return '';
