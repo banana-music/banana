@@ -590,7 +590,7 @@ test('local radio skips unplayable songs and a seed that cannot play', () => {
  const songs = new Map([
   ['seed', { id: 'seed', artistId: 'a', albumId: 'al' }],
   ['good', { id: 'good', artistId: 'a', albumId: 'al' }],
-  ['opus', { id: 'opus', artistId: 'a', albumId: 'al', unplayable: 'opus' }],
+  ['opus', { id: 'opus', artistId: 'a', albumId: 'al', unplayable: 'opusSurround' }],
  ]);
  const albums = new Map([['al', { id: 'al', genre: 'Rock' }]]);
  assert.deepEqual(localMix('seed', { songs, albums, rng: () => 0.5 }), ['seed', 'good']);

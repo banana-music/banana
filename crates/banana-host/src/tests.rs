@@ -865,7 +865,7 @@ mod wave5_local {
         let mut library = catalog(6, "Tide");
         // Library and artist order is [4, 2, 0, 5, 3, 1]; mark 4 and 3 unplayable, leaving [2, 0, 5, 1].
         for index in [4, 3] {
-            library.songs[index].unplayable = Some("opus".into());
+            library.songs[index].unplayable = Some("opusSurround".into());
         }
         let ids = |indexes: &[usize]| -> Vec<TrackIdentity> {
             indexes
