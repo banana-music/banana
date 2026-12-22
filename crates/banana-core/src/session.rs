@@ -1567,7 +1567,7 @@ impl Session {
         if waiting.is_empty() {
             return;
         }
-        let mut kept = BTreeSet::new();
+        let mut kept: BTreeSet<EntryId> = BTreeSet::new();
         self.queue.lane.retain(|entry| {
             let song = waiting.get(&entry.id);
             kept.extend(song);
