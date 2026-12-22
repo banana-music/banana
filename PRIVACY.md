@@ -32,7 +32,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `playback.json` | Resume state when you leave Resume on: the current local song ID, its position, upcoming local song IDs, shuffle and repeat. Turning Resume off asks Banana to delete this file; if removal fails, it can remain until you delete it. |
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
-| `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary Spotify sign-in window. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
+| `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud and Spotify sign-in windows. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
 
 While the interface is open, the page uses browser web storage: `localStorage` and `sessionStorage`. The interface runs WebView2 in InPrivate mode, so treat these keys as web storage used while the view runs. Whether any of it survives a full quit has not been measured here, and Banana does not promise that it does.
 
@@ -62,6 +62,7 @@ Banana passes the current track's title, artist, album, duration and playback st
    - If the startup switch was on and the value `Banana` is still under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, delete it there.
    - Check `%LOCALAPPDATA%\Banana\addons` and `%LOCALAPPDATA%\Packages` for an add-on folder or `Banana.Addon.<id>` package data that Uninstall could not remove.
    - If Spotify sign-in failed or Banana crashed during it, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin` can remain. Delete it after Banana has quit.
+   - If SoundCloud sign-in cleanup failed or Banana crashed, delete `%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin` after Banana quits. To remove a saved SoundCloud sign-in that Banana could not delete, remove `Banana.Addon.soundcloud-web.Session` in Windows Credential Manager.
    - If anyone ran `banana-musickit-token`, remove the Apple developer token it stored in Windows Credential Manager with `banana-musickit-token --remove` or through Windows Credential Manager.
    - If a failed Spotify sign-in window opened in your default browser instead, its cookies and site data are in your browser's profile, which Banana does not control or clean. Clear them through your browser.
 
@@ -79,7 +80,7 @@ Banana contacts SoundCloud when you use a public SoundCloud link:
 - When SoundCloud search results come through an installed add-on, Banana downloads their covers from the same picture server. The covers stay in memory only.
 - When you play a SoundCloud link, a hidden SoundCloud player runs in its own WebView2 window. It loads SoundCloud's player script and player page from `w.soundcloud.com` and passes the public track or playlist link. SoundCloud then handles the stream, and it receives normal web request information such as your IP address, browser details and the link you played. SoundCloud's own policies apply to that.
 
-The separate SoundCloud widget profile is `%LOCALAPPDATA%\Banana\WebView2\soundcloud`, and the widget runs WebView2 in InPrivate mode. Banana has no SoundCloud account sign-in in this code.
+The separate SoundCloud widget profile is `%LOCALAPPDATA%\Banana\WebView2\soundcloud`, and the widget runs WebView2 in InPrivate mode. The verified SoundCloud add-on can also open SoundCloud's sign-in page in a separate WebView2 window with a temporary profile at `%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin`. You enter your password on SoundCloud's page. Banana reads the SoundCloud session cookie from that window, passes it to the verified add-on, and saves it in Windows Credential Manager as `Banana.Addon.soundcloud-web.Session` if the add-on accepts it. The saved session lets the add-on sign in again on startup. Banana attempts to clear the temporary profile when the window closes and remove the saved session when you disconnect, replace the sign-in or uninstall the add-on. If a saved session fails to restore, Settings offers **Forget saved sign-in**.
 
 ### GitHub
 
@@ -118,7 +119,7 @@ Discord receives that information on your PC and may share it according to your 
 
 ### Microsoft Edge WebView2
 
-Banana displays its interface, the SoundCloud widget and the Spotify sign-in window using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. The interface and SoundCloud widget run in InPrivate mode; the Spotify sign-in window uses its own temporary profile. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement.
+Banana displays its interface, the SoundCloud widget and the SoundCloud and Spotify sign-in windows using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. The interface and SoundCloud widget run in InPrivate mode; the two sign-in windows use separate temporary profiles. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement.
 
 ### Apple Music is switched off
 
@@ -133,7 +134,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 ## Sign-ins and accounts
 
 - **Banana:** no Banana account or sign-in exists.
-- **SoundCloud:** Banana itself has no SoundCloud sign-in in this code. Public SoundCloud links play through SoundCloud's widget.
+- **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in.
 - **Spotify:** only through the optional Spotify add-on and its sign-in window described above. The add-on holds any sign-in it stores.
 - **Apple Music:** switched off, as described above. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.

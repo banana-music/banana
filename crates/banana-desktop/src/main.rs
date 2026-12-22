@@ -31,7 +31,7 @@ mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
-        addons::{Addons, covers::Covers, launch::SandboxLauncher},
+        addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
@@ -47,6 +47,7 @@ mod desktop {
             APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
             close_action, route_tray,
         },
+        soundcloud_signin::{self, CredentialSessions, SignInPoll, WindowOutcome},
         spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
@@ -134,8 +135,26 @@ mod desktop {
         OpenLink(String),
         /// An add-on's sign-in link the user asked to open.
         OpenSignIn(String),
+        /// Open, bring forward or close the SoundCloud sign-in window.
+        SoundCloudSignIn(SignInWindowCommand),
         /// Open the Spotify add-on's own sign-in window on the waiting address, or close it when that sign-in ended.
         SignInWindow(Option<SignInWindowInfo>),
+    }
+
+    /// The open SoundCloud sign-in window and the add-on it signs in to.
+    struct SoundCloudSignIn {
+        id: String,
+        window: soundcloud_signin::SignInWindow,
+    }
+
+    /// Closes the sign-in window and deletes its profile folder. A failure is logged by kind only.
+    fn close_sign_in(open: SoundCloudSignIn) {
+        if let Err(error) = open.window.close_and_clear_profile() {
+            log(&format!(
+                "soundcloud sign-in cleanup failed kind={:?}",
+                error.kind()
+            ));
+        }
     }
 
     /// Opens a checked SoundCloud link in the user's default browser, never in a
@@ -666,6 +685,9 @@ mod desktop {
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
                         CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
+                        CoreEvent::SoundCloudSignIn(command) => {
+                            UserEvent::SoundCloudSignIn(command)
+                        }
                         CoreEvent::SignInWindow(window) => UserEvent::SignInWindow(window),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
@@ -753,12 +775,15 @@ mod desktop {
         let mut hidden = false;
         // When a credit link last opened in the browser.
         let mut last_link: Option<Instant> = None;
+        // The SoundCloud sign-in window while it is open.
+        let mut sc_sign_in: Option<SoundCloudSignIn> = None;
         // The Spotify add-on's sign-in window while it is open. Its own WebView2 profile is removed when it closes.
         let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
         let mut addons = Some(Box::new(
             Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
-                .with_covers(Covers::new(addon_art)),
+                .with_covers(Covers::new(addon_art))
+                .with_sessions(Box::new(CredentialSessions::new(&app_dir))),
         ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
@@ -768,6 +793,18 @@ mod desktop {
                     let now_ms = elapsed_ms(clock);
                     if let Some(report) = soundcloud.tick(now) {
                         let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                    }
+                    // The sign-in window is read on this beat. A new session goes to the core thread, which hands it
+                    // to the add-on; the window and its profile go at once.
+                    if let Some(open) = &sc_sign_in
+                        && let SignInPoll::SignedIn(token) = open.window.poll()
+                    {
+                        let token = banana_addon::AccountToken::new(token.expose());
+                        if let Some(open) = sc_sign_in.take() {
+                            let id = open.id.clone();
+                            close_sign_in(open);
+                            let _ = view.core.send(CoreMsg::SoundCloudSignInToken { id, token });
+                        }
                     }
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
@@ -961,6 +998,56 @@ mod desktop {
                 Event::UserEvent(UserEvent::OpenSignIn(link)) => {
                     open_sign_in(&link, &mut last_link);
                 }
+                Event::UserEvent(UserEvent::SoundCloudSignIn(command)) => match command {
+                    SignInWindowCommand::Open(_) if sc_sign_in.is_some() => {
+                        if let Some(open) = &sc_sign_in {
+                            open.window.focus();
+                        }
+                    }
+                    SignInWindowCommand::Open(id) => {
+                        match soundcloud_signin::SignInWindow::open(target, &app_dir) {
+                            Ok(window) => sc_sign_in = Some(SoundCloudSignIn { id, window }),
+                            Err(error) => {
+                                let _ = soundcloud_signin::clear_profile_dir(&app_dir);
+                                log(&format!(
+                                    "soundcloud sign-in window unavailable reason={error:?}"
+                                ));
+                                let _ = view
+                                    .core
+                                    .send(CoreMsg::SoundCloudSignInClosed { id, failed: true });
+                            }
+                        }
+                    }
+                    SignInWindowCommand::Close => {
+                        if let Some(open) = sc_sign_in.take() {
+                            close_sign_in(open);
+                        }
+                        // An Uninstall may wait for this; it deletes the profile folder again and stops if it cannot.
+                        let _ = view.core.send(CoreMsg::SoundCloudSignInCleared);
+                    }
+                },
+                // The sign-in window and its popup take their own events, before the main window's arms below.
+                Event::WindowEvent {
+                    window_id,
+                    ref event,
+                    ..
+                } if sc_sign_in
+                    .as_ref()
+                    .is_some_and(|open| open.window.owns(window_id)) =>
+                {
+                    let outcome = sc_sign_in
+                        .as_mut()
+                        .map(|open| open.window.window_event(target, window_id, event));
+                    if outcome == Some(WindowOutcome::Cancelled)
+                        && let Some(open) = sc_sign_in.take()
+                    {
+                        let id = open.id.clone();
+                        close_sign_in(open);
+                        let _ = view
+                            .core
+                            .send(CoreMsg::SoundCloudSignInClosed { id, failed: false });
+                    }
+                }
                 Event::UserEvent(UserEvent::SignInWindow(window)) => {
                     match window {
                         Some(info) if sign_in_window.is_none() => {
@@ -1076,6 +1163,9 @@ mod desktop {
         });
 
         // A sign-in window still open at exit closes and takes its own profile folder with it.
+        if let Some(open) = sc_sign_in.take() {
+            close_sign_in(open);
+        }
         if let Some(opened) = sign_in_window.take() {
             let _ = opened.close_and_clear_profile();
         }
