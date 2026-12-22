@@ -16,6 +16,10 @@ pub(super) enum Waiting {
     ArtistExtras(u32, Instant, Box<AppleArtist>, Pending<AppleArtist>, bool),
     /// One read of the active Similar artists mix: extras first, then the seed artist's songs, then each similar artist's.
     Mix(MixPhase, Pending<AppleArtist>),
+    /// A change sent to Apple, for the request with this id.
+    Write(u32, Write, Pending<()>),
+    /// The look at whether Apple made a change whose answer never came.
+    WriteCheck(u32, WriteCheck),
     /// Songs asked for with their artists, to name the artist of search results and browse rows. Holds the ids asked,
     /// so a failed lookup can be asked again later.
     Artists(Vec<CatalogId>, Pending<SongList>),
@@ -138,6 +142,10 @@ impl<P: HelperPort> Worker<P> {
                 }
             }
             Waiting::Mix(phase, pending) => self.settle_mix(phase, pending, out),
+            Waiting::Write(request, write, pending) => {
+                self.settle_write(request, write, pending, out);
+            }
+            Waiting::WriteCheck(request, check) => self.settle_write_check(request, check, out),
             Waiting::ArtistExtras(request, deadline, core, pending, plain) => {
                 match pending.try_result() {
                     // Out of time: the core page goes now, and a late answer of the optional read has no one waiting for it.
