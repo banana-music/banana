@@ -1,0 +1,149 @@
+// Color themes from the listener's PC: what the page takes from the host, live switching, the accent from the album cover on
+// top, and the way back to Banana's own colors when a theme is gone.
+import { afterEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { installEnv } from './env.mjs';
+
+const env = installEnv();
+const vars = new Map();
+document.documentElement.style = { setProperty: (k, v) => vars.set(k, v), removeProperty: k => vars.delete(k) };
+const { cleanThemes, themeChoices, themesNote } = await import('../../ui/js/logic/themes.js');
+const { activeTheme, lookForThemes, themeKey } = await import('../../ui/js/themes.js');
+const { applySettings } = await import('../../ui/js/appearance.js');
+const { onBridge } = await import('../../ui/js/host.js');
+const { sectionHtml, setSetting } = await import('../../ui/js/views/settings.js');
+const { DEFAULT_SETTINGS, Lib, S, store } = await import('../../ui/js/state.js');
+const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
+
+const theme = (id, colors, extra = {}) => ({ id, name: id[0].toUpperCase() + id.slice(1), author: 'Someone', version: '1.0', base: 'dark', colors, ...extra });
+const arrive = (themes, refused = [], more = false) => onBridge({ op: 'themes', payload: { themes, refused, more } });
+const SEA = theme('sea', { '--bg': '#001020', '--accent': '#5fd3c4', '--accent-soft': '#5fd3c426' });
+const DAY = theme('day', { '--bg': '#ffffff' }, { base: 'light' });
+const own = () => [...vars].filter(([k]) => !k.startsWith('--ui-')).sort();
+const windowThemes = () => env.take().filter(([op]) => op === 'windowTheme').map(([, p]) => p.light);
+
+afterEach(() => { Object.assign(store.settings, DEFAULT_SETTINGS); S.cur = null; arrive([]); applySettings(); env.take(); });
+
+test('only names of variables and hex colors get in', () => {
+ const bad = cleanThemes({ themes: [
+  theme('sea', { '--bg': '#001020', '--s1': 'red', '--s2': 'url(x)', '--s3': '#12345', '--s4': 7, 'color': '#001020', '--BG': '#001020', '--s5': '#001020;}', '--b1': '#0010208' }),
+  theme('../up', {}), theme('Sea', {}), theme('a'.repeat(41), {}), null, 'x', { id: 5 }
+ ], refused: [null, { folder: 'x', problem: 'badId' }], more: 'yes' });
+ assert.deepEqual(bad.themes.map(t => [t.id, t.colors]), [['sea', [['--bg', '#001020']]]]);
+ assert.deepEqual(bad.refused, [{ folder: 'x', problem: 'badId', detail: '' }]);
+ assert.equal(bad.more, false);
+ for (const nothing of [null, undefined, 'x', 5, {}, { themes: 'x', refused: 3 }]) assert.deepEqual(cleanThemes(nothing), { themes: [], refused: [], more: false });
+});
+
+test('picking a theme changes the page at once, and Banana\'s own colors come back whole', () => {
+ applySettings();
+ const before = own();
+ arrive([SEA, DAY]);
+ assert.deepEqual(own(), before, 'an installed theme does nothing until it is picked');
+ assert.equal(env.classes.has('themed'), false);
+ env.take();
+ setSetting('themePack', 'sea');
+ assert.deepEqual(own(), Object.entries(SEA.colors).sort());
+ assert.equal(env.classes.has('themed'), true);
+ const key = themeKey();
+ // The other theme takes every color of the first one away, and its light base is told to the window.
+ assert.deepEqual(windowThemes(), []);
+ setSetting('themePack', 'day');
+ assert.deepEqual(own(), [['--bg', '#ffffff']]);
+ assert.equal(env.classes.has('light'), true);
+ assert.deepEqual(windowThemes(), [true]);
+ assert.notEqual(themeKey(), key, 'what the page draws itself is drawn again');
+ setSetting('themePack', '');
+ assert.deepEqual(own(), before);
+ assert.equal(env.classes.has('light'), false);
+ assert.equal(env.classes.has('themed'), false);
+ assert.equal(themeKey(), '');
+ assert.deepEqual(windowThemes(), [false]);
+});
+
+test('the choice under Theme waits while a color theme is on', () => {
+ store.settings.theme = 'light';
+ arrive([SEA]);
+ setSetting('themePack', 'sea');
+ assert.equal(env.classes.has('light'), false, 'the base of the theme counts');
+ const html = sectionHtml('appearance');
+ assert.match(html, /data-set="theme" data-val="dark" aria-checked="true"[^>]* disabled data-locked="true"/);
+ assert.match(html, /The color theme decides this\./);
+ assert.match(html, />From the theme</);
+ setSetting('theme', 'system');
+ assert.equal(store.settings.theme, 'light', 'a locked choice is not written');
+ setSetting('themePack', '');
+ assert.equal(env.classes.has('light'), true);
+ assert.doesNotMatch(sectionHtml('appearance'), /The color theme decides this|From the theme/);
+});
+
+test('From album art works on top of a theme and hands its accent back', () => {
+ arrive([SEA]);
+ setSetting('themePack', 'sea');
+ Lib.songs.set('t1', { id: 't1', title: 'T', artistName: 'A', albumName: '', durationMs: 1000, transient: true, art: null });
+ S.cur = { key: 1, song: 't1' };
+ setSetting('accent', 'art');
+ assert.match(vars.get('--accent'), /^rgb\(/);
+ assert.match(vars.get('--accent-text'), /^rgb\(/);
+ assert.equal(vars.get('--bg'), '#001020');
+ setSetting('accent', 'banana');
+ assert.deepEqual(own(), Object.entries(SEA.colors).sort());
+ Lib.songs.delete('t1');
+});
+
+test('a theme that goes away or breaks gives way to Banana\'s own colors, says why, and returns', () => {
+ store.settings.theme = 'light';
+ arrive([SEA]);
+ setSetting('themePack', 'sea');
+ arrive([]);
+ assert.equal(activeTheme(), null);
+ assert.deepEqual(own(), []);
+ assert.equal(env.classes.has('light'), true, 'the built-in choice counts again');
+ let html = sectionHtml('appearance');
+ assert.match(html, /the theme &quot;sea&quot; is not in that folder any more/);
+ assert.match(html, /<option value="sea" selected>sea \(not available\)<\/option>/);
+ assert.equal(store.settings.themePack, 'sea', 'the choice is kept');
+ arrive([], [{ folder: 'sea', problem: 'lowContrast', detail: '--text' }]);
+ html = sectionHtml('appearance');
+ assert.match(html, /sea&quot; can.{1,5}t be used: text would be too hard to read \(--text\)/);
+ arrive([SEA]);
+ assert.equal(vars.get('--bg'), '#001020');
+});
+
+test('the picker names every theme once and tells about folders that cannot be used', () => {
+ const found = cleanThemes({ themes: [theme('a', {}, { name: 'Sea' }), theme('b', {}, { name: 'Sea' }), theme('c', {}, { name: 'Banana' }), theme('d', {}, { name: '<b>' })],
+  refused: ['1', '2', '3', '4', '5'].map(folder => ({ folder, problem: folder === '1' ? 'somethingNew' : 'badId' })), more: true });
+ assert.deepEqual(themeChoices(found, ''), [['', 'Banana'], ['a', 'Sea (a)'], ['b', 'Sea (b)'], ['c', 'Banana (c)'], ['d', '<b>']]);
+ const note = themesNote(found, '');
+ assert.equal(note[1], 'Can\'t use "1": Banana can\'t use it.');
+ assert.deepEqual(note.slice(-2), ['And 2 more that can\'t be used.', 'Only the first 24 folders are read.']);
+ arrive([theme('d', {}, { name: '<b>' })], [{ folder: '<i>', problem: 'badId' }]);
+ const html = sectionHtml('appearance');
+ assert.match(html, /<option value="d">&lt;b&gt;<\/option>/);
+ assert.doesNotMatch(html, /<i>|<b>/);
+ // The page has words for every problem the host can name.
+ const rust = read('crates/banana-ipc/src/themes.rs'), body = rust.slice(rust.indexOf('pub enum ThemeProblem {')).split('\n}')[0];
+ const names = [...body.matchAll(/^    ([A-Z]\w+),/gm)].map(m => m[1][0].toLowerCase() + m[1].slice(1));
+ assert.equal(names.length, 9);
+ for (const problem of names) assert.notEqual(themesNote(cleanThemes({ refused: [{ folder: 'x', problem }] }), '')[1], note[1].replace('"1"', '"x"'), problem);
+});
+
+test('the page looks in the folder again when Banana gets the focus, not more than once a second', t => {
+ const now = performance.now() + 5000;
+ t.mock.method(performance, 'now', () => now);
+ lookForThemes(); lookForThemes();
+ assert.deepEqual(env.take().filter(([op]) => op === 'requestThemes'), [['requestThemes', undefined]]);
+ performance.now.mock.mockImplementation(() => now + 1001);
+ lookForThemes();
+ assert.equal(env.take().filter(([op]) => op === 'requestThemes').length, 1);
+ assert.match(read('ui/js/host.js'), /addEventListener\?\.\('focus', lookForThemes\)/);
+});
+
+test('the built-in themes are untouched: every rule for color themes needs .themed', () => {
+ const css = read('ui/styles/themes.css').replace(/\/\*[^]*?\*\//g, '');
+ const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap(m => m[1].split(/,(?![^(]*\))/)).map(s => s.trim()).filter(Boolean);
+ assert.ok(selectors.length > 30);
+ for (const s of selectors) assert.match(s, /^:root\.themed(?![\w-])/, s);
+ assert.ok(read('ui/index.html').indexOf('/styles/themes.css') > read('ui/index.html').indexOf('/styles/responsive.css'), 'last in the cascade');
+});

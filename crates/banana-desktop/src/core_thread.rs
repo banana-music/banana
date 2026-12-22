@@ -960,6 +960,7 @@ fn run(
     let resume_store = library
         .as_ref()
         .map(|setup| resume_backend(&setup.data_dir));
+    let data_dir = library.as_ref().map(|setup| setup.data_dir.clone());
     // live slice: take_wiped
     // Lyrics come from the files of the local library, so there is a reader only when there is one.
     let lyrics_reader = scan_tx.clone().and_then(|tx| {
@@ -1090,6 +1091,12 @@ fn run(
                     break;
                 }
                 if !apply_queued_requests(&mut router, &mut library, &mut gate, &mut sink) {
+                    break;
+                }
+                if router.take_themes_request()
+                    && let Some(dir) = &data_dir
+                    && !deliver(&mut sink, vec![Outbound::Themes(crate::themes::read(dir))])
+                {
                     break;
                 }
                 if router.quit_requested() {
