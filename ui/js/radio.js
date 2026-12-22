@@ -66,9 +66,12 @@ export function wantRelated(songId) {
  RADIO.related = s && !s.sc ? {song: songId, until: performance.now() + RELATED_WAIT_MS} : null;
 }
 
+/* Nothing is left to play after this song. Rows that could not play stay in Up next without another turn. */
+const nothingNext = () => !S.up.length || (!S.canNext && S.up.every(e => e.unavailable));
+
 /* Up next says why autoplay cannot continue for a last SoundCloud item instead of offering a source it does not have. */
 export function autoplayNotice() {
- if (!store.settings.autoplay || PLAY.bounded || S.repeat !== 'off' || S.up.length || !S.cur) return '';
+ if (!store.settings.autoplay || PLAY.bounded || S.repeat !== 'off' || !nothingNext() || !S.cur) return '';
  const s = curSong();
  return s && s.sc ? AUTOPLAY_UNAVAILABLE_SC : '';
 }
@@ -239,7 +242,7 @@ function mayAdd(related) {
  return related || (store.settings.autoplay === true && !PLAY.bounded);
 }
 function canAutoplayNow(entryKey, related = false) {
- return mayAdd(related) && S.repeat === 'off' && S.up.length === 0 &&
+ return mayAdd(related) && S.repeat === 'off' && nothingNext() &&
   !!S.cur && S.cur.key === entryKey && !!(S.playing || S.playPending);
 }
 
@@ -247,7 +250,7 @@ function canAutoplayNow(entryKey, related = false) {
    snapshot label exactly the new Up next rows, including rows a live host answers one command at a time. */
 function appendAutoplay(ids, related = false) {
  const list = (Array.isArray(ids) ? ids : []).filter(id => id && song(id)).slice(0, 25);
- if (!list.length || !mayAdd(related) || S.repeat !== 'off' || S.up.length || !S.cur) return 0;
+ if (!list.length || !mayAdd(related) || S.repeat !== 'off' || !nothingNext() || !S.cur) return 0;
  const before = new Set(S.up.map(e => e.key));
  for (const id of list) {
   RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
@@ -334,7 +337,7 @@ export function onQueueSnapshot(prev = {}) {
   else if (newEntry && S.cur && S.cur.song === RADIO.related.song) { RADIO.related = null; related = true; }
  }
  const autoplay = store.settings.autoplay && !PLAY.bounded;
- if (newEntry && nowKey && (S.playing || S.playPending) && !S.up.length && S.repeat === 'off' && (autoplay || related)) {
+ if (newEntry && nowKey && (S.playing || S.playPending) && nothingNext() && S.repeat === 'off' && (autoplay || related)) {
   if (cur && cur.sc) {
    if (autoplay) toast(AUTOPLAY_UNAVAILABLE_SC);
   } else if (cur && cur.apple) {

@@ -11,6 +11,7 @@ use rubato::{
     WindowFunction,
 };
 use symphonia::core::codecs::audio::AudioDecoder;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::common::Limit;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -22,6 +23,7 @@ use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 use crate::loudness::Tags;
+use crate::opus;
 use crate::output::Format;
 
 const CHUNK: usize = 512;
@@ -42,6 +44,9 @@ pub(crate) struct Decoder {
     codec: Box<dyn AudioDecoder>,
     track_id: u32,
     time_base: Option<TimeBase>,
+    /// Set for an Opus song, which says itself where its sound begins and how loud it is.
+    opus: Option<opus::Song>,
+    /// Samples before this are decoded but not heard.
     seek_target: Option<Timestamp>,
     samples: Vec<f32>,
     input: VecDeque<f32>,
@@ -62,12 +67,6 @@ pub(crate) struct Decoder {
 
 impl Decoder {
     pub(crate) fn open(path: &Path) -> Result<Self, UnavailableReason> {
-        if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("opus"))
-        {
-            return Err(UnsupportedFormat);
-        }
         let metadata = path.symlink_metadata().map_err(open_reason)?;
         if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
             return Err(UnsupportedFormat);
@@ -108,10 +107,17 @@ impl Decoder {
             .as_ref()
             .and_then(|params| params.audio())
             .ok_or(UnsupportedFormat)?;
-        let codecs = symphonia::default::get_codecs();
+        let codecs = opus::codecs();
         if codecs.get_audio_decoder(params.codec).is_none() {
             return Err(UnsupportedFormat);
         }
+        let opus = if params.codec == CODEC_ID_OPUS {
+            let header = params.extra_data.as_deref().unwrap_or_default();
+            tags = tags.for_opus();
+            Some(opus::Song::read(header, track.start_ts)?)
+        } else {
+            None
+        };
         if params
             .max_frames_per_packet
             .is_some_and(|frames| frames > MAX_PACKET_FRAMES as u64)
@@ -122,9 +128,11 @@ impl Decoder {
         {
             return Err(DecodeFailed);
         }
-        let codec = codecs
-            .make_audio_decoder(params, &Default::default())
-            .map_err(|_| DecodeFailed)?;
+        let codec = match opus {
+            Some(_) => opus::decoder(params),
+            None => codecs.make_audio_decoder(params, &Default::default()),
+        }
+        .map_err(|_| DecodeFailed)?;
         let bits = params
             .bits_per_sample
             .filter(|bits| (8..=32).contains(bits))
@@ -137,7 +145,8 @@ impl Decoder {
             time_base: track.time_base,
             reader,
             codec,
-            seek_target: None,
+            seek_target: opus.map(|song| song.start()),
+            opus,
             samples: Vec::new(),
             input: VecDeque::new(),
             first_packet: None,
@@ -191,18 +200,23 @@ impl Decoder {
     }
 
     pub(crate) fn seek(&mut self, position_ms: u32) -> Result<(), UnavailableReason> {
+        let (to, heard) = match self.opus {
+            Some(song) => {
+                let (to, heard) = song.seek(position_ms, self.track_id);
+                (to, Some(heard))
+            }
+            None => {
+                let time = Time::from_millis_u64(u64::from(position_ms));
+                let track_id = Some(self.track_id);
+                (SeekTo::Time { time, track_id }, None)
+            }
+        };
         let result = self
             .reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time: Time::from_millis_u64(u64::from(position_ms)),
-                    track_id: Some(self.track_id),
-                },
-            )
+            .seek(SeekMode::Accurate, to)
             .map_err(|_| DecodeFailed)?;
         self.codec.reset();
-        self.seek_target = Some(result.required_ts);
+        self.seek_target = Some(heard.unwrap_or(result.required_ts));
         self.input.clear();
         self.resample = None;
         self.source_rate = None;
@@ -273,6 +287,10 @@ impl Decoder {
         if packet.data.len() > MAX_PACKET_BYTES {
             return Err(DecodeFailed);
         }
+        // libopus makes up 120 ms of sound for a packet with nothing in it.
+        if self.opus.is_some() && packet.data.is_empty() {
+            return self.damaged(&packet);
+        }
         let audio = match self.codec.decode(&packet) {
             Ok(audio) => audio,
             // Before anything decoded, a feature the codec lacks is the file's own. Later it is a damaged packet read as one.
@@ -293,6 +311,13 @@ impl Decoder {
         }
         self.samples.resize(audio.samples_interleaved(), 0.0);
         audio.copy_to_slice_interleaved(&mut self.samples);
+        if let Some(song) = self.opus
+            && song.gain != 1.0
+        {
+            for sample in &mut self.samples {
+                *sample *= song.gain;
+            }
+        }
         self.shape = Some((rate, source_channels));
         self.damage = 0.0;
         Ok(Some((rate, source_channels, packet.pts)))

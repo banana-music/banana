@@ -54,6 +54,17 @@ test('Apple Music on Liked songs is called Favorites and switches to the library
  status('notInstalled');
 });
 
+test('the Library page has Play and Shuffle for Apple songs that queue what Liked songs queues', () => {
+ connectApple(BOTH);
+ openLibrary('songs');
+ assert.doesNotMatch(view(), /data-act="appleListPlay"/, 'no button before there is a song to play');
+ page(lastId('librarySongs'), 'librarySongs', songs(0), { total: 25 });
+ assert.match(view(), /<div class="acts"><button class="btn primary" data-act="appleListPlay"[^]*data-act="appleListShuffle"[^]*<table/, 'in the page header, above the songs');
+ openLibrary('playlists');
+ assert.doesNotMatch(view(), /<div class="acts">|appleListShuffle/, 'the other sections have no header buttons');
+ status('notInstalled');
+});
+
 test('without the library read there is no switch, and signing out leaves the library list', () => {
  connectApple({ ...BOTH, librarySongs: false });
  openLikedLibrary();

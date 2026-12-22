@@ -18,8 +18,8 @@ export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && 
 /* What the heart of a streamed song does, for screen readers. A like stays on this PC, and a like or
    unlike of an Apple song also goes to Apple Music while it is connected. */
 export const streamedLikeLabel = (s, on) => (on ? 'Unlike ' : 'Like ') + (s.title || '') + ((on ? unlikesGoToApple : likesGoToApple)(s) ? ' in Banana and on Apple Music' : ' in Banana');
-/* A local format the scanner lists but the engine cannot play yet. */
-export const unplayableNote = s => s && s.unplayable === 'opus' ? 'Opus files can\'t play yet' : '';
+/* A local file the scanner lists but the engine cannot play. */
+export const unplayableNote = s => s && s.unplayable === 'opusSurround' ? 'Surround Opus files can\'t play yet' : '';
 /* The heart of a row in the Apple Music library is also filled for a song that is only a favorite at Apple. */
 export function libraryHeart(s) {
  const liked = isLikedSong(s.id), on = liked || isAppleFavorite(s);
