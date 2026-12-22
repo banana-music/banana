@@ -1059,7 +1059,7 @@ fn failed_api_results_become_typed_errors() {
         (429, CatalogError::RateLimited),
         (500, CatalogError::Server),
         (503, CatalogError::Server),
-        (400, CatalogError::Failed),
+        (400, CatalogError::Refused),
     ] {
         assert_eq!(
             error_for(|id| answer_status(id, status)),
