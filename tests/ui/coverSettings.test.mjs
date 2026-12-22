@@ -284,7 +284,7 @@ test('the up arrow moves the cover to the sidebar, drops the panel cover and sho
  assert.doesNotMatch(np, /bigart/, 'the Now playing view drops its own big cover');
  assert.equal(upRows(), 11, 'Up next shows all eleven songs');
  assert.equal(env.el('#np').classList.contains('cover-side'), true);
- assert.match(np, /^<div class="nphead">.*?<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">Low Tide<\/h3><div class="sub ellipsis">.*?Shoreline.*?<\/div><\/div><\/div>/, 'title, artist and album move to the top');
+ assert.match(np, /^<div class="nphead">.*?<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis" tabindex="0">Low Tide<\/h3><div class="sub ellipsis">.*?Shoreline.*?<\/div><\/div><\/div>/, 'title, artist and album move to the top');
  assert.doesNotMatch(np, /class="heart|data-act="like"/, 'the panel has no heart: the play bar heart is the one like button');
  assert.ok(np.indexOf('nptitle') < np.indexOf('class="rule"') && np.indexOf('class="rule"') < np.indexOf('class="uphead"'), 'title block sits above the rule and queue');
  assert.equal(find('.np.cover-side .nptitle', 'margin-top'), '0');
@@ -295,7 +295,7 @@ test('the up arrow moves the cover to the sidebar, drops the panel cover and sho
  assert.equal(env.el('#app').classList.contains('cover-side'), true);
  const bar = env.el('#barNow').outerHTML;
  assert.doesNotMatch(bar, /barcover|showCover/, 'the small cover leaves the player bar');
- assert.match(bar, /^<div class="now no-cover" id="barNow"><div class="ellipsis"><div class="tl ellipsis">Low Tide<\/div>/, 'title and artist remain, starting where the cover was');
+ assert.match(bar, /^<div class="now no-cover" id="barNow"><div class="ellipsis"><div class="tl ellipsis" tabindex="0">Low Tide<\/div>/, 'title and artist remain, starting where the cover was');
  // Moving the cover leaves the route, page and panel visibility alone.
  assert.deepEqual(router.route, { name: 'home' });
  assert.equal(store.settings.showNowPlaying, true);
@@ -427,7 +427,7 @@ test('the big cover follows the song wherever it lives', () => {
  const sideAfter = html('#sideCover');
  assert.notEqual(sideAfter, sideBefore, 'the big sidebar cover changes with the song');
  assert.match(sideAfter, /data-id="al\.afterglow" aria-label="Open Afterglow"/);
- assert.match(html('#np'), /<h3 class="ellipsis">Blue Hour<\/h3>/);
+ assert.match(html('#np'), /<h3 class="ellipsis" tabindex="0">Blue Hour<\/h3>/);
  assert.equal(upRows(), 10, 'ten songs are left after one skip, all shown while the cover is in the sidebar');
  assert.doesNotMatch(env.el('#barNow').outerHTML, /barcover/, 'the bar stays without its small cover');
  // Back in the panel it changes with the song too.
