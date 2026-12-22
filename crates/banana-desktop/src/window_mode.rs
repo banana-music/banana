@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition},
     event_loop::EventLoopWindowTarget,
-    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
-    window::{Icon, Window, WindowBuilder},
+    platform::windows::WindowExtWindows,
+    window::{Window, WindowBuilder},
 };
 use wry::{WebView, WebViewExtWindows};
 
-use crate::shell::APP_ICON_ORDINAL;
+use crate::app_icon;
 
 const MINI_SIZE: (f64, f64) = (380.0, 176.0);
 const MINI_MIN: (f64, f64) = (300.0, 140.0);
@@ -99,11 +99,8 @@ impl WindowModes {
             return Ok(());
         }
         let theme = window_chrome::for_theme(light);
-        let icon = Icon::from_resource(APP_ICON_ORDINAL, None).ok();
         let mut builder = WindowBuilder::new()
             .with_title("Banana Mini Player")
-            .with_window_icon(icon.clone())
-            .with_taskbar_icon(icon)
             .with_min_inner_size(LogicalSize::new(MINI_MIN.0, MINI_MIN.1))
             .with_inner_size(LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1))
             .with_maximizable(false)
@@ -119,6 +116,7 @@ impl WindowModes {
         }
         let window = builder.build(target).map_err(|_| "create mini window")?;
         window_chrome::apply(&window, light);
+        app_icon::apply(&window, window.scale_factor());
         if let Some((left, top, right, bottom)) = banana_win32::work_area::of_window(&window) {
             let size = window.outer_size();
             let right_edge = right.saturating_sub(size.width as i32).max(left);

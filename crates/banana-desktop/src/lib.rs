@@ -10,6 +10,8 @@ compile_error!("the apple-dev feature is only allowed in debug builds");
 pub mod apple;
 
 pub mod addons;
+#[cfg(windows)]
+pub mod app_icon;
 pub mod art;
 pub mod bridge;
 pub mod config;
