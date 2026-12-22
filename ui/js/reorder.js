@@ -1,4 +1,5 @@
 import {A} from './host.js';
+import {drawAllRows} from './listRows.js';
 import {sortStateOf} from './logic/listTools.js';
 import {moveItems, stepItems} from './logic/selection.js';
 import {fsOpen} from './player/fullscreen.js';
@@ -161,6 +162,8 @@ export function initReorder(transfer) {
   scroller: () => $('#main'),
   inset: () => ({top: ($('#topbar') ? $('#topbar').getBoundingClientRect().height : 0)}),
   transfer,
+  // The dragged track can be dropped anywhere in the list, so all of it is there first.
+  prepare: drawAllRows,
   begin: markGroup,
   finish: unmarkGroup,
   onDrop: (ids, box, info) => { dropTrack(box, info); }

@@ -2706,6 +2706,58 @@ fn clear_ends_the_rounds_and_undo_brings_them_back() {
 }
 
 #[test]
+fn undo_puts_a_song_back_in_front_of_the_next_round() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        let last = s.queue.lane[0].id;
+        command(&mut s, Command::Remove { entry: last });
+        assert_eq!(titles(&s.queue.lane), ["1", "2", "3", "4"]);
+        undo(&mut s, UndoScope::Global);
+        assert_eq!(titles(&s.queue.lane), ["5"]);
+        assert_eq!(played(&mut s, 7), ["5", "1", "2", "3", "4", "5", "1"]);
+        // The same for a song from Add to queue.
+        played(&mut s, 4);
+        command(&mut s, Command::AddToEnd { track: track("Z") });
+        let added = s.queue.tail[0].id;
+        command(&mut s, Command::Remove { entry: added });
+        assert_eq!(titles(&s.queue.lane), FIVE);
+        undo(&mut s, UndoScope::Global);
+        assert!(s.queue.lane.is_empty());
+        assert_eq!(played(&mut s, 7), ["Z", "1", "2", "3", "4", "5", "1"]);
+    }
+}
+
+#[test]
+fn undo_of_a_song_removed_from_the_next_round_keeps_that_round() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        played(&mut s, 1);
+        let second = s.queue.lane[1].id;
+        command(&mut s, Command::Remove { entry: second });
+        undo(&mut s, UndoScope::Global);
+        assert_eq!(titles(&s.queue.lane), FIVE);
+        assert_eq!(played(&mut s, 7), ["1", "2", "3", "4", "5", "1", "2"]);
+    }
+}
+
+#[test]
+fn a_song_the_engine_had_ready_doubles_no_later_round() {
+    for mut s in from_the_middle() {
+        repeat_all(&mut s);
+        played(&mut s, 1);
+        // The engine holds the first song of the next round when Add to queue takes that round back.
+        let ready = s.queue.lane[0].id;
+        command(&mut s, Command::AddToEnd { track: track("Z") });
+        s.handle(Input::Player(PlayerReport::Started { entry: ready }));
+        assert_eq!(playing(&s), "1");
+        assert_eq!(
+            played(&mut s, 11),
+            ["Z", "1", "2", "3", "4", "5", "1", "2", "3", "4", "5"]
+        );
+    }
+}
+
+#[test]
 fn undo_of_a_new_list_brings_back_the_round_before_it() {
     let mut s = session();
     repeat_all(&mut s);

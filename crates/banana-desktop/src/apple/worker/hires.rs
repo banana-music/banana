@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// How many high-resolution sources that could not be used are remembered, so the page asking again does not download
+/// How many high-resolution images that could not be used are remembered, so the page asking again does not download
 /// them again. Cleared with the account.
 pub(crate) const MAX_HIRES_FAILED: usize = 64;
 
@@ -90,8 +90,8 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// A high-resolution download ended. It is kept and reported only for the account that asked, under the store epoch it
-    /// started in: one that finishes after a sign-out or a new sign-in is dropped without a word. One that could not be
-    /// used is remembered, so it is not asked again in a loop.
+    /// started in: one that finishes after a sign-out or a new sign-in is dropped without a word. An image that could not be
+    /// used is remembered, so it is not downloaded again; how often a missed download is asked for is the page's limit.
     pub(super) fn hires_done(&mut self, done: HiResDone, out: &mut Vec<WorkerOut>) {
         let HiResDone {
             generation,
@@ -104,34 +104,28 @@ impl<P: HelperPort> Worker<P> {
         }
         if generation == self.account_gen {
             let waiters = self.hires_waiters.remove(&source).unwrap_or_default();
-            let stored =
-                image.map(|(kind, bytes)| self.art.store.insert_hires(epoch, &source, kind, bytes));
-            match stored {
-                // The store epoch moved under the same account (a browse reset): nothing is kept or reported, and the
-                // source is not marked failed, so the page may ask again.
-                Some(None) => {
-                    for (request, _) in waiters {
-                        out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
-                    }
-                }
-                Some(Some(hires_path)) => {
-                    for (request, path) in waiters {
-                        out.push(WorkerOut::Event(AppleEvent::HiResArt {
-                            request,
-                            path,
-                            hires_path: hires_path.clone(),
-                        }));
-                    }
-                }
-                None => {
+            let stored = match image {
+                // The store epoch may have moved under the same account (a browse reset): nothing is kept then.
+                Ok((kind, bytes)) => self.art.store.insert_hires(epoch, &source, kind, bytes),
+                // A download that did not get through says nothing about the image, so the page may ask again.
+                Err(ArtError::Fetch) => None,
+                Err(ArtError::TooLarge | ArtError::NotAnImage) => {
                     if self.hires_failed.len() >= MAX_HIRES_FAILED {
                         self.hires_failed.clear();
                     }
                     self.hires_failed.insert(source);
-                    for (request, _) in waiters {
-                        out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
-                    }
+                    None
                 }
+            };
+            for (request, path) in waiters {
+                out.push(WorkerOut::Event(match &stored {
+                    Some(hires_path) => AppleEvent::HiResArt {
+                        request,
+                        path,
+                        hires_path: hires_path.clone(),
+                    },
+                    None => AppleEvent::HiResArtFailed { request },
+                }));
             }
         }
         if self.hires_running.is_none()

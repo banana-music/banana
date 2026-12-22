@@ -303,7 +303,7 @@ export function appleRowHtml(it, i, entry, title, hearts = true) {
  const heart = hearts ? songHeart(it) : '';
  const more = playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '';
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
-  '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button></td>' +
+  '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
   '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +

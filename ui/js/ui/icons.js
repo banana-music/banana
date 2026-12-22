@@ -51,15 +51,16 @@ export const WAVE = '<rect x="16" y="62" width="8" height="18" rx="4"/><rect x="
 export const MARK = '<svg viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
 /* Banana now playing mark, from the supplied now-playing-mark/SPEC.md: the small 5-bar cut replaces the
    track number on the current playing row; the medium 7-bar cut is the brand mark. The generated CSS in
-   now-playing-mark.css bounces the bars only while the svg carries is-playing (and the app is not reducing motion). */
+   now-playing-mark.css bounces the bars only while the mark carries is-playing (and the app is not reducing motion). */
 const NP_CUTS = {
  s: {width: '24', height: '17.5', viewBox: '8 14 104 76', rx: 6, bars: [[14, 54, 12, 22], [34, 40.2, 12, 27.3], [54, 28, 12, 34], [74, 40.2, 12, 27.3], [94, 54, 12, 22]]},
  m: {width: '170', height: '136.0', viewBox: '10 12 100 80', rx: 4, bars: [[16, 62, 8, 18], [29.3, 49.75, 8, 22.1], [42.7, 33.4, 8, 31.05], [56, 28, 8, 34], [69.3, 33.4, 8, 31.05], [82.7, 49.75, 8, 22.1], [96, 62, 8, 18]]}
 };
 function npMark(cut, extra = '') {
  const spec = NP_CUTS[cut];
- return '<svg class="bn-np bn-np--' + cut + (extra ? ' ' + extra : '') + '" width="' + spec.width + '" height="' + spec.height + '" viewBox="' + spec.viewBox + '" aria-hidden="true"><g fill="#FFD23F">' +
-  spec.bars.map(([x, y, w, h], i) => '<rect class="b' + i + '" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + spec.rx + '"/>').join('') + '</g></svg>';
+ return '<span class="bn-np bn-np--' + cut + (extra ? ' ' + extra : '') + '" aria-hidden="true"><svg class="bn-still" width="' + spec.width + '" height="' + spec.height + '" viewBox="' + spec.viewBox + '"><g fill="#FFD23F">' +
+  spec.bars.map(([x, y, w, h], i) => '<rect class="b' + i + '" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + spec.rx + '"/>').join('') + '</g></svg><span class="bn-eq">' +
+  spec.bars.map((_, i) => '<i class="b' + i + '"><b></b></i>').join('') + '</span></span>';
 }
 export const MARK_SMALL = npMark('s');
 export const MARK_MEDIUM = npMark('m', 'brand-mark');

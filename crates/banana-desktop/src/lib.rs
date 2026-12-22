@@ -20,6 +20,7 @@ mod discord_rpc;
 mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
+pub mod listener;
 #[cfg(windows)]
 pub mod media;
 pub mod roots;

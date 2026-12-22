@@ -297,8 +297,8 @@ impl<P: HelperPort> Worker<P> {
         if let Some(existing) = self.browse.targets.get(&target)
             && let Some(record) = self.browse.detail_refs.get(existing)
             && record.generation == job.generation
-            && record.owner == job.key
-            && record.owner_scope == job.scope
+            && (matches!(target, DetailTarget::Genre(_))
+                || (record.owner == job.key && record.owner_scope == job.scope))
         {
             return existing.clone();
         }
@@ -343,12 +343,14 @@ impl<P: HelperPort> Worker<P> {
         let occurrence_key = format!("w{}-{}-{n}", job.generation, job.scope);
         let art_key = art.record(artwork, &occurrence_key, item);
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key,
             position: job.offset.saturating_add(n as u32),
             track,
             availability,
             art_key,
+            year: None,
         })
     }
 
@@ -585,15 +587,24 @@ impl<P: HelperPort> Worker<P> {
                 } = page;
                 let mut song_rows = Vec::new();
                 for song in songs.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
-                    let AppleSong { track, artwork, .. } = song;
-                    song_rows.push(self.browse_song_row(
+                    let AppleSong {
+                        track,
+                        artwork,
+                        year,
+                        ..
+                    } = song;
+                    let mut row = self.browse_song_row(
                         job,
                         art,
                         &mut row_index,
                         track,
                         AppleRowAvailability::Playable,
                         artwork.as_ref(),
-                    ));
+                    );
+                    if let AppleBrowseItem::Song(row) = &mut row {
+                        row.year = year;
+                    }
+                    song_rows.push(row);
                 }
                 let mut artist_cards = Vec::new();
                 for artist in artists.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
@@ -662,6 +673,7 @@ impl<P: HelperPort> Worker<P> {
                     BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(_))
                 );
                 for track in page.tracks.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
+                    let popular = matches!(&track, BrowseTrack::Catalog(song) if song.popular);
                     let (track, artwork, availability, genre_names) = match track {
                         BrowseTrack::Catalog(song) => (
                             song.track,
@@ -684,6 +696,9 @@ impl<P: HelperPort> Worker<P> {
                     );
                     if include_genres && let AppleBrowseItem::Song(song) = &mut row {
                         song.genre_names = genre_names;
+                    }
+                    if let AppleBrowseItem::Song(song) = &mut row {
+                        song.popular = popular;
                     }
                     items.push(row);
                 }
