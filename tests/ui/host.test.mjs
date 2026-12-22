@@ -33,7 +33,7 @@ test('a picked library song after a trimmed album sends its visible position', (
   const ids = useLibrary([{ id: 'al.long', size: 6, visible: 4 }, { id: 'al.next', size: 2 }]);
   const pick = ids.indexOf(localId(7));
   A.playList(ids, pick, LIBRARY, false, true);
-  assert.deepEqual(env.take(), [['startCollection', { source: LIBRARY, startAt: 4 }]], 'the host maps visible 4 to full 6');
+  assert.deepEqual(env.take(), [['startCollection', { source: LIBRARY, startAt: 4, picked: true }]], 'the host maps visible 4 to full 6');
 });
 
 test('a picked song past the 5,000-song cap starts a list of its own with what follows', () => {
@@ -88,7 +88,7 @@ test('Library Shuffle only starts inside the cap', () => {
 test('an artist pick starts the artist collection at its place in host order', () => {
   const ids = useLibrary([{ id: 'al.a', size: 3 }, { id: 'al.b', size: 2 }]);
   A.playList(ids, 3, { kind: 'artist', id: 'ar.one', title: 'Artist One' }, false, true);
-  assert.deepEqual(env.take(), [['startCollection', { source: { kind: 'artist', id: 'ar.one', title: 'Artist One' }, startAt: 3 }]]);
+  assert.deepEqual(env.take(), [['startCollection', { source: { kind: 'artist', id: 'ar.one', title: 'Artist One' }, startAt: 3, picked: true }]]);
 });
 
 test('skip, retry and volume send the host operations', () => {
