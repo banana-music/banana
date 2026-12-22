@@ -296,3 +296,152 @@ fn an_answer_that_says_more_than_the_same_sign_in_ends_the_permission() {
         );
     }
 }
+
+fn save(request: u32) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+        request,
+        write: banana_ipc::AppleLibraryWrite::SaveSongs {
+            songs: vec!["101".to_owned()],
+        },
+    }])
+}
+
+/// Saves a song that then stands in the library, and waits until the page is told.
+fn save_song(rig: &mut Rig, request: u32, reply: Option<u16>, songs: &[&'static str]) {
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.write_replies.push_back(reply);
+        a.library = songs.to_vec();
+    }
+    let is_told = |seen: &[WorkerOut]| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::LibraryWrite { .. }))
+    };
+    let out = rig.send(save(request));
+    if !is_told(&out) {
+        rig.until(is_told);
+    }
+}
+
+fn later(rig: &mut Rig, seconds: u64) -> Vec<Option<String>> {
+    rig.worker.clock -= Duration::from_secs(seconds);
+    let out = rig.drain(Duration::from_millis(150));
+    assert_eq!(evidence_events(&out), 0, "never a sign-in: {out:?}");
+    told(&out)
+}
+
+#[test]
+fn a_change_banana_made_is_remembered_a_few_seconds_later() {
+    // Confirmed, and left open by a server error.
+    for reply in [None, Some(500)] {
+        let mut rig = signed_in();
+        save_song(&mut rig, 7, reply, &["i.new", "i.one"]);
+        assert!(later(&mut rig, 3).is_empty(), "{reply:?}: too early");
+        assert_eq!(library_reads(&rig), 1);
+        assert_eq!(
+            later(&mut rig, 3),
+            [fingerprint(&["i.new", "i.one"])],
+            "{reply:?}"
+        );
+        assert!(later(&mut rig, 60).is_empty());
+        assert_eq!(library_reads(&rig), 2, "{reply:?}: one read");
+    }
+    // Refused by Apple: nothing changed.
+    let mut rig = signed_in();
+    save_song(&mut rig, 7, Some(403), &["i.one"]);
+    assert!(later(&mut rig, 60).is_empty());
+    assert_eq!(library_reads(&rig), 1);
+}
+
+#[test]
+fn changes_in_a_row_share_one_read_after_the_last() {
+    let mut rig = signed_in();
+    save_song(&mut rig, 7, None, &["i.two", "i.one"]);
+    assert!(later(&mut rig, 3).is_empty());
+    save_song(&mut rig, 8, None, &["i.three", "i.two", "i.one"]);
+    assert!(
+        later(&mut rig, 3).is_empty(),
+        "counted from the last change"
+    );
+    assert_eq!(
+        later(&mut rig, 3),
+        [fingerprint(&["i.three", "i.two", "i.one"])]
+    );
+    assert_eq!(library_reads(&rig), 2);
+}
+
+#[test]
+fn a_change_is_not_remembered_once_the_account_may_be_another() {
+    for message in [
+        auth(AuthState::SignedOut),
+        auth(AuthState::SignedIn),
+        window(SignInWindow::Open),
+        WorkerMsg::Notice(Notice::Status(Status::Recovering)),
+    ] {
+        let mut rig = signed_in();
+        save_song(&mut rig, 7, None, &["i.two", "i.one"]);
+        rig.send(message);
+        assert!(later(&mut rig, 60).is_empty());
+        assert_eq!(library_reads(&rig), 1);
+    }
+    // The change of an earlier sign-in causes no read in the next one.
+    let mut rig = signed_in();
+    save_song(&mut rig, 7, None, &["i.two", "i.one"]);
+    rig.send(auth(AuthState::SignedOut));
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    assert!(later(&mut rig, 60).is_empty());
+    assert_eq!(library_reads(&rig), 2);
+}
+
+/// A sign-in whose window is still open: the change waits until the sign-in is confirmed.
+#[test]
+fn a_change_waits_for_the_permission() {
+    let mut rig = new_rig(&[]);
+    library(&rig, &["i.one"]);
+    rig.send(window(SignInWindow::Open));
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    // Apple does not show the saved song yet.
+    save_song(&mut rig, 7, None, &["i.one"]);
+    assert!(later(&mut rig, 60).is_empty());
+    assert_eq!(library_reads(&rig), 1, "no permission yet");
+    rig.link.0.lock().unwrap().hold_library = true;
+    rig.send(window(SignInWindow::Closed));
+    let link = rig.link.clone();
+    rig.until(|_| !link.0.lock().unwrap().held.is_empty());
+    library(&rig, &["i.two", "i.one"]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.hold_library = false;
+        let confirming: Vec<_> = a.held.drain(..).collect();
+        a.inbox.extend(confirming);
+    }
+    assert_eq!(later(&mut rig, 0), [fingerprint(&["i.two", "i.one"])]);
+    assert_eq!(library_reads(&rig), 3);
+}
+
+/// The listener's own change takes the only free slot between the two requests of the read.
+#[test]
+fn a_full_catalog_between_the_two_requests_only_delays_the_read() {
+    let mut rig = new_rig_with_config(&[], 1, Duration::from_secs(5));
+    library(&rig, &["i.one"]);
+    rig.send(window(SignInWindow::Closed));
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    save_song(&mut rig, 7, None, &["i.two", "i.one"]);
+    rig.link.0.lock().unwrap().hold_storefront = true;
+    assert!(later(&mut rig, 6).is_empty());
+    rig.send(save(8));
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        assert_eq!(a.held.len(), 1, "the storefront read");
+        a.hold_storefront = false;
+        let storefront: Vec<_> = a.held.drain(..).collect();
+        a.inbox.extend(storefront);
+    }
+    // Without another wait, so this is not the read for the second change.
+    assert_eq!(later(&mut rig, 0), [fingerprint(&["i.two", "i.one"])]);
+    assert_eq!(library_reads(&rig), 2);
+}

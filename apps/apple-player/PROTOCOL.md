@@ -24,6 +24,15 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `volume` | `{level}` | 0 to 1. |
 | `apiRequest` | `{path, params?}` | Legacy catalog reads: storefront, song search, songs lookup and the library fingerprint. Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
 | `browseRequest` | `{shape, id?, storefront?, genre?, limit?, offset?, language?}` | Closed Home/Library GET list. The helper builds the only path and query the shape allows, then calls `music.api.music(path, params)`. Reply is `apiResult` with `replyTo` set to the command id. See below. |
+| `favoriteAdd` | `{type, id}` | Adds one song, album, playlist or artist to the listener's Apple Music favorites. A write, sent only for a click. See below. |
+| `favoriteRemove` | `{type, id}` | Takes one song, album, playlist or artist out of those favorites. A write, sent only for a click on Unlike, Unfollow or the like. See below. |
+| `playlistAdd` | `{id, songs}` | Adds songs to the end of one library playlist. A write. See below. |
+| `playlistCreate` | `{name, songs}` | Makes a library playlist. A write. See below. |
+| `playlistRemoveSong` | `{id, song}` | Takes every copy of one song out of a library playlist. A write. See below. |
+| `playlistRename` | `{id, name, description?, isPublic?}` | Renames a library playlist. A write. See below. |
+| `playlistDelete` | `{id}` | Deletes a library playlist for good. A write, sent only after a question that names it. See below. |
+| `playlistReorder` | `{id, entries, videos}` | Replaces what a library playlist holds with the same entries in another order. A write. See below. |
+| `libraryAdd` | `{type, ids}` | Saves songs or albums to the listener's library. A write. See below. |
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
 
 ### `browseRequest` shapes
@@ -65,12 +74,44 @@ A catalog `apiRequest` whose `extend` names an `editorial` extension (artist log
 Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship and no
 locale-independent Favorites enumeration route are documented, so neither has a shape here.
 
+### Writes
+
+Everything above only reads. A write is a command of its own with checked fields; there is no command that takes a method, a body or a
+path for one, and `apiRequest` stays a GET.
+
+| command | fields | Apple request |
+|---|---|---|
+| `favoriteAdd` | `type` is `songs`, `albums`, `playlists` or `artists`; `id` is one catalog id of 1 to 64 characters in the form above | `POST /v1/me/favorites?ids[<type>]=<id>` |
+| `favoriteRemove` | the same fields as `favoriteAdd` | `DELETE /v1/me/favorites?ids[<type>]=<id>` |
+| `playlistAdd` | `id` is one library playlist id in the form above; `songs` is 1 to 100 catalog ids of at most 64 characters | `POST /v1/me/library/playlists/<id>/tracks` with `{"data":[{"id","type":"songs"},...]}` |
+| `playlistCreate` | `name` is 1 to 100 characters without control characters or outer spaces; `songs` is 0 to 100 catalog ids | `POST /v1/me/library/playlists` with `{"attributes":{"name"},"relationships":{"tracks":{"data":[...]}}}`, without `relationships` when there are no songs |
+| `playlistRemoveSong` | `id` as above; `song` is one library song id in the same form | `DELETE /v1/me/library/playlists/<id>/tracks?ids[library-songs]=<song>&mode=all` |
+| `playlistRename` | `name` as in `playlistCreate`; `description` is at most 4000 characters and may have line breaks; `isPublic` is a boolean | `PATCH /v1/me/library/playlists/<id>` with `{"attributes":{"name","description","isPublic"}}`, and `?with=shared` when public |
+| `playlistDelete` | `id` as above | `DELETE /v1/me/library/playlists/<id>` |
+| `playlistReorder` | `entries` is everything the playlist holds in its new order, 2 to 500 library ids; `videos` are the places of the music videos in it, rising | `PUT /v1/me/library/playlists/<id>/tracks` with `{"data":[{"id","type"},...]}`, where `type` is `library-songs` or `library-music-videos` |
+| `libraryAdd` | `type` is `songs` or `albums`; `ids` is 1 to 100 catalog ids | `POST /v1/me/library?ids[<type>]=<id>,<id>` |
+
+Apple does not document the requests behind `favoriteRemove`, `playlistRemoveSong`, `playlistRename`, `playlistDelete` and `playlistReorder`. Its web player sends
+them, so they can change without notice. Each is a command of its own, so nothing that adds can turn into one that removes. The host reads a
+playlist's description and visibility right before a rename and sends them back unchanged, because Apple may drop what is left out. One that
+Apple did not name is left out, not guessed. An entry that is missing from `playlistReorder` would leave the playlist, so the host reads the
+whole playlist right before it and only moves an entry in what it read.
+
+The helper sends a write once and never repeats it. It answers with an `apiResult` that carries the command's `replyTo`:
+
+- `{ok:true, data:{}}`: Apple took the request. Apple's body is not passed on. Apple answers 202 and leaves out ids it cannot add without
+  saying so.
+- `{ok:false, code:"api-failed", status}`: Apple refused it. Status 401 also stands for "nobody is signed in", and then nothing was sent.
+- `{ok:false, code:"api-failed"}` with no `status`: the request failed on the way, so Apple may have taken it or not. The host treats an
+  answer that never comes the same way. It does not send the write again. After a `favoriteAdd` or `favoriteRemove` for a song it reads
+  the song's `inFavorites` once, and after a `playlistAdd` it reads the playlist and looks for the songs at its end.
+
 Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
 one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that
 has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
 or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
 after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
-`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
+`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, the writes, `getState`, `configure` and `retryCdm` are not queued behind them.
 
 ## Events
 
