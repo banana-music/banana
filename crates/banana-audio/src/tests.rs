@@ -2291,3 +2291,26 @@ fn a_long_damaged_stretch_still_fails_and_a_file_without_a_good_packet_does_too(
     assert_eq!(stopped, Some(UnavailableReason::DecodeFailed));
     assert!(played.is_empty());
 }
+
+#[test]
+fn a_next_song_whose_start_is_damaged_is_still_faded_in() {
+    let files = Fixtures::new();
+    let frames = mp3_frames();
+    let mut song: Vec<Vec<u8>> = (0..3).flat_map(|_| frames.clone()).collect();
+    for frame in &mut song[..3] {
+        frame[4..].fill(0xFE);
+    }
+    let first = files.write("first.wav", &wav(RATE, RATE * 3, |_| 16_384));
+    let second = files.write("hurt.mp3", &song.concat());
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(1));
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+    harness.primed();
+    // The fade begins at two seconds. Without one the next song would start at three.
+    harness.advance(2_500);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Started {
+            entry: slot(2).entry,
+        })
+    });
+}
