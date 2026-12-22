@@ -23,7 +23,7 @@ const realPlays = (plays, id) => {
  const n = Number(plays[id]);
  return Number.isFinite(n) && n > 0 ? n : 0;
 };
-const artistKey = s => s && typeof s.artistId === 'string' && s.artistId ? 'a:' + s.artistId : 's:' + String(s && s.id || '');
+const artistKey = s => s && s.performer ? 'p:' + String(s.performer).toLowerCase() : s && typeof s.artistId === 'string' && s.artistId ? 'a:' + s.artistId : 's:' + String(s && s.id || '');
 const shuffleInPlace = (list, rng) => {
  for (let i = list.length - 1; i > 0; i--) {
   const j = Math.floor(Math.max(0, Math.min(0.999999999, Number(rng()) || 0)) * (i + 1));
@@ -55,7 +55,7 @@ export function localMix(seedId, opts = {}) {
  const groups = new Map();
  for (const s of songs.values()) {
   if (!s || typeof s.id !== 'string' || s.id === seed.id || s.sc || s.apple || s.identity?.addon) continue;
-  const sameArtist = !!(seed.artistId && s.artistId && s.artistId === seed.artistId);
+  const sameArtist = !!(seed.artistId && s.artistId && artistKey(s) === artistKey(seed));
   const candidateGenre = genreOf(s) || norm(s.genre);
   const sameGenre = !!(seedGenre && candidateGenre === seedGenre);
   // Same artist always leads same genre, which always leads the rest. Within a tier, liked and often-played songs

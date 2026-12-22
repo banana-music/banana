@@ -202,15 +202,26 @@ pub fn scan_with(
                 .records
                 .get(&path)
                 .filter(|record| stamp.modified.is_some() && record.stamp == stamp);
-            let track = reusable
+            let current = reusable
+                .filter(|record| record.tags_read >= cache::TAGS_READ || record.track.is_err());
+            let mut tags_read = cache::TAGS_READ;
+            let track = current
                 .map(|record| record.track.clone())
                 .unwrap_or_else(|| {
-                    catch_unwind(|| media::read(&path))
+                    let read = catch_unwind(|| media::read(&path))
                         .unwrap_or(Err(Failure::Unreadable))
                         .map(|(mut track, cover)| {
                             track.embedded_art = cover.and_then(|bytes| art_store.persist(&bytes));
                             track
-                        })
+                        });
+                    // An unchanged song that cannot be read just now stays as it was, and is tried again next scan.
+                    match reusable {
+                        Some(old) if read.is_err() && old.track.is_ok() => {
+                            tags_read = old.tags_read;
+                            old.track.clone()
+                        }
+                        _ => read,
+                    }
                 });
             if matches!(track, Err(Failure::Busy)) {
                 Failure::Busy.count(&mut cache.skipped);
@@ -224,7 +235,7 @@ pub fn scan_with(
                     let has_embedded = track
                         .embedded_art
                         .as_deref()
-                        .is_some_and(|route| reusable.is_none() || old_art.get(route).is_some());
+                        .is_some_and(|route| current.is_none() || old_art.get(route).is_some());
                     // With embedded artwork preferred, the folder picture is only read for a song with no cover of its
                     // own; otherwise it is read for every folder, because it comes first.
                     if (!has_embedded || !options.prefer_embedded)
@@ -246,6 +257,7 @@ pub fn scan_with(
                     stamp,
                     track,
                     folder_art,
+                    tags_read,
                 },
             );
         }

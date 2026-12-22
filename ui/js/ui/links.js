@@ -12,7 +12,7 @@ export const spotifyArtistLink = (id, text) => '<button class="textlink" data-ac
    SoundCloud browse add-on is on, else plain text. */
 export function artistLinkHtml(s) {
  if (!s) return '';
- if (s.artistId) return '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>';
+ if (s.artistId && !s.performer) return '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>';
  const credits = appleCredits(s);
  if (credits.length && artistName(s)) return creditSegments(artistName(s), credits).map(p => p.id ? appleLink(p.id, p.text) : esc(p.text)).join('');
  const spotify = spotifyCredits(s);

@@ -120,6 +120,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                     id,
                     title,
                     artist_id: artist_id.clone(),
+                    performer: song.record.performer.clone(),
                     album_id: album_id.clone(),
                     duration_ms: song.record.duration_ms,
                     identity: TrackIdentity::Local(song.id),

@@ -424,7 +424,7 @@ export function preferredArtistSource(pages) {
 export function artistPage(src, s, canBrowse = canProviderBrowse) {
  const name = artistName(s);
  if (!name) return null;
- if (src === 'local' && s.artistId) return {name, route:'artist', id:s.artistId};
+ if (src === 'local' && s.artistId && !s.performer) return {name, route:'artist', id:s.artistId};
  if (src === 'apple' || (src === 'spotify' && canBrowse(src))) {
   const spotify = src === 'spotify';
   const credits = spotify ? s.addonArtists : appleCredits(s);
