@@ -297,8 +297,8 @@ impl<P: HelperPort> Worker<P> {
         if let Some(existing) = self.browse.targets.get(&target)
             && let Some(record) = self.browse.detail_refs.get(existing)
             && record.generation == job.generation
-            && record.owner == job.key
-            && record.owner_scope == job.scope
+            && (matches!(target, DetailTarget::Genre(_))
+                || (record.owner == job.key && record.owner_scope == job.scope))
         {
             return existing.clone();
         }
