@@ -50,6 +50,13 @@ pub struct ScanCache {
     /// cover inside the file. Caches written before the choice existed load as false: embedded artwork first.
     #[serde(default)]
     pub(crate) folder_art_first: bool,
+    /// Each listed folder and how it was written on disk when a scan last saw it. A mapped or unplugged drive cannot
+    /// be asked for that while it is away.
+    #[serde(default)]
+    pub(crate) aliases: BTreeMap<PathBuf, PathBuf>,
+    /// The listed folders that could not be reached. Their songs are the ones seen before.
+    #[serde(default)]
+    pub(crate) missing: Vec<PathBuf>,
 }
 
 impl Default for ScanCache {
@@ -60,6 +67,8 @@ impl Default for ScanCache {
             records: BTreeMap::new(),
             skipped: Skipped::default(),
             folder_art_first: false,
+            aliases: BTreeMap::new(),
+            missing: Vec::new(),
         }
     }
 }
@@ -152,8 +161,60 @@ impl ScanCache {
         roots: &[PathBuf],
         art_dir: &Path,
     ) -> Option<(LocalLibrary, PathIndex, ArtIndex)> {
-        let roots = crate::canonical_roots(roots, &mut Skipped::default());
+        let (roots, ..) = crate::resolve_roots(roots, self, &mut Skipped::default());
         (self.roots == roots).then(|| snapshot::build(self, art_dir))
+    }
+
+    /// The listed folders the scan could not reach.
+    pub fn missing(&self) -> &[PathBuf] {
+        &self.missing
+    }
+
+    /// Only the folders that cannot be reached, for a rebuild that would otherwise forget their songs. Their files are
+    /// read again once they return.
+    #[must_use]
+    pub fn keep_missing(&self) -> Self {
+        let mut kept = Self::default();
+        for listed in &self.missing {
+            if let Some(root) = self.aliases.get(listed) {
+                kept.roots.push(root.clone());
+                kept.aliases.insert(listed.clone(), root.clone());
+            }
+        }
+        kept.roots.sort_unstable();
+        kept.missing = self.missing.clone();
+        kept.records = self
+            .records
+            .iter()
+            .filter(|(path, _)| kept.roots.iter().any(|root| path.starts_with(root)))
+            .map(|(path, record)| {
+                let mut record = record.clone();
+                record.tags_read = 0;
+                (path.clone(), record)
+            })
+            .collect();
+        kept
+    }
+
+    /// Whether this scan's folder `root` is one it could not reach.
+    pub(crate) fn is_missing(&self, root: &Path) -> bool {
+        self.missing
+            .iter()
+            .any(|listed| self.aliases.get(listed).is_some_and(|alias| alias == root))
+    }
+
+    /// How an earlier scan wrote the listed folder.
+    pub(crate) fn seen_as(&self, listed: &Path) -> Option<PathBuf> {
+        let same = |root: &&PathBuf| {
+            listed.to_str().zip(root.to_str()).is_some_and(|(a, b)| {
+                crate::normalized_path(a).to_lowercase() == crate::normalized_path(b).to_lowercase()
+            })
+        };
+        self.aliases
+            .get(listed)
+            .filter(|alias| self.roots.contains(alias))
+            .or_else(|| self.roots.iter().find(same))
+            .cloned()
     }
 
     pub fn skipped(&self) -> Skipped {

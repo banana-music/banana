@@ -756,7 +756,10 @@ fn on_scan_event(
             ScanResult::Ready {
                 library: done,
                 skipped,
-            } => deliver(sink, library_host::scan_done(router, *done, skipped)),
+            } => {
+                library_host::missing_folders(router, &library.missing_folders());
+                deliver(sink, library_host::scan_done(router, *done, skipped))
+            }
         },
     }
 }
