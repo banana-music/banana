@@ -56,7 +56,7 @@ function Assert-CleanParents {
 
 $removeCargoHome = $false
 $savedEnvironment = @{}
-foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES') {
+foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES', 'npm_config_ignore_scripts') {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 if ($VmpSignature) {
@@ -95,10 +95,12 @@ try {
 
     Step 'Preparing the Apple Music helper'
     Assert-CleanParents
+    # Not through `npm run`, which searches the folders above for programs. No dependency of the helper needs an install script.
+    $env:npm_config_ignore_scripts = 'true'
     Push-Location apps\apple-player
     try {
-        Invoke-Checked 'Helper setup' { npm.cmd run setup }
-        Invoke-Checked 'verify-dist' { npm.cmd run verify-dist }
+        Invoke-Checked 'Helper setup' { node scripts/setup.mjs }
+        Invoke-Checked 'verify-dist' { node scripts/verify-dist.mjs }
         Invoke-Checked 'Copying the helper' { node scripts/stage.mjs copy $helper }
     } finally { Pop-Location }
     # The sign-in window's icon, where the helper looks for it.
@@ -148,6 +150,8 @@ try {
 
     Step 'Collecting licences'
     $metadata = Join-Path $work 'metadata.json'
+    # Again, because the build took minutes, and cargo metadata reads the same settings and starts rustc.
+    Assert-CleanParents
     cmd.exe /d /c "cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc > `"$metadata`""
     if ($LASTEXITCODE) { throw 'cargo metadata failed.' }
     Invoke-Checked 'Collecting licences' { node tools/windows/licenses.mjs $metadata (Join-Path $stage 'THIRD-PARTY-LICENSES.txt') }

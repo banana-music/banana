@@ -53,11 +53,16 @@ test('an EVS signature goes in before the hash list, and never next to a code si
 });
 
 test('the installer build uses a private Cargo folder, a known commit and only its own banana.exe', () => {
-  const script = read('tools/windows/package.ps1').replaceAll('\r\n', '\n');
+  const script = read('tools/windows/package.ps1').replaceAll('\r\n', '\n').replace(/^ *#.*\n/gm, '');
   assert.match(script, /SetAccessRuleProtection\(\$true, \$false\)[\s\S]*CreateDirectory\(\$path, \$acl\)/);
   assert.ok(!/New-Item[^\n]*CargoHome/.test(script), 'New-Item would take over the rights of the drive');
   for (const call of ['git status --porcelain', 'git rev-parse HEAD']) assert.match(script, new RegExp(`= ${call}\\n\\s*if \\(\\$LASTEXITCODE\\) \\{ throw`));
-  assert.match(script, /\n    Assert-CleanParents\n[\s\S]*npm\.cmd run setup[\s\S]*\n    Assert-CleanParents\n[\s\S]*cargo build --release/);
+  // The folders above are checked right before each tool that would use them: at most a few quick lines may come between.
+  for (const step of ['node scripts/setup.mjs', 'cargo build --release', 'cargo metadata']) {
+    const lines = script.slice(0, script.indexOf(step)).split('\n');
+    assert.ok(lines.slice(-7).includes('    Assert-CleanParents'), step);
+  }
+  assert.ok(!/npm(\.cmd)? run/.test(script), 'npm run looks for programs in the folders above');
   assert.match(script, /Remove-Item -Force target\\release\\banana\.exe \}\n[^\n]*cargo build --release --locked --target-dir target /);
 });
 
