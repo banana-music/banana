@@ -560,7 +560,8 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::SignOut => {
                 self.forget_account_work();
                 self.signed_in = false;
-                self.send(&HelperCommand::SignOut, out);
+                let engine_out = self.engine.sign_out(&mut self.port);
+                self.engine_out(engine_out, out);
                 self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
             }
             AppleRequest::Retry => {

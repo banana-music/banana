@@ -163,6 +163,8 @@ pub(crate) struct AppleEngine {
     token_expiring: bool,
     /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
     signing_in: Option<(u32, Duration)>,
+    /// A sign out the helper has not answered yet.
+    signing_out: sign_out::SignOut,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -324,6 +326,7 @@ impl AppleEngine {
             self.send_seek(now, position_ms, helper, &mut out);
         }
         self.send_lookups(now, &mut out);
+        self.retry_sign_out(now, helper, &mut out);
         if self.pause_retry_at.is_some_and(|at| now >= at) {
             self.pause_retry_at = None;
             if !self.want_playing
@@ -386,6 +389,7 @@ impl AppleEngine {
             out.push(EngineOut::Event(self.status_event()));
             return out;
         }
+        self.sign_out_before_sign_in(helper, &mut out);
         match helper.send(&HelperCommand::Authorize) {
             Ok(id) => self.signing_in = Some((id, now + AUTHORIZE_DEADLINE)),
             Err(_) => {
@@ -546,13 +550,24 @@ impl AppleEngine {
     ) -> Vec<EngineOut> {
         let mut out = Vec::new();
         match notice {
-            Notice::Status(status) => self.on_status(now, status, &mut out),
+            Notice::Status(status) => {
+                let owed = status == Status::Ready && self.owes_sign_out();
+                if owed {
+                    // The card must not offer the account that is about to be signed out.
+                    self.signed_in = Some(false);
+                }
+                self.on_status(now, status, &mut out);
+                if owed {
+                    self.send_sign_out(helper, &mut out);
+                }
+            }
             // The authorize never reached the helper: the attempt ends here.
             Notice::Dropped { id, .. } if self.signing_in_id() == Some(id) => {
                 self.signing_in = None;
                 out.push(EngineOut::Log("apple sign in dropped"));
                 out.push(self.sign_in_ended(None));
             }
+            Notice::Dropped { id, reason } if self.sign_out_dropped(now, id, reason) => {}
             Notice::Dropped { id, reason } => self.on_dropped(now, id, reason, helper, &mut out),
             // The helper answered the authorize with an error.
             Notice::Event(Received {
@@ -893,6 +908,9 @@ impl AppleEngine {
 
     /// The helper's sign-in state. `reply_to` names the authorize a final state answers, when it answers one.
     fn on_auth(&mut self, auth: &AuthStatus, reply_to: Option<u32>, out: &mut Vec<EngineOut>) {
+        if self.auth_during_sign_out(auth, reply_to, out) {
+            return;
+        }
         // MusicKit's authorization state. `Failed` is the outcome of one authorize, not a state: a late one, after a newer
         // sign-in worked, must never sign the account out and wipe the queue (Sol 55a294c).
         let signed_in = match auth.state {
@@ -1198,5 +1216,6 @@ impl AppleEngine {
     }
 }
 
+mod sign_out;
 #[cfg(test)]
 mod tests;

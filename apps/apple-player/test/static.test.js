@@ -187,7 +187,7 @@ test('a configure only reaches the page through the token keeper, and only a sig
   assert.equal((main.match(/clearStorageData\(/g) || []).length, 1, 'the sign-out clear is the only storage clear');
   assert.equal((main.match(/cmd\.op === 'signOut'/g) || []).length, 1, 'the signOut command alone sets the flag');
   assert.match(main, /signingOut = signingOut \|\| cmd\.op === 'signOut';/);
-  assert.equal((main.match(/signingOut\s*=/g) || []).length, 3, 'the flag starts false, is armed by signOut, and is cleared by authStatus');
+  assert.equal((main.match(/signingOut\s*=/g) || []).length, 4, 'the flag starts false, is armed by signOut, and is cleared by authStatus, signed out or refused');
   for (const startup of [main.slice(main.indexOf('function createPlayerWindow'), main.indexOf('function senderIsPlayer')), main.slice(main.indexOf('app.whenReady()'))]) {
     assert.ok(!/forgetOtherSignIns|clearStorageData/.test(startup), 'startup leaves the saved session alone');
   }

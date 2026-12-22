@@ -397,6 +397,8 @@ ipcMain.on('banana:event', (event, json) => {
     signingOut = false;
     forgetOtherSignIns();
   }
+  // Still signed in after the command: the sign out was refused, so a later signed out report is not its doing.
+  if (r.op === 'authStatus' && r.replyTo !== undefined && r.payload && r.payload.state === 'signedIn') signingOut = false;
   return emit(r.op, r.payload, r.replyTo);
 });
 

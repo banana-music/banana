@@ -41,7 +41,7 @@ export const MAX_ARTIST_SONGS = 20;
 export const MAX_ARTIST_ALBUMS = 24;
 export const MAX_ARTIST_SIMILAR = 10;
 export const STATES = ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected'];
-export const REASONS = ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed'];
+export const REASONS = ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed', 'signOutFailed'];
 export const ERRORS = ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed'];
 /* The search query limit is the one the plain search uses. */
 export const MAX_QUERY_BYTES = 256;
