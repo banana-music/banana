@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A player that should be playing reports several times a second. After this many [`WidgetTransport::tick`]s without a
-/// word (they come every two seconds) it counts as lost. The page gives itself 12 seconds to load and 12 to start, and
-/// says so when it gives up, so this only ends a player that no longer answers. Counting ticks and not time keeps a PC
-/// that slept from ending it.
+/// word (they come every two seconds) it counts as lost. A quiet player is asked on every tick, and one that only waits
+/// for the network answers. The page gives itself 12 seconds to load and 12 to start, and says so when it gives up, so
+/// this only ends a player that no longer answers. Counting ticks and not time keeps a PC that slept from ending it.
 const QUIET_TICKS: u8 = 10;
 
 /// The hidden view that plays, as far as the transport needs it.
@@ -248,7 +248,10 @@ impl<V: Player> WidgetTransport<V> {
             .is_some_and(|load| load.sent && load.playing && !load.ended)
         {
             self.quiet_ticks = self.quiet_ticks.saturating_add(1);
-            if self.quiet_ticks >= QUIET_TICKS {
+            // A playing song spoke since the last tick, so only from the second one is there something to ask.
+            if self.quiet_ticks >= QUIET_TICKS
+                || (self.quiet_ticks > 1 && !self.send(&WidgetCommand::Check))
+            {
                 return self.start_again(open);
             }
         }
@@ -477,6 +480,35 @@ mod tests {
         start(&mut t, &views, 1);
         assert_eq!(ticks(&mut t, QUIET_TICKS), failed(1));
         assert_eq!(views.count(), 2);
+    }
+
+    #[test]
+    fn a_player_that_waits_for_the_network_keeps_its_song_and_its_second_chance() {
+        let (mut t, views) = playing();
+        let now = Instant::now();
+        assert_eq!(t.tick(now, |id| views.open(id)), None);
+        t.event(1, progress(1, 62_000));
+        assert_eq!(t.tick(now, |id| views.open(id)), None);
+        assert_eq!(
+            views.last().last(),
+            Some(&WidgetCommand::Play),
+            "a song that goes on is not asked"
+        );
+        // Three minutes without sound. The player answers each time, and that is nothing to report.
+        for _ in 0..90 {
+            assert_eq!(t.tick(now, |id| views.open(id)), None);
+            if views.last().last() == Some(&WidgetCommand::Check) {
+                assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 1 }), None);
+            }
+        }
+        assert_eq!(views.count(), 1);
+        // An answer from another player does not count for this one.
+        for _ in 0..QUIET_TICKS {
+            t.event(0, WidgetEvent::Alive { load_id: 1 });
+            assert_eq!(t.tick(now, |id| views.open(id)), None);
+        }
+        assert_eq!(views.count(), 2, "it stopped answering");
+        start(&mut t, &views, 1);
     }
 
     #[test]
