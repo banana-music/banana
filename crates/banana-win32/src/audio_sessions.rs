@@ -158,8 +158,9 @@ fn name_sessions(
                 continue;
             };
             if shown_name(&session).as_deref() != Some(name) {
-                session.SetDisplayName(&HSTRING::from(name), std::ptr::null())?;
-                session.SetIconPath(icon, std::ptr::null())?;
+                // A session that refuses must not keep the ones behind it from being named.
+                let _ = session.SetDisplayName(&HSTRING::from(name), std::ptr::null());
+                let _ = session.SetIconPath(icon, std::ptr::null());
             }
         }
     }
