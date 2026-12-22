@@ -80,8 +80,8 @@
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums and similar artists.
 - Find your Apple Music songs, albums, artists and playlists in Library.
-- Open Apple Music favorites in Liked songs.
 - Search the catalog and play songs, albums and playlists.
+- Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
 
 ## SoundCloud
@@ -109,7 +109,6 @@
 - Keep the mini player above other windows with Keep on top.
 - Open the mini player from Now playing or full screen. Press Esc to return.
 - Press F for full screen Now playing or press it again to return.
-- Read available credits in full screen, including writers, producers and composers.
 - Reduce animations in Settings under Appearance. This is off by default.
 - Switch from Banana yellow to accent colors from the current cover.
 - Watch the Banana logo change for matching Sonic the Hedgehog tracks.
