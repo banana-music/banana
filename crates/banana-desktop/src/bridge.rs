@@ -2,6 +2,7 @@ use crate::core_thread::{CoreHandle, CoreMsg};
 use banana_ipc::{
     IpcError, MAX_FRAME_BYTES, OpName, PROTOCOL_VERSION, RateLimiter, Reject, Sender, admit,
 };
+use banana_win32::window_chrome::Frame;
 use serde::Deserialize;
 use std::{
     collections::VecDeque,
@@ -58,7 +59,10 @@ pub fn window_theme(body: &str) -> Option<Frame> {
         return None;
     }
     match envelope.payload {
-        WindowThemePayload { light: true, black: true } => None,
+        WindowThemePayload {
+            light: true,
+            black: true,
+        } => None,
         WindowThemePayload { black: true, .. } => Some(Frame::Black),
         WindowThemePayload { light: true, .. } => Some(Frame::Light),
         WindowThemePayload { .. } => Some(Frame::Dark),
