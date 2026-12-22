@@ -40,6 +40,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `art\` | Cached cover images taken from your files or their folders. Banana does not look up local covers online. The cache is capped at about 512 MB. |
 | `playback.json` | Resume state when you leave Resume on: the current local song ID, its position, upcoming local song IDs, shuffle and repeat. Turning Resume off asks Banana to delete this file; if removal fails, it can remain until you delete it. |
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
+| `themes\` | Color themes you put there yourself. Banana reads them and does not change them. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud and Spotify sign-in windows. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
 | `apple-player\` | Profile folder for the hidden Apple Music helper, created when Banana starts it. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. |

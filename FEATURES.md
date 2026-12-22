@@ -131,6 +131,7 @@ Banana can't install this add-on because it has no published release. If you alr
 - Update installed add-ons when Banana offers a new release.
 
 ## Appearance and player windows
+- Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.

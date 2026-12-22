@@ -18,6 +18,8 @@ pub use local::LocalLibrary;
 
 pub mod settings;
 pub use settings::*;
+pub mod themes;
+pub use themes::*;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
@@ -90,6 +92,7 @@ pub enum OpName {
     RemoveFolder,
     Rescan,
     ClearArtCache,
+    RequestThemes,
     AppleSignIn,
     AppleSignOut,
     AppleRetry,
@@ -243,6 +246,8 @@ pub enum Inbound {
     },
     Rescan,
     ClearArtCache,
+    /// Read the themes folder and list what is in it.
+    RequestThemes,
     Activate,
     WindowClosed,
     Quit,
@@ -408,6 +413,7 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::Rescan => f.write_str("Rescan"),
             Self::ClearArtCache => f.write_str("ClearArtCache"),
+            Self::RequestThemes => f.write_str("RequestThemes"),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -648,6 +654,8 @@ pub enum Outbound {
         key: String,
         genre: Option<String>,
     },
+    /// The color themes in the themes folder, and the folders Banana could not use.
+    Themes(ThemeList),
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
@@ -1901,6 +1909,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RemoveFolder
                 | Rescan
                 | ClearArtCache
+                | RequestThemes
                 | AppleSignIn
                 | AppleSignOut
                 | AppleRetry
@@ -2553,7 +2562,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let SleepAtPayload { at } = parse(payload)?;
             Inbound::SleepAt { at }
         }
-        AddFolder | Rescan | ClearArtCache => {
+        AddFolder | Rescan | ClearArtCache | RequestThemes => {
             match payload {
                 Value::Object(fields) if fields.is_empty() => {}
                 _ => return Err(IpcError::Schema),
@@ -2562,6 +2571,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 AddFolder => Inbound::AddFolder,
                 Rescan => Inbound::Rescan,
                 ClearArtCache => Inbound::ClearArtCache,
+                RequestThemes => Inbound::RequestThemes,
                 _ => unreachable!(),
             }
         }

@@ -106,6 +106,8 @@ pub struct Router {
     watching_levels: bool,
     /// When the sleep timer pauses, in milliseconds since 1970.
     sleep_at: Option<u64>,
+    /// The page asked for the color themes; the shell reads the folder.
+    themes_asked: bool,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -219,6 +221,7 @@ impl Router {
             levels_seen: None,
             watching_levels: false,
             sleep_at: None,
+            themes_asked: false,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -497,6 +500,11 @@ impl Router {
     /// The newest whole document the page sent with `saveListenerData`, once. The shell keeps it and answers.
     pub fn take_listener_text(&mut self) -> Option<ListenerText> {
         self.listener.take()
+    }
+
+    /// Whether the page asked for the color themes since the last call. The shell answers with `Outbound::Themes`.
+    pub fn take_themes_request(&mut self) -> bool {
+        std::mem::take(&mut self.themes_asked)
     }
 
     /// The authoritative settings the page renders. Both modes persist the two
@@ -979,6 +987,10 @@ impl Router {
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::WatchLevels { on } => return self.watch_levels(on),
             Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
+            Inbound::RequestThemes => {
+                self.themes_asked = true;
+                return Vec::new();
+            }
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
