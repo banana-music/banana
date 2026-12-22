@@ -312,7 +312,6 @@ export function scSong(e, art) {
  return id;
 }
 export const isSc = id => !!(song(id) && song(id).sc);
-
 /* The SoundCloud logo, linked. It opens in the browser: the desktop turns a new-window request for a
    SoundCloud page into the default browser and never opens it in Banana. A queue row has no room for the
    wordmark, so it passes mark and gets the small cloud with the same link and label. */

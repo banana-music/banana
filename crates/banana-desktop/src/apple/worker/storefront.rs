@@ -1,5 +1,6 @@
 //! Work that needs the storefront first, and the account evidence read with it.
 
+use super::browse_jobs::browse_retryable;
 use super::*;
 
 /// One playback lookup waiting for a shared catalog slot: account generation, window revision and entry/queries.
@@ -177,6 +178,7 @@ impl<P: HelperPort> Worker<P> {
             error_name(error)
         )));
         match then {
+            AfterStorefront::Account if self.ask_evidence_again(error) => {}
             // Unknown evidence: the router fails closed on a later sign-in.
             AfterStorefront::Account => {
                 out.push(WorkerOut::Event(AppleEvent::Account(
@@ -200,14 +202,38 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Whether the evidence of this sign-in is asked for again. The router clears the whole queue when it cannot tell that
+    /// the account is still the same, so a read that failed in passing must not decide that. A refusal by Apple, or the last
+    /// try, does.
+    pub(super) fn ask_evidence_again(&mut self, error: &CatalogError) -> bool {
+        let at = self.now() + self.evidence_retry * (1 << self.evidence_retries);
+        if !browse_retryable(error)
+            || self.evidence_retries >= EVIDENCE_RETRIES
+            || at > self.evidence_since + EVIDENCE_WINDOW
+        {
+            return false;
+        }
+        self.evidence_retry_at = Some(at);
+        self.evidence_retries += 1;
+        true
+    }
+
+    /// Sends the next try of the evidence read once its wait is over.
+    pub(super) fn drive_evidence(&mut self, out: &mut Vec<WorkerOut>) {
+        if self.evidence_retry_at.is_some_and(|at| self.now() >= at) {
+            self.evidence_retry_at = None;
+            self.with_storefront(AfterStorefront::Account, out);
+        }
+    }
+
     /// The engine may ask again for these items later.
     pub(super) fn lookup_failed(&mut self, items: &[(EntryId, String)]) {
         let entries: Vec<EntryId> = items.iter().map(|(entry, _)| *entry).collect();
         self.engine.lookup_failed(self.now(), &entries);
     }
 
-    /// The evidence of a sign-in. A library that could not be read leaves the fingerprint unknown, and the router treats an
-    /// unknown as a possible switch of account (it fails closed).
+    /// The evidence of a sign-in. A library that still could not be read after the retries leaves the fingerprint unknown, and
+    /// the router treats an unknown as a possible switch of account (it fails closed).
     pub(super) fn evidence(
         &mut self,
         storefront: &StorefrontId,
@@ -220,6 +246,9 @@ impl<P: HelperPort> Worker<P> {
                 "apple library read failed: {}",
                 error_name(error)
             )));
+            if self.ask_evidence_again(error) {
+                return;
+            }
         }
         let evidence = AccountEvidence {
             storefront: storefront.clone(),
@@ -229,6 +258,7 @@ impl<P: HelperPort> Worker<P> {
         // storefront, or the same account after an authorization loss or helper replacement. Old reads are retired.
         let cancelled = self.reset_browse();
         self.browse.evidence = Some(evidence.clone());
+        self.refresh.compared(&evidence);
         self.browse.connected = true;
         out.push(WorkerOut::Event(AppleEvent::Account(
             AppleAccount::SignedIn(Some(evidence)),

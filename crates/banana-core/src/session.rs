@@ -1864,6 +1864,14 @@ impl Session {
             }
             self.round = round;
             self.next_round = next_round;
+        } else if step
+            .action
+            .puts_back()
+            .iter()
+            .any(|id| !self.next_round.contains_key(id))
+        {
+            // The song belongs to this round, or plays before the next one.
+            self.take_back_next_round();
         }
         let position = step.action.apply(&mut self.queue);
         self.refill();
@@ -2115,20 +2123,23 @@ impl Session {
         {
             return;
         }
-        let entry = self.queue.remove(id).or_else(|| {
-            self.windows
-                .iter()
-                .rev()
-                .flatten()
-                .find(|entry| entry.id == id)
-                .cloned()
-        });
-        if let Some(entry) = entry {
+        let title = if let Some(entry) = self.queue.remove(id) {
             let title = entry.track.title.clone();
             self.start(entry, true, changes);
-            if planned != Some(id) {
-                changes.say(NoticeKind::PlaybackCorrected { now_title: title }, None);
-            }
+            title
+        } else {
+            // The engine had it ready when it left the queue: removed, or part of a next round that was taken back. It plays,
+            // but Repeat all does not count it, because the round has its own entry for every song that still belongs to it.
+            let mut handed = self.windows.iter().rev().flatten();
+            let Some(entry) = handed.find(|entry| entry.id == id).cloned() else {
+                return;
+            };
+            let title = entry.track.title.clone();
+            self.play_entry(entry, true, changes);
+            title
+        };
+        if planned != Some(id) {
+            changes.say(NoticeKind::PlaybackCorrected { now_title: title }, None);
         }
     }
 

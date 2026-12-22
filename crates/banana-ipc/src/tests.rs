@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -750,10 +750,12 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestPlaylistGenre,
         OpName::SetPlaylistGenre,
         OpName::SetSetting,
+        OpName::SaveListenerData,
         OpName::SetSound,
         OpName::WindowTheme,
         OpName::WindowMode,
         OpName::WatchLevels,
+        OpName::SleepAt,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -1328,6 +1330,47 @@ fn window_mode_accepts_only_the_two_booleans_from_the_ui() {
 }
 
 #[test]
+fn listener_data_parts_are_bounded_and_come_from_the_ui_only() {
+    let send = |sender, payload| input(&envelope(sender, "saveListenerData", payload));
+    let good = json!({"save": 3, "part": 1, "parts": 2, "text": "{}"});
+    let (_, message) = decode(&send("ui", good.clone()), Sender::Ui).unwrap();
+    // The text is the listener's own, so it never reaches a log line.
+    assert_eq!(
+        format!("{message:?}"),
+        "SaveListenerData { part: 1, text_len: 2 }"
+    );
+    assert!(matches!(
+        message,
+        Inbound::SaveListenerData(part) if (part.save, part.part, part.parts) == (3, 1, 2)
+    ));
+    for (key, value, error) in [
+        ("save", json!(0), IpcError::Bounds),
+        ("part", json!(2), IpcError::Bounds),
+        (
+            "parts",
+            json!(crate::MAX_LISTENER_PARTS + 1),
+            IpcError::Bounds,
+        ),
+        ("text", json!({}), IpcError::Schema),
+        ("extra", json!(1), IpcError::Schema),
+    ] {
+        let mut payload = good.clone();
+        payload[key] = value;
+        assert_eq!(
+            decode(&send("ui", payload), Sender::Ui).unwrap_err(),
+            error,
+            "{key}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(&send(name, good.clone()), sender).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
 fn window_theme_accepts_only_a_boolean_light_flag_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "windowTheme", payload));
     for light in [true, false] {
@@ -1518,13 +1561,14 @@ fn settings_serialize_to_the_agreed_json() {
             songs: 0,
             skipped: Skipped::default(),
         },
+        library_rev: 0,
         sound: quiet_sound(),
     };
     let frame = encode(&Outbound::Settings(snapshot.clone())).unwrap();
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -2362,6 +2406,7 @@ fn search_contract_fixture_matches_the_wire_types() {
     };
     let song = |position: u32, id: &str, title: &str, artist: &str, album: &str, ms: u32| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key: format!("w2-9-{position}"),
             position,
@@ -2375,6 +2420,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             },
             availability: AppleRowAvailability::Playable,
             art_key: key(&format!("b9-{position}")),
+            year: None,
         })
     };
     let card = |kind,
@@ -2795,20 +2841,24 @@ fn apple_browse_outbound_messages_have_exact_json() {
         collection: collection.clone(),
         items: vec![
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: "w3-7-0".into(),
                 position: 0,
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new("b7-0"),
+                year: None,
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: "w3-7-1".into(),
                 position: 1,
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
+                year: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Library, ResourceKind::Playlist, "d9"),
@@ -3017,6 +3067,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
     let rows: Vec<AppleBrowseItem> = (0..MAX_APPLE_BROWSE_ROWS)
         .map(|n| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
+                popular: false,
                 genre_names: Vec::new(),
                 occurrence_key: format!("w3-7-{n}"),
                 position: n as u32,
@@ -3030,6 +3081,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 },
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new(format!("b7-{n}")),
+                year: Some(2999),
             })
         })
         .collect();
@@ -3788,4 +3840,34 @@ fn a_position_message_is_small_and_names_its_song() {
         serde_json::to_value(&position).unwrap(),
         json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
     );
+}
+
+#[test]
+fn sleep_at_takes_a_time_or_null_and_nothing_else() {
+    let decoded = |payload| decode(&input(&envelope("ui", "sleepAt", payload)), Sender::Ui);
+    for (payload, wanted) in [
+        (
+            json!({"at": 1_800_000_000_000_u64}),
+            Some(1_800_000_000_000),
+        ),
+        (json!({"at": null}), None),
+    ] {
+        assert!(matches!(
+            decoded(payload),
+            Ok((7, Inbound::SleepAt { at })) if at == wanted
+        ));
+    }
+    for payload in [
+        json!({}),
+        json!({"at": -1}),
+        json!({"at": 1.5}),
+        json!({"at": "soon"}),
+        json!({"at": 1, "extra": 1}),
+    ] {
+        assert_eq!(
+            decoded(payload.clone()).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
 }

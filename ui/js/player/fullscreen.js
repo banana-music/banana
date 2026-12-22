@@ -7,6 +7,7 @@ import {artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows} from '../ui/artRegistry.js';
 import {reasonText} from '../logic/availability.js';
 import {$, $$, esc} from '../ui/dom.js';
+import {keepFocus} from '../ui/focus.js';
 import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
@@ -148,6 +149,9 @@ const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) 
 export function renderFullscreen() {
  if (!open) return;
  const r = root(); if (!r) return;
+ keepFocus(r, () => drawFullscreen(r), '[data-ctl="play"]');
+}
+function drawFullscreen(r) {
  const s = curSong();
  const key = songKey(s), cover = s && s.apple ? artKey(s.art) : '';
  if (cache.song === key && cache.cover !== cover) {
