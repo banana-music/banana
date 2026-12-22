@@ -201,10 +201,14 @@ test('signing in with no address and no code points at the app window and has on
  assert.deepEqual(sentOps(), [['addonAccount', {id: SC, action: 'signOut'}]]);
 });
 
-test('a sign-in that waits in the SoundCloud window says so with only Cancel, and the page keeps that field', () => {
+test('a sign-in that waits in the SoundCloud window offers to show it and to cancel, and the page keeps that field', () => {
  const row = rowOf(show([soundcloud({capabilities: ['search', 'account'], account: {state: 'signingIn', window: true}})]), SC);
  assert.equal(statusOf(row), 'Finish in the SoundCloud window.');
- assert.deepEqual(buttons(row), [['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Show window'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ // The window can be behind others: the button asks the host to bring it forward, naming only the add-on.
+ assert.equal(openAddonSignIn(SC, false), false);
+ assert.equal(openAddonSignIn(SC, true), true);
+ assert.deepEqual(sentOps(), [['openAddonSignIn', {id: SC}]]);
  assert.doesNotMatch(row, /Open link|addonurl|addoncode/);
  const kept = ADDONS.list.find(a => a.id === SC).account;
  assert.equal(kept.window, true);
