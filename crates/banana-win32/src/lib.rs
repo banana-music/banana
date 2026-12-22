@@ -13,6 +13,8 @@ mod activation;
 mod browser;
 #[cfg(windows)]
 mod credential;
+#[cfg(windows)]
+pub use credential::playlist_genre_key;
 #[cfg(not(windows))]
 #[path = "credential_stub.rs"]
 mod credential;

@@ -197,6 +197,7 @@ pub(super) fn snapshot() -> LibrarySnapshot {
                 .iter()
                 .map(|&(song_id, title, duration_ms)| {
                     songs.push(LibSong {
+                        genre_names: Vec::new(),
                         id: song_id.into(),
                         title: PlainText::sanitize(title),
                         artist_id: artist.into(),
