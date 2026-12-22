@@ -398,7 +398,10 @@ impl StreamFade {
         length_ms: u32,
         next: Option<&Next>,
     ) -> Option<Option<Permalink>> {
-        let song = self.song.as_ref()?;
+        let Some(song) = &self.song else {
+            // Nothing plays any more, after a sign-out for example.
+            return self.prepared.take().map(|_| None);
+        };
         if song.service == Service::SoundCloud {
             self.prepared = None;
             return None;

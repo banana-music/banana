@@ -298,6 +298,26 @@ fn a_song_from_the_pc_plays_on_behind_a_streaming_one_and_is_stopped_after_its_f
 }
 
 #[test]
+fn a_soundcloud_player_that_was_loaded_early_goes_with_the_queue_at_a_sign_out() {
+    let mut t = Test::new(&["pc1", "sc2"]);
+    t.plays_at(LENGTH - 14_000);
+    t.clear();
+    t.step();
+    assert!(matches!(
+        t.router.take_soundcloud_lead()[..],
+        [SoundCloudFade::Prepare(Some(_))]
+    ));
+    let _ = t.router.apply(Input::Account(AccountEvent::SignedOut));
+    t.step();
+    assert_eq!(
+        t.router.take_soundcloud_lead(),
+        [SoundCloudFade::Prepare(None)]
+    );
+    t.step();
+    assert!(t.router.take_soundcloud_lead().is_empty(), "once");
+}
+
+#[test]
 fn an_apple_song_plays_on_behind_the_next_one_and_is_stopped_after_its_fade() {
     for next in ["pc2", "sc2"] {
         let mut t = Test::new(&["am1", next]);
