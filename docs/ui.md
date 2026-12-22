@@ -36,7 +36,7 @@ With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to 
 
 The page asks the app once per queue entry, and only while a view is open. Each view keeps one element, so a redraw of the panel does not lose its scroll position or focus. Synced lyrics follow the playback clock, and clicking a line seeks to it. Scrolling by hand stops the following for a few seconds. With Reduce motion on, the view jumps instead of gliding.
 
-In the panel, synced lines slide up at each change, the current line's letters fill and lift in a wave, it swells gently, and an instrumental gap shows three dots. `player/lyricsMotion.js` holds the design's numbers and math and is kept byte for byte as delivered; `player/lyricsPanel.js` applies it. Only the current line is split into letters and redrawn each frame, and the loop stops when nothing moves. Joined and right-to-left scripts stay whole and fill without the wave. With reduced motion nothing moves or fills: the current line turns bright as a whole when it becomes current.
+In the panel, synced lines slide up at each change, the current line's letters fill and lift in a wave, it swells gently, and an instrumental gap shows three dots. `player/lyricsMotion.js` holds the design's numbers and math and is kept byte for byte as delivered; `player/lyricsPanel.js` applies it. Only the current line is split into letters and redrawn each frame, and the loop stops when nothing moves. `player/lyricsLetters.js` draws those letters on one canvas, from a sheet where each is drawn once; the spans under it only hold the line's shape. Keep new motion here on `transform`, `translate` and `opacity` without `composite: 'add'`, and still blur on the text inside a line: anything else makes the page redraw on every frame of the screen. Joined and right-to-left scripts stay whole and fill without the wave. With reduced motion nothing moves or fills: the current line turns bright as a whole when it becomes current.
 
 In full screen, synced lyrics get a mode of their own: the player leaves and only the line being sung shows (`player/fullscreenLyrics.js`). `logic/fullscreenLyricsMotion.js` is the design's own code and returns every letter's look for a place in the song, so change the motion there and nowhere else. `logic/fullscreenLyricsLines.js` prepares the lines: it splits them into letters, or into whole words where the letters of a script join. Lyrics without times keep the list beside the cover, and so do SoundCloud songs, whose uploader and logo must stay in sight. Esc closes Up next when focus is in it, then this mode, then full screen.
 
@@ -51,6 +51,10 @@ Only `ui/js/host.js` may use `window.banana`, the object that `crates/banana-ipc
 - `live` is `false` when the page runs without the app, for example in a plain browser or in tests. The page then plays the built-in demo songs silently through `host/preview.js`.
 
 The message format is shared with the Rust side. See [ipc.md](ipc.md) before you add or change a message.
+
+## Color themes
+
+A color theme from the listener's PC ([themes.md](themes.md)) is a set of values for the color variables in `tokens.css`. `ui/js/themes.js` sets them on `<html>` with `style.setProperty`, as `appearance.js` does for the accent from the album cover, and turns on the `light` class when the theme's base is light. A new color in `tokens.css` has to be added to `VARIABLES` in `crates/banana-desktop/src/themes.rs` or left out there on purpose; a test compares the two. Use a variable for every color in the shell. A plain color stays as it is when a theme changes the rest, so the ones that exist are listed in `ui/styles/themes.css`, which applies only while a theme is on.
 
 ## Styles and the CSP
 

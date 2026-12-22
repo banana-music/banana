@@ -108,8 +108,8 @@ function readAppleSaved() {
   return Array.isArray(list) ? list : [];
  } catch { return []; }
 }
-/* Banana-owned local likes for songs found through Apple Music search. Apple gives Banana no rating write, so these
-   are kept on this PC only and never pretend to be Apple Music Favorites. They are keyed by the stable catalog id so a
+/* Banana-owned local likes for songs found through Apple Music search. They are kept on this PC and never pretend to
+   be Apple Music Favorites; only a click sends one there or takes it back (appleFavorites.js). They are keyed by the stable catalog id so a
    repeat search, duplicate rows and Liked songs share one state, and the small metadata copy lets Liked songs draw them
    after a restart. Values only: no host token, URL or reference is stored. Writes and reads both keep at most
    APPLE_LIKES_MAX entries, oldest likedAt first to go, so the persisted list never loses the newest likes on reload. */
@@ -221,7 +221,7 @@ export const DEFAULT_SETTINGS = {
  gapless: true, autoplay: false, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
  preferEmbedded: true, folders: [],
- theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
+ theme: 'dark', themePack: '', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
  syncPlaylists: 'launch', playFrom: 'apple'
 };

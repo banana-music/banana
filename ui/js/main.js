@@ -1,3 +1,4 @@
+import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
@@ -11,6 +12,7 @@ import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
+import {lookForThemes} from './themes.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
@@ -89,7 +91,7 @@ document.addEventListener('focusin', e => {
 document.addEventListener('click', e => {
  searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -129,7 +131,7 @@ document.addEventListener('click', e => {
   case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(act === 'playCtx' ? (c.playIds || c.ids) : c.ids, 0, c.src, act === 'shuffleCtx'); break; }
   case 'playAlbum': { const a = album(id); if (a) A.playList(a.songIds, 0, {kind: 'album', id, title: a.title}); break; }
   case 'playPlaylist': { const p = Lib.playlists.get(id); if (p) A.playList(p.songIds, 0, {kind: 'playlist', id, title: p.title}); break; }
-  case 'follow': { if (store.follows.has(id)) store.follows.delete(id); else store.follows.add(id); save(); b.setAttribute('aria-pressed', store.follows.has(id)); b.textContent = store.follows.has(id) ? 'Following' : 'Follow'; break; }
+  case 'follow': { const on = !store.follows.has(id); setFollow(id, on); followOnApple(id, b.dataset.name, on); break; }
   case 'libToggle': {
    if (isLocal()) break;
    const ids = route.name === 'album' ? album(route.id).songIds : Lib.playlists.get(route.id).songIds;
@@ -172,6 +174,9 @@ document.addEventListener('click', e => {
   case 'plEditOpen': if (id) openPlaylistEditor(id); break;
   case 'plEditSave': savePlaylistEditor(); break;
   case 'plEditCancel': cancelPlaylistEditor(); break;
+  case 'applePlCreate': createApplePlaylist(); break;
+  case 'applePlOk': confirmApplePrompt(); break;
+  case 'applePlCancel': closeNewApplePlaylist(); break;
   case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
   case 'plCoverAuto': autoPlaylistCoverInEditor(); break;
   case 'plToggleFolder': togglePlaylistFolder(b.dataset.folderId); break;
@@ -410,7 +415,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open) return;
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.
@@ -529,6 +534,8 @@ if (live) {
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();
  [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
+ // The first list is from Banana's own start. A page that is built again later may have missed a change.
+ setTimeout(lookForThemes, 1500);
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
 setInterval(() => tickSleep(), 250);

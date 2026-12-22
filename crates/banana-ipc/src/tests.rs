@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -629,6 +629,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         ("removeFolder", json!({"index":15})),
         ("rescan", json!({})),
         ("clearArtCache", json!({})),
+        ("requestThemes", json!({})),
     ] {
         let bytes = input(&envelope("ui", op, payload.clone()));
         let (7, request) = decode(&bytes, Sender::Ui).unwrap() else {
@@ -640,6 +641,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
                 | ("removeFolder", Inbound::RemoveFolder { index: 15 })
                 | ("rescan", Inbound::Rescan)
                 | ("clearArtCache", Inbound::ClearArtCache)
+                | ("requestThemes", Inbound::RequestThemes)
         ));
         for (channel, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
             let bytes = input(&envelope(name, op, payload.clone()));
@@ -663,7 +665,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         .split_once("]);")
         .unwrap()
         .0;
-    for name in ["addFolder", "rescan", "clearArtCache"] {
+    for name in ["addFolder", "rescan", "clearArtCache", "requestThemes"] {
         assert!(empty.contains(&format!("{name:?}")));
     }
     assert!(!empty.contains("\"removeFolder\""));
@@ -761,6 +763,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RemoveFolder,
         OpName::Rescan,
         OpName::ClearArtCache,
+        OpName::RequestThemes,
         OpName::AppleSignIn,
         OpName::AppleSignOut,
         OpName::AppleRetry,
@@ -769,6 +772,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtistPlay,
         OpName::AppleArtistMotion,
         OpName::AppleMix,
+        OpName::AppleFavorite,
+        OpName::AppleLibraryWrite,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
         OpName::AppleArtDemand,
@@ -1848,7 +1853,110 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             IpcError::NotAllowed
         );
     }
+    assert!(matches!(
+        decode(&request("ui", "appleFavorite", json!({"song": "9001"})), Sender::Ui),
+        Ok((7, Inbound::AppleFavorite { song })) if song.as_str() == "9001"
+    ));
+    for payload in [
+        json!({}),
+        json!({"song": "../bad"}),
+        json!({"song": "1,2"}),
+        json!({"song": 9001}),
+        json!({"song": ["9001"]}),
+        json!({"song": "9001", "type": "albums"}),
+        json!({"song": "9".repeat(65)}),
+        Value::Null,
+    ] {
+        assert!(
+            decode(&request("ui", "appleFavorite", payload.clone()), Sender::Ui).is_err(),
+            "{payload}"
+        );
+    }
+    let playlist =
+        json!({"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d4"});
+    let album =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d5"});
+    let write = |payload: Value| decode(&request("ui", "appleLibraryWrite", payload), Sender::Ui);
+    for payload in [
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["9002", "9001"]}),
+        json!({"action": "newPlaylist", "name": "Früh", "songs": []}),
+        json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS]}),
+        json!({"action": "saveAlbum", "album": album}),
+        json!({"action": "favorite", "item": album}),
+        json!({"action": "favorite", "item": {"provider": "appleMusic", "namespace": "catalog", "kind": "playlist", "id": "d6"}}),
+        json!({"action": "favoriteArtist", "artist": "5765"}),
+        json!({"action": "unfavoriteSong", "song": "9001"}),
+        json!({"action": "unfavorite", "item": album}),
+        json!({"action": "unfavoriteArtist", "artist": "5765"}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "row": "w1-2-3"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "Früh"}),
+        json!({"action": "deletePlaylist", "playlist": playlist}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "w1-2-0"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": null}),
+    ] {
+        assert!(
+            matches!(
+                write(payload.clone()),
+                Ok((7, Inbound::AppleLibraryWrite(_)))
+            ),
+            "{payload}"
+        );
+    }
+    for payload in [
+        json!({}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": []}),
+        json!({"action": "addToPlaylist", "playlist": album, "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": "p.abc", "songs": ["9001"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["../1"]}),
+        json!({"action": "addToPlaylist", "playlist": playlist, "songs": ["9001"], "path": "/v1/me"}),
+        json!({"action": "newPlaylist", "name": " ", "songs": []}),
+        json!({"action": "newPlaylist", "name": "a\nb", "songs": []}),
+        json!({"action": "newPlaylist", "name": "a".repeat(101), "songs": []}),
+        json!({"action": "saveSongs", "songs": vec!["9001"; MAX_APPLE_WRITE_SONGS + 1]}),
+        json!({"action": "saveAlbum", "album": playlist}),
+        json!({"action": "saveAlbum", "album": album, "songs": ["9001"]}),
+        json!({"action": "favorite", "item": playlist}),
+        json!({"action": "favorite", "item": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d6"}}),
+        json!({"action": "favorite", "item": "9001"}),
+        json!({"action": "favorite", "item": album, "remove": true}),
+        json!({"action": "favoriteArtist", "artist": "../1"}),
+        json!({"action": "favoriteArtist", "artist": ""}),
+        json!({"action": "unfavoriteSong"}),
+        json!({"action": "unfavoriteSong", "song": ""}),
+        json!({"action": "unfavoriteSong", "song": "9001,9002"}),
+        json!({"action": "unfavoriteSong", "song": ["9001"]}),
+        json!({"action": "unfavoriteSong", "songs": ["9001"]}),
+        json!({"action": "unfavorite", "item": playlist}),
+        json!({"action": "unfavorite", "item": "9001"}),
+        json!({"action": "unfavoriteArtist", "artist": "../1"}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist}),
+        json!({"action": "removeFromPlaylist", "playlist": playlist, "row": "i.1/x"}),
+        json!({"action": "removeFromPlaylist", "playlist": album, "row": "w1-2-3"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": " a"}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "a".repeat(101)}),
+        json!({"action": "renamePlaylist", "playlist": playlist, "name": "a", "isPublic": true}),
+        json!({"action": "deletePlaylist", "playlist": album}),
+        json!({"action": "deletePlaylist", "playlist": "p.abc"}),
+        json!({"action": "deletePlaylist"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "after": "w1-2-0"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "w1-2-3"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "i.1/x"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "../1", "after": null}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": 0}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": null, "entries": ["i.1"]}),
+        json!({"action": "reorderPlaylist", "playlist": album, "row": "w1-2-3", "after": null}),
+    ] {
+        assert!(write(payload.clone()).is_err(), "{payload}");
+    }
+    let named = write(json!({"action": "newPlaylist", "name": "Private name", "songs": []}));
+    assert!(!format!("{named:?}").contains("Private"));
     for (op, payload) in [
+        ("appleFavorite", json!({"song": "9001"})),
+        (
+            "appleLibraryWrite",
+            json!({"action": "saveSongs", "songs": ["9001"]}),
+        ),
         ("appleSignIn", json!({"click": 1})),
         ("appleSignOut", json!({})),
         ("appleRetry", json!({})),
@@ -2010,6 +2118,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::SignedOut,
         reason: None,
         click: Some(9),
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -2019,6 +2128,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::Unavailable,
         reason: Some(AppleReason::HelperFailing),
         click: None,
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -2040,6 +2150,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleReason::SignInDenied, "signInDenied"),
         (AppleReason::SignInUnsupported, "signInUnsupported"),
         (AppleReason::SignInFailed, "signInFailed"),
+        (AppleReason::SignOutFailed, "signOutFailed"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
     }
@@ -2047,6 +2158,7 @@ fn apple_outbound_messages_have_exact_json() {
         state: AppleState::Connected,
         reason: Some(AppleReason::TokenExpiring),
         click: None,
+        storefront: None,
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
@@ -2097,6 +2209,28 @@ fn apple_outbound_messages_have_exact_json() {
             })
             .unwrap(),
             json!({"op": "appleMixFailed", "payload": {"request": 4, "code": wire}})
+        );
+    }
+    for (result, wire) in [
+        (AppleFavoriteResult::Added, "added"),
+        (AppleFavoriteResult::Removed, "removed"),
+        (AppleFavoriteResult::Renamed, "renamed"),
+        (AppleFavoriteResult::Moved, "moved"),
+        (AppleFavoriteResult::CannotReorder, "cannotReorder"),
+        (AppleFavoriteResult::Refused, "refused"),
+        (AppleFavoriteResult::AppleBusy, "appleBusy"),
+        (AppleFavoriteResult::AppleUnavailable, "appleUnavailable"),
+        (AppleFavoriteResult::NotListed, "notListed"),
+        (AppleFavoriteResult::Unconfirmed, "unconfirmed"),
+        (AppleFavoriteResult::AtEnd, "atEnd"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleFavorite { request: 4, result }).unwrap(),
+            json!({"op": "appleFavorite", "payload": {"request": 4, "result": wire}})
+        );
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleLibraryWrite { request: 4, result }).unwrap(),
+            json!({"op": "appleLibraryWrite", "payload": {"request": 4, "result": wire}})
         );
     }
     // The artist page, its failure and the artist references.
@@ -2510,6 +2644,8 @@ fn search_contract_fixture_matches_the_wire_types() {
             catalog_id: Some(catalog.into()),
             art_key: art.and_then(key),
             year,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         })
     };
@@ -2940,6 +3076,8 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
                 year: None,
+                can_add: false,
+                can_delete: false,
                 mix_line: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
@@ -2950,6 +3088,8 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
                 year: None,
+                can_add: false,
+                can_delete: false,
                 mix_line: None,
             }),
         ],

@@ -71,6 +71,7 @@ pub(super) fn write_message(
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
         | Outbound::PlaylistGenre { .. }
+        | Outbound::Themes(_)
         | Outbound::SettingsSaveFailed
         | Outbound::ListenerSaved { .. }
         | Outbound::DiscordPreview(_)
@@ -85,6 +86,8 @@ pub(super) fn write_message(
         | Outbound::AppleArtistMotion { .. }
         | Outbound::AppleMix { .. }
         | Outbound::AppleMixFailed { .. }
+        | Outbound::AppleFavorite { .. }
+        | Outbound::AppleLibraryWrite { .. }
         | Outbound::AppleTrackArtists { .. }
         | Outbound::AppleBrowseState { .. }
         | Outbound::AppleBrowsePage { .. }

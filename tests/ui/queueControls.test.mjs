@@ -409,8 +409,26 @@ test('batch playback ignores unavailable entries and keeps queue-only ids out of
  ];
  try {
   selection.selectEvery(true);
-  assert.deepEqual(batch.selectionInfo(), {ids: [a, a, 'temp', a], play: [a, 'temp', a], like: [a], pl: [a]});
+  assert.deepEqual(batch.selectionInfo(), {ids: [a, a, 'temp', a], play: [a, 'temp', a], like: [a], pl: [a], apple: []});
   batch.queueSelected();
   assert.deepEqual(env.take(), [a, b, a].map(id => ['addToEnd', {track: metaOf(id)}]));
  } finally { selection.clearSel(); Lib.songs.delete('temp'); reset(); }
+});
+
+test('an Apple Music sign out or an expired sign-in says what happens to the Apple songs', () => {
+ reset();
+ const toastEl = env.el('#toast');
+ for (const [kind, says] of [
+  [{ kind: 'appleCleared', reason: 'signOut', removed: 3 }, /Signed out of Apple Music\. Its songs were removed from your queue\./],
+  [{ kind: 'appleCleared', reason: 'signOut', removed: 0 }, /Signed out of Apple Music\.<\/span>/],
+  [{ kind: 'appleCleared', reason: 'accountChanged', removed: 1 }, /signed in\. The earlier account(?:'|&#39;)s songs were removed from your queue\./],
+  [{ kind: 'appleCleared', reason: 'accountChanged', removed: 0 }, /A different Apple Music account signed in\.<\/span>/],
+  [{ kind: 'appleCleared', reason: 'accountUnmatched', removed: 2 }, /could not confirm this is the same Apple Music account, so the earlier Apple songs were removed/],
+  [{ kind: 'appleCleared', reason: 'accountUnmatched', removed: 0 }, /could not confirm this is the same Apple Music account\.<\/span>/],
+  [{ kind: 'appleSetAside' }, /Your other songs stay\./]
+ ]) {
+  onNotice({ kind, undo: null });
+  assert.match(toastEl.innerHTML, says);
+ }
+ reset();
 });
