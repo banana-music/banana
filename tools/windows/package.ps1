@@ -40,6 +40,19 @@ function New-PrivateFolder([string]$path) {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
     [IO.Directory]::CreateDirectory($path, $acl).FullName
 }
+# npm runs programs from node_modules\.bin and Cargo reads .cargo\config in every folder above the one they work in, and any
+# Windows account can make those at the top of C:. npm's cache is in the user profile, so the folders above that count too.
+function Assert-CleanParents {
+    foreach ($start in $PWD.Path, $env:USERPROFILE) {
+        for ($folder = Split-Path $start; $folder; $folder = Split-Path $folder) {
+            if ("$folder\".StartsWith("$env:USERPROFILE\", [StringComparison]::OrdinalIgnoreCase)) { continue }
+            foreach ($name in 'node_modules', '.cargo\config', '.cargo\config.toml') {
+                $found = Join-Path $folder $name
+                if (Test-Path -LiteralPath $found) { throw "$found could change the build. Check who made it, then remove it." }
+            }
+        }
+    }
+}
 
 $removeCargoHome = $false
 $savedEnvironment = @{}
@@ -81,6 +94,7 @@ try {
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') { throw 'The WebView2 bootstrapper is not signed by Microsoft.' }
 
     Step 'Preparing the Apple Music helper'
+    Assert-CleanParents
     Push-Location apps\apple-player
     try {
         Invoke-Checked 'Helper setup' { npm.cmd run setup }
@@ -112,14 +126,7 @@ try {
     $env:CARGO_HOME = $CargoHome
     $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:CARGO_HOME=/cargo", "--remap-path-prefix=$PWD=/banana", '-Clink-arg=/PDBALTPATH:banana.pdb') -join [char]31
     $env:BANANA_APPLE_HELPER_FILES = $list
-    # Cargo also reads .cargo\config in every folder above the checkout, and any Windows account can make one at the top of C:.
-    for ($folder = Split-Path $PWD.Path; $folder; $folder = Split-Path $folder) {
-        if ("$folder\".StartsWith("$env:USERPROFILE\", [StringComparison]::OrdinalIgnoreCase)) { continue }
-        foreach ($name in 'config', 'config.toml') {
-            $config = Join-Path $folder ".cargo\$name"
-            if (Test-Path -LiteralPath $config) { throw "$config would change the build. Check who made it, then remove it." }
-        }
-    }
+    Assert-CleanParents
     # Without the old file and with a fixed folder, a Cargo setting elsewhere on this PC can't make an earlier build pass for this one.
     if (Test-Path target\release\banana.exe) { Remove-Item -Force target\release\banana.exe }
     Invoke-Checked 'The build' { cargo build --release --locked --target-dir target -p banana-desktop --bin banana }

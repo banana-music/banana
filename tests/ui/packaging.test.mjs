@@ -57,6 +57,7 @@ test('the installer build uses a private Cargo folder, a known commit and only i
   assert.match(script, /SetAccessRuleProtection\(\$true, \$false\)[\s\S]*CreateDirectory\(\$path, \$acl\)/);
   assert.ok(!/New-Item[^\n]*CargoHome/.test(script), 'New-Item would take over the rights of the drive');
   for (const call of ['git status --porcelain', 'git rev-parse HEAD']) assert.match(script, new RegExp(`= ${call}\\n\\s*if \\(\\$LASTEXITCODE\\) \\{ throw`));
+  assert.match(script, /\n    Assert-CleanParents\n[\s\S]*npm\.cmd run setup[\s\S]*\n    Assert-CleanParents\n[\s\S]*cargo build --release/);
   assert.match(script, /Remove-Item -Force target\\release\\banana\.exe \}\n[^\n]*cargo build --release --locked --target-dir target /);
 });
 
