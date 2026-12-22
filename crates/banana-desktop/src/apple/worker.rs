@@ -157,8 +157,8 @@ pub(crate) struct HiResDone {
     pub(crate) epoch: u64,
     /// The derived high-resolution address, which is also its key in the store.
     pub(crate) source: String,
-    /// The image type and bytes, or `None` when the download could not be used.
-    pub(crate) image: Option<(ArtKind, Vec<u8>)>,
+    /// The image type and bytes, or why the download could not be used.
+    pub(crate) image: Result<(ArtKind, Vec<u8>), ArtError>,
 }
 
 /// What the worker hands to the core thread.
