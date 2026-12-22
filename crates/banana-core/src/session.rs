@@ -202,6 +202,11 @@ pub enum Input {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     State(QueueSnapshot),
+    /// Only the place in the current song moved, so the queue is not sent again.
+    Position {
+        entry: EntryId,
+        position_ms: u32,
+    },
     Player(PlayerCommand),
     Prompt(KeepQueuePrompt),
     Notice(Notice),
@@ -260,6 +265,54 @@ pub enum QueueSnapshot {
         /// Drives the Home heading "Start here" vs "In rotation".
         ever_advanced: bool,
     },
+}
+
+impl QueueSnapshot {
+    /// A copy with the lists of Up next left empty.
+    pub fn without_queue(&self) -> Self {
+        match self {
+            Self::Locked { rev } => Self::Locked { rev: *rev },
+            Self::Open {
+                rev,
+                current,
+                playing,
+                play_pending,
+                position_ms,
+                picks: _,
+                lane: _,
+                tail: _,
+                lane_source,
+                upcoming_count,
+                next_two_confirmed,
+                shuffle,
+                repeat,
+                undo,
+                can_next,
+                can_edit,
+                has_history,
+                ever_advanced,
+            } => Self::Open {
+                rev: *rev,
+                current: current.clone(),
+                playing: *playing,
+                play_pending: *play_pending,
+                position_ms: *position_ms,
+                picks: Vec::new(),
+                lane: Vec::new(),
+                tail: Vec::new(),
+                lane_source: lane_source.clone(),
+                upcoming_count: *upcoming_count,
+                next_two_confirmed: *next_two_confirmed,
+                shuffle: *shuffle,
+                repeat: *repeat,
+                undo: undo.clone(),
+                can_next: *can_next,
+                can_edit: *can_edit,
+                has_history: *has_history,
+                ever_advanced: *ever_advanced,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -365,6 +418,7 @@ struct SeekPreview {
 #[derive(Debug, Default)]
 struct Changes {
     state: bool,
+    position: bool,
     window: bool,
     players: Vec<PlayerCommand>,
     prompt: Option<KeepQueuePrompt>,
@@ -519,6 +573,14 @@ impl Session {
         if changes.state {
             self.rev += 1;
             effects.push(Effect::State(self.snapshot()));
+        } else if changes.position
+            && let Some(entry) = &self.queue.current
+        {
+            self.rev += 1;
+            effects.push(Effect::Position {
+                entry: entry.id,
+                position_ms: self.shown_position_ms(),
+            });
         }
         effects.extend(window.map(|window| Effect::Player(PlayerCommand::LoadWindow(window))));
         effects.extend(changes.players.into_iter().map(Effect::Player));
@@ -684,6 +746,22 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> QueueSnapshot {
+        self.build_snapshot(true)
+    }
+
+    /// [`Session::snapshot`] with the lists of Up next left empty, for a reader of the current song only.
+    pub fn snapshot_of_current(&self) -> QueueSnapshot {
+        self.build_snapshot(false)
+    }
+
+    /// The place in the song as the page shows it: where a drag of the seek bar is, while there is one.
+    fn shown_position_ms(&self) -> u32 {
+        self.seek_preview
+            .as_ref()
+            .map_or(self.position_ms, |preview| preview.position_ms)
+    }
+
+    fn build_snapshot(&self, with_queue: bool) -> QueueSnapshot {
         if self.account != AccountState::Active {
             return QueueSnapshot::Locked { rev: self.rev };
         }
@@ -691,6 +769,10 @@ impl Session {
             entry: entry.clone(),
             availability: self.availability(entry),
             art_url: None,
+        };
+        let list = |entries: &[Entry]| match with_queue {
+            true => entries.iter().map(view).collect(),
+            false => Vec::new(),
         };
         let upcoming_count =
             (self.queue.picks.len() + self.queue.lane.len() + self.queue.tail.len()) as u32;
@@ -711,13 +793,10 @@ impl Session {
                 && !self.ended
                 && self.current_is_apple()
                 && !self.apple_started,
-            position_ms: self
-                .seek_preview
-                .as_ref()
-                .map_or(self.position_ms, |preview| preview.position_ms),
-            picks: self.queue.picks.iter().map(view).collect(),
-            lane: self.queue.lane.iter().map(view).collect(),
-            tail: self.queue.tail.iter().map(view).collect(),
+            position_ms: self.shown_position_ms(),
+            picks: list(&self.queue.picks),
+            lane: list(&self.queue.lane),
+            tail: list(&self.queue.tail),
             lane_source: self.queue.lane_source.clone(),
             upcoming_count,
             next_two_confirmed,
@@ -884,14 +963,14 @@ impl Session {
                         original_ms: self.position_ms,
                     });
                     preview.position_ms = position_ms;
-                    changes.state = true;
+                    changes.position = true;
                 }
             }
             Command::SeekCommit { position_ms } => self.seek(position_ms, changes),
             Command::SeekCancel => {
                 if let Some(preview) = self.seek_preview.take() {
                     self.position_ms = preview.original_ms;
-                    changes.state = true;
+                    changes.position = true;
                 }
             }
             Command::SetShuffle { on } if self.shuffle != on => {
@@ -1968,7 +2047,7 @@ impl Session {
             PlayerReport::Position { entry, position_ms } if self.current_is(entry) => {
                 self.replaying_current = false;
                 self.position_ms = self.clamp_position(position_ms);
-                changes.state = self.seek_preview.is_none();
+                changes.position = self.seek_preview.is_none();
             }
             PlayerReport::Paused { entry, position_ms } if self.current_is(entry) => {
                 self.position_ms = self.clamp_position(position_ms);

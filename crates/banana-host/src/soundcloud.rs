@@ -601,9 +601,9 @@ mod tests {
     }
 
     fn lane(router: &Router) -> Vec<banana_core::session::EntryView> {
-        match router.snapshot_with_art() {
-            QueueSnapshot::Open { lane, .. } => lane,
-            QueueSnapshot::Locked { .. } => panic!("open snapshot"),
+        match router.snapshot_message(router.snapshot()) {
+            Outbound::Snapshot(QueueSnapshot::Open { lane, .. }) => lane,
+            _ => panic!("open snapshot"),
         }
     }
 

@@ -412,9 +412,10 @@ impl Router {
         self.session.snapshot()
     }
 
-    /// [`Router::snapshot`] with the current song's cover, as the page gets it.
-    pub fn snapshot_with_art(&self) -> QueueSnapshot {
-        let mut snapshot = self.session.snapshot();
+    /// The current song with its cover, as the page gets it, and none of the songs after it. For Discord, which is asked
+    /// about four times a second.
+    pub fn current_with_art(&self) -> QueueSnapshot {
+        let mut snapshot = self.session.snapshot_of_current();
         self.apple_art(&mut snapshot);
         self.addons.soundcloud_art(&mut snapshot);
         snapshot
@@ -1374,6 +1375,9 @@ impl Router {
                 Effect::State(snapshot) => {
                     *sent_snapshot = true;
                     self.snapshot_message(snapshot)
+                }
+                Effect::Position { entry, position_ms } => {
+                    Outbound::Position { entry, position_ms }
                 }
                 Effect::Player(command) if embedded => {
                     players.push(command);
