@@ -7,7 +7,7 @@ import { installEnv } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const { onBridge, send } = await import('../../ui/js/host.js');
+const { A, onBridge, send } = await import('../../ui/js/host.js');
 const { artistLinkHtml } = await import('../../ui/js/ui/links.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { upRowHtml } = await import('../../ui/js/player/nowplaying.js');
@@ -197,6 +197,62 @@ test('a Play now that waited is added next when the listener started another son
     onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
     assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: OTHER }]], op);
   }
+  reset();
+});
+
+test('a Play now that came too late keeps its place among the songs sent to Play next', () => {
+  reset();
+  playNextLink(TRACK); sent();
+  playNextLink(OTHER);
+  playLink('https://soundcloud.com/a/late');
+  playNextLink('https://soundcloud.com/a/last');
+  send('next'); sent();
+  const picks = [], asked = [];
+  for (let i = 0; i < 6 && SC.state === 'adding'; i++) {
+    asked.push(SC.link);
+    picks.unshift(entry(100 + i, SC.link));
+    snapshot(entry(99, 'https://soundcloud.com/a/b'), picks);
+  }
+  assert.deepEqual(asked, [TRACK, OTHER, 'https://soundcloud.com/a/late', 'https://soundcloud.com/a/last']);
+  assert.ok(sent().every(([, p]) => !p.placement), 'none of them plays at once');
+  reset();
+});
+
+test('pressing the song that is being read once more adds no second copy, and makes it the Play now that counts', () => {
+  reset();
+  playNextLink(TRACK); sent();
+  playNextLink(OTHER);
+  playNextLink(TRACK);
+  assert.deepEqual(SC.later.map(r => r.link), [OTHER]);
+  reset();
+  playLink(TRACK); sent();
+  playLink(OTHER);
+  playLink(TRACK);
+  assert.deepEqual(SC.later, [], 'the other song would have played over the one pressed last');
+  reset();
+});
+
+test('Clear drops the SoundCloud songs still waiting to join Up next; a waiting Play now still plays', () => {
+  reset();
+  const playing = entry(110, 'https://soundcloud.com/a/b');
+  for (const up of [[], [entry(111, 'https://soundcloud.com/a/c')]]) {
+    snapshot(playing, up); sent();
+    playNextLink(TRACK);
+    playNextLink(OTHER);
+    queueLink('https://soundcloud.com/a/end');
+    sent();
+    A.clear();
+    assert.deepEqual(sent().map(([op]) => op), up.length ? ['clearQueue'] : []);
+    onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+    assert.deepEqual(sent(), [], 'nothing follows');
+  }
+  playNextLink(TRACK);
+  playNextLink(OTHER);
+  playLink('https://soundcloud.com/a/now');
+  sent();
+  A.clear(); sent();
+  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: 'https://soundcloud.com/a/now', placement: 'now' }]]);
   reset();
 });
 

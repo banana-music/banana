@@ -103,7 +103,8 @@ const DONE = new Set(Object.values(PLACEMENTS));
 
 /* One link at a time: the host also refuses a second while one resolves. Requests that arrive while one resolves wait their
    turn in `later`, in the order they were made, so Play next on several songs ends as it does for any other songs: the last
-   one pressed plays first. Of several Play now only the newest is kept, and it goes first. `state` is idle, adding, failed, or what
+   one pressed plays first. Of several Play now only the newest is kept, and it goes first; one that came too late keeps its place
+   as a Play next. `state` is idle, adding, failed, or what
    the finished request did: added (next), queued (end) or playing (now), and MESSAGES has a line for each. */
 export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: [], batch: [], run: null, random: Math.random};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
@@ -117,14 +118,15 @@ const panelShows = link => {
 function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
  if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) { SC.later.length = 0; SC.batch.length = 0; }
- const later = SC.later.shift();
+ // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
+ for (const r of SC.later) if (r.placement === 'now' && r.starts !== songStarts.n) r.placement = 'next';
+ const [later] = SC.later.splice(Math.max(0, SC.later.findIndex(r => r.placement === 'now')), 1);
  const nextBatch = !later && SC.batch.length ? SC.batch.shift() : null;
  // A song row or menu asked: no panel shows the failure, so it is said once in a toast. A song given up for a newer Play now
  // needs no word.
  if (state === 'failed' && error && !nextBatch && later?.placement !== 'now' && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
  rerender();
- // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
- if (later) addLink(later.link, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
+ if (later) addLink(later.link, later.placement);
  else if (nextBatch) addLink(nextBatch, 'end');
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
@@ -138,10 +140,9 @@ export function addLink(text, placement = 'next') {
  if (SC.state === 'adding') {
   // The same request again changes nothing; a different one waits for the answer to the first.
   const same = r => r.link === parsed.link && r.placement === placement;
-  if (!parsed.link || same(SC) && !SC.later.length || SC.later.some(same)) return;
-  const request = {link: parsed.link, placement, starts: songStarts.n};
-  if (placement === 'now') SC.later = [request, ...SC.later.filter(r => r.placement !== 'now')];
-  else SC.later.push(request);
+  if (!parsed.link) return;
+  if (placement === 'now') SC.later = SC.later.filter(r => r.placement !== 'now');
+  if (!same(SC) && !SC.later.some(same)) SC.later.push({link: parsed.link, placement, starts: songStarts.n});
   return;
  }
  SC.link = parsed.link || null;
@@ -174,6 +175,8 @@ export function queueLinks(links) {
  addLink(valid[0], 'end');
  return SC.state !== 'failed';
 }
+/* Clear Up next: what waits to join it is not added any more. A Play now is not part of Up next and still plays. */
+export function cancelWaiting() { SC.later = SC.later.filter(r => r.placement === 'now'); SC.batch.length = 0; }
 /* A new query starts over. */
 export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later.length = 0; SC.batch.length = 0; } }
 
