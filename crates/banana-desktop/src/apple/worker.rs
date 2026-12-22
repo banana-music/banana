@@ -338,6 +338,7 @@ fn error_name(error: &CatalogError) -> &'static str {
         CatalogError::Forbidden => "forbidden",
         CatalogError::NotFound => "not found",
         CatalogError::Server => "server",
+        CatalogError::Status(_) => "status",
         CatalogError::Failed => "failed",
         CatalogError::Helper(_) => "helper error",
         CatalogError::Decode => "decode",

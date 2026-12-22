@@ -441,8 +441,18 @@ function encodeEvent(op, payload, replyTo) {
     return { ok: false, code: op === 'apiResult' ? 'response-too-large' : 'too-large' };
   }
   // A filtered apiResult gets its own code, so the host can tell filtering from a malformed event.
-  if (looksSecret(line)) return { ok: false, code: op === 'apiResult' ? 'response-filtered' : 'bad-event' };
-  return { ok: true, line };
+  if (!looksSecret(line)) return { ok: true, line };
+  if (op !== 'apiResult') return { ok: false, code: 'bad-event' };
+  // One refused item of a list is left out, so it does not take the rest of the page with it. What is sent is checked again.
+  const rows = clean.data && clean.data.data;
+  if (Array.isArray(rows)) {
+    const kept = rows.filter((row) => !looksSecret(JSON.stringify(row) || ''));
+    if (kept.length > 0 && kept.length < rows.length) {
+      line = JSON.stringify({ ...env, payload: { ...clean, data: { ...clean.data, data: kept } } });
+      if (!looksSecret(line)) return { ok: true, line, withheld: rows.length - kept.length };
+    }
+  }
+  return { ok: false, code: 'response-filtered' };
 }
 
 /** Validate an event from the page (already JSON.parsed): { op, payload, replyTo? }. */

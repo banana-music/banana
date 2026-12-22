@@ -113,6 +113,8 @@ pub enum CatalogError {
     NotFound,
     /// An HTTP 5xx answer.
     Server,
+    /// Any other HTTP error answer, with its status.
+    Status(u16),
     /// The request failed without a more specific reason.
     Failed,
     /// The helper answered with an error code that has no entry above.
@@ -139,6 +141,7 @@ impl fmt::Display for CatalogError {
             Self::Forbidden => "Apple Music refused the request",
             Self::NotFound => "Apple Music has no such item",
             Self::Server => "Apple Music had a server error",
+            Self::Status(_) => "Apple Music refused the request",
             Self::Failed => "the request failed",
             Self::Helper(_) => "the helper reported an error",
             Self::Decode => "the answer could not be decoded",
@@ -1190,6 +1193,7 @@ fn api_outcome(result: &ApiResult) -> Result<&Value, CatalogError> {
         (Some(404), _) => CatalogError::NotFound,
         (Some(429), _) => CatalogError::RateLimited,
         (Some(500..=599), _) => CatalogError::Server,
+        (Some(status @ 400..=499), _) => CatalogError::Status(status),
         (_, Some(code)) => error_code(code),
         _ => CatalogError::Failed,
     })

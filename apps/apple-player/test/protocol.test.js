@@ -297,6 +297,23 @@ test('credential-shaped content never leaves the helper', () => {
   assert.equal(P.looksSecret('https://is1-ssl.mzstatic.com/eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ4In0.sig'), true);
 });
 
+test('one item the credential filter refuses does not take the rest of its list with it', () => {
+  const album = (id, extra = {}) => ({ id, type: 'library-albums', attributes: { name: id, ...extra } });
+  const bad = album('l.bad', { artwork: { url: 'https://example.com/' + 'A'.repeat(250) } });
+  const data = { data: [album('l.one'), bad, album('l.two')], next: '/v1/me/library/albums?offset=25', meta: { total: 40 } };
+  const out = P.encodeEvent('apiResult', { ok: true, data }, 4);
+  assert.equal(out.ok, true);
+  assert.equal(out.withheld, 1);
+  assert.equal(P.looksSecret(out.line), false);
+  const sent = JSON.parse(out.line).payload.data;
+  assert.deepEqual(sent.data.map((a) => a.id), ['l.one', 'l.two']);
+  assert.deepEqual([sent.next, sent.meta.total], [data.next, 40]);
+  // Nothing left, or something outside the items, still refuses the whole answer.
+  for (const whole of [{ data: [bad] }, { data: [album('l.one')], note: 'A'.repeat(250) }]) {
+    assert.equal(P.encodeEvent('apiResult', { ok: true, data: whole }, 4).code, 'response-filtered');
+  }
+});
+
 test('apiResult is size capped and rejects non-JSON values', () => {
   const rows = Array.from({ length: 4000 }, (_, i) => ({ id: String(i), name: 'song number ' + i, pad: 'x'.repeat(40) }));
   const r = P.encodeEvent('apiResult', { ok: true, data: rows }, 3);
