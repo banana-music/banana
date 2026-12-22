@@ -94,7 +94,8 @@ use self::{
     playlist_order::*, queue_art::*, settle::*, storefront::*, writes::*,
 };
 
-/// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
+/// How often the worker looks at its timers: the engine's scrub seek, retries, cooldowns and deadlines. A catalog answer does
+/// not wait for this, see [`WorkerMsg::Answered`].
 const POLL: Duration = Duration::from_millis(50);
 
 /// How many background cover downloads run at once, whichever page or queue entry needs them.
@@ -122,6 +123,8 @@ pub(crate) enum WorkerMsg {
     SignInWhenReady,
     /// A notice the catalog did not take (everything but its own answers).
     Notice(Notice),
+    /// A catalog request has got its result: the poll after this message takes it.
+    Answered,
     /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
     /// while it ran.
     Art {
@@ -577,7 +580,7 @@ impl<P: HelperPort> Worker<P> {
                     path,
                 }));
             }
-            WorkerMsg::Stop => {}
+            WorkerMsg::Answered | WorkerMsg::Stop => {}
         }
     }
 
@@ -738,6 +741,17 @@ impl<P: HelperPort> Worker<P> {
                     out.push(WorkerOut::Event(event));
                 }
                 EngineOut::Log(line) => out.push(WorkerOut::Log(line.into())),
+                EngineOut::Failure {
+                    code,
+                    played,
+                    again,
+                } => {
+                    let when = if played { "while" } else { "before" };
+                    let then = if again { ", loading it once more" } else { "" };
+                    out.push(WorkerOut::Log(format!(
+                        "apple playback failure code {code}, {when} it played{then}"
+                    )));
+                }
                 EngineOut::Lookup { rev, items } => {
                     self.with_storefront(
                         AfterStorefront::Lookup(self.account_gen, rev, items),

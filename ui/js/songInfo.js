@@ -164,7 +164,6 @@ export function songInfoHtml(id, s = song(id)) {
  const button = (act, label) => '<button class="btn ghost" data-act="' + act + '" data-id="' + esc(m.id) + '">' + esc(label) + '</button>';
  html += '<div class="infoActions">' + button('copyInfo', 'Copy song info') + button('copyTitle', 'Copy title') + button('copyArtistTitle', 'Copy artist and title');
  if (m.copy.path) html += button('copyPath', 'Copy file path');
- if (m.link) html += button('copyLink', 'Copy ' + m.link.service + ' link');
  html += button('share', 'Share') + '<button class="btn ghost" data-act="closeInfo">Close</button></div></div>';
  return html;
 }
@@ -214,7 +213,7 @@ export async function copyText(text) {
 export async function copySongField(id, field) {
  const m = songInfo(id);
  if (!m) return false;
- const pick = {copyInfo: [m.copy.info, 'Copied song info'], copyTitle: [m.copy.title, 'Copied title'], copyArtistTitle: [m.copy.artistTitle, 'Copied artist and title'], copyPath: [m.copy.path, 'Copied file path'], copyLink: [m.copy.link, 'Copied ' + (m.link ? m.link.service + ' link' : 'link')]}[field];
+ const pick = {copyInfo: [m.copy.info, 'Copied song info'], copyTitle: [m.copy.title, 'Copied title'], copyArtistTitle: [m.copy.artistTitle, 'Copied artist and title'], copyPath: [m.copy.path, 'Copied file path']}[field];
  if (!pick) return false;
  if (!pick[0]) { toast(field === 'copyPath' ? 'No file path is available for this song.' : 'No provider link is available for this song.'); return false; }
  const ok = await copyText(pick[0]);

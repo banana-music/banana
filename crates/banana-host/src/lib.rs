@@ -876,7 +876,9 @@ impl Router {
             Inbound::AddSoundCloudLink(permalink, placement)
                 if embedded && self.soundcloud.enabled =>
             {
-                return self.soundcloud.request_link(permalink, placement);
+                return self
+                    .queue_listed_link(&permalink, placement)
+                    .unwrap_or_else(|| self.soundcloud.request_link(permalink, placement));
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];

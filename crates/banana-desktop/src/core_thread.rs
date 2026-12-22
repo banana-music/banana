@@ -5,6 +5,7 @@ use banana_core::{
     ids::{EntryId, TrackIdentity},
     lyrics::{Lyrics, SongNames},
     session::ResumeState,
+    soundcloud::Permalink,
 };
 use banana_host::{
     AppleEvent, AppleRequest, HostMode, LinkRequest, ListRequest, Listed, Listing, ResolvedLink,
@@ -163,6 +164,11 @@ pub enum CoreMsg {
     Listener(Box<ListenerData>),
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
+    /// The bigger cover of the SoundCloud song that plays, under its art route path.
+    SoundCloudCover {
+        permalink: Permalink,
+        path: String,
+    },
     /// The shell's answer to a playlist it was asked to list.
     SoundCloudListing(Listing),
     /// A listed playlist, settled song by song on its worker.
@@ -1122,6 +1128,9 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::SoundCloudCover { permalink, path }) => {
+                router.finish_soundcloud_cover(permalink, path);
+            }
             Ok(CoreMsg::SoundCloudListing(listing)) => {
                 let messages = match router.soundcloud_listed(listing) {
                     Listed::Ignore => Vec::new(),
@@ -1475,6 +1484,24 @@ fn run(
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
             break;
+        }
+        if let Some((art, tx)) = &soundcloud
+            && let Some(permalink) = router.take_soundcloud_cover(|path| art.holds(path))
+        {
+            let (art, tx) = (Arc::clone(art), tx.clone());
+            // Without it the song keeps the cover from the list.
+            let _ = thread::Builder::new()
+                .name("banana-soundcloud-cover".into())
+                .spawn(move || {
+                    let http = HttpOEmbed::new();
+                    let path = soundcloud::metadata(&http, &permalink)
+                        .ok()
+                        .and_then(|found| found.thumbnail_url)
+                        .and_then(|remote| store_soundcloud_art(&http, &art, &remote));
+                    if let Some(path) = path {
+                        let _ = tx.send(CoreMsg::SoundCloudCover { permalink, path });
+                    }
+                });
         }
         router.sync_queue_art();
         if let Some(request) = router.take_lyrics_request() {
