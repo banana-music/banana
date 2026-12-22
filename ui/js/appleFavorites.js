@@ -103,10 +103,10 @@ function say(g) {
   const text = g.why === 'appleBusy'
    ? n(back.length, 'Apple Music is busy, so the like was taken back. Try again in a moment.', ' could not be liked because Apple Music is busy. Try again in a moment.')
    : n(back.length, 'Apple Music did not accept this like, so it was taken back.', ' could not be liked because Apple Music did not accept them.');
-  toast(text, () => { for (const id of back) setLiked(id, true); }, 'Keep in Banana');
+  toast(text, () => { for (const id of back) setLiked(id, true); }, undefined, 'Keep in Banana');
  } else if (g.unsure.length) {
   const unsure = g.unsure;
-  toast(n(unsure.length, 'Liked in Banana. Apple Music did not confirm it.', ' stay liked in Banana. Apple Music did not confirm them.'), () => { if (!sendLikes(unsure)) toast('Apple Music isn\'t available right now.'); }, 'Try again');
+  toast(n(unsure.length, 'Liked in Banana. Apple Music did not confirm it.', ' stay liked in Banana. Apple Music did not confirm them.'), () => { if (!sendLikes(unsure)) toast('Apple Music isn\'t available right now.'); }, undefined, 'Try again');
  } else if (g.kept) {
   toast(g.why === 'notListed'
    ? n(g.kept, 'Liked in Banana only. To add it to Apple Music, find the song in search and like it there.', ' are liked in Banana only.')

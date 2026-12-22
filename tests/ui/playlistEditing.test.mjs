@@ -375,6 +375,33 @@ test('undoing playlist delete restores the folder pruned with it', () => {
  assert.ok(Lib.playlists.get(PID));
 });
 
+test('undo keeps an unopened playlist genre in host preferences', async () => {
+ const bridge = window.banana;
+ const previous = bridge.setPlaylistGenre;
+ const writes = [];
+ const key = 'local:' + PID;
+ const {toast} = await import('../../ui/js/ui/toast.js');
+ bridge.setPlaylistGenre = payload => writes.push(payload);
+ try {
+  reset();
+  setRoute({name: 'home'});
+  store.playlistGenres.delete(key);
+  editor.deletePlaylistRecord(PID);
+  assert.deepEqual(writes, []);
+  env.el('#toast')._undo();
+  assert.equal(store.playlists[0].id, PID);
+  toast('Another action');
+  assert.deepEqual(writes, []);
+
+  editor.deletePlaylistRecord(PID);
+  toast('Another action');
+  assert.deepEqual(writes, [{key, genre: null}]);
+ } finally {
+  if (previous === undefined) delete bridge.setPlaylistGenre;
+  else bridge.setPlaylistGenre = previous;
+ }
+});
+
 test('folders render as collapsible sidebar groups and collapse hides their playlists without losing them', () => {
  reset({ folderId: 'folder.drives' });
  store.plFolders = [{ id: 'folder.drives', title: 'Drives', collapsed: false }];

@@ -6,6 +6,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleSong {
     pub isrc: Option<String>,
+    pub genre_names: Vec<PlainText>,
     /// Always `TrackIdentity::Catalog`, with the same id the helper accepts in `setQueue`.
     pub track: TrackMeta,
     pub artwork: Option<ArtworkTemplate>,
@@ -188,6 +189,7 @@ pub(super) fn song(item: &Value) -> Item {
     let artists = song_artists(obj);
     let artist_id = artists.first().map(|a| a.id.clone());
     Item::Playable(AppleSong {
+        genre_names: song_genres(attrs),
         isrc: attrs
             .get("isrc")
             .and_then(Value::as_str)
@@ -206,6 +208,35 @@ pub(super) fn song(item: &Value) -> Item {
         artists,
         year: release_of(attrs).0,
     })
+}
+
+pub(super) fn song_genres(attrs: &Map<String, Value>) -> Vec<PlainText> {
+    let mut genres: Vec<PlainText> = Vec::new();
+    for value in attrs
+        .get("genreNames")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(32)
+    {
+        let Some(raw) = value.as_str().filter(|name| name.len() <= 96) else {
+            continue;
+        };
+        let genre = clean_text(raw.trim());
+        if genre.as_str().is_empty()
+            || genre.as_str().eq_ignore_ascii_case("music")
+            || genres
+                .iter()
+                .any(|existing| existing.as_str().eq_ignore_ascii_case(genre.as_str()))
+        {
+            continue;
+        }
+        genres.push(genre);
+        if genres.len() == 8 {
+            break;
+        }
+    }
+    genres
 }
 
 /// The credited artists of a song resource (`relationships.artists.data`), in Apple's order. An entry of another type or
