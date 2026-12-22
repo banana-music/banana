@@ -40,6 +40,7 @@ use crate::{
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
     listener::ListenerData,
+    lyrics_index::LyricsIndex,
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
 };
@@ -189,6 +190,12 @@ pub enum CoreMsg {
     PickerClosed,
     /// From the scan worker.
     Scan(WorkerEvent),
+    /// From the lyrics search thread: local songs whose lyrics hold the text of one search.
+    LyricsMatches {
+        query_id: u32,
+        songs: Vec<banana_ipc::LyricsMatch>,
+        done: bool,
+    },
     /// From the lyrics worker: what it found for a queue entry.
     Lyrics {
         entry: EntryId,
@@ -983,6 +990,7 @@ fn run(
         })
         .ok()
     });
+    let lyrics_search_tx = scan_tx.clone();
     let online_lyrics = scan_tx.clone().and_then(|tx| {
         OnlineLyrics::spawn(move |entry, outcome| {
             tx.send(CoreMsg::OnlineLyrics { entry, outcome }).is_ok()
@@ -1001,6 +1009,23 @@ fn run(
         }
         _ => None,
     };
+    let lyrics_index = library
+        .as_ref()
+        .zip(lyrics_search_tx)
+        .and_then(|(runtime, tx)| {
+            LyricsIndex::spawn(
+                Arc::clone(runtime.indexes()),
+                move |query_id, songs, done| {
+                    tx.send(CoreMsg::LyricsMatches {
+                        query_id,
+                        songs,
+                        done,
+                    })
+                    .is_ok()
+                },
+            )
+            .ok()
+        });
     // With a library the saved folders pick the mode: Local over the cached
     // library when there are folders, Demo (with the engine ready) when not.
     let mut router = match library.as_mut().and_then(|runtime| {
@@ -1312,6 +1337,20 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::LyricsMatches {
+                query_id,
+                songs,
+                done,
+            }) => {
+                let found = Outbound::LyricsMatches {
+                    query_id,
+                    songs,
+                    done,
+                };
+                if !deliver(&mut sink, vec![found]) {
+                    break;
+                }
+            }
             Ok(CoreMsg::Lyrics {
                 entry,
                 lyrics,
@@ -1513,6 +1552,21 @@ fn run(
                 .ok();
         }
         router.sync_queue_art();
+        if let Some((query_id, query)) = router.take_lyrics_search() {
+            match &lyrics_index {
+                Some(index) => index.search(query_id, query),
+                None => {
+                    let none = Outbound::LyricsMatches {
+                        query_id,
+                        songs: Vec::new(),
+                        done: true,
+                    };
+                    if !deliver(&mut sink, vec![none]) {
+                        break;
+                    }
+                }
+            }
+        }
         if let Some(request) = router.take_lyrics_request() {
             let path = library
                 .as_ref()

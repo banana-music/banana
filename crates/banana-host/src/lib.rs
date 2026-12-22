@@ -119,6 +119,8 @@ pub struct Router {
     discord_available: bool,
     addons: addons::Addons,
     lyrics_request: Option<LyricsRequest>,
+    /// The newest `lyricsSearch` the shell has not taken: its message id and text.
+    lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
 }
 
@@ -231,6 +233,7 @@ impl Router {
             discord_available: false,
             addons: addons::Addons::default(),
             lyrics_request: None,
+            lyrics_search: None,
             lookups: lyrics::Lookups::default(),
         };
         router.apply_saved_volume();
@@ -1068,6 +1071,10 @@ impl Router {
                 return self.queue_shell(ShellRequest::ClearArtCache);
             }
             Inbound::Search { query } if embedded => return vec![self.search(id, &query)],
+            Inbound::LyricsSearch { query } if embedded => {
+                self.lyrics_search = Some((id, query));
+                return Vec::new();
+            }
             Inbound::TrayAction(action) if embedded => match action {
                 TrayActionWire::PlayPause => (Input::Command(Command::TogglePlay), true),
                 TrayActionWire::Next => (Input::Command(Command::Next), true),
@@ -1099,6 +1106,7 @@ impl Router {
                 }
             },
             Inbound::Search { .. }
+            | Inbound::LyricsSearch { .. }
             | Inbound::AddSoundCloudLink(..)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }

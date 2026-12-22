@@ -72,6 +72,11 @@ impl Indexes {
     }
 
     /// Replaces both tables. A reader sees the old pair or the new one, never a mix of the two.
+    /// The files of the current library. A scan puts a new table here; this one does not change.
+    pub fn paths(&self) -> Arc<PathIndex> {
+        Arc::clone(&self.paths.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn swap(&self, paths: PathIndex, art: ArtIndex) {
         // Art first: a new library never points at art that is not listed yet.
         *self.art.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(art);

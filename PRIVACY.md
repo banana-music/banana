@@ -57,6 +57,8 @@ If you install an add-on, the add-on gets its own Windows AppContainer named `Ba
 
 Banana only reads your music files. It does not edit them.
 
+The first time you search for three or more words, or with `lyrics:`, Banana reads the lyrics in your songs' tags and `.lrc` files so it can find a song by a line. It keeps them in memory until it closes. It does not write them to disk or to the log, and does not send them anywhere.
+
 ### Windows media controls
 
 Banana passes the current track's title, artist, album, duration and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them. Banana makes no internet request for this.

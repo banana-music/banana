@@ -151,9 +151,10 @@ export function mergeSongs(songs, prefer) {
  return groups.map((vs) => {
   if (vs.length === 1) return {...vs[0], versions: vs, srcs: [vs[0].src]};
   vs.sort((a, b) => rank(a.src) - rank(b.src));
+  const lyric = vs.find((v) => v.lyric)?.lyric;
   const dated = vs.find((v) => v.year && !v.yearUploaded) || vs.find((v) => v.year);
   // Two copies on one service (the album and a compilation, say) still name that service once.
-  return {...vs[0], ...(dated ? {year: dated.year, yearUploaded: !!dated.yearUploaded} : {}), versions: vs, srcs: [...new Set(vs.map((v) => v.src))],
+  return {...vs[0], ...(dated ? {year: dated.year, yearUploaded: !!dated.yearUploaded} : {}), ...(lyric ? {lyric} : {}), versions: vs, srcs: [...new Set(vs.map((v) => v.src))],
    score: Math.max(...vs.map((v) => v.score)), pop: Math.max(...vs.map((v) => v.pop || 0)),
    byArtist: vs.some((v) => v.byArtist)};
  });
@@ -164,7 +165,11 @@ export function mergeSongs(songs, prefer) {
    down. Then score plus pop, then pop, then catalog order. The page builds the catalog in a fixed source order whichever
    source answered first, so a late answer merges into the list by these rules instead of by arrival. */
 export function rankSongs(list) {
- return list.filter((x) => x.score > 0).sort((a, b) => (b.byArtist ? 1 : 0) - (a.byArtist ? 1 : 0)
+ // With a song found by its lyrics, the order is: every typed word in title, artist or album; then the lyrics; then
+ // only some of the words in title, artist or album.
+ const byLyric = list.some((x) => x.lyricOnly);
+ const tier = (x) => !byLyric || x.score >= R.fullMatch ? 0 : x.lyricOnly ? 1 : 2;
+ return list.filter((x) => x.score > 0).sort((a, b) => tier(a) - tier(b) || (b.byArtist ? 1 : 0) - (a.byArtist ? 1 : 0)
   || (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
 }
 
@@ -177,12 +182,18 @@ export function rankSongs(list) {
 export function search(catalog, query, source, preferred = R.defaultPrefer[0], extraTags = []) {
   const parsed = parseSearchQuery(query);
   const ok = (it) => source === 'all' || (it.srcs ? it.srcs.includes(source) : it.src === source);
-  const none = (lyricsUnavailable = false) => ({top: null, songs: [], artists: [], albums: [], yours: [], others: [],
-    counts: {songs: 0, artists: 0, albums: 0, playlists: 0}, lyricsUnavailable, parsed});
-  if (parsed.lyrics) return none(true);
+  const none = () => ({top: null, songs: [], artists: [], albums: [], yours: [], others: [],
+    counts: {songs: 0, artists: 0, albums: 0, playlists: 0}, parsed});
   const tags = extraTags.length ? [...parsed.fields, ...extraTags] : parsed.fields;
   const hasTags = tags.length > 0;
   const queryWords = words(parsed.freeText);
+  if (parsed.lyrics) {
+    // Only songs whose lyrics hold the text; a song has no other way in, and no other kind of card does.
+    const hits = catalog.songs.filter(ok).filter((s) => s.lyric && matchesAllFields('song', s, tags))
+      .map((s) => ({...s, kind: 'song', score: 1, lyricOnly: true}));
+    const songs = rankSongs(mergeSongs(hits, preferOrder(preferred)));
+    return {...none(), top: songs[0] || null, songs, counts: {songs: songs.length, artists: 0, albums: 0, playlists: 0}};
+  }
   if (!queryWords.length && !hasTags) return none();
   const byFields = (kind, item) => matchesAllFields(kind, item, tags);
   // A song's year is known once its versions are merged, so that filter waits until then: a 2013 song uploaded again in
@@ -234,13 +245,14 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
       }
       if (whole) base = Math.max(base, R.contains);
       score = tiered(base, full);
-    } else if (s.providerMatch && !hasTags) {
+    } else if ((s.providerMatch && !hasTags) || s.lyric) {
       score = 1;
     }
     return { ...s, kind: 'song', score, byArtist: score > 1 && (byQueryArtist(s.artist) || byQueryArtist(s.albumArtist)) };
   }).filter((s) => s.score > 0);
   // The same song from several sources is one result that plays from the preferred one.
-  const songs = rankSongs(mergeSongs(found, preferOrder(preferred)).filter((s) => matchesAllFields('song', s, yearTags)));
+  const songs = rankSongs(mergeSongs(found, preferOrder(preferred)).filter((s) => matchesAllFields('song', s, yearTags))
+    .map((s) => (s.lyric && s.score < R.fullMatch ? {...s, lyricOnly: true} : s)));
   const scored = yearTags.length ? songs.flatMap((s) => s.versions) : found;
   // Songs whose own title matches a non-stop-word query word (or the whole query) drive related artists and albums.
   const titleHit = (title) => qualifies(coverOf([title]), allStop) || hasContains(title);
@@ -319,9 +331,12 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
   };
   let top = null;
   all.forEach((x) => { if (!top || better(x, top)) top = x; });
+  // A song found by its lyrics beats a card that only some of the typed words match.
+  const lyricSong = songs.find((s) => s.lyricOnly);
+  if (lyricSong && !all.some((x) => x.score >= R.fullMatch)) top = lyricSong;
   return { top, songs, artists, albums, yours, others,
     counts: { songs: songs.length, artists: artists.length, albums: albums.length, playlists: playlists.length },
-    lyricsUnavailable: false, parsed };
+    parsed };
 }
 
 // How many cards fit in one row: used for the Artists, Playlists and Albums rows on the All tab.

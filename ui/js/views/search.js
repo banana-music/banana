@@ -1,7 +1,7 @@
 import {A, L, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
-import {appleText, canSuggest, fieldTag, fold, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
+import {appleText, canSuggest, fieldTag, fold, localGenres, lyricText, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {PILLS, PILL_MIN_VALUES, emptyPills, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
@@ -59,6 +59,13 @@ export function searchCols() {
 }
 let source = 'all', tab = 'all', recent = [], last = '', rememberTimer;
 export const allowsApple = () => source==='all' || source==='apple';
+const allowsLocal = () => source==='all' || source==='local';
+/* The host takes at most 256 bytes of search text. */
+function clipBytes(text) {
+ let term = text.slice(0, 256);
+ while (new TextEncoder().encode(term).length > 256) term = term.slice(0, -1);
+ return term;
+}
 let sourceVersion = 0;
 export let searchTimer = 0;
 
@@ -140,7 +147,21 @@ export function evictLeftSongs() {
  if (keptSongs) evictProviderSearchSongs(null, keptSongs);
  keptSongs = null;
 }
+/* The lines found for what is typed. An answer to the start of the text stays on screen until the next one arrives. */
+function lyricHits(q) {
+ const want = lyricText(q);
+ return want && L.lyrics && want.startsWith(L.lyrics.text) ? L.lyrics.hits : null;
+}
+/* Shown while lyrics are still being read for this text, and for a lyrics: search until its first answer. */
+function lyricStatus(q) {
+ const want = lyricText(q);
+ if (!want || !live || !allowsLocal()) return '';
+ const answered = L.lyrics?.text === clipBytes(want);
+ const waiting = answered ? !L.lyrics.done : parseSearchQuery(q).lyrics;
+ return waiting ? '<p class="scmsg" role="status">Searching lyrics on this PC…</p>' : '';
+}
 function catalog(q) {
+ const lyrics = lyricHits(q);
  const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
  if (L.term === q) for (const id of L.results || []) ids.add(id);
  const popularity = new Map();
@@ -158,7 +179,7 @@ function catalog(q) {
   const pop = Math.min(30, Math.max(0, Number(store.songPlays[id]) || 0));
   const al = Lib.albums.get(s.albumId);
   for (const k of ['artist:'+s.artistId,'album:'+s.albumId]) popularity.set(k, Math.max(popularity.get(k)||0,pop));
-  songs.push({id, title:s.title, artist:artistName(s), albumArtist:s.performer ? artist(s.artistId)?.name : '', album:albumTitle(s), time:fmt(s.durationMs), len:lenOf(s), src:'local', pop,
+  songs.push({id, lyric: lyrics?.get(id), title:s.title, artist:artistName(s), albumArtist:s.performer ? artist(s.artistId)?.name : '', album:albumTitle(s), time:fmt(s.durationMs), len:lenOf(s), src:'local', pop,
    genre:al && typeof al.genre === 'string' ? al.genre.trim() : '', year:al ? yearOf(al) : ''});
  }
  for (const a of Lib.albums.values()) albums.push({...a, artist:artistName(a), year:yearOf(a), src:'local', pop:popularity.get('album:'+a.id)||0});
@@ -482,7 +503,7 @@ function card(x, top = false) {
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong>${credit || services ? '' : line}
+ <strong class="ellipsis">${name}</strong>${credit || services ? '' : line}${top && x.lyricOnly ? lyricLine(x) : ''}
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>${credit || services ? line : ''}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
@@ -551,6 +572,8 @@ function songByline(x, s, top = false) {
  return `<span class="artistChip"><span class="ellipsis">${names}</span>${logos(x,size,icons)}</span>` +
   (year ? '<span class="artistYear">' + year + '</span>' : '');
 }
+/* The line of the lyrics that holds what was typed, under a song found that way. */
+const lyricLine = x => `<span class="findLyric ellipsis">“${esc(x.lyric)}”</span>`;
 /* The logo buttons of an artist card, each opening that service's page of the artist. */
 function artistServices(x, label, size) {
  const ids = {local: x.localId || (x.src === 'local' || x.srcs[0] === 'local' ? x.id : null), apple: x.catalogId, soundcloud: x.scRef};
@@ -567,10 +590,11 @@ function rows(list, full) {
  return `<div class="findRows ${full?'full':''}">${head}` + list.map((x,i) => {
   const s = song(x.id);
   const acts = (likeableSong(s) ? heartBtn(x.id) : '') + (hasMenu(s) ? overflowBtn(x.title || s.title) : '');
-  return `<div class="findRow"${scBusy(s) ? ' aria-busy="true"' : ''} data-song="${esc(x.id)}"${versionsAttr(x)}>
+  const line = x.lyricOnly ? lyricLine(x) : '';
+  return `<div class="findRow${line ? ' lyric' : ''}"${scBusy(s) ? ' aria-busy="true"' : ''} data-song="${esc(x.id)}"${versionsAttr(x)}>
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
-   <span class="findMeta">${songByline(x,s)}</span></div></div>
+   <span class="findMeta">${songByline(x,s)}</span>${line}</div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
    ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';
@@ -783,8 +807,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
   return [['artists',r.artists], ['playlists',[...r.yours,...r.others]], ['albums',r.albums]].sort((a, b) => late(a) - late(b));
  }
  let body;
- if (r.lyricsUnavailable) body = '<div class="findEmpty findLyricsUnavailable"><h2>Lyrics search isn\'t available yet</h2><p>No lyrics source is connected, so Banana can\'t search lyric text. Remove the <b>lyrics:</b> filter to search titles, artists, albums and genres.</p></div>';
- else if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'}</div>`;
+ if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${parsed.lyrics?'No song here has those words in its lyrics.':filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'}</div>`;
  else if (all) body = `<div class="findPair"><section><div class="findHeading"><h2>Top result</h2></div>${card(top,true)}</section>${section('songs',r.songs)}</div>`
   + cardSections().map(([t, items]) => section(t, items)).join('');
  else body = active==='playlists' ? section(active,r.yours,'Your playlists')+section(active,r.others,'From your services') : section(active,r[active]);
@@ -808,7 +831,7 @@ export function viewSearch(query) {
  const providerStatus = providerTerm
   ? providerSources.map(src => providerSearchStatusHtml(src, providerTerm, source === src)).filter(Boolean).join('')
   : '';
- const status = [appleStatus, providerStatus].filter(Boolean).join('');
+ const status = [appleStatus, lyricStatus(q), providerStatus].filter(Boolean).join('');
  return resultsHtml(q,catalog(q),searchCols(),source,tab,status);
 }
 
@@ -1014,9 +1037,10 @@ export function onSearchInput(v) {
   const version=sourceVersion;
   if (live) searchTimer=setTimeout(()=>{
    if (route.name!=='search' || route.q!==q) return;
-   let term=text.slice(0,256);
-   while (new TextEncoder().encode(term).length>256) term=term.slice(0,-1);
+   const term=clipBytes(text);
    L.query=term ? send('search',{query:term}) : null;
+   const line=clipBytes(lyricText(q));
+   L.lyricsAsked=line ? {id:send('lyricsSearch',{query:line}), text:line} : null;
    if (version===sourceVersion && allowsApple() && !viewOn('search') && appleText(q)) appleSearch(q);
   },140);
  }

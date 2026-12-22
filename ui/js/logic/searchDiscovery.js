@@ -1,7 +1,7 @@
 import {plain, plainWords} from './searchText.js';
 /* Search field tags, local genre browsing and real-data suggestions.
-   Everything here is derived from fields Banana already has (local library metadata or Apple browse results).
-   There is no lyrics source in Banana, so a `lyrics:` tag is reported as unavailable instead of faking matches. */
+   Everything here is derived from fields Banana already has (local library metadata, Apple results and the lyrics
+   matches the host or Apple answer with). */
 export const FIELD_TAGS = [
  {field: 'artist', example: 'artist:"Daft Punk"'},
  {field: 'album', example: 'album:"Random Access Memories"'},
@@ -23,8 +23,8 @@ const unescapeValue = s => s.replace(/\\(.)/g, '$1');
 /* Parses `artist:`, `album:`, `title:`, `genre:`, `year:` and `lyrics:` tags anywhere in the query. Spaces may follow
    the colon, an unquoted value then runs to the next tag or the end of the input (a year is one word); without a space it
    ends at whitespace. Quoted values keep spaces and an unfinished quote takes the rest of the input. Unknown words with a colon stay ordinary
-   free text. A known tag with no value is stripped from the free text; any `lyrics:` tag, even empty, marks lyrics as
-   unavailable. `tags` keeps source offsets so an active filter chip can remove exactly its own token. */
+   free text. A known tag with no value is stripped from the free text; any `lyrics:` tag, even empty, searches lyrics
+   only. `tags` keeps source offsets so an active filter chip can remove exactly its own token. */
 export function parseSearchQuery(raw) {
  const text = String(raw ?? '');
  const tags = [], spans = [];
@@ -57,6 +57,19 @@ export function parseSearchQuery(raw) {
   fields: tags.filter(t => t.field !== 'lyrics'),
   lyrics
  };
+}
+
+/* The text to look for in lyrics: what a `lyrics:` tag says, or else the ordinary text once it is long enough to be a
+   line (three words, or four characters of a script written without spaces). Shorter text would match most songs. */
+export function lyricText(raw) {
+ const p = parseSearchQuery(raw);
+ if (p.lyrics) {
+  const value = p.tags.filter(t => t.field === 'lyrics').map(t => t.value).join(' ');
+  return plain(value).length >= 2 ? value : '';
+ }
+ const found = words(p.freeText);
+ const unspaced = found.length === 1 && found[0].length >= 4 && /[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]/.test(found[0]);
+ return found.length >= 3 || unspaced ? p.freeText : '';
 }
 
 export function fieldTag(field, value) {

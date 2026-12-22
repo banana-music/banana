@@ -3,6 +3,7 @@
 ## Home and search
 - Browse genres on this PC and open the albums in each one.
 - Choose a service icon beside an artist in search results to open their page there.
+- Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words, or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
 - Jump back into music you played recently from Home.
 - Narrow results by type, artist, year or genre.

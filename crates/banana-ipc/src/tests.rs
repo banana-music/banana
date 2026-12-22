@@ -716,6 +716,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
     let actual: Vec<_> = operations.split('"').skip(1).step_by(2).collect();
     let variants = [
         OpName::Search,
+        OpName::LyricsSearch,
         OpName::AddSoundCloudLink,
         OpName::PlayNext,
         OpName::PlayNextRun,
