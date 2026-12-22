@@ -32,6 +32,7 @@ mod desktop {
     use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
     use banana_desktop::{
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
+        app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
@@ -45,8 +46,8 @@ mod desktop {
         media::SystemMediaControls,
         roots::validate_new_root,
         shell::{
-            APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
-            close_action, route_tray,
+            EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
+            route_tray,
         },
         soundcloud_signin::{self, CredentialSessions, SignInPoll, WindowOutcome},
         spotify_signin,
@@ -81,9 +82,9 @@ mod desktop {
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
         platform::{
             run_return::EventLoopExtRunReturn,
-            windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
+            windows::{WindowBuilderExtWindows, WindowExtWindows},
         },
-        window::{Icon, Window, WindowBuilder},
+        window::{Window, WindowBuilder},
     };
     use wry::{
         NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
@@ -583,6 +584,13 @@ mod desktop {
                             let _ = writeln!(io::stderr().lock(), "media error {error:?}");
                         }
                     }
+                    Outbound::Position { entry, position_ms } => {
+                        if let Some(media) = self.media.as_mut()
+                            && let Some(error) = media.on_position(*entry, *position_ms, now_ms)
+                        {
+                            let _ = writeln!(io::stderr().lock(), "media error {error:?}");
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -591,6 +599,20 @@ mod desktop {
         fn log_shell_error(&mut self, name: &'static str) {
             if self.shell_errors.insert(name) {
                 log(&format!("shell control error {name}"));
+            }
+        }
+
+        /// Tells the page the window went to the tray or came back: a hidden window does not change what the page
+        /// reports of its own visibility.
+        fn tell_page_tray(&self, hidden: bool) {
+            if let Some(webview) = &self.webview {
+                let event = if hidden {
+                    "banana:tray-hidden"
+                } else {
+                    "banana:tray-shown"
+                };
+                let _ = webview
+                    .evaluate_script(&format!("document.dispatchEvent(new Event('{event}'))"));
             }
         }
 
@@ -604,6 +626,7 @@ mod desktop {
             if let Some(webview) = &self.webview {
                 let _ = webview.focus();
             }
+            self.tell_page_tray(false);
             let _ = self.core.activate();
         }
 
@@ -776,12 +799,7 @@ mod desktop {
         let proxy = event_loop.create_proxy();
         let _ = slot.set(proxy.clone());
 
-        // Resource 1 is the yellow app icon from banana.rc. A missing resource
-        // is not fatal: Windows then shows its default icon.
-        let app_icon = Icon::from_resource(APP_ICON_ORDINAL, None).ok();
         let window = WindowBuilder::new()
-            .with_window_icon(app_icon.clone())
-            .with_taskbar_icon(app_icon)
             .with_title(config::WINDOW_TITLE)
             .with_window_classname(config::WINDOW_CLASS)
             // The sidebar is a fixed 240 px, so below 720 px the main area gets too narrow to use.
@@ -794,6 +812,7 @@ mod desktop {
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, false);
+        app_icon::apply(&window, window.scale_factor());
 
         let taskbar = attach_taskbar(&window, &proxy, false);
 
@@ -1126,6 +1145,7 @@ mod desktop {
                             view.active_window().set_visible(true);
                         } else {
                             view.set_page_visible(false);
+                            view.tell_page_tray(true);
                         }
                         let _ = view.core.activate();
                         if let Some(supervisor) = addons.take() {
@@ -1276,9 +1296,14 @@ mod desktop {
                 } if window_id == view.active_window().id() => view.resize(size),
                 Event::WindowEvent {
                     window_id,
-                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    event:
+                        WindowEvent::ScaleFactorChanged {
+                            scale_factor,
+                            new_inner_size,
+                        },
                     ..
                 } if window_id == view.active_window().id() => {
+                    app_icon::apply(view.active_window(), scale_factor);
                     view.resize(*new_inner_size);
                 }
                 Event::WindowEvent {
@@ -1336,6 +1361,7 @@ mod desktop {
                             view.mini_taskbar_controls.hidden();
                             view.active_window().set_visible(false);
                             view.set_page_visible(false);
+                            view.tell_page_tray(true);
                         }
                         CloseOutcome::EndSession => {
                             let _ = view.core.quit();

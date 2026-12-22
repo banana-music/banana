@@ -1,7 +1,9 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
+use banana_audio::PathResolver;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
     ids::{EntryId, TrackIdentity},
+    lyrics::{Lyrics, SongNames},
     session::ResumeState,
 };
 use banana_host::{
@@ -37,6 +39,8 @@ use crate::{
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
     listener::ListenerData,
+    lyrics_worker::LyricsWorker,
+    online_lyrics::{OnlineLyrics, Outcome},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -153,6 +157,17 @@ pub enum CoreMsg {
     PickerClosed,
     /// From the scan worker.
     Scan(WorkerEvent),
+    /// From the lyrics worker: what it found for a queue entry.
+    Lyrics {
+        entry: EntryId,
+        lyrics: Option<Lyrics>,
+        names: Option<SongNames>,
+    },
+    /// From the LRCLIB worker: how the lookup for a queue entry ended.
+    OnlineLyrics {
+        entry: banana_core::ids::EntryId,
+        outcome: Outcome,
+    },
     /// From the Apple worker.
     Apple(AppleEvent),
     /// A line for the local log from the Apple worker. It never reaches the page.
@@ -897,6 +912,24 @@ fn run(
         .as_ref()
         .map(|setup| resume_backend(&setup.data_dir));
     // live slice: take_wiped
+    // Lyrics come from the files of the local library, so there is a reader only when there is one.
+    let lyrics_reader = scan_tx.clone().and_then(|tx| {
+        LyricsWorker::spawn(move |entry, lyrics, names| {
+            tx.send(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            })
+            .is_ok()
+        })
+        .ok()
+    });
+    let online_lyrics = scan_tx.clone().and_then(|tx| {
+        OnlineLyrics::spawn(move |entry, outcome| {
+            tx.send(CoreMsg::OnlineLyrics { entry, outcome }).is_ok()
+        })
+        .ok()
+    });
     let mut library = match (library, scan_tx) {
         (Some(setup), Some(tx)) => {
             match LibraryRuntime::start(setup, move |event| tx.send(CoreMsg::Scan(event)).is_ok()) {
@@ -1147,6 +1180,20 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::Lyrics {
+                entry,
+                lyrics,
+                names,
+            }) => {
+                if !deliver(&mut sink, router.finish_lyrics(entry, lyrics, names)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => {
+                if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
+                    break;
+                }
+            }
             Ok(CoreMsg::Stop(waiting)) => {
                 saving = waiting;
                 break;
@@ -1192,7 +1239,7 @@ fn run(
                         };
                         let address_of = |path: &str| discord_art.as_ref()?.address_of(path);
                         let card = router.preferences().discord_card;
-                        let snapshot = router.snapshot_with_art();
+                        let snapshot = router.current_with_art();
                         // Settings shows the card as it is built here; the last song stays in it when nothing plays.
                         preview.kept = match preview_from_snapshot(
                             &snapshot,
@@ -1299,6 +1346,41 @@ fn run(
             break;
         }
         router.sync_queue_art();
+        if let Some(request) = router.take_lyrics_request() {
+            let path = library
+                .as_ref()
+                .and_then(|runtime| runtime.indexes().resolve(&request.song));
+            match (path, &lyrics_reader) {
+                (Some(path), Some(reader)) => reader.read(request.entry, path),
+                _ => {
+                    if !deliver(&mut sink, router.finish_lyrics(request.entry, None, None)) {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(worker) = &online_lyrics {
+            worker.allow(router.preferences().online_lyrics);
+        }
+        if let Some(request) = router.take_online_lyrics_request() {
+            let entry = request.entry;
+            match &online_lyrics {
+                Some(worker) => worker.find(
+                    entry,
+                    banana_api::lrclib::Song {
+                        title: request.names.title,
+                        artist: request.names.artist,
+                        album: request.names.album,
+                        duration_secs: request.duration_secs,
+                    },
+                ),
+                None => {
+                    if !deliver(&mut sink, router.finish_online_lyrics(entry, Err(()))) {
+                        break;
+                    }
+                }
+            }
+        }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()
             && !requests.is_empty()

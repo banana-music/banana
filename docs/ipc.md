@@ -20,11 +20,15 @@ For a drop in Up next, `insertBefore` takes `tracks` in display order and `befor
 
 A list the host has no collection for, such as a playlist made in Banana, Liked songs or a filtered table, starts with `startList`: `{"list":3,"source":{"kind":"playlist","id":"p1","title":"Mine"},"tracks":[...]}`. The first track plays now and the others become the collection lane, so Repeat all and Shuffle work as for an album. It replaces what was left of the collection before it without a question, and the `started` notice carries the Undo token. Songs from Play next and Add to queue stay. The page sends at most 200 songs or 60,000 bytes per message, and the rest with `extendList`: `{"list":3,"tracks":[...]}`. When the listener clicked a song in the middle, the songs before it go last with `"earlier":true`: the first round leaves them out, and Repeat all plays them from the second round on. `list` is a number the page picks for each start. The host ignores songs for a list that was cleared, undone or replaced. A track the host cannot prepare is left out, and a message with none left is rejected.
 
+Play and Shuffle on a SoundCloud artist or release use the same two messages, and Add to queue there uses `insertBefore`. The host takes a SoundCloud song from the page only when an add-on listed it, and queues its own copy of the title and uploader, so no song waits for a lookup. The host keeps the last 5000 songs that add-ons listed. An entry's cover comes as `artUrl` on the entry; covers that arrive later bring a new snapshot, at most one per tick. SoundCloud's player loads a song when it is its turn. A song of a list that cannot play is passed over, and the third failure in a row stops playback.
+
 For a selection in Up next, `removeMany` takes `{"entries":[7,9]}`. Each ID names one queue occurrence. The host rejects the entire edit if any ID repeats or is no longer upcoming. A successful edit sends one `removedMany` notice with the count and one Undo token for the whole selection. Single rows still use `remove`.
 
 Decoding has two stages: first the envelope with the payload left raw, then a typed payload struct for that operation. Every struct uses `deny_unknown_fields`, so an extra key fails the whole message. The result is an `Inbound` value that `Router::handle` in `crates/banana-host/src/lib.rs` acts on.
 
-**To the page.** The router answers with `Outbound` values. Each one is serialized as `{"op": "<name>", "payload": ...}` and delivered by running `window.__bananaReceive(<json>)` in the page. `to_ui_script` in `crates/banana-ipc/src/bridge.rs` builds that script and escapes `<`, `>`, `&` and the two Unicode line separators so the JSON cannot break out of it. `onBridge` in `ui/js/host.js` switches on `op` and passes the payload to the module that owns it. Examples are `snapshot` (the queue), `libraryBegin` and `libraryPage` (the library in pages), `settings`, `notice` and `searchResults`. `Outbound::Player` carries commands for a player and never reaches the page.
+A `snapshot` holds the whole state of the player and as much of Up next as fits one message; `upcomingCount` is the real number of songs, and the page says how many more there are. It is sent when something in it changes. While a song plays or the seek bar is dragged only the place moves, so the host sends `position` instead: `{"entry":7,"position_ms":61250}`, about four times a second. The page ignores one for any other entry than its current one, because a new song always comes in a `snapshot`.
+
+**To the page.** The router answers with `Outbound` values. Each one is serialized as `{"op": "<name>", "payload": ...}` and delivered by running `window.__bananaReceive(<json>)` in the page. `to_ui_script` in `crates/banana-ipc/src/bridge.rs` builds that script and escapes `<`, `>`, `&` and the two Unicode line separators so the JSON cannot break out of it. `onBridge` in `ui/js/host.js` switches on `op` and passes the payload to the module that owns it. Examples are `snapshot` (the queue), `position` (the place in the song that plays), `libraryBegin` and `libraryPage` (the library in pages), `settings`, `notice` and `searchResults`. `Outbound::Player` carries commands for a player and never reaches the page.
 
 ```mermaid
 sequenceDiagram
@@ -58,6 +62,14 @@ The add-on operations (`providerSearch`, `providerSearchCatalog`, `providerArtis
 ## Sleep timer
 
 `sleepAt { at }` gives the host the time, in milliseconds since 1970, at which to pause, or `null` to drop it. The host checks it on its own clock and pauses only music that is playing, because the timers of a minimised page can run a minute late. The page keeps the countdown, and hands the time over again after a restart. There is no reply. End of track stays in the page, which checks it as each snapshot arrives.
+
+## Lyrics
+
+`requestLyrics {entry}` asks for the lyrics of the queue entry that is playing. A request for any other entry is dropped. The answer is `lyrics {entry, lyrics, online?}`, where `lyrics` is null when Banana has none. Otherwise it names its source (`file`, `tags` or `lrclib`) and holds either `synced`, a list of `{atMs, text}`, or `plain`, a list of lines.
+
+For a local song the app reads the lyrics on a thread of their own, from the file's tags or a `.lrc` file beside it. Synced lyrics win over plain ones. Banana never writes to either file. The limits (file size, line count and line length) are constants in `crates/banana-core/src/lyrics.rs`.
+
+With the `onlineLyrics` setting on, a song with no lyrics of its own is looked up on LRCLIB (`GET https://lrclib.net/api/get`, `crates/banana-api/src/lrclib.rs`). The first answer then carries `online: "searching"` and no lyrics. The page keeps sending `requestLyrics` for that entry, once a second, while lyrics are on screen. The request to LRCLIB goes out on the first of those after the song has played for two seconds, so closed or hidden lyrics send nothing. A second `lyrics` message follows if the entry is still current. `online: "unreachable"` means LRCLIB could not be asked, including while it has asked Banana to wait. A local file is looked up only when its tags name both a title and an artist.
 
 ## Playlist genres
 

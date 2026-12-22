@@ -265,8 +265,7 @@ function lockNavigation(wc, role) {
 }
 
 // The sign in popup wears Banana's own icon (the yellow one the desktop app uses, banana.rc resource 1) instead of Electron's.
-// It is the 32 px picture, the one Windows gives Banana's own window (resource 1 at its default size), so the two look the same
-// in the title bar and on the taskbar. The .ico file alone would hand the popup the larger drawing that fits a scaled screen.
+// It is the 32 px picture, which has the same simple logo as Banana's own window in the title bar and on the taskbar.
 // Resolved from the repo layout; a helper without the repo assets keeps the default icon.
 const POPUP_ICON = (() => {
   const file = path.join(__dirname, '..', '..', 'assets', 'brand', 'app-icons', 'png', 'yellow', 'icon-yellow-32.png');
