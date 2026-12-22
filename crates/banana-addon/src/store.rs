@@ -123,8 +123,9 @@ impl Enabled {
         self.enabled.remove(id).is_some()
     }
 
-    /// Forgets every add-on for which `deleted` holds: its pin, and that it had a sandbox. Returns the ids that had a
-    /// sandbox, whose AppContainer profile the caller removes. Anything removed at all means the file must be saved.
+    /// Forgets the choices of every add-on for which `deleted` holds. Returns the ids of those that had a sandbox, whose
+    /// AppContainer profile the caller removes; each stays listed until [`Enabled::sandbox_removed`], so one that could
+    /// not be removed is tried again. `changed` means the file must be saved.
     pub fn remove_deleted(&mut self, deleted: impl Fn(&str) -> bool) -> Removed {
         let before = self.enabled.len() + self.verified.len();
         self.enabled.retain(|id, _| !deleted(id));
@@ -135,13 +136,20 @@ impl Enabled {
             .filter(|id| deleted(id))
             .cloned()
             .collect();
-        for id in &sandboxes {
-            self.sandboxed.remove(id);
-        }
         Removed {
-            changed: before != self.enabled.len() + self.verified.len() || !sandboxes.is_empty(),
+            changed: before != self.enabled.len() + self.verified.len(),
             sandboxes,
         }
+    }
+
+    /// Whether `id` was ever turned on and its sandbox is not known to be gone.
+    pub fn has_sandbox(&self, id: &str) -> bool {
+        self.sandboxed.contains(id)
+    }
+
+    /// The sandbox of a deleted add-on is gone. The file must be saved.
+    pub fn sandbox_removed(&mut self, id: &str) {
+        self.sandboxed.remove(id);
     }
 }
 
@@ -212,7 +220,7 @@ pub struct AddonView {
     pub capabilities: Vec<Capability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<PlainText>,
-    pub disclaimer: Option<PlainText>,
+    pub disclaimer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
     /// Banana lists this id and can install it.
@@ -221,7 +229,7 @@ pub struct AddonView {
     pub enabled: bool,
     pub state: AddonState,
     /// A fixed code: `manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`,
-    /// `notPublished`, `downloadFailed`, `badSignature`, `badPackage`.
+    /// `notPublished`, `downloadFailed`, `badSignature`, `badPackage`, `oldDataNotRemoved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,
     /// A fixed code about the last request, not a fault: `upToDate`.
@@ -337,7 +345,7 @@ pub fn catalog_view(
         source: Some(listed.source.to_owned()),
         capabilities: Vec::new(),
         description: None,
-        disclaimer: Some(PlainText::sanitize(listed.disclaimer)),
+        disclaimer: Some(listed.disclaimer.to_owned()),
         homepage: None,
         official: true,
         enabled: false,

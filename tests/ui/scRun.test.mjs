@@ -7,7 +7,7 @@ import {installEnv} from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const {A, onBridge, send, songStarts} = await import('../../ui/js/host.js');
+const {A, LIB: libraryPull, onBridge, SET: settingsPull, send, songStarts} = await import('../../ui/js/host.js');
 const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
@@ -53,6 +53,9 @@ const playToTheEnd = () => { for (let i = 0; i < 400 && current; i++) endSong();
 
 function setup({feed = true, tracks = range(1, 8), pages = []} = {}) {
  resetAddons(); cancelAdds(); resetLink(); cancelRun();
+ // The fake host has already delivered its library and settings, so bridge messages here never add catch-up requests to
+ // the calls these tests check.
+ libraryPull.got = true; settingsPull.got = true;
  SC.random = Math.random;
  nextId = 100; current = null; tail = []; played = []; asked = []; widest = 0; request = 900;
  env.take();
@@ -491,7 +494,7 @@ test('Add to queue keeps what it added when a page fails', () => {
 });
 
 test('Add to queue goes on while the listener skips through the queue, and stops when they start something else', () => {
- for (const [stop, name] of [[() => send('playNow', {}), 'another song'], [() => send('startCollection', {}), 'another list'],
+ for (const [stop, name] of [[() => send('playNow', {}), 'another song'], [() => send('startCollection', {}), 'another list'], [() => send('startList', {}), 'another list of the page'],
   [() => playLink('https://soundcloud.com/other/song'), 'a SoundCloud song'], [() => playPage('collection', SET, false), 'Play']]) {
   setupRelease();
   queuePage(SET);

@@ -336,8 +336,32 @@ test('a modal dialog owns Esc over the full-screen view, and the keys that act o
  } finally { document.querySelector = realQuery; if (fsMod.fsOpen()) fsMod.closeFullscreen(); }
 });
 
-test('an expired minute timer clears first and pauses only if music is playing', () => {
+test('a minute timer is handed to the host, which pauses; the page sends no pause of its own', () => {
  reset();
+ localSong(); snapshot(true, 700);
+ env.take();
+ assert.equal(sleep.setSleepMinutes(15, 5_000), true);
+ assert.deepEqual(env.take(), [['sleepAt', { at: 905_000 }]]);
+ assert.equal(sleep.tickSleep(905_000), true);
+ assert.deepEqual(env.take(), [], 'expiry neither pauses from the page nor cancels the host timer');
+ sleep.setSleepMinutes(30, 5_000); env.take();
+ sleep.cancelSleep();
+ assert.deepEqual(env.take(), [['sleepAt', { at: null }]]);
+});
+
+test('end of track is judged when the snapshot arrives, without waiting for a page timer', () => {
+ reset();
+ localSong(); snapshot(true, 700);
+ assert.equal(sleep.setSleepEndOfTrack(), true);
+ env.take();
+ snapshot(true, 701);
+ assert.equal(sleep.sleepStatus().active, false);
+ assert.ok(env.take().some(([op]) => op === 'togglePlay'));
+});
+
+test('without a host to hold it, an expired minute timer clears first and pauses only if music is playing', () => {
+ reset();
+ sleep.initSleepTimer({ pause: () => { if (S.cur && S.playing) A.toggle(); } });
  localSong(); snapshot(true, 700);
  let now = 5_000;
  assert.equal(sleep.setSleepMinutes(15, now), true);

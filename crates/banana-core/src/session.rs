@@ -83,6 +83,22 @@ pub enum Command {
         tracks: Vec<TrackMeta>,
         start_at: u32,
     },
+    /// Start a list the page put together, such as a playlist made in Banana or a filtered table: its first song plays now
+    /// and the rest become the collection lane, so Repeat all and Shuffle treat it like an album. It takes the place of
+    /// what was left of the collection before it; songs the listener queued stay. `list` is the page's number for it.
+    StartList {
+        list: u32,
+        source: SourceRef,
+        tracks: Vec<TrackMeta>,
+    },
+    /// More songs of the list started last, in order. Ignored once that list was cleared, undone or replaced.
+    /// With `earlier` they are songs from before the one it started on: Repeat all plays them from its next round on.
+    ExtendList {
+        list: u32,
+        tracks: Vec<TrackMeta>,
+        #[serde(default)]
+        earlier: bool,
+    },
     ResolveKeepQueue {
         prompt: PromptId,
         choice: KeepQueueChoice,
@@ -285,6 +301,44 @@ struct PendingCollection {
     start_at: u32,
 }
 
+/// The list that [`Command::ExtendList`] may still add songs to.
+#[derive(Debug)]
+struct OpenList {
+    list: u32,
+    source: SourceRef,
+    /// The place in the list of the next song.
+    position: u32,
+    /// The step that puts back the collection this list replaced.
+    undo: Option<UndoToken>,
+}
+
+/// The songs of the collection that Repeat all plays in its next round, in order: the ones that were played, or jumped over,
+/// since this round began. In front of them stand the `ahead` songs from before the one the collection started on, which this
+/// round leaves out.
+#[derive(Clone, Debug, Default)]
+struct Round {
+    songs: Vec<Entry>,
+    ahead: usize,
+    /// Shuffle was on in this round, so the order the songs were played in is not the order of the list.
+    shuffled: bool,
+}
+
+impl Round {
+    fn log(&mut self, entry: &Entry) {
+        if entry.group() == Group::Lane && !self.songs.iter().any(|item| item.id == entry.id) {
+            self.songs.push(entry.clone());
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(EntryId) -> bool) {
+        self.ahead = self.songs[..self.ahead]
+            .iter()
+            .filter(|entry| keep(entry.id))
+            .count();
+        self.songs.retain(|entry| keep(entry.id));
+    }
+}
+
 #[derive(Debug)]
 struct UndoStep {
     token: UndoToken,
@@ -339,13 +393,18 @@ pub struct Session {
     last_undo: u64,
     evicted_through: u64,
     pending: Option<PendingCollection>,
+    open_list: Option<OpenList>,
     last_prompt: u64,
     lane_seq: u64,
     shuffle: bool,
     shuffle_generation: u64,
     repeat: RepeatMode,
-    cycle_log: Vec<Entry>,
-    refilled: BTreeSet<EntryId>,
+    round: Round,
+    /// The rounds that a new collection or a cleared queue put away, for the Undo steps that bring them back.
+    replaced_rounds: Vec<(UndoToken, Round, BTreeMap<EntryId, EntryId>)>,
+    /// While the last song of a round plays, the next round already waits in the lane: each of its songs, with the song of
+    /// `round` it stands for. Empty again as soon as one of them plays.
+    next_round: BTreeMap<EntryId, EntryId>,
     playing: bool,
     position_ms: u32,
     seek_preview: Option<SeekPreview>,
@@ -432,8 +491,8 @@ impl Session {
                         .map(|track| entry_of(self, track))
                         .collect();
                     if let Some(entry) = &current {
-                        // The song that was playing is part of the cycle Repeat All starts again.
-                        self.log_for_repeat(entry);
+                        // The song that was playing is part of the round Repeat All starts again.
+                        self.round.log(entry);
                         self.queue.played.insert(entry.id);
                     }
                     self.queue.current = current;
@@ -532,6 +591,9 @@ impl Session {
                 if *start_at as usize >= tracks.len() {
                     return Err(CoreError::StartOutOfRange);
                 }
+            }
+            StartList { tracks, .. } | ExtendList { tracks, .. } if tracks.is_empty() => {
+                return Err(CoreError::EmptyCollection);
             }
             ResolveKeepQueue { prompt, .. }
                 if self
@@ -770,6 +832,16 @@ impl Session {
                     self.pending = Some(pending);
                 }
             }
+            Command::StartList {
+                list,
+                source,
+                tracks,
+            } => self.start_list(list, source, tracks, changes),
+            Command::ExtendList {
+                list,
+                tracks,
+                earlier,
+            } => self.extend_list(list, tracks, earlier, changes),
             Command::ResolveKeepQueue { choice, .. } => {
                 if let Some(pending) = self.pending.take() {
                     match choice {
@@ -819,6 +891,12 @@ impl Session {
             Command::SetShuffle { on } if self.shuffle != on => {
                 self.shuffle = on;
                 if on {
+                    self.round.shuffled = true;
+                    if self.repeat == RepeatMode::All && self.next_round.is_empty() {
+                        // Every song of the list once: the ones before the start join what is left of this round.
+                        let ahead = std::mem::take(&mut self.round.ahead);
+                        self.queue.lane.extend(self.round.songs.drain(..ahead));
+                    }
                     self.shuffle_generation += 1;
                     shuffle(
                         &mut self.queue.lane,
@@ -832,10 +910,8 @@ impl Session {
             Command::SetShuffle { .. } => {}
             Command::SetRepeat { mode } if self.repeat != mode => {
                 if mode == RepeatMode::Off {
-                    self.queue
-                        .lane
-                        .retain(|entry| !self.refilled.contains(&entry.id));
-                    self.refilled.clear();
+                    // A round that has begun plays to its end.
+                    self.take_back_next_round();
                 }
                 self.repeat = mode;
                 self.refill();
@@ -930,6 +1006,7 @@ impl Session {
         // Added to the end means the absolute end: while the Add to queue tail holds songs, appended collection rows join
         // after it (they still carry their Source origin, so Remove, Move and Undo work by EntryId). With no tail the
         // existing lane behaviour is unchanged.
+        self.take_back_next_round();
         if self.queue.tail.is_empty() {
             self.queue.lane.append(&mut entries);
         } else {
@@ -945,16 +1022,22 @@ impl Session {
         record: bool,
         changes: &mut Changes,
     ) {
-        // Unshuffled, the collection runs forward from the start. Shuffled, the start plays first and
+        self.open_list = None;
+        // Repeat all starts this collection again, not the songs of the one before it.
+        self.take_back_next_round();
+        let replaced = std::mem::take(&mut self.round);
+        self.round.shuffled = self.shuffle;
+        // Unshuffled, the collection runs forward from the start, and Repeat all begins its next round at the top. Shuffled, the start plays first and
         // every other song of the collection follows in random order, including the ones before it, so
         // a shuffle that starts on the last song still has a queue.
         let start_at = pending.start_at as usize;
         let mut tracks: Vec<_> = pending.tracks.into_iter().enumerate().collect();
-        let before: Vec<_> = tracks.drain(..start_at.min(tracks.len())).collect();
+        let mut before: Vec<_> = tracks.drain(..start_at.min(tracks.len())).collect();
         if self.shuffle {
-            tracks.extend(before);
+            tracks.append(&mut before);
         }
-        let mut entries = tracks.into_iter().map(|(position, track)| {
+        let following = tracks.len().saturating_sub(1);
+        let mut entries = tracks.into_iter().chain(before).map(|(position, track)| {
             self.new_entry(
                 track,
                 Origin::Source {
@@ -965,7 +1048,9 @@ impl Session {
             )
         });
         let Some(first) = entries.next() else { return };
-        let mut lane: Vec<_> = entries.collect();
+        let mut lane: Vec<_> = entries.by_ref().take(following).collect();
+        self.round.songs = entries.collect();
+        self.round.ahead = self.round.songs.len();
         if self.shuffle {
             shuffle(
                 &mut lane,
@@ -973,7 +1058,7 @@ impl Session {
             );
         }
         let added = std::iter::once(first.id)
-            .chain(lane.iter().map(|entry| entry.id))
+            .chain(lane.iter().chain(&self.round.songs).map(|entry| entry.id))
             .collect();
         let previous_lane = std::mem::replace(&mut self.queue.lane, lane);
         let previous_source = self.queue.lane_source.replace(pending.source.clone());
@@ -994,6 +1079,7 @@ impl Session {
         } else {
             None
         };
+        self.keep_round(undo, replaced, BTreeMap::new());
         self.start(first, true, changes);
         changes.say(
             NoticeKind::Started {
@@ -1001,6 +1087,94 @@ impl Session {
             },
             undo,
         );
+    }
+
+    fn start_list(
+        &mut self,
+        list: u32,
+        source: SourceRef,
+        tracks: Vec<TrackMeta>,
+        changes: &mut Changes,
+    ) {
+        // A question about another collection is out of date now.
+        self.pending = None;
+        let position = tracks.len() as u32;
+        let pending = PendingCollection {
+            id: PromptId(self.last_prompt),
+            source: source.clone(),
+            tracks,
+            start_at: 0,
+        };
+        let replaces = !self.queue.lane.is_empty();
+        self.start_collection(pending, replaces, changes);
+        self.open_list = Some(OpenList {
+            list,
+            source,
+            position,
+            undo: changes.notice.as_ref().and_then(|notice| notice.undo),
+        });
+    }
+
+    fn extend_list(
+        &mut self,
+        list: u32,
+        tracks: Vec<TrackMeta>,
+        earlier: bool,
+        changes: &mut Changes,
+    ) {
+        let Some(mut open) = self.open_list.take_if(|open| open.list == list) else {
+            return;
+        };
+        let mut entries = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            let origin = Origin::Source {
+                source: open.source.clone(),
+                position: open.position,
+                lane_seq: 0,
+            };
+            open.position += 1;
+            entries.push(self.new_entry(track, origin));
+        }
+        // One Undo takes back the whole list, whichever message a song came in.
+        if let Some(step) = self
+            .undo
+            .iter_mut()
+            .find(|step| Some(step.token) == open.undo)
+            && let UndoAction::RestoreSource { added, .. } = &mut step.action
+        {
+            added.extend(entries.iter().map(|entry| entry.id));
+        }
+        self.open_list = Some(open);
+        // The new songs belong to this round and to the next one.
+        self.take_back_next_round();
+        if self.shuffle {
+            self.mix_into_lane(entries);
+        } else if earlier {
+            let at = self.round.ahead;
+            self.round.ahead += entries.len();
+            self.round.songs.splice(at..at, entries);
+        } else {
+            self.queue.lane.append(&mut entries);
+        }
+        self.refill();
+        changes.load();
+    }
+
+    /// Puts each entry at a random place in the lane. The songs that already wait there keep their order.
+    fn mix_into_lane(&mut self, entries: Vec<Entry>) {
+        let waiting = std::mem::take(&mut self.queue.lane);
+        let mut order: Vec<Option<Entry>> = waiting.iter().map(|_| None).collect();
+        order.extend(entries.into_iter().map(Some));
+        self.shuffle_generation += 1;
+        shuffle(
+            &mut order,
+            self.config.shuffle_seed ^ self.shuffle_generation,
+        );
+        let mut waiting = waiting.into_iter();
+        self.queue.lane = order
+            .into_iter()
+            .filter_map(|entry| entry.or_else(|| waiting.next()))
+            .collect();
     }
 
     fn move_entry(&mut self, id: EntryId, direction: MoveDirection, changes: &mut Changes) {
@@ -1109,7 +1283,10 @@ impl Session {
             lane_source: queue.lane_source.clone(),
         };
         let undo = self.record(UndoLabel::Selection { count }, action);
-        // Like Clear, do not repopulate an emptied queue from the repeat cycle.
+        // Like Clear, do not repopulate an emptied queue from the round.
+        if self.queue.upcoming().next().is_none() {
+            self.put_round_away(undo);
+        }
         changes.load();
         changes.say(NoticeKind::RemovedMany { count }, undo);
     }
@@ -1146,8 +1323,18 @@ impl Session {
             self.history
                 .push(entry.clone(), self.config.history_cap.min(HISTORY_CAP));
         }
+        // Songs jumped over still belong to their round. Those of a next round that never begins stay out of this one.
+        let begins = self.next_round.contains_key(&id);
+        if begins {
+            self.begin_round();
+        }
         for entry in &lane {
-            self.log_for_repeat(entry);
+            if self.next_round.contains_key(&entry.id) == begins {
+                self.round.log(entry);
+            }
+        }
+        if begins || group == Group::Tail {
+            self.next_round.clear();
         }
         let label = picks
             .first()
@@ -1171,6 +1358,9 @@ impl Session {
         changes: &mut Changes,
     ) {
         // Validation and insertion happen on the same thread. Never turn a stale anchor into an append.
+        if before.is_none() {
+            self.take_back_next_round();
+        }
         let (group, at) = match before {
             Some(id) => self.queue.find(id).expect("validated upcoming entry"),
             None => (Group::Tail, self.queue.tail.len()),
@@ -1235,11 +1425,14 @@ impl Session {
             );
             changes.say(NoticeKind::AddedAtEnd { title }, undo);
         }
+        // It plays before the collection starts again, also when the next round waits already.
+        self.take_back_next_round();
         self.queue.tail.push(entry);
         changes.load();
     }
 
     fn clear_queue(&mut self, changes: &mut Changes) {
+        self.open_list = None;
         let picks = std::mem::take(&mut self.queue.picks);
         let lane = std::mem::take(&mut self.queue.lane);
         let tail = std::mem::take(&mut self.queue.tail);
@@ -1251,6 +1444,7 @@ impl Session {
             UndoLabel::Clear { cleared: count },
             UndoAction::RestoreSkipped { picks, lane, tail },
         );
+        self.put_round_away(undo);
         changes.load();
         changes.say(NoticeKind::Cleared { count }, undo);
     }
@@ -1328,15 +1522,23 @@ impl Session {
     }
 
     fn start(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
+        if self.next_round.contains_key(&entry.id) {
+            self.begin_round();
+            self.next_round.clear();
+        }
+        self.round.log(&entry);
+        self.play_entry(entry, playing, changes);
+    }
+
+    /// Makes `entry` the current one without counting it for Repeat all.
+    fn play_entry(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
         let id = entry.id;
-        self.log_for_repeat(&entry);
         if let Some(old) = self.queue.current.replace(entry) {
             self.history
                 .push(old, self.config.history_cap.min(HISTORY_CAP));
         }
         self.history.remove(id);
         self.queue.played.insert(id);
-        self.refilled.remove(&id);
         self.position_ms = 0;
         self.seek_preview = None;
         self.ended = false;
@@ -1350,10 +1552,49 @@ impl Session {
         changes.load();
     }
 
-    fn log_for_repeat(&mut self, entry: &Entry) {
-        if entry.group() == Group::Lane && !self.cycle_log.iter().any(|item| item.id == entry.id) {
-            self.cycle_log.push(entry.clone());
+    /// The song about to play is the first of the round that waited in the lane.
+    fn begin_round(&mut self) {
+        self.round = Round {
+            shuffled: self.shuffle,
+            ..Round::default()
+        };
+    }
+
+    /// Takes a next round that has not begun out of the lane again, before something goes in front of it or Repeat all goes
+    /// off. Its songs that the listener removed meanwhile do not come back.
+    fn take_back_next_round(&mut self) {
+        let waiting = std::mem::take(&mut self.next_round);
+        if waiting.is_empty() {
+            return;
         }
+        let mut kept: BTreeSet<EntryId> = BTreeSet::new();
+        self.queue.lane.retain(|entry| {
+            let song = waiting.get(&entry.id);
+            kept.extend(song);
+            song.is_none()
+        });
+        self.round.retain(|id| kept.contains(&id));
+    }
+
+    /// The queue was emptied on purpose: Repeat all has nothing to play again, unless Undo brings the songs back.
+    fn put_round_away(&mut self, undo: Option<UndoToken>) {
+        let next_round = std::mem::take(&mut self.next_round);
+        let round = std::mem::take(&mut self.round);
+        self.round.shuffled = self.shuffle;
+        self.keep_round(undo, round, next_round);
+    }
+
+    fn keep_round(
+        &mut self,
+        undo: Option<UndoToken>,
+        round: Round,
+        next_round: BTreeMap<EntryId, EntryId>,
+    ) {
+        let steps = &self.undo;
+        self.replaced_rounds
+            .retain(|(token, ..)| steps.iter().any(|step| step.token == *token));
+        self.replaced_rounds
+            .extend(undo.map(|token| (token, round, next_round)));
     }
 
     fn refill(&mut self) {
@@ -1361,20 +1602,24 @@ impl Session {
         if self.repeat != RepeatMode::All
             || !self.queue.lane.is_empty()
             || !self.queue.tail.is_empty()
-            || self.cycle_log.is_empty()
         {
             return;
         }
+        self.take_back_next_round();
+        if self.round.songs.is_empty() {
+            return;
+        }
         self.shuffle_generation += 1;
-        let cycle = std::mem::take(&mut self.cycle_log);
-        let mut lane: Vec<_> = cycle
-            .into_iter()
-            .map(|entry| {
-                let refill = self.new_entry(entry.track, entry.origin);
-                self.refilled.insert(refill.id);
-                refill
-            })
-            .collect();
+        let mut songs = self.round.songs.clone();
+        if self.round.shuffled {
+            songs[self.round.ahead..].sort_by_key(Entry::lane_seq);
+        }
+        let mut lane = Vec::with_capacity(songs.len());
+        for song in songs {
+            let entry = self.new_entry(song.track, song.origin);
+            self.next_round.insert(entry.id, song.id);
+            lane.push(entry);
+        }
         if self.shuffle {
             shuffle(
                 &mut lane,
@@ -1410,7 +1655,8 @@ impl Session {
             if let Some(displaced) = self.queue.current.take().filter(|_| !self.ended) {
                 self.queue.group_mut(displaced.group()).insert(0, displaced);
             }
-            self.start(previous, self.playing, changes);
+            // Its round has it already, and a song of an earlier round or another collection must not join this one.
+            self.play_entry(previous, self.playing, changes);
         }
     }
 
@@ -1512,7 +1758,33 @@ impl Session {
             changes.say(NoticeKind::NothingToUndo, None);
             return;
         };
+        self.open_list.take_if(|open| open.undo == Some(step.token));
+        if let Some(at) = self
+            .replaced_rounds
+            .iter()
+            .position(|(token, ..)| *token == step.token)
+        {
+            let (_, mut round, next_round) = self.replaced_rounds.remove(at);
+            self.take_back_next_round();
+            if !matches!(step.action, UndoAction::RestoreSource { .. }) {
+                // Back from a cleared queue: what has played since still belongs to the round.
+                for entry in &self.round.songs {
+                    round.log(entry);
+                }
+            }
+            self.round = round;
+            self.next_round = next_round;
+        } else if step
+            .action
+            .puts_back()
+            .iter()
+            .any(|id| !self.next_round.contains_key(id))
+        {
+            // The song belongs to this round, or plays before the next one.
+            self.take_back_next_round();
+        }
         let position = step.action.apply(&mut self.queue);
+        self.refill();
 
         changes.load();
         changes.say(
@@ -1740,20 +2012,23 @@ impl Session {
         {
             return;
         }
-        let entry = self.queue.remove(id).or_else(|| {
-            self.windows
-                .iter()
-                .rev()
-                .flatten()
-                .find(|entry| entry.id == id)
-                .cloned()
-        });
-        if let Some(entry) = entry {
+        let title = if let Some(entry) = self.queue.remove(id) {
             let title = entry.track.title.clone();
             self.start(entry, true, changes);
-            if planned != Some(id) {
-                changes.say(NoticeKind::PlaybackCorrected { now_title: title }, None);
-            }
+            title
+        } else {
+            // The engine had it ready when it left the queue: removed, or part of a next round that was taken back. It plays,
+            // but Repeat all does not count it, because the round has its own entry for every song that still belongs to it.
+            let mut handed = self.windows.iter().rev().flatten();
+            let Some(entry) = handed.find(|entry| entry.id == id).cloned() else {
+                return;
+            };
+            let title = entry.track.title.clone();
+            self.play_entry(entry, true, changes);
+            title
+        };
+        if planned != Some(id) {
+            changes.say(NoticeKind::PlaybackCorrected { now_title: title }, None);
         }
     }
 
