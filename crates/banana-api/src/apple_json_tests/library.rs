@@ -690,3 +690,31 @@ fn an_apple_wordmark_template_that_ends_in_jpg_resolves_to_the_transparent_png()
         Some("https://is1-ssl.mzstatic.com/image/thumb/aBannerId/1200x420bb.jpg")
     );
 }
+
+#[test]
+fn an_upload_without_an_artist_is_listed_with_an_empty_one() {
+    let mut missing = lib_song_item("i.missing", "No Artist Field", None);
+    missing["attributes"]
+        .as_object_mut()
+        .expect("attrs")
+        .remove("artistName");
+    let mut empty = lib_song_item("i.empty", "Empty Artist", None);
+    empty["attributes"]["artistName"] = json!("");
+    let mut null = lib_song_item("i.null", "Null Artist", None);
+    null["attributes"]["artistName"] = Value::Null;
+    let mut broken = lib_song_item("i.broken", "Broken Artist", None);
+    broken["attributes"]["artistName"] = json!(7);
+    let page = parse_library_songs(
+        &browse_page(vec![missing, empty, null, broken], None),
+        0,
+        0,
+        None,
+    )
+    .expect("parses");
+    assert_eq!((page.songs.len(), page.malformed), (3, 1));
+    assert!(
+        page.songs
+            .iter()
+            .all(|s| s.track.artist.as_str().is_empty())
+    );
+}

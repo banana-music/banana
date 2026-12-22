@@ -439,6 +439,10 @@ impl Router {
                 Vec::new()
             }
             AppleEvent::Account(account) => self.apple_account(account),
+            AppleEvent::AccountRefreshed(evidence) => {
+                self.refresh_apple_evidence(evidence);
+                Vec::new()
+            }
             AppleEvent::CommandFailed { busy } => vec![Outbound::Error {
                 code: if busy {
                     IpcError::AppleBusy

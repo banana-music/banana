@@ -1,4 +1,4 @@
-import {appleConnected, appleOn} from '../apple.js';
+import {appleBusyLine, appleConnected, appleOn, appleStarting} from '../apple.js';
 import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
 import {AM, showsMotion} from '../appleArtistMotion.js';
@@ -102,6 +102,7 @@ export function tintAppleArtist(id) {
 }
 
 export function viewAppleArtist(id) {
+ if (appleStarting()) return head(ARTIST_LINES.title) + note(appleBusyLine());
  if (!appleOn() || !appleConnected()) {
   return head(ARTIST_LINES.title) + '<div class="empty"><p>' + esc(ARTIST_LINES.notConnected) + ' <button class="textlink" data-act="appleSettings">' + esc(ARTIST_LINES.openSettings) + '</button></p></div>';
  }
@@ -133,7 +134,7 @@ export function viewAppleArtist(id) {
  const top = motion ? motionMedia(e) + '<div class="heroline">' + named + '</div>'
   : banner ? bannerMedia(e) + '<div class="heroline">' + named + '</div>'
   : artHtml(src, 'avatar') + named;
- let html = '<div class="arthead' + (hero ? ' hero' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
+ let html = '<div class="arthead' + (hero ? ' wide' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';

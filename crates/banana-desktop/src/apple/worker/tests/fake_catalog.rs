@@ -14,6 +14,10 @@ fn search_all_data(limit: u8) -> Value {
             .map(|id| {
                 let mut item = song(&id.replace('s', "90"));
                 item["attributes"]["artwork"] = art(&format!("search-{id}"));
+                // One dated song: the page shows its year, and none for the others.
+                if *id == "s1" {
+                    item["attributes"]["releaseDate"] = json!("2012-03-04");
+                }
                 item
             })
             .collect(),

@@ -37,6 +37,13 @@ const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
 /// Ids at or above this belong to the supervisor (`configure`, queue restore, `retryCdm`); callers get the ids below it.
 const INTERNAL_ID_BASE: u32 = 0x8000_0000;
+
+/// Whether this id belongs to a command of the supervisor itself. The only one of those that an `authStatus` names is the
+/// question to a silent helper, `getState`.
+pub fn is_supervisor_id(id: u32) -> bool {
+    id >= INTERNAL_ID_BASE
+}
+
 /// Reported and requested volumes within this distance are the same settled value.
 const VOLUME_EPSILON: f64 = 0.005;
 /// How long to wait before retrying a volume write that was refused as busy or could not be written.
@@ -107,7 +114,12 @@ pub enum DropReason {
 pub enum Notice {
     Status(Status),
     Event(Received),
-    Dropped { id: u32, reason: DropReason },
+    Dropped {
+        id: u32,
+        reason: DropReason,
+    },
+    /// The helper is restarted soon to renew its token. What still has to be read from this one is asked for now.
+    RestartSoon,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -885,6 +897,8 @@ impl<T: TokenSource> Core<T> {
                         }
                         queue.push_back(Input::Exited(None));
                     }
+                    Action::RestartSoon => self.notify(Notice::RestartSoon),
+                    Action::Note(line) => self.record_diagnostics(vec![line.to_owned()]),
                     Action::Status(s) => {
                         if s != Status::Ready {
                             // A new helper run or page starts with an empty command queue and no play waiting for volume.

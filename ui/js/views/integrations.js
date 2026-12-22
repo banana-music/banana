@@ -1,9 +1,10 @@
 import {appleOn} from '../apple.js';
 import {artPath} from '../logic/clean.js';
 import {artHtml} from '../ui/art.js';
+import {closeMenu, openMenu} from '../ui/menu.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
-import {isLocked, lockOf, refreshSettings, settingsTab, valueOf} from './settings.js';
+import {isLocked, lockOf, refreshSettings, setSetting, settingsTab, valueOf} from './settings.js';
 
 /* ---------- Settings: Integrations ----------
    The Discord row, then the card's options beside a preview of the card, then Last.fm. Every option is the host's, as before;
@@ -28,6 +29,20 @@ const dropdown = (k, name, opts) => {
  const cur = String(valueOf(k));
  return '<span class="select"><select data-set="' + k + '" aria-label="' + esc(name) + '"' + lockAttr(k) + '>' + opts.map(([v, t]) => '<option value="' + esc(v) + '"' + (cur === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' + icon('down', 2) + '</span>';
 };
+// Line order opens Banana's own menu (ui/menu.js) from a button that shows and names the current choice.
+const menuButton = (k, name, opts) => {
+ const cur = String(valueOf(k));
+ const pick = opts.find(([v]) => v === cur) || opts[0];
+ return '<button type="button" class="igselect" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(name + ': ' + pick[1]) + '"' + lockAttr(k) + '><span class="igselect-value">' + esc(pick[1]) + '</span>' + icon('down', 2) + '</button>';
+};
+export function lineOrderMenu(btn) {
+ if (!btn || btn.disabled || isLocked('discordOrder')) return;
+ const cur = String(valueOf('discordOrder'));
+ openMenu(btn, LINE_ORDERS.map(([id, label]) => ({id, label, checked: id === cur})), {
+  align: 'right', kind: 'line-order',
+  onPick: id => { if (LINE_ORDERS.some(([v]) => v === id)) setSetting('discordOrder', id); }
+ });
+}
 const optionRow = (label, control) => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + control + '</div>';
 const serviceRow = (tile, cls, title, sub, control) => '<div class="igservice"><span class="igtile ' + cls + '">' + tile + '</span><span class="igname"><span class="igtitle">' + title + '</span><span class="igsub">' + esc(sub) + '</span></span>' + control + '</div>';
 
@@ -131,9 +146,11 @@ export function integrationsHtml() {
   optionRow('Album cover', toggle('discordCover', 'Show album cover')) +
   optionRow('Small image', segmented('discordSmallImage', 'Small image', [['logo', 'Logo'], ['artist', 'Artist'], ['none', 'None']])) +
   optionRow('Time', segmented('discordTime', 'Time', [['bar', 'Bar'], ['passed', 'Elapsed'], ['off', 'Off']])) +
-  optionRow('Line order', dropdown('discordOrder', 'Line order', LINE_ORDERS)) +
+  optionRow('Line order', menuButton('discordOrder', 'Line order', LINE_ORDERS)) +
   optionRow('Member list', segmented('discordName', 'Name in the member list', [['song', 'Song'], ['artist', 'Artist'], ['banana', 'Banana']])) +
   optionRow('When paused', segmented('discordPaused', 'When paused', [['show', 'Show'], ['hide', 'Hide']])) +
+  optionRow('Live lyrics', toggle('discordLiveLyrics', 'Show lyrics on the card')) +
+  '<p class="ighelp">Lines from timed lyrics show on your Discord profile. They can fall out of sync, because Discord limits how often the card can change.</p>' +
   '</section><section class="iggroup" aria-label="Buttons"><h3>Buttons</h3>' +
   optionRow('Open song', toggle('discordSongButton', 'Open Song button')) +
   (valueOf('discordSongButton') ? optionRow('Open song in', dropdown('discordOpenIn', 'Open Song in', [['match', 'Match'], ...apple, ['soundcloud', 'SoundCloud'], ['spotify', 'Spotify']])) : '') +

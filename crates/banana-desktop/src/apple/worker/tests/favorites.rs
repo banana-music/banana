@@ -72,7 +72,7 @@ fn apples_refusals_are_told_apart_from_a_rate_limit_and_nothing_is_sent_again() 
 /// After a timeout, a server error or a failure on the way nobody knows whether Apple kept the like: one read, no resend.
 #[test]
 fn an_unclear_answer_is_checked_once_and_never_sent_again() {
-    for reply in [None, Some(500), Some(0)] {
+    for reply in [None, Some(408), Some(500), Some(0)] {
         for (kept, expected) in [
             (Some(true), Told::Added),
             (Some(false), Told::Unconfirmed),

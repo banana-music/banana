@@ -9,12 +9,14 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
     router.take_apple_requests();
     let row = |scope: u64| {
         AppleBrowseItem::Song(AppleBrowseSongRow {
+            popular: false,
             genre_names: Vec::new(),
             occurrence_key: format!("w1-{scope}-0"),
             position: 0,
             track: apple("601", "Browse one"),
             availability: AppleRowAvailability::Playable,
             art_key: None,
+            year: None,
         })
     };
     // Page scope 11 allows the row.
@@ -270,6 +272,7 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         year: None,
         can_add: false,
         can_delete: false,
+        mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
         playlist_genre_key: None,
@@ -310,6 +313,7 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         year: None,
         can_add: false,
         can_delete: false,
+        mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
         playlist_genre_key: None,
@@ -337,6 +341,7 @@ fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
         year: None,
         can_add: false,
         can_delete: false,
+        mix_line: None,
     });
     let out = router.apple_event(AppleEvent::BrowsePage {
         playlist_genre_key: None,

@@ -107,6 +107,8 @@ pub struct DiscordCard {
     /// The "Open Song" button.
     pub song_button: bool,
     pub open_song_in: OpenSongIn,
+    /// Show the line being sung and the next one while a song with timed lyrics plays.
+    pub live_lyrics: bool,
 }
 
 impl Default for DiscordCard {
@@ -121,6 +123,7 @@ impl Default for DiscordCard {
             banana_button: true,
             song_button: true,
             open_song_in: OpenSongIn::default(),
+            live_lyrics: false,
         }
     }
 }
