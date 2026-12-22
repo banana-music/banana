@@ -364,6 +364,58 @@ mod wave5_local {
     }
 
     #[test]
+    fn a_view_waiting_on_a_lookup_the_card_queued_gets_it_after_the_shell_skips_it() {
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        router.finish_lyrics(entry, None, names());
+        router.tick(1_000);
+        router.tick(3_000);
+        router.take_online_lyrics_request().expect("due");
+        // The view opens while the card's job is queued in the shell, then the card is switched off.
+        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "discord", "value": false}),
+        );
+        router.tick(3_250);
+        router.skip_online_lyrics(entry);
+        router.tick(4_000);
+        router.tick(6_000);
+        assert!(
+            router.take_online_lyrics_request().is_none(),
+            "not without a new ask from the view"
+        );
+        ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+        assert!(!router.lookup_is_for_card());
+        router.take_online_lyrics_request().expect("the view's own");
+    }
+
+    #[test]
+    fn a_skipped_lookup_nothing_else_wants_is_asked_again_when_the_card_is_back() {
+        let (mut router, entry) = card_with_lyrics();
+        router.tick(0);
+        router.take_lyrics_request().expect("its own file first");
+        router.finish_lyrics(entry, None, names());
+        router.tick(1_000);
+        router.tick(3_000);
+        router.take_online_lyrics_request().expect("due");
+        // Off and on again before the shell reports the job it did not send.
+        for on in [false, true] {
+            ui(
+                &mut router,
+                "setSetting",
+                json!({"key": "discord", "value": on}),
+            );
+            router.tick(3_250);
+        }
+        router.skip_online_lyrics(entry);
+        router.tick(3_500);
+        router.take_lyrics_request().expect("the card starts over");
+    }
+
+    #[test]
     fn nothing_is_looked_up_with_the_switch_off_or_without_names() {
         let (mut router, entry) = playing_without_lyrics(false);
         assert_eq!(

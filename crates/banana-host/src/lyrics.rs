@@ -48,7 +48,7 @@ pub(super) enum Online {
     /// Due, and not yet taken by the shell.
     Due(OnlineRequest),
     /// With the shell.
-    Asked(EntryId),
+    Asked(OnlineRequest),
 }
 
 /// What the router knows about who wants lyrics, and the ones found for the song playing.
@@ -67,8 +67,9 @@ impl Online {
     fn entry(&self) -> Option<EntryId> {
         match self {
             Self::Idle => None,
-            Self::Waiting { request, .. } | Self::Due(request) => Some(request.entry),
-            Self::Asked(entry) => Some(*entry),
+            Self::Waiting { request, .. } | Self::Due(request) | Self::Asked(request) => {
+                Some(request.entry)
+            }
         }
     }
 }
@@ -177,7 +178,9 @@ impl Router {
                             started: false,
                         }
                     }
-                    Online::Asked(entry) if self.wanted.page == Some(entry) => Online::Asked(entry),
+                    Online::Asked(request) if self.wanted.page == Some(request.entry) => {
+                        Online::Asked(request)
+                    }
                     Online::Waiting {
                         request,
                         since,
@@ -252,7 +255,7 @@ impl Router {
     pub fn take_online_lyrics_request(&mut self) -> Option<OnlineRequest> {
         match std::mem::take(&mut self.online) {
             Online::Due(request) => {
-                self.online = Online::Asked(request.entry);
+                self.online = Online::Asked(request.clone());
                 Some(request)
             }
             other => {
@@ -269,7 +272,7 @@ impl Router {
         entry: EntryId,
         found: Result<Option<Lyrics>, ()>,
     ) -> Vec<Outbound> {
-        if !matches!(self.online, Online::Asked(asked) if asked == entry) {
+        if !matches!(&self.online, Online::Asked(asked) if asked.entry == entry) {
             return Vec::new();
         }
         self.online = Online::Idle;
@@ -288,6 +291,26 @@ impl Router {
             Err(()) => answer(entry, None, Some(LyricsOnline::Unreachable)),
         };
         self.for_page(entry, message)
+    }
+
+    /// The shell did not send the lookup of `entry`, because only the card wanted it and the card had stopped. A view
+    /// that has asked about the song since then waits for it again, and is due like any other view's lookup.
+    pub fn skip_online_lyrics(&mut self, entry: EntryId) {
+        match std::mem::take(&mut self.online) {
+            Online::Asked(request) if request.entry == entry => {
+                self.wanted.for_card = false;
+                // The card may be back on by now: it asks again.
+                self.wanted.card = None;
+                if self.wanted.page == Some(entry) {
+                    self.online = Online::Waiting {
+                        request,
+                        since: None,
+                        started: false,
+                    };
+                }
+            }
+            other => self.online = other,
+        }
     }
 
     /// Called on every tick: marks a waiting lookup once its song has played long enough.

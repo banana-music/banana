@@ -29,6 +29,8 @@ const KEPT: usize = 200;
 
 /// What the page is told: the lyrics, or none, or that LRCLIB could not be asked.
 pub type Outcome = Result<Option<Lyrics>, ()>;
+/// How a job ended. `None`: it was not sent, because only the card wanted it and the card had stopped.
+pub type Report = Option<Outcome>;
 
 pub struct OnlineLyrics {
     jobs: mpsc::Sender<(EntryId, Song, bool)>,
@@ -38,14 +40,14 @@ pub struct OnlineLyrics {
 
 impl OnlineLyrics {
     /// `report` runs on the worker thread. It returns false when nobody listens any more, which ends the worker.
-    pub fn spawn(report: impl Fn(EntryId, Outcome) -> bool + Send + 'static) -> io::Result<Self> {
+    pub fn spawn(report: impl Fn(EntryId, Report) -> bool + Send + 'static) -> io::Result<Self> {
         let client = Lrclib::new(USER_AGENT);
         Self::spawn_with(move |song| client.get(song), report)
     }
 
     fn spawn_with(
         fetch: impl Fn(&Song) -> Answer + Send + 'static,
-        report: impl Fn(EntryId, Outcome) -> bool + Send + 'static,
+        report: impl Fn(EntryId, Report) -> bool + Send + 'static,
     ) -> io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<(EntryId, Song, bool)>();
         let allowed = Arc::new(AtomicBool::new(true));
@@ -68,6 +70,9 @@ impl OnlineLyrics {
                     let (entry, song, for_card) = job;
                     // Nor is one only the Discord card wanted, once the card shows no lyrics.
                     if for_card && !card_switch.load(Ordering::SeqCst) {
+                        if !report(entry, None) {
+                            break;
+                        }
                         continue;
                     }
                     let outcome = if let Some(kept) = cache.answers.get(&song) {
@@ -89,7 +94,7 @@ impl OnlineLyrics {
                         thread::sleep(SPACING);
                         outcome
                     };
-                    if !report(entry, outcome) {
+                    if !report(entry, Some(outcome)) {
                         break;
                     }
                 }
@@ -159,7 +164,7 @@ mod tests {
         }
     }
 
-    fn worker(answer: Answer) -> (OnlineLyrics, mpsc::Receiver<Outcome>, Arc<AtomicUsize>) {
+    fn worker(answer: Answer) -> (OnlineLyrics, mpsc::Receiver<Report>, Arc<AtomicUsize>) {
         let asked = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&asked);
         let (tx, rx) = mpsc::channel();
@@ -178,7 +183,11 @@ mod tests {
         EntryId::from_raw(1)
     }
 
-    fn next(rx: &mpsc::Receiver<Outcome>) -> Outcome {
+    fn next(rx: &mpsc::Receiver<Report>) -> Outcome {
+        report(rx).expect("a job that was sent")
+    }
+
+    fn report(rx: &mpsc::Receiver<Report>) -> Report {
         rx.recv_timeout(Duration::from_secs(10)).expect("an answer")
     }
 
@@ -258,6 +267,7 @@ mod tests {
         lyrics.allow_card(false);
         release.send(()).expect("the worker");
         assert_eq!(next(&answers), Ok(None));
+        assert_eq!(report(&answers), None, "the skipped job is reported");
         assert!(starts.recv_timeout(Duration::from_secs(2)).is_err());
     }
 

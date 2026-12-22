@@ -39,7 +39,7 @@ use crate::{
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
     lyrics_worker::LyricsWorker,
-    online_lyrics::{OnlineLyrics, Outcome},
+    online_lyrics::{OnlineLyrics, Report},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -163,7 +163,7 @@ pub enum CoreMsg {
     /// From the LRCLIB worker: how the lookup for a queue entry ended.
     OnlineLyrics {
         entry: banana_core::ids::EntryId,
-        outcome: Outcome,
+        outcome: Report,
     },
     /// From the Apple worker.
     Apple(AppleEvent),
@@ -1068,11 +1068,14 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => {
-                if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
-                    break;
+            Ok(CoreMsg::OnlineLyrics { entry, outcome }) => match outcome {
+                Some(outcome) => {
+                    if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
+                        break;
+                    }
                 }
-            }
+                None => router.skip_online_lyrics(entry),
+            },
             Ok(CoreMsg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
