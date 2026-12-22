@@ -98,7 +98,9 @@ test('a confirmed account puts Apple Music first, asks each feed once and shows 
   const html = view();
   assert.match(html, /^<h1 class="sr">Home<\/h1><section class="src applesrc" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">[^]*?<\/svg><span class="amword" aria-hidden="true">music<\/span><\/h2><\/div>/);
   assert.ok(html.indexOf('src-apple') < html.indexOf('src-local'), 'Apple Music before On this PC');
-  assert.equal((html.match(/class="card skel"/g) || []).length, 12, 'two shelves of six placeholders');
+  assert.equal((html.match(/class="card pick skel"/g) || []).length, 5, 'five tall placeholders for Top picks');
+  assert.equal((html.match(/class="card skel"/g) || []).length, 6, 'six square ones for Recently played');
+  assert.match(html, /<div class="shelf" data-cols="5" aria-hidden="true">/);
   assert.match(html, /<div class="shelf" data-cols="6" aria-hidden="true">/);
   assert.equal(env.el('#announce').textContent, W.loading, 'loading is said once');
   env.el('#announce').textContent = 'other';
@@ -295,4 +297,12 @@ test('a personal mix shows the first sentence of Apple\'s own text, all of it on
   assert.ok(view().includes('title="' + whole + '">Your must-hear songs.<span class="sr"> Updated every week for you.</span></span>'), 'it ends after a sentence, and the rest is still read out');
   const kept = wire.cleanBrowseItems([{ ...mix('x', 'y'), reference: ref('album', 'x') }, mix('z', '   ')]);
   assert.ok(kept.every(c => c.mixLine === undefined), 'catalog playlists only, never blank');
+});
+
+test('a tall Top picks mix carries the same first sentence, with all of it as the card\'s hover text', () => {
+  const whole = 'Your must-hear songs. Updated every week for you.';
+  page(connect().rec, 'recommendations', [shelf('tp', 'Top Picks for You', [{ kind: 'card', reference: ref('playlist', 'm'), title: 'Essentials', subtitle: 'Apple Music', trackCount: null, mixLine: whole }])]);
+  const html = view();
+  assert.ok(html.includes('<button class="open" title="' + whole + '" data-act="appleOpen"'), 'the words let the pointer through to the card');
+  assert.match(html, /<span class="pickinfo"><span class="t mixname">Essentials<\/span><span class="s mixline" title="[^"]+">Your must-hear songs\.<span class="sr">/);
 });
