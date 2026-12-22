@@ -2924,3 +2924,135 @@ fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
     assert_eq!(playing(&s), "one");
     assert!(!s.current_unavailable());
 }
+
+fn soundcloud_song(n: u8) -> SoundCloudSong {
+    SoundCloudSong {
+        track: TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                crate::soundcloud::Permalink::parse(&format!(
+                    "https://soundcloud.com/up{n}/song{n}"
+                ))
+                .unwrap(),
+            ),
+            library_id: None,
+            title: PlainText::sanitize(&format!("Song {n}")),
+            artist: PlainText::sanitize(&format!("Uploader {n}")),
+            album: None,
+            duration_ms: None,
+        },
+        thumbnail_url: None,
+    }
+}
+
+#[test]
+fn a_soundcloud_playlist_joins_up_next_in_order_as_one_run_with_one_undo_step() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    pick(&mut s, "OldPick");
+    let effects = command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: Some(PlainText::sanitize("Mix")),
+            songs: (1..=3).map(soundcloud_song).collect(),
+            placement: Default::default(),
+        },
+    );
+    // Playlist order, ahead of the older pick, then the rest of the queue.
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(
+        titles(&upcoming),
+        ["Song 1", "Song 2", "Song 3", "OldPick", "B"]
+    );
+    // Each song is its own SoundCloud entry credited to its own uploader.
+    for (n, entry) in upcoming.iter().take(3).enumerate() {
+        assert_eq!(entry.track.artist.as_str(), format!("Uploader {}", n + 1));
+        assert!(matches!(
+            entry.origin,
+            Origin::SoundCloud {
+                sound_url: None,
+                ..
+            }
+        ));
+    }
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Notice(notice) if matches!(&notice.kind, NoticeKind::Added { title, then }
+            if title.as_str() == "Mix" && then.as_ref().is_some_and(|t| t.as_str() == "OldPick"))
+    )));
+    // One Undo step takes the whole run back out.
+    undo(&mut s, UndoScope::Global);
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming), ["OldPick", "B"]);
+    // Without a title the notice names the first song; with no songs nothing changes.
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: vec![soundcloud_song(9)],
+            placement: Default::default(),
+        },
+    );
+    assert_eq!(
+        s.queue.upcoming().next().unwrap().track.title.as_str(),
+        "Song 9"
+    );
+    let before = s.resume_revision();
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: Vec::new(),
+            placement: Default::default(),
+        },
+    );
+    assert_eq!(s.resume_revision(), before);
+    // To the end of the queue: behind everything, in playlist order, and one Undo step.
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    let held = titles(&upcoming).len();
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: (21..=22).map(soundcloud_song).collect(),
+            placement: SoundCloudPlacement::End,
+        },
+    );
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming)[held..], ["Song 21", "Song 22"]);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(s.queue.upcoming().count(), held);
+    // Play now: the first starts, the rest go ahead of the queue.
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: (31..=33).map(soundcloud_song).collect(),
+            placement: SoundCloudPlacement::Now,
+        },
+    );
+    assert_eq!(
+        s.queue.current.as_ref().unwrap().track.title.as_str(),
+        "Song 31"
+    );
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming)[..2], ["Song 32", "Song 33"]);
+    assert_eq!(upcoming.len(), held + 2);
+}
+
+#[test]
+fn a_soundcloud_playlist_added_at_the_end_plays_before_the_list_starts_again() {
+    let mut s = session();
+    start_list(&mut s, 1, "mine", &["A", "B"]);
+    repeat_all(&mut s);
+    assert_eq!(played(&mut s, 1), ["B"]);
+    assert_eq!(titles(&s.queue.lane), ["A", "B"], "the next round waits");
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: vec![soundcloud_song(1), soundcloud_song(2)],
+            placement: SoundCloudPlacement::End,
+        },
+    );
+    assert_eq!(played(&mut s, 4), ["Song 1", "Song 2", "A", "B"]);
+}

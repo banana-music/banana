@@ -30,6 +30,14 @@ pub struct SessionConfig {
 /// SoundCloud itself is out of reach the whole list must not run through.
 const MAX_LIST_FAILS: u8 = 3;
 
+/// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SoundCloudSong {
+    pub track: TrackMeta,
+    pub thumbnail_url: Option<String>,
+}
+
 /// Where a resolved SoundCloud link goes: the same three places a local song can be sent to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +83,15 @@ pub enum Command {
     QueueSoundCloud {
         track: TrackMeta,
         thumbnail_url: Option<String>,
+        #[serde(default)]
+        placement: SoundCloudPlacement,
+    },
+    /// The songs of a SoundCloud playlist link, each already credited to its own uploader by the native host. They go
+    /// where `placement` says as one run, in playlist order. No UI payload can construct this command.
+    QueueSoundCloudPlaylist {
+        /// The playlist's own title, for the notice. `None` when SoundCloud gave none.
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
         #[serde(default)]
         placement: SoundCloudPlacement,
     },
@@ -908,6 +925,13 @@ impl Session {
                     SoundCloudPlacement::Now => self.play_now(track, origin(false), changes),
                 }
             }
+            Command::QueueSoundCloudPlaylist {
+                title,
+                songs,
+                placement,
+            } => {
+                self.queue_soundcloud_playlist(title, songs, placement, changes);
+            }
             Command::PlayNow { track, origin } => self.play_now(track, origin, changes),
             Command::StartCollection {
                 source,
@@ -1575,6 +1599,68 @@ impl Session {
         self.run_tail = Some(id);
         changes.load();
         changes.say(NoticeKind::Added { title, then }, undo);
+    }
+
+    /// A playlist's songs go in together, in playlist order, with one notice and one Undo step. Each is an ordinary
+    /// SoundCloud entry of its own link, so it plays, ends and hands over to the next like any other. Next puts them
+    /// ahead of the older picks, End at the end of the queue, and Now starts the first and puts the rest up next.
+    fn queue_soundcloud_playlist(
+        &mut self,
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
+        placement: SoundCloudPlacement,
+        changes: &mut Changes,
+    ) {
+        let Some(first) = songs.first().map(|song| song.track.title.clone()) else {
+            return;
+        };
+        let then = self
+            .queue
+            .upcoming()
+            .next()
+            .map(|entry| entry.track.title.clone());
+        let mut entries: Vec<Entry> = songs
+            .into_iter()
+            .map(|song| {
+                self.new_entry(
+                    song.track,
+                    Origin::SoundCloud {
+                        thumbnail_url: song.thumbnail_url,
+                        sound_url: None,
+                        queued: placement == SoundCloudPlacement::End,
+                    },
+                )
+            })
+            .collect();
+        let title = title.unwrap_or(first);
+        if placement == SoundCloudPlacement::Now {
+            let current = entries.remove(0);
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            self.start(current, true, changes);
+            return;
+        }
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted {
+                entries: entries.iter().map(|entry| entry.id).collect(),
+            },
+        );
+        if placement == SoundCloudPlacement::End {
+            // The absolute end: a round of Repeat all that waits already comes after these songs.
+            self.take_back_next_round();
+            self.queue.tail.append(&mut entries);
+            changes.say(NoticeKind::AddedAtEnd { title }, undo);
+        } else {
+            for (at, entry) in entries.into_iter().enumerate() {
+                self.queue.picks.insert(at, entry);
+            }
+            changes.say(NoticeKind::Added { title, then }, undo);
+        }
+        changes.load();
     }
 
     fn queue_pick(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {

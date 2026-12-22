@@ -153,7 +153,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
 });
 
 test('Integrations holds Discord and its choices, which the host owns, and a Last.fm row that does nothing', () => {
- const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
  const controls = key => [...page().matchAll(new RegExp('<(?:button|select)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
@@ -230,7 +230,7 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
 });
 
 test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {
- const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
  settings();
@@ -285,7 +285,7 @@ test('Line order opens Banana\'s own menu from its button, checks the current ch
 });
 
 test('the Discord preview draws what the desktop would send, playing or paused, and only switches the preview', () => {
- const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'] } });
  const NOW = 1_800_000_000_000, LOGO = 'https://x.test/logo.png', SMALL = 'https://x.test/small.png', COVER = 'https://is1-ssl.mzstatic.com/x/cover.jpg/300x300bb.jpg';
  const art = '/art/' + 'ab'.repeat(16) + '.png';
