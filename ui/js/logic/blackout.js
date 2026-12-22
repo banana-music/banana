@@ -23,7 +23,7 @@ export const BLACKOUT_FILE = {
     "--accent": "#ffd23f",
     "--on-accent": "#000000",
     "--accent-text": "#ffd23f",
-    "--accent-soft": "#ffd23f24",
+    "--accent-soft": "#ffffff1f",
     "--hover": "#ffffff0f",
     "--hover2": "#ffffff1a",
     "--scrim": "#000000e0",
