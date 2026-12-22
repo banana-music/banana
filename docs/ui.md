@@ -52,6 +52,10 @@ Only `ui/js/host.js` may use `window.banana`, the object that `crates/banana-ipc
 
 The message format is shared with the Rust side. See [ipc.md](ipc.md) before you add or change a message.
 
+## Color themes
+
+A color theme from the listener's PC ([themes.md](themes.md)) is a set of values for the color variables in `tokens.css`. `ui/js/themes.js` sets them on `<html>` with `style.setProperty`, as `appearance.js` does for the accent from the album cover, and turns on the `light` class when the theme's base is light. A new color in `tokens.css` has to be added to `VARIABLES` in `crates/banana-desktop/src/themes.rs` or left out there on purpose; a test compares the two. Use a variable for every color in the shell. A plain color stays as it is when a theme changes the rest, so the ones that exist are listed in `ui/styles/themes.css`, which applies only while a theme is on.
+
 ## Styles and the CSP
 
 `ui/styles/tokens.css` defines the design tokens (colors, font stacks, layout sizes) and `base.css` the font faces and base rules. Each other stylesheet covers one area, for example `sidebar.css`, `tracks.css`, `player.css`, `settings.css` and `responsive.css`. Order matters: `index.html` links them in cascade order, and `tests/ui/componentStyles.mjs` loads the component sheets in that same order for tests that span several sheets.
