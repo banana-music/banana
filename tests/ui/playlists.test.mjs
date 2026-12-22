@@ -1028,7 +1028,7 @@ test('rendered playlist controls play only connected songs at their displayed po
  playlist.songIds = ['fx.a.heaven', 'fx.a.ivy', 'fx.a.heaven'];
  const duplicate = row(viewPlaylist(playlistId), 'fx.a.heaven', 1);
  assert.deepEqual(fire('keydown', duplicate, 'Enter'), [['startCollection', {
-  source: {kind: 'playlist', id: playlistId, title: playlist.title}, startAt: 2
+  source: {kind: 'playlist', id: playlistId, title: playlist.title}, startAt: 2, picked: true
  }]]);
  resetProviderState();
 });

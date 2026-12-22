@@ -1,4 +1,5 @@
 use crate::account::WipeReason;
+use crate::player::UnavailableReason;
 use crate::track::PlainText;
 use crate::undo::{UndoLabel, UndoToken, UndoUnavailable};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,11 @@ pub enum NoticeKind {
     },
     NothingToUndo,
     EndOfQueue,
+    /// The song could not play at its turn, and the next one started.
+    PassedOver {
+        title: PlainText,
+        reason: UnavailableReason,
+    },
     PlaybackCorrected {
         now_title: PlainText,
     },
@@ -145,6 +151,7 @@ impl NoticeKind {
             }
             Self::NothingToUndo => "No upcoming edits left to undo.".into(),
             Self::EndOfQueue => "End of queue".into(),
+            Self::PassedOver { title, .. } => format!("Skipped {title}, because it can't play."),
             Self::PlaybackCorrected { now_title } =>
                 format!("Now playing {now_title}. The queue was updated to match."),
             Self::PlayerRestarted =>

@@ -29,6 +29,7 @@ fn collection(s: &mut Session, name: &str, songs: &[&str]) -> Vec<Effect> {
             source: source(name),
             tracks: songs.iter().map(|name| song(name)).collect(),
             start_at: 0,
+            picked: false,
         },
     )
 }
@@ -245,6 +246,7 @@ fn repeating(songs: &[&str], start_at: u32) -> Session {
             source: source("list"),
             tracks: songs.iter().map(|name| song(name)).collect(),
             start_at,
+            picked: false,
         },
     );
     s
@@ -332,6 +334,7 @@ fn a_list_that_arrives_in_parts_brings_in_no_apple_song_while_they_are_aside() {
             list: 1,
             source: source("list"),
             tracks: vec![song("l0"), song("a1")],
+            picked: false,
         },
         Command::ExtendList {
             list: 1,
@@ -494,6 +497,7 @@ fn everywhere(current: &str) -> Session {
         source: source("other"),
         tracks: vec![song("amarker")],
         start_at: 0,
+        picked: false,
     });
     s
 }
@@ -600,6 +604,7 @@ fn start_list(s: &mut Session, name: &str, songs: &[&str]) {
             list: 1,
             source: source(name),
             tracks: songs.iter().map(|name| song(name)).collect(),
+            picked: false,
         },
     );
 }
