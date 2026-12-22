@@ -385,7 +385,7 @@ mod tests {
         let app_canonical = fs::canonicalize(bundle_verbatim.join("app")).unwrap();
         assert_eq!(spec.electron_exe, electron_canonical);
         assert_eq!(spec.app_dir, app_canonical);
-        assert_eq!(utf16_len(&bundle_plain.join(PROGRAM)), 274);
+        assert_eq!(utf16_len(&bundle_plain.join(PROGRAM)), 283);
         assert_eq!(utf16_len(&bundle_plain.join("app")), 265);
         for kept in [&spec.electron_exe, &spec.app_dir] {
             assert!(
