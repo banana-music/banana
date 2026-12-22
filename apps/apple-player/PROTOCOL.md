@@ -75,7 +75,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. |
 | `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
-| `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null. |
+| `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null; an address that is not, or is over 512 characters, is sent as null and the rest of the event is kept. |
 | `time` | `{s, durationS?}`, at most 4 per second |
 | `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |

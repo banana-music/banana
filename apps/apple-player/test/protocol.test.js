@@ -260,7 +260,7 @@ test('events reject extra fields, so a token field cannot ride along', () => {
   assert.equal(P.encodeEvent('error', { code: 'made-up', message: 'x' }).ok, false);
 });
 
-test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
+test('nowPlaying cleans text and only passes on https mzstatic artwork, dropping just the picture', () => {
   const base = { id: 'x1', title: 'a\u0000b\nc', artist: 'A', album: 'B', durationMs: 5, artworkUrl: null };
   const r = JSON.parse(P.encodeEvent('nowPlaying', base).line);
   assert.equal(r.payload.title, 'a b c');
@@ -269,8 +269,11 @@ test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
   for (const url of [
     'http://a.mzstatic.com/x.jpg', 'https://evil.example/x.jpg', 'https://mzstatic.com.evil.example/x.jpg',
     'https://user:pw@a.mzstatic.com/x.jpg', 'https://a.mzstatic.com:444/x.jpg', 'javascript:alert(1)', 'data:image/png;base64,AAAA',
+    `https://a.mzstatic.com/${'x/'.repeat(260)}a.jpg`, `https://evil.example/${'A'.repeat(250)}.jpg`, 'not an address', 5,
   ]) {
-    assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: url }).ok, false, url);
+    const sent = P.encodeEvent('nowPlaying', { ...base, artworkUrl: url });
+    assert.equal(sent.ok, true, String(url));
+    assert.equal(JSON.parse(sent.line).payload.artworkUrl, null, String(url));
   }
   assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: 'https://is1-ssl.mzstatic.com/a/b.jpg' }).ok, true);
 });

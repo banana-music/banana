@@ -1021,10 +1021,8 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                 Event::NowPlaying(NowPlaying::Cleared)
             } else {
                 let w: ItemWire = parse(env.payload)?;
-                let artwork = match w.artwork_url.as_deref() {
-                    None => None,
-                    Some(u) => Some(ArtworkUrl::parse(u).ok_or(ProtocolError::Schema)?),
-                };
+                // A refused address costs the picture, never the song: without the event it counts as never started.
+                let artwork = w.artwork_url.as_deref().and_then(ArtworkUrl::parse);
                 schema(
                     valid_id(&w.id) && w.duration_ms <= 86_400_000,
                     Event::NowPlaying(NowPlaying::Item(TrackInfo {
