@@ -68,3 +68,5 @@ npm test
 [Apache-2.0](LICENSE)
 
 See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md), which describe the main branch at their dates.
+
+See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes).

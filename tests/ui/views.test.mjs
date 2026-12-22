@@ -5,7 +5,10 @@ import { readFileSync } from 'node:fs';
 import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
-const { onBridge } = await import('../../ui/js/host.js');
+const { LIB, SET, onBridge } = await import('../../ui/js/host.js');
+// The fake host never answers the first library and settings requests, so mark both as already received;
+// host messages must not add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { Lib, S, H, store, loadLibrary } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { viewHome } = await import('../../ui/js/views/home.js');
@@ -836,7 +839,9 @@ test('folder watching needs a host that sends the saved choice', () => {
 });
 
 test('resume needs a local host that sends the saved choice', () => {
-  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
+  // Each reply is the host's fresh state here. Starting from no previous reply keeps mode switches from asking
+  // the host for another library, which this test does not exercise.
+  const settings = extra => { H.settings = null; onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } }); };
   const press = () => settingControl({ dataset: { set: 'resume' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   settings({});
   assert.equal(isLocked('resume'), true, 'an older host does not send it');
@@ -849,6 +854,8 @@ test('resume needs a local host that sends the saved choice', () => {
   assert.equal(isLocked('resume'), false);
   assert.equal(valueOf('resume'), true);
   assert.match(sectionHtml('playback'), /data-set="resume" aria-checked="true"/);
+  // Coming back from demo mode asks for the library, at once or a moment later depending on timing.
+  env.take();
   press();
   assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: false }]]);
   assert.equal(valueOf('resume'), true, 'the page shows what the host says');
