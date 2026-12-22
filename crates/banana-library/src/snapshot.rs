@@ -1,4 +1,7 @@
-use crate::{ArtIndex, LocalLibrary, PathIndex, ScanCache, local_id, media::Track};
+use crate::{
+    ArtIndex, LocalLibrary, PathIndex, ScanCache, local_id,
+    media::{self, Track},
+};
 use banana_core::ids::{LocalId, TrackIdentity};
 use banana_ipc::{LibAlbum, LibArtist, LibSong};
 use sha2::{Digest, Sha256};
@@ -120,6 +123,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
             for song in group {
                 let title = song.record.title.clone();
                 let id = song.id.as_str().to_owned();
+                let unplayable = media::is_opus(song.path).then(|| "opus".to_owned());
                 paths.0.insert(id.clone(), song.path.to_owned());
                 library.songs.push(LibSong {
                     genre_names: [song.record.genre.clone()]
@@ -133,6 +137,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                     album_id: album_id.clone(),
                     duration_ms: song.record.duration_ms,
                     identity: TrackIdentity::Local(song.id),
+                    unplayable,
                 });
             }
         }

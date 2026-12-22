@@ -97,6 +97,30 @@ test('the pills open a menu, set one value, narrow every count, hide with fewer 
  assert.equal(env.el('#q').value, '', 'the pills never wrote into the search field');
 });
 
+test('Enter reopens a retained search from Home but ignores composition and blank text', t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ const q = env.el('#q');
+ q.id = 'q';
+ env.el('#view').contains = () => false;
+ router.setRoute({name: 'home'});
+ const enter = extra => searchKeys({key: 'Enter', target: q, preventDefault() {}, ...extra});
+ q.value = ' ';
+ assert.equal(enter(), false);
+ q.value = 'Ariana Grande';
+ assert.equal(enter({isComposing: true}), false);
+ assert.equal(enter({keyCode: 229}), false);
+ assert.equal(router.route.name, 'home');
+ assert.equal(enter(), true);
+ assert.equal(router.route.q, q.value);
+ const results = router.route;
+ assert.equal(enter(), true);
+ assert.equal(router.route, results);
+ router.back();
+ assert.equal(router.route.name, 'home');
+ router.fwd();
+ assert.equal(router.route.q, q.value);
+});
+
 test('the dropdown opens under the field with no row lit, takes arrow keys and closes on Escape, Enter and a pick', t => {
  t.mock.timers.enable({apis: ['setTimeout']});
  const q = env.el('#q'), box = env.el('#qSuggest'), attrs = {};
@@ -135,7 +159,7 @@ test('the dropdown opens under the field with no row lit, takes arrow keys and c
  suggestFocus();
  assert.equal(box.hidden, false);
  [handled] = key('Enter');
- assert.equal(handled, false);
+ assert.equal(handled, true);
  assert.equal(box.hidden, true);
 
  // Enter on a lit row runs that suggestion like the chip did, and the dropdown goes.

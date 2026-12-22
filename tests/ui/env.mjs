@@ -1,6 +1,10 @@
 // Minimal stand-ins for the browser so the page modules can be imported in Node and their string
 // renderers run. Not a test file itself: the test files install it before importing ui/js modules.
-export function installEnv() {
+/* The page asks for these again whenever a host message arrives and enough time has passed without an answer, so whether a test
+   sees one depends on how fast the PC is. They stay out of `calls` unless a test
+   asks for them with `retried`. */
+const RETRIED = new Set(['requestLibrary', 'requestSettings']);
+export function installEnv({retried = false} = {}) {
   const calls = [];
   const elements = new Map();
   const element = () => ({
@@ -38,7 +42,7 @@ export function installEnv() {
   globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {}, selectAllChildren() {} });
   // A recording host bridge: every operation exists and records its payload.
   const bridge = new Proxy({ onMessage() {} }, {
-    get: (target, op) => op in target ? target[op] : payload => { calls.push([op, payload]); return op === 'search' ? 1 : null; }
+    get: (target, op) => op in target ? target[op] : payload => { if (retried || !RETRIED.has(op)) calls.push([op, payload]); return op === 'search' ? 1 : null; }
   });
   globalThis.window = { banana: bridge };
   // The page reports a failed host message with console.warn; a test must see it, not pass over it.
@@ -50,6 +54,12 @@ export function installEnv() {
     el: s => document.querySelector(s)
   };
 }
+
+// The page sends a list in messages of many songs. This gives one [op, { track }] per song, in the order they play. The songs
+// before the clicked one, which only the next rounds of Repeat all play, are in earlierSongs.
+export const eachSong = calls => songsOf(calls.filter(([, p]) => !p?.earlier));
+export const earlierSongs = calls => songsOf(calls.filter(([, p]) => p?.earlier === true)).map(([, p]) => p.track);
+const songsOf = calls => calls.flatMap(([op, p]) => p && Array.isArray(p.tracks) ? p.tracks.map(track => [op, { track }]) : [[op, p]]);
 
 const hex = n => n.toString(16).padStart(32, '0');
 // A local library as the host sends it. `visible` trims an album's songIds to a prefix, as the host does

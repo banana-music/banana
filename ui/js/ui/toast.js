@@ -24,7 +24,8 @@ function dismiss() {
  callback?.();
 }
 
-export function toast(text, undo, dismissed) {
+/* `undo` puts a button on the message; `label` names it when it does something else than undo. */
+export function toast(text, undo, dismissed, label = 'Undo', ms = undo ? 7000 : 4000) {
  clearTimeout(toastTimer);
  dismiss();
  node = node || $('#toast');
@@ -33,7 +34,7 @@ export function toast(text, undo, dismissed) {
  const inline = !undo && dialog && dialog.open ? $('#songInfoStatus') : null;
  const t = inline || node;
  if (inline) node.hidden = true; else seat();
- t.innerHTML = '<span>' + esc(text) + '</span>' + (undo ? '<button data-act="toastUndo">Undo</button>' : '');
+ t.innerHTML = '<span>' + esc(text) + '</span>' + (undo ? '<button data-act="toastUndo">' + esc(label) + '</button>' : '');
  dismissCallback = dismissed;
  t._undo = undo ? () => {
   t._undo = undefined;
@@ -45,5 +46,5 @@ export function toast(text, undo, dismissed) {
   t.hidden = true;
   t._undo = undefined;
   dismiss();
- }, undo ? 7000 : 4000);
+ }, ms);
 }

@@ -336,6 +336,63 @@ fn a_file_held_locked_by_another_program_is_busy_not_cached_and_found_once_relea
 }
 
 #[test]
+fn opus_files_stay_listed_as_unplayable_and_old_skips_are_read_again() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/good");
+    fs::copy(fixtures.join("tone.wav"), music.join("tone.wav")).unwrap();
+    fs::copy(fixtures.join("tone.opus"), music.join("tone.opus")).unwrap();
+    let roots = [music];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(first.skipped.unsupported, 0, "Opus is listed, not skipped");
+    assert_eq!(first.library.songs.len(), 2);
+    let opus_path = first
+        .cache
+        .records
+        .keys()
+        .find(|path| path.extension().is_some_and(|ext| ext == "opus"))
+        .cloned()
+        .expect("Opus record in cache");
+    let opus_id = first
+        .paths
+        .0
+        .iter()
+        .find(|(_, path)| **path == opus_path)
+        .map(|(id, _)| id.clone())
+        .expect("Opus path is indexed");
+    let opus = first.library.song(&opus_id).expect("Opus song is listed");
+    assert_eq!(opus.title.as_str(), "440 Hz Tone");
+    assert_eq!(opus.unplayable.as_deref(), Some("opus"));
+    assert!(
+        opus.duration_ms.abs_diff(1000) <= 50,
+        "duration {}",
+        opus.duration_ms
+    );
+    let playable = first
+        .library
+        .songs
+        .iter()
+        .find(|song| song.id != opus_id)
+        .unwrap();
+    assert_eq!(playable.unplayable, None);
+    assert_eq!(
+        first.cache.snapshot(&roots, &art).unwrap().0,
+        first.library,
+        "a cache snapshot lists the same Opus song as unplayable"
+    );
+
+    // A cache from a build that skipped Opus stored it as unsupported; the next scan tries it again.
+    let mut old = first.cache.clone();
+    old.records.get_mut(&opus_path).unwrap().track = Err(Failure::Unsupported);
+    let upgraded = scan(&roots, &old, &art, &cancel, |_| {});
+    assert_eq!(upgraded.library, first.library);
+    assert_eq!(upgraded.skipped.unsupported, 0);
+}
+
+#[test]
 fn progress_can_cancel_between_files() {
     let temp = TempDir::new();
     for name in ["first.wav", "second.wav"] {
@@ -554,4 +611,175 @@ fn a_song_that_cannot_be_read_again_still_gets_the_folder_cover() {
     let record = locked.cache.records.values().next().unwrap();
     assert_eq!(record.tags_read, 0);
     assert!(record.folder_art.is_some());
+}
+
+mod reading_lyrics {
+    use super::*;
+    use banana_core::lyrics::{LyricsSource, LyricsText};
+    use lofty::{
+        TextEncoding,
+        config::WriteOptions,
+        id3::v2::{
+            BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
+            TimestampFormat, UnsynchronizedTextFrame,
+        },
+        tag::TagExt,
+    };
+    use std::borrow::Cow;
+
+    /// A tone in a WAV file with the given ID3v2 frames.
+    fn song(temp: &TempDir, frames: Vec<Frame<'static>>) -> PathBuf {
+        let path = temp.path().join("Paper boats.wav");
+        fs::write(&path, wav()).unwrap();
+        if !frames.is_empty() {
+            let mut tag = Id3v2Tag::new();
+            for frame in frames {
+                tag.insert(frame);
+            }
+            tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        }
+        path
+    }
+
+    fn unsynced(text: &'static str) -> Frame<'static> {
+        Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            *b"eng",
+            "",
+            text,
+        ))
+    }
+
+    fn sylt(content: &[(u32, &str)]) -> Frame<'static> {
+        let text = SynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            *b"eng",
+            TimestampFormat::MS,
+            SyncTextContentType::Lyrics,
+            None,
+            content
+                .iter()
+                .map(|(at, t)| (*at, (*t).to_owned()))
+                .collect(),
+        );
+        Frame::Binary(BinaryFrame::new(
+            FrameId::Valid(Cow::Borrowed("SYLT")),
+            text.as_bytes(WriteOptions::default()).unwrap(),
+        ))
+    }
+
+    fn found(path: &Path) -> Option<(LyricsSource, Vec<String>, bool)> {
+        read_lyrics(path).map(|lyrics| match lyrics.text {
+            LyricsText::Synced(lines) => (
+                lyrics.source,
+                lines.into_iter().map(|line| line.text).collect(),
+                true,
+            ),
+            LyricsText::Plain(lines) => (lyrics.source, lines, false),
+        })
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_song_without_lyrics_has_none_and_a_missing_song_has_none() {
+        let temp = TempDir::new();
+        let path = song(&temp, Vec::new());
+        assert_eq!(found(&path), None);
+        assert_eq!(found(&temp.path().join("gone.flac")), None);
+    }
+
+    #[test]
+    fn reads_the_lrc_file_beside_the_song_and_never_changes_it() {
+        let temp = TempDir::new();
+        let path = song(&temp, Vec::new());
+        let beside = temp.path().join("Paper boats.lrc");
+        let bytes = b"\xEF\xBB\xBF[00:01.00]down the gutter\r\n[00:03.00]past the door\r\n";
+        fs::write(&beside, bytes).unwrap();
+        let audio = fs::read(&path).unwrap();
+        assert_eq!(
+            found(&path),
+            Some((
+                LyricsSource::File,
+                words(&["down the gutter", "past the door"]),
+                true
+            ))
+        );
+        assert_eq!(fs::read(&beside).unwrap(), bytes);
+        assert_eq!(fs::read(&path).unwrap(), audio);
+    }
+
+    #[test]
+    fn synced_beats_plain_wherever_each_one_is() {
+        let temp = TempDir::new();
+        let path = song(&temp, vec![unsynced("[00:01.00]timed in the tag")]);
+        let beside = temp.path().join("Paper boats.lrc");
+        fs::write(&beside, "plain beside the song").unwrap();
+        assert_eq!(
+            found(&path),
+            Some((LyricsSource::Tags, words(&["timed in the tag"]), true))
+        );
+        fs::write(&beside, "[00:01.00]timed beside the song").unwrap();
+        assert_eq!(
+            found(&path),
+            Some((LyricsSource::File, words(&["timed beside the song"]), true))
+        );
+    }
+
+    #[test]
+    fn plain_lyrics_prefer_the_file_and_fall_back_to_the_tag() {
+        let temp = TempDir::new();
+        let path = song(&temp, vec![unsynced("first\nsecond")]);
+        assert_eq!(
+            found(&path),
+            Some((LyricsSource::Tags, words(&["first", "second"]), false))
+        );
+        fs::write(temp.path().join("Paper boats.lrc"), "beside").unwrap();
+        assert_eq!(
+            found(&path),
+            Some((LyricsSource::File, words(&["beside"]), false))
+        );
+    }
+
+    #[test]
+    fn reads_a_timed_id3_frame_by_line_and_by_word() {
+        let temp = TempDir::new();
+        let path = song(
+            &temp,
+            vec![sylt(&[(2_000, "two"), (1_000, "one")]), unsynced("plain")],
+        );
+        assert_eq!(
+            found(&path),
+            Some((LyricsSource::Tags, words(&["one", "two"]), true))
+        );
+        let temp = TempDir::new();
+        let path = song(
+            &temp,
+            vec![sylt(&[
+                (1_000, "Paper"),
+                (1_400, " boats"),
+                (3_000, "\ndrift"),
+                (3_500, " away"),
+            ])],
+        );
+        assert_eq!(
+            found(&path),
+            Some((
+                LyricsSource::Tags,
+                words(&["Paper boats", "drift away"]),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn an_oversized_lrc_file_is_ignored() {
+        let temp = TempDir::new();
+        let path = song(&temp, Vec::new());
+        let big = "[00:01.00]x\n".repeat(banana_core::lyrics::MAX_LYRICS_BYTES / 10);
+        fs::write(temp.path().join("Paper boats.lrc"), big).unwrap();
+        assert_eq!(found(&path), None);
+    }
 }

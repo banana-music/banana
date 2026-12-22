@@ -318,6 +318,21 @@ impl UndoAction {
         }
     }
 
+    /// The songs this step puts back behind the picks: they play before a next round of Repeat all that waits there.
+    pub(crate) fn puts_back(&self) -> Vec<EntryId> {
+        match self {
+            Self::Reinsert { entry, group, .. } if *group != Group::Picks => vec![entry.id],
+            Self::RestoreSelection { lane, tail, .. } => {
+                let rows = lane.0.iter().chain(&tail.0);
+                rows.map(|row| row.entry.id).collect()
+            }
+            Self::RestoreSkipped { lane, tail, .. } => {
+                lane.iter().chain(tail).map(|entry| entry.id).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn apply(self, state: &mut QueueState) -> Option<u32> {
         match self {
             Self::RemoveInserted { entries } => {

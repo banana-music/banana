@@ -1,5 +1,5 @@
 //! The equalizer and loudness choices: what the router accepts, remembers, passes to the
-//! engine, and refuses while a streaming source plays.
+//! engine, and refuses while a streaming source plays or the demo is on.
 
 use super::*;
 use banana_core::ids::EntryId;
@@ -427,12 +427,38 @@ fn crossfade_is_off_until_chosen_and_the_engine_hears_each_change() {
 }
 
 #[test]
-fn crossfade_is_refused_while_a_streaming_song_plays_and_stores_nothing() {
+fn a_crossfade_chosen_while_a_streaming_song_plays_is_saved_and_waits_for_the_next_local_song() {
+    let (mut router, shared) = router();
+    router.apple.active = Some(EntryId::from_raw(1));
+    let answer = set(
+        &mut router,
+        SoundChange {
+            crossfade: Some(true),
+            crossfade_secs: Some(4),
+            normalization: Some(Normalization::Track),
+            ..SoundChange::default()
+        },
+    );
+    assert!(matches!(answer[0], Outbound::Settings(_)));
+    assert!(sound_of(&answer).crossfade);
+    let saved = router.take_prefs_to_save().expect("saved at once").sound;
+    assert_eq!(saved.crossfade_ms(), 4_000);
+    assert_eq!(saved.normalization, Normalization::Track);
+
+    // The Apple song ends; the engine already holds the choice for the local songs that follow.
+    router.apple.active = None;
+    let heard = shared.lock().unwrap().sound.last().copied();
+    assert_eq!(heard, Some(saved));
+}
+
+#[test]
+fn a_change_that_touches_the_equalizer_is_refused_whole_while_a_streaming_song_plays() {
     let (mut router, shared) = router();
     router.soundcloud.active = Some(EntryId::from_raw(1));
     let answer = set(
         &mut router,
         SoundChange {
+            eq_on: Some(true),
             crossfade: Some(true),
             ..SoundChange::default()
         },
