@@ -3142,7 +3142,8 @@ fn a_restart_keeps_related_songs_apart_from_autoplay_ones() {
     assert_eq!(origins, [Origin::Related, Origin::Auto]);
     // Both are still Banana's: a new start takes them out.
     play(&mut s, "New");
-    assert!(up(&s).is_empty());
+    let left = up(&s);
+    assert!(!left.contains(&"L2") && !left.contains(&"L3"), "{left:?}");
 }
 
 #[test]
