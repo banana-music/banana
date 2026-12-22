@@ -2264,9 +2264,10 @@ fn a_queue_change_in_the_last_moment_of_a_song_never_plays_the_old_next_one() {
         "the removed song was heard"
     );
     assert!(out.iter().any(|sample| (sample + 0.25).abs() < 1e-4));
+    // Within two milliseconds: the ramp rises by a step of 1/32768 every three frames.
     let resumed = out[heard..].iter().find(|sample| **sample > 0.01).unwrap();
     assert!(
-        (resumed - last).abs() < 0.02,
+        (resumed - last).abs() < 0.001,
         "the song goes on where it was: {last} then {resumed}"
     );
     let started = PlayerReport::Started {

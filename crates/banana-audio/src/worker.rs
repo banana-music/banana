@@ -445,20 +445,24 @@ impl Worker {
         }
 
         // The same song goes on when only the songs after it changed, or when the engine already moved on to it by itself.
-        let continues = self.current_ready
-            && self.window.is_some()
-            && current.is_some()
-            && self.current == current
-            && match self.spans.front() {
-                Some(span) => Some(span.entry) == current,
-                None => self.pending.front().map(|slot| slot.entry) == current,
-            };
+        let continues = self.goes_on(current);
         // Audio already handed to the output cannot be taken back. It stays while it follows the new order.
         let kept = continues && self.output_follows(&window);
         let mut waiting = Vec::new();
         if kept {
             waiting = self.take_waiting();
         } else {
+            if continues {
+                // The output played on since the last look. It stops first, so the song starts again exactly where it was
+                // heard last.
+                self.controls.playing.store(false, Ordering::Release);
+                let before = self.position_ms;
+                self.observe();
+                if !self.goes_on(current) {
+                    // The song ended in that moment, and the position now belongs to the next one.
+                    self.position_ms = before;
+                }
+            }
             let started = self.spans.front().is_some_and(|span| span.started);
             self.flush();
             if self.output_settings.is_some() && self.current != current {
@@ -522,6 +526,18 @@ impl Worker {
         if self.unavailable && self.current.is_some() {
             self.fail(UnavailableReason::OutputUnavailable);
         }
+    }
+
+    /// Whether `current` is the song this engine is at, ready to go on from here.
+    fn goes_on(&self, current: Option<EntryId>) -> bool {
+        self.current_ready
+            && self.window.is_some()
+            && current.is_some()
+            && self.current == current
+            && match self.spans.front() {
+                Some(span) => Some(span.entry) == current,
+                None => self.pending.front().map(|slot| slot.entry) == current,
+            }
     }
 
     /// Whether some of the song's audio went to the output and has not all been heard.
