@@ -408,6 +408,17 @@ export function scSong(e) {
  return id;
 }
 export const isSc = id => !!(song(id) && song(id).sc);
+/* Songs that left the queue are dropped from the page's song list, the oldest first. The last ones stay for what still shows
+   them, such as the song that is fading out or an open menu; a song that comes back is made again from its queue entry. */
+export const LEFT_KEPT = 100;
+const queued = new Set();
+export function dropLeftSongs(entries) {
+ for (const e of entries) if (e && isSc(e.song)) { queued.delete(e.song); queued.add(e.song); }
+ for (const id of queued) {
+  if (queued.size <= entries.length + LEFT_KEPT) break;
+  queued.delete(id); Lib.songs.delete(id);
+ }
+}
 
 /* The SoundCloud logo, linked. It opens in the browser: the desktop turns a new-window request for a
    SoundCloud page into the default browser and never opens it in Banana. A queue row has no room for the

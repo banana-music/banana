@@ -60,7 +60,10 @@ function writeLine(line) {
 }
 function emit(op, payload, replyTo) {
   const r = proto.encodeEvent(op, payload, replyTo);
-  if (r.ok) return writeLine(r.line);
+  if (r.ok) {
+    if (r.withheld) slog('left out', String(r.withheld), 'item(s) that looked like a credential');
+    return writeLine(r.line);
+  }
   slog('dropped event', op, r.code);
   const keepCode = r.code === 'response-too-large' || r.code === 'response-filtered';
   const fallback = proto.encodeEvent('error', { code: keepCode ? r.code : 'bad-event', message: `event ${op} dropped` }, replyTo);

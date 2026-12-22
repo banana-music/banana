@@ -6,6 +6,8 @@
    other artist are capped, unknown genres simply do not match, and a small library ends cleanly when it runs out. Plays
    come only from the real per-song play-count map: a missing count is zero, never a made-up hash value. */
 
+import {guestCredit} from './artistCredits.js';
+
 export const LOCAL_MIX_LIMIT = 25;
 export const LOCAL_MIX_PER_ARTIST = 4;
 
@@ -23,7 +25,17 @@ const realPlays = (plays, id) => {
  const n = Number(plays[id]);
  return Number.isFinite(n) && n > 0 ? n : 0;
 };
-const artistKey = s => s && typeof s.artistId === 'string' && s.artistId ? 'a:' + s.artistId : 's:' + String(s && s.id || '');
+/* The guest part of a track artist line: "A feat. B" counts as A wherever it appears. */
+const FEATURING = /(?:\s+|\s*[([]\s*)(?:feat\.?|ft\.?|featuring)\s+\S.*$/u;
+/* Who a song counts as, by name, so a performer on a compilation and the same person's own albums are one artist. A guest
+   credit on an artist's own album stays that artist. */
+const artistKeyIn = artists => s => {
+ const main = norm(artists.get(s?.artistId)?.name);
+ const performer = norm(s?.performer);
+ const name = !performer || guestCredit(performer, main) ? main : performer.replace(FEATURING, '');
+ if (name) return 'n:' + name;
+ return typeof s?.artistId === 'string' && s.artistId ? 'a:' + s.artistId : 's:' + String(s?.id || '');
+};
 const shuffleInPlace = (list, rng) => {
  for (let i = list.length - 1; i > 0; i--) {
   const j = Math.floor(Math.max(0, Math.min(0.999999999, Number(rng()) || 0)) * (i + 1));
@@ -33,12 +45,13 @@ const shuffleInPlace = (list, rng) => {
 };
 
 /* Returns song ids with the seed first (unless includeSeed is false), at most max tracks, each artist capped at perArtist.
-   Songs is a Map or array of songs; albums is a Map/array/object keyed by id or albumOf(id); likes is a Set/array;
+   Songs is a Map or array of songs; albums is a Map/array/object keyed by id or albumOf(id); artists likewise holds {name}; likes is a Set/array;
    plays is the real per-song count object; recent is the newest-first recent-play list. */
 export function localMix(seedId, opts = {}) {
  const songs = toMap(opts.songs);
  const seed = songs.get(seedId);
  if (!seed || seed.sc || seed.apple || seed.identity?.addon) return [];
+ const artistKey = artistKeyIn(toMap(opts.artists));
  const albumMap = typeof opts.albumOf === 'function' ? null : toMap(opts.albums);
  const albumOf = typeof opts.albumOf === 'function' ? opts.albumOf : id => (id ? albumMap.get(id) : null);
  const likes = likeSet(opts.likes);
@@ -55,7 +68,7 @@ export function localMix(seedId, opts = {}) {
  const groups = new Map();
  for (const s of songs.values()) {
   if (!s || typeof s.id !== 'string' || s.id === seed.id || s.sc || s.apple || s.identity?.addon) continue;
-  const sameArtist = !!(seed.artistId && s.artistId && s.artistId === seed.artistId);
+  const sameArtist = !!(seed.artistId && s.artistId && artistKey(s) === artistKey(seed));
   const candidateGenre = genreOf(s) || norm(s.genre);
   const sameGenre = !!(seedGenre && candidateGenre === seedGenre);
   // Same artist always leads same genre, which always leads the rest. Within a tier, liked and often-played songs
