@@ -38,7 +38,8 @@ Yellow is too light to read on white. On light backgrounds use the black mark, t
 - `app-icons/png/yellow/icon-yellow-small-square-256.png`: the small cut at 256 px, with square corners. Released builds use it as Discord's corner picture, so it stays. Made from `app-icons/svg/icon-yellow-small.svg` without the rounded corners.
 - `app-icons/png/dark/icon-dark-discord-small-256.png`: Discord's corner picture, the yellow wave on the ink background, small enough that Discord's circle clips no bar. Made from `app-icons/svg/icon-dark-discord-small.svg`.
 - `app-icons/png/dark/icon-dark-discord-cover-512.png`: Discord's large picture for a song without a cover, the same wave at the size of the card preview's tile. Made from `app-icons/svg/icon-dark-discord-cover.svg`.
-- `app-icons/windows/icon-*.ico`: 16 to 256 px in one file.
+- `app-icons/windows/icon-*.ico`: 16 to 256 px in one file. `icon-yellow.ico` uses the small cut up to 48 px, because the taskbar
+  draws it at 24 to 48 px, depending on the screen's scaling.
 - `app-icons/macos/icon-*.icns`: uses Apple's padded icon layout (the tile sits inside a margin).
 - `app-icons/linux/hicolor/`: drop into `/usr/share/icons/hicolor/` or your package's icon folder, named `banana`.
 - `web/`: `favicon.ico`, `favicon.svg`, `favicon-32.png`, `apple-touch-icon.png` (180 px, square, iOS rounds it), `icon-192.png`, `icon-512.png`.

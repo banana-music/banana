@@ -40,7 +40,7 @@ test('a new account generation drops the old pages and refetches; an old page or
   assert.doesNotMatch(view(), /Old album/);
   onBridge({ op: 'appleBrowsePage', payload: { id: oldTracks, provider: 'appleMusic', generation: GEN - 1, view: 'albumTracks', detail: ref('album', 'a1'), collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(1)] } });
   onBridge({ op: 'appleBrowsePage', payload: { id: recent, provider: 'appleMusic', generation: GEN - 1, view: 'recent', collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(4, { track: track(4, { title: 'Other account song' }) })] } });
-  assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext'), [], 'the old Play never starts');
+  assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'startList'), [], 'the old Play never starts');
   assert.doesNotMatch(view(), /Other account song/);
   // A page stamped with another generation than the page holds is never drawn, even for a live request.
   onBridge({ op: 'appleBrowsePage', payload: { id: lastId('recent'), provider: 'appleMusic', generation: GEN + 5, view: 'recent', collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(6, { track: track(6, { title: 'Future account' }) })] } });

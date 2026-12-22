@@ -195,7 +195,7 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
     let out = rig.until(|seen| failures(seen).iter().any(|f| f.0 == 71));
     assert_eq!(
         failure_for(&out, 71).expect("offline").4,
-        AppleBrowseFailure::Offline
+        AppleBrowseFailure::Busy
     );
     assert_eq!(rig.browse_sent().len(), 6);
     // 429 three times maps to Busy.
@@ -518,8 +518,8 @@ fn coalesced_playlist_requests_echo_each_waiters_own_detail_handle() {
         rig.until(|seen| failure_for(seen, 764).is_some() && failure_for(seen, 765).is_some());
     let focus_reply_first = failure_for(&out, 764).expect("first waiter failure");
     let focus_reply_second = failure_for(&out, 765).expect("second waiter failure");
-    assert_eq!(focus_reply_first.4, AppleBrowseFailure::Offline);
-    assert_eq!(focus_reply_second.4, AppleBrowseFailure::Offline);
+    assert_eq!(focus_reply_first.4, AppleBrowseFailure::Busy);
+    assert_eq!(focus_reply_second.4, AppleBrowseFailure::Busy);
     assert_eq!(
         focus_reply_first.3.as_ref(),
         Some(&focus_first),

@@ -71,6 +71,7 @@ pub(super) fn write_message(
         | Outbound::Settings(_)
         | Outbound::PlaylistGenre { .. }
         | Outbound::SettingsSaveFailed
+        | Outbound::ListenerSaved { .. }
         | Outbound::DiscordPreview(_)
         | Outbound::AudioLevels(_)
         | Outbound::Lyrics { .. }
