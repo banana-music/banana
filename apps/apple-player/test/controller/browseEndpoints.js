@@ -31,7 +31,7 @@ test('browseRequest calls MusicKit with only the closed typed endpoints and no c
     [{ shape: 'libraryPlaylistTracks', id: 'p.123', limit: 100, offset: 25 }, '/v1/me/library/playlists/p.123/tracks', { limit: 100, offset: 25 }],
     [{ shape: 'libraryAlbumTracks', id: 'l.abc' }, '/v1/me/library/albums/l.abc/tracks', { limit: 25, offset: 0 }],
     [{ shape: 'libraryArtistAlbums', id: 'r.abc', limit: 100, offset: 25 }, '/v1/me/library/artists/r.abc/albums', { limit: 100, offset: 25 }],
-    [{ shape: 'catalogAlbumTracks', storefront: 'us', id: '1440857781' }, '/v1/catalog/us/albums/1440857781/tracks', { limit: 25, offset: 0 }],
+    [{ shape: 'catalogAlbumTracks', storefront: 'us', id: '1440857781' }, '/v1/catalog/us/albums/1440857781/tracks', { limit: 25, offset: 0, 'meta[albums:tracks]': 'popularity' }],
     [{ shape: 'catalogArtistAlbums', storefront: 'us', id: '1440857781' }, '/v1/catalog/us/artists/1440857781/albums', { limit: 25, offset: 0 }],
     [{ shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc' }, '/v1/catalog/gb/playlists/pl.u-123.abc/tracks', { limit: 25, offset: 0 }],
     [{ shape: 'genres', storefront: 'us' }, '/v1/catalog/us/genres', { limit: 20, offset: 0 }],

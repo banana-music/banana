@@ -170,8 +170,8 @@ export const ERROR_TOASTS = {
 };
 
 /* Local-only controls: Apple Music plays through its own player, so these settings do not apply to its songs.
-   The equalizer, normalization and crossfade are not listed: logic/sound.js locks them for Apple Music and SoundCloud with their own sentence. */
-export const LOCAL_ONLY_KEYS = ['gapless', 'outputDevice', 'exclusive', 'sampleRate', 'bitDepth', 'resampler'];
+   The equalizer is not listed: logic/sound.js locks it with its own sentence. Normalization, crossfade and gapless stay open there. */
+export const LOCAL_ONLY_KEYS = ['outputDevice', 'exclusive', 'sampleRate', 'bitDepth', 'resampler'];
 export const APPLE_LOCK_NOTE = 'Not used for Apple Music.';
 
 /* The Settings card for one status: the line, an optional calm note, and at most two buttons.

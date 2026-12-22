@@ -2,6 +2,7 @@ import {artPath} from '../logic/clean.js';
 import {fallbackCover, parseColor} from '../logic/color.js';
 import {album, song} from '../state.js';
 import {esc} from './dom.js';
+import {motionReduced} from '../motion.js';
 
 /* ---------- Cover art ---------- */
 export function coverSvg(c, opts = {}) {
@@ -82,6 +83,16 @@ export function hiImgHtml(hi, shown) {
  const path = artPath(hi);
  return path && !brokenArt.has(path) ? '<img class="hi' + (shown ? ' in' : '') + '" alt="" aria-hidden="true" src="' + esc(path) + '">' : '';
 }
+/* A cover that comes after its search result is on screen fades in: what was drawn before lies on top and fades away. */
+const FADE_MS = 400;
+export function fadeCover(el, old) {
+ if (!old || typeof old.cloneNode !== 'function' || !el?.closest?.('#view .find') || motionReduced()) return;
+ const over = old.cloneNode(true);
+ over.removeAttribute('data-art');
+ over.classList.add('under');
+ el.append(over);
+ setTimeout(() => over.remove(), FADE_MS);
+}
 export const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo} : {cover: fallbackCover('?')};
 
 /* Dominant colour: demo covers carry their palette; real artwork is sampled once */
@@ -92,13 +103,17 @@ export function coverTint(src) {
  const c = src.cover; if (!c) return null;
  return c[0] === 'avatar' ? c[1] : c[1];
 }
+/* Covers whose lower quarter is nearly white: a tall card shades those white with dark words, not grey with white ones. */
+export const paleCovers = new Set();
 export function sampleImage(img) {
  const url = img.getAttribute('src');
  if (!url || tintCache.has(url)) return;
  try {
   const cv = document.createElement('canvas'); cv.width = cv.height = 24;
   const g = cv.getContext('2d', {willReadFrequently: true}); g.drawImage(img, 0, 0, 24, 24);
-  const d = g.getImageData(0, 0, 24, 24).data; let r = 0, gg = 0, b = 0, w = 0;
+  const d = g.getImageData(0, 0, 24, 24).data; let r = 0, gg = 0, b = 0, w = 0, low = 0;
+  for (let i = 24 * 18 * 4; i < d.length; i += 4) low += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+  if (low / (24 * 6) > 200) paleCovers.add(url);
   for (let i = 0; i < d.length; i += 4) {
    const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
    const wt = 0.15 + (mx - mn) / 255 * (mx > 24 && mn < 236 ? 1 : 0.1);

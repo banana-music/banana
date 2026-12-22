@@ -1,99 +1,224 @@
-//! The mini player's native window handling. The page asks for it with the local `windowMode` op (bridge.rs); this module
-//! shrinks the one window into a compact player, keeps it above other windows when asked, and puts the normal window back
-//! exactly as it was. Playback is never touched: the page stays loaded in the same web view.
+//! The mini player has a separate window that hosts the existing page while it is open.
+use std::path::Path;
+
+use banana_store::{FileBackend, PrefsBackend};
+use banana_win32::window_chrome;
+use serde::{Deserialize, Serialize};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition},
-    window::Window,
+    event_loop::EventLoopWindowTarget,
+    platform::windows::WindowExtWindows,
+    window::{Window, WindowBuilder},
 };
+use wry::{WebView, WebViewExtWindows};
 
-/// The mini player's inner size, its smallest size, and the normal window's smallest size (the same 720 by 560 the window is
-/// built with). All logical pixels.
-pub const MINI_SIZE: (f64, f64) = (380.0, 176.0);
-pub const MINI_MIN: (f64, f64) = (300.0, 140.0);
-pub const NORMAL_MIN: (f64, f64) = (720.0, 560.0);
-/// The gap the mini player keeps from the usable screen's right and bottom edges the first time it opens.
-pub const MINI_MARGIN: (f64, f64) = (24.0, 24.0);
+use crate::app_icon;
 
-/// What leaving the mini player puts back.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NormalWindow {
-    /// Logical, so a restore on a screen with another scale factor comes back the same size on screen.
-    pub size: LogicalSize<f64>,
-    pub position: Option<PhysicalPosition<i32>>,
-    pub maximized: bool,
+const MINI_SIZE: (f64, f64) = (380.0, 176.0);
+const MINI_MIN: (f64, f64) = (300.0, 140.0);
+const MINI_MARGIN: f64 = 24.0;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+struct Geometry {
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
 }
 
-/// The state the mini player keeps between calls.
-#[derive(Debug, Default)]
+impl Geometry {
+    fn read(window: &Window) -> Option<Self> {
+        if window.is_minimized() {
+            return None;
+        }
+        let position = window.outer_position().ok()?;
+        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+        let value = Self {
+            x: position.x,
+            y: position.y,
+            width: size.width,
+            height: size.height,
+        };
+        value.valid().then_some(value)
+    }
+
+    fn valid(&self) -> bool {
+        (MINI_MIN.0..=8192.0).contains(&self.width) && (MINI_MIN.1..=8192.0).contains(&self.height)
+    }
+}
+
+#[derive(Debug)]
 pub struct WindowModes {
-    /// The window as it was before the mini player shrank it; `Some` while the mini player is on.
-    normal: Option<NormalWindow>,
-    /// Where the mini player last sat, so it comes back to the same spot.
-    mini_at: Option<PhysicalPosition<i32>>,
+    mini: Option<Window>,
+    active: bool,
+    file: FileBackend,
+    saved: Option<Geometry>,
 }
 
 impl WindowModes {
-    pub fn is_mini(&self) -> bool {
-        self.normal.is_some()
+    pub fn new(app_dir: &Path) -> Self {
+        let file = FileBackend::with_max_bytes(app_dir.join("mini-window.json"), 512);
+        let saved = file
+            .read()
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Geometry>(&bytes).ok())
+            .filter(Geometry::valid);
+        Self {
+            mini: None,
+            active: false,
+            file,
+            saved,
+        }
     }
 
-    /// Moves the window into the mini player (`mini`, always on top when `on_top`), or puts the normal window back (size,
-    /// place and maximized state). Asking again for the mode it is already in only updates the pin.
-    pub fn apply(&mut self, window: &Window, mini: bool, on_top: bool) {
-        if mini {
-            if self.normal.is_none() {
-                // Take the window out of the maximized state first: the size to come back to is the restored one.
-                let maximized = window.is_maximized();
-                if maximized {
-                    window.set_maximized(false);
-                }
-                self.normal = Some(NormalWindow {
-                    size: window.inner_size().to_logical(window.scale_factor()),
-                    position: window.outer_position().ok(),
-                    maximized,
-                });
-                // The smallest size goes down before the size does, so the window can reach the mini size.
-                window.set_min_inner_size(Some(LogicalSize::new(MINI_MIN.0, MINI_MIN.1)));
-                window.set_inner_size(LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1));
-                if let Some(at) = self.mini_at.or_else(|| corner(window)) {
-                    window.set_outer_position(at);
-                }
+    pub fn active_window<'a>(&'a self, main: &'a Window) -> &'a Window {
+        if self.active
+            && let Some(window) = &self.mini
+        {
+            return window;
+        }
+        main
+    }
+
+    pub fn mini(&self) -> Option<&Window> {
+        self.mini.as_ref()
+    }
+
+    pub fn is_mini(&self) -> bool {
+        self.active
+    }
+
+    pub fn ensure_mini<T: 'static>(
+        &mut self,
+        target: &EventLoopWindowTarget<T>,
+        main: &Window,
+        light: bool,
+    ) -> Result<(), &'static str> {
+        if self.mini.is_some() {
+            return Ok(());
+        }
+        let theme = window_chrome::for_theme(light);
+        let mut builder = WindowBuilder::new()
+            .with_title("Banana Mini Player")
+            .with_min_inner_size(LogicalSize::new(MINI_MIN.0, MINI_MIN.1))
+            .with_inner_size(LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1))
+            .with_maximizable(false)
+            .with_visible(false)
+            .with_background_color(theme.background);
+        let work_area = banana_win32::work_area::of_window(main);
+        if let Some(saved) = self.saved {
+            builder = builder
+                .with_position(PhysicalPosition::new(saved.x, saved.y))
+                .with_inner_size(LogicalSize::new(saved.width, saved.height));
+        } else if let Some((left, top, _, _)) = work_area {
+            builder = builder.with_position(PhysicalPosition::new(left, top));
+        }
+        let window = builder.build(target).map_err(|_| "create mini window")?;
+        window_chrome::apply(&window, light);
+        app_icon::apply(&window, window.scale_factor());
+        if let Some((left, top, right, bottom)) = banana_win32::work_area::of_window(&window) {
+            let size = window.outer_size();
+            let right_edge = right.saturating_sub(size.width as i32).max(left);
+            let bottom_edge = bottom.saturating_sub(size.height as i32).max(top);
+            let margin = (MINI_MARGIN * window.scale_factor()) as i32;
+            let at = self.saved.map_or_else(
+                || {
+                    PhysicalPosition::new(
+                        (right_edge - margin).max(left),
+                        (bottom_edge - margin).max(top),
+                    )
+                },
+                |saved| {
+                    PhysicalPosition::new(
+                        saved.x.clamp(left, right_edge),
+                        saved.y.clamp(top, bottom_edge),
+                    )
+                },
+            );
+            window.set_outer_position(at);
+        }
+        self.mini = Some(window);
+        Ok(())
+    }
+
+    /// Move the existing WebView between windows. A failed move leaves its former parent visible.
+    pub fn apply(
+        &mut self,
+        main: &Window,
+        webview: &WebView,
+        mini: bool,
+        on_top: bool,
+        show: bool,
+    ) -> Result<(), &'static str> {
+        if self.active != mini {
+            let compact = self.mini.as_ref().ok_or("missing mini window")?;
+            let (old, new) = if mini {
+                (main, compact)
+            } else {
+                (compact, main)
+            };
+            webview
+                .reparent(new.hwnd())
+                .map_err(|_| "move mini web view")?;
+            self.active = mini;
+            if mini {
+                new.set_always_on_top(on_top);
             }
+            if show {
+                new.set_visible(true);
+                new.set_minimized(false);
+                new.set_focus();
+            }
+            old.set_visible(false);
+            if !mini {
+                old.set_always_on_top(false);
+                self.remember();
+            }
+        } else if mini && let Some(window) = &self.mini {
             window.set_always_on_top(on_top);
-        } else if let Some(normal) = self.normal.take() {
-            self.mini_at = window.outer_position().ok();
-            window.set_always_on_top(false);
-            // The smallest size goes back up first, then the old size, place and state.
-            window.set_min_inner_size(Some(LogicalSize::new(NORMAL_MIN.0, NORMAL_MIN.1)));
-            window.set_inner_size(normal.size);
-            if let Some(at) = normal.position {
-                window.set_outer_position(at);
-            }
-            if normal.maximized {
-                window.set_maximized(true);
-            }
+        }
+        Ok(())
+    }
+
+    pub fn remember(&mut self) {
+        let Some(geometry) = self.mini.as_ref().and_then(Geometry::read) else {
+            return;
+        };
+        if self.saved != Some(geometry)
+            && let Ok(bytes) = serde_json::to_vec(&geometry)
+            && self.file.write_atomic(&bytes).is_ok()
+        {
+            self.saved = Some(geometry);
         }
     }
 }
 
-/// The bottom right corner of the usable screen (the work area, clear of a taskbar on any side), for the mini player's first
-/// place. Without a work area it falls back to the whole monitor.
-fn corner(window: &Window) -> Option<PhysicalPosition<i32>> {
-    let (left, top, right, bottom) = match banana_win32::work_area::of_window(window) {
-        Some(area) => area,
-        None => {
-            let monitor = window.current_monitor()?;
-            let (at, size) = (monitor.position(), monitor.size());
-            (
-                at.x,
-                at.y,
-                at.x + i32::try_from(size.width).ok()?,
-                at.y + i32::try_from(size.height).ok()?,
-            )
-        }
-    };
-    let (size, scale) = (window.outer_size(), window.scale_factor());
-    let x = right - i32::try_from(size.width).ok()? - (MINI_MARGIN.0 * scale) as i32;
-    let y = bottom - i32::try_from(size.height).ok()? - (MINI_MARGIN.1 * scale) as i32;
-    Some(PhysicalPosition::new(x.max(left), y.max(top)))
+#[cfg(test)]
+mod tests {
+    use super::Geometry;
+
+    #[test]
+    fn remembers_geometry_on_monitors_left_of_the_primary_display() {
+        let geometry: Geometry =
+            serde_json::from_str(r#"{"x":-1800,"y":100,"width":410.0,"height":186.0}"#).unwrap();
+        assert!(geometry.valid());
+        let saved = serde_json::to_vec(&geometry).unwrap();
+        let restored: Geometry = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(geometry, restored);
+    }
+
+    #[test]
+    fn rejects_geometries_outside_the_supported_size_range() {
+        let mut geometry = Geometry {
+            x: 0,
+            y: 0,
+            width: 290.0,
+            height: 140.0,
+        };
+        assert!(!geometry.valid());
+        geometry.width = 380.0;
+        geometry.height = 9000.0;
+        assert!(!geometry.valid());
+    }
 }

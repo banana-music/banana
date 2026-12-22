@@ -56,6 +56,10 @@ impl<P: HelperPort> Worker<P> {
         self.browse.detail_refs.clear();
         self.browse.artist_ref_pages.clear();
         self.browse.targets.clear();
+        self.browse.editable.clear();
+        self.browse.deletable.clear();
+        self.browse.edits.clear();
+        self.browse.made = None;
         self.browse.active_ids.clear();
         self.browse.total_bytes = 0;
         jobs
@@ -413,7 +417,12 @@ impl<P: HelperPort> Worker<P> {
             return;
         }
 
-        if request.refresh {
+        let stale = self
+            .browse
+            .collections
+            .get(&key)
+            .is_some_and(|collection| collection.stale);
+        if request.refresh || stale {
             if self.coalesce_browse(
                 id,
                 &key,
@@ -428,6 +437,7 @@ impl<P: HelperPort> Worker<P> {
                 return;
             }
             if let Some(collection) = self.browse.collections.get(&key)
+                && !stale
                 && collection
                     .last_refresh_at
                     .is_some_and(|at| now.saturating_sub(at) < self.browse.policy.refresh_cooldown)

@@ -129,6 +129,7 @@ test('the CSS: the board\'s drift, breath, glow and bars, only transform and fil
  }
  assert.match(frames('fsBreathe'), /50%\{filter:brightness\(1\.06\)\}/);
  assert.match(frames('fsBar'), /from\{transform:scaleY\(\.45\)\}to\{transform:scaleY\(\.9\)\}/);
+ assert.match(flat, /\.fs-old\{position:absolute;inset:0\}/, 'the old picture of a crossfade lies inside the copy');
  assert.match(flat, /\.fs-copy\.c1\{left:-20%;top:-30%;width:90%;filter:blur\(90px\) saturate\(1\.5\);opacity:\.8;animation:fsDrift1 46s ease-in-out infinite alternate\}/);
  assert.match(flat, /\.fs-copy\.c2\{right:-25%;top:-10%;width:85%;filter:blur\(100px\) saturate\(1\.5\);opacity:\.7;transform:rotate\(180deg\) scale\(1\.1\);animation:fsDrift2 58s ease-in-out infinite alternate\}/);
  assert.match(flat, /\.fs-copy\.c3\{left:10%;bottom:-60%;width:100%;filter:blur\(110px\) saturate\(1\.4\);opacity:\.6;transform:rotate\(90deg\);animation:fsDrift3 38s ease-in-out infinite alternate\}/);

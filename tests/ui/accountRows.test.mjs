@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 
-const env = installEnv();
+const env = installEnv({retried: true});
 // The menu places itself in the window.
 globalThis.innerWidth = 1000;
 globalThis.innerHeight = 800;
@@ -308,7 +308,9 @@ test('Install that ends with a problem says what happened and can be tried again
   downloadFailed: 'Couldn&#39;t download. Check your connection and try again.',
   badSignature: 'Couldn&#39;t verify the download. Nothing was installed.',
   badPackage: 'The download was incomplete. Nothing was installed.',
-  newerSchema: 'Needs a newer version of Banana.'
+  newerSchema: 'Needs a newer version of Banana.',
+  tooOld: 'This release is too old to install. Nothing was installed.',
+  oldDataNotRemoved: 'Data from the last install is still in use. Try again, or restart your PC first.'
  };
  for (const [problem, text] of Object.entries(texts)) {
   const row = rowOf(show([spotify({state: 'available', problem})]), SP);
@@ -322,6 +324,10 @@ test('a failed update of an add-on that still works is told on its own line', ()
  const row = rowOf(show([soundcloud({problem: 'downloadFailed'})]), SC);
  assert.equal(statusOf(row), 'Installed');
  assert.match(row, /class="ld addonproblem" role="status">Couldn&#39;t download\./);
+ // A republished old release is refused with a plain reason on the add-on that keeps working.
+ const old = rowOf(show([soundcloud({problem: 'tooOld'})]), SC);
+ assert.equal(statusOf(old), 'Installed');
+ assert.match(old, /class="ld addonproblem" role="status">This release is too old to install\. Nothing was installed\./);
 });
 
 test('an add-on that cannot be loaded gets Reinstall when it is official', () => {

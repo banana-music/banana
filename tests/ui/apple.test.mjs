@@ -9,13 +9,16 @@ import { installEnv, localLibrary } from './env.mjs';
 globalThis.innerHeight = 1080;
 const env = installEnv();
 const { LIB, SET, onBridge } = await import('../../ui/js/host.js');
+// The fake host never answers the first library and settings requests, so mark both as already received;
+// host messages must not add catch-up requests to the calls these tests check.
+LIB.got = true; SET.got = true;
 const { S, H, Lib, song, metaOf, position, store } = await import('../../ui/js/state.js');
 const apple = await import('../../ui/js/apple.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
 const words = await import('../../ui/js/logic/appleText.js');
 const { REASONS: QUEUE_REASON_TEXT, reasonShort, reasonText } = await import('../../ui/js/logic/availability.js');
 const { ENGINE_LOCKS, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
-const { SOUND_NOTES, CROSSFADE_NOTES } = await import('../../ui/js/logic/sound.js');
+const { SOUND_NOTES, NEXT_SONG_NOTE } = await import('../../ui/js/logic/sound.js');
 const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settings.js');
 const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
@@ -312,7 +315,10 @@ test('without a connected account the search shows one line that opens Settings,
     status(state, extra);
     const html = viewSearch('hello');
     const box = section(html);
-    assert.equal(box, '<section class="sec" aria-label="Apple Music"><p class="scmsg">Apple Music isn&#39;t connected. <button class="textlink" data-act="appleSettings">Open Settings</button></p></section>', state);
+    // A player still starting has not said whether anybody is signed in.
+    assert.equal(box, state === 'starting' || state === 'recovering'
+      ? '<section class="sec" aria-label="Apple Music"><p class="scmsg" role="status">Starting Apple Music…</p></section>'
+      : '<section class="sec" aria-label="Apple Music"><p class="scmsg">Apple Music isn&#39;t connected. <button class="textlink" data-act="appleSettings">Open Settings</button></p></section>', state);
     assert.doesNotMatch(box, /Searching|<table|spinner|aria-busy/, state);
   }
   env.take();
@@ -334,7 +340,7 @@ test('a connected account searches Apple Music with the query, and the section f
   assert.equal((html.match(/<tr tabindex="0"/g) || []).length, 2);
   assert.ok(html.includes('First') && html.includes('Second'));
   assert.equal((html.match(/<button class="heart "/g) || []).length, 2, 'each Apple search row has a heart');
-  assert.match(html, /<button class="heart " data-act="like" data-id="x\d+" data-like-key="apple:11" aria-pressed="false" aria-label="Like First in Banana">/, 'Apple search hearts are clearly Banana local likes');
+  assert.match(html, /<button class="heart " data-act="like" data-id="x\d+" data-like-key="apple:11" aria-pressed="false" aria-label="Like First in Banana and on Apple Music">/, 'Apple search hearts say where the like goes');
   assert.doesNotMatch(html, /Searching/, 'the spinner line is gone');
   // The rows queue what the host sent, through the existing path.
   const id = [...Lib.songs.values()].find(s => s.title === 'First').id;
@@ -916,7 +922,7 @@ test('leaving the connected status drops the search, and a search typed earlier 
   assert.match(section(viewSearch('dropped')), /Shown/);
   status('starting');
   assert.doesNotMatch(section(viewSearch('dropped')), /Shown|<table/);
-  assert.match(section(viewSearch('dropped')), /isn&#39;t connected/);
+  assert.match(section(viewSearch('dropped')), /Starting Apple Music/);
   status('connected');
   assert.doesNotMatch(section(viewSearch('dropped')), /Shown/, 'old results do not come back');
   setRoute({ name: 'search', q: 'typed early' });
@@ -1172,16 +1178,13 @@ test('local-only controls are locked while an Apple item plays, with the existin
     assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
   }
   assert.ok(audio.includes(esc(words.APPLE_LOCK_NOTE)));
-  // The equalizer and normalization are locked too, with their own sentence about Apple Music.
-  for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization', 'crossfade', 'crossfadeSec']) {
+  // The equalizer is locked too, with its own sentence about Apple Music.
+  for (const key of ['eq', 'eqPreset', 'eqBands']) {
     assert.ok(lockOf(key), key + ' is locked');
     assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
   }
   assert.equal(lockOf('eq').note, SOUND_NOTES.apple);
-  assert.equal(lockOf('normalization').note, SOUND_NOTES.apple);
-  assert.equal(lockOf('crossfade').note, CROSSFADE_NOTES.apple);
   assert.ok(audio.includes(esc(SOUND_NOTES.apple)));
-  assert.ok(audio.includes(esc(CROSSFADE_NOTES.apple)));
   assert.equal(lockOf('eq').value, false, 'the value shown is the real one');
   assert.deepEqual(words.LOCAL_ONLY_KEYS.filter(k => !(k in ENGINE_LOCKS)), [], 'every local-only key is one the engine already locks');
   // Keys that are not local-only are left alone.
@@ -1205,9 +1208,9 @@ test('an open Settings window follows the song: it locks when an Apple item star
   dialog.open = true;
   dialog.innerHTML = 'stale';
   snapshot(entry(92, '871'));
-  assert.ok(dialog.innerHTML.includes(esc(words.APPLE_LOCK_NOTE)), 'the open window was redrawn locked');
+  assert.ok(dialog.innerHTML.includes(esc(NEXT_SONG_NOTE)), 'the open window was redrawn for the Apple song');
   snapshot({ entry: { id: 93, track: { identity: { local: 'l.' + '2'.repeat(32) }, title: 'Local', artist: 'x', album: null, durationMs: 1000 } }, availability: { state: 'confirmed' } });
-  assert.ok(!dialog.innerHTML.includes(esc(words.APPLE_LOCK_NOTE)), 'and unlocked again');
+  assert.ok(!dialog.innerHTML.includes(esc(NEXT_SONG_NOTE)), 'and back to normal');
   dialog.open = false;
 });
 
@@ -1224,8 +1227,8 @@ test('Apple song rows use shared context menus and the Banana local like path in
 // ---------- the contract module and the strings ----------
 
 test('the contract module holds the message names, fields and enum values the host agreed', () => {
-  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss' });
-  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState' });
+  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss' });
+  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState' });
   assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
   assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);
@@ -1277,4 +1280,25 @@ test('leaving the page ends the waiting timers, so a test run does not hang on t
   assert.equal(apple.AP.pending.size, 0);
   assert.equal(apple.AP.cache.size, 0);
   assert.equal(apple.AP.waiting, null);
+});
+
+// ---------- the Accounts row before the player has answered ----------
+
+const appleRow = () => sectionHtml('accounts').split('<div class="srow').find(row => row.includes('>Apple Music<')) || '';
+
+test('the Accounts row offers Connect only once the player says nobody is signed in', () => {
+  for (const state of ['starting', 'recovering']) {
+    status(state);
+    assert.match(appleRow(), /Starting Apple Music/);
+    assert.doesNotMatch(appleRow(), /Not connected|accountConnect/);
+  }
+  // A player that does not start says so on the row, and its card keeps Retry.
+  status('unavailable', { reason: 'helperFailing' });
+  assert.match(appleRow(), /available right now/);
+  assert.doesNotMatch(appleRow(), /Starting|accountConnect/);
+  assert.match(card(), /data-act="appleRetry"/);
+  status('signedOut', { click: 7 });
+  assert.match(appleRow(), /Not connected[^]*data-act="accountConnect" data-service="apple">Connect/);
+  status('connected');
+  assert.match(appleRow(), /Connected[^]*data-act="accountDisconnect"/);
 });

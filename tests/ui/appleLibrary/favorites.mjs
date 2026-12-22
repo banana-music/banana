@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { eachSong } from '../env.mjs';
 import {
   env, song, AB, browseAct, SIDEBAR, router, setRoute, backStack, renderView, viewLiked, localLikedIds,
   view, sentLog, browses, lastId, ALL, status, songRow, page, failed, el, tableOf, titlesOf,
@@ -73,8 +74,8 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  // Apple group Play queues only playable favorites, through the Apple queue path, in order.
  env.take();
  browseAct('appleListPlay', el(/data-act="appleListPlay" data-ai="(a\d+)"/.exec(applePart)[1]));
- let calls = env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext');
- assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c41'], ['playNext', 'c43'], ['playNext', 'c41']], 'only playable favorites go, repeat kept');
+ let calls = eachSong(env.take().filter(c => c[0] === 'startList'));
+ assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['startList', 'c41'], ['startList', 'c41'], ['startList', 'c43']], 'only playable favorites go, repeat kept');
  // The Apple filter page mirrors the same rows with a header action and count.
  setRoute({ name: 'liked', filter: 'apple' });
  renderView({ keepFocus: true });
