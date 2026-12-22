@@ -5,8 +5,9 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, S, loadLibrary, metaOf, songFromMeta} from './state.js';
+import {H, S, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
+import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
@@ -19,6 +20,7 @@ import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from '
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
+import {onApplePlaylistGenreKey} from './browse/responses.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
 import {onArtBindings, onArtPage, onArtState} from './ui/artRegistry.js';
@@ -38,9 +40,13 @@ export const live = typeof window.banana === 'object' && window.banana !== null 
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
    commands that start a song count, the same ones the host counts. */
 const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
-export const songStarts = {n: 0};
+// `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
+const NEW_CHOICES = new Set(['playNow', 'startCollection']);
+export const songStarts = {n: 0, chosen: 0};
 export function send(op, payload) {
- if (SONG_STARTS.has(op) || (op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead')) songStarts.n++;
+ const instead = op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead';
+ if (SONG_STARTS.has(op) || instead) songStarts.n++;
+ if (NEW_CHOICES.has(op) || instead) songStarts.chosen++;
  try { const f = window.banana[op]; if (typeof f !== 'function') return null; return payload === undefined ? f.call(window.banana) : f.call(window.banana, payload); }
  catch { console.warn('banana bridge: ' + op + ' failed'); return null; }
 }
@@ -157,6 +163,7 @@ export function onBridge(m) {
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
+   case 'playlistGenre': onPlaylistGenre(m.payload); break;
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
@@ -204,6 +211,7 @@ export function onBridge(m) {
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;
    case WIRE.out.browseState: onAppleBrowseState(m.payload); break;
+   case WIRE.out.playlistGenreKey: onApplePlaylistGenreKey(m.payload); break;
    case WIRE.out.browsePage: onAppleBrowsePage(m.payload); break;
    case WIRE.out.browseFailed: onAppleBrowseFailed(m.payload); break;
    case WIRE.out.browseMeta: onAppleBrowseMeta(m.payload); break;
@@ -221,4 +229,7 @@ export function onBridge(m) {
 
 export const hasOp = op => live && typeof window.banana[op] === 'function';
 // Host messages reach the page through here only.
-export function connectHost() { window.banana.onMessage(onBridge); }
+export function connectHost() {
+ if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();
+ window.banana.onMessage(onBridge);
+}

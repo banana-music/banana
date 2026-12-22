@@ -62,6 +62,8 @@ pub struct LibAlbum {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibSong {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre_names: Vec<PlainText>,
     pub id: String,
     pub title: PlainText,
     pub artist_id: String,

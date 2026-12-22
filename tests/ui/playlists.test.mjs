@@ -649,7 +649,7 @@ test('single-service and mixed playlist pages show the right chips, songs, foote
  assert.doesNotMatch(html, /data-act="addSongs"/);
 
  html = viewPlaylist('pl.everything-i-love');
- assert.match(html, /<div class="chips"><span class="chip">Mixed<\/span><span class="chip">8 songs<\/span><span class="chip">37 min<\/span><\/div>/);
+ assert.match(html, /<div class="chips"><span class="chip">Mixed<\/span><span class="chip">8 songs<\/span><span class="chip">37 min<\/span><button[^>]*class="chip plgenrechip"[^>]*>[\s\S]*?What's the Genre\?<\/button><\/div>/);
  assert.ok(html.endsWith('<div class="albfoot plfoot">Made in Banana ' + DOT + ' songs from Apple Music, Spotify and SoundCloud</div>'));
  assert.match(html, /<p class="plnote">Adding songs to mixed playlists is coming in a later update\.<\/p>/);
  assert.doesNotMatch(html, /data-act="addSongs"|addSongsNote/);
