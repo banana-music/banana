@@ -634,6 +634,12 @@ pub enum Outbound {
     /// not hear).
     AudioLevels(Option<banana_core::sound::AudioLevels>),
     Snapshot(banana_core::session::QueueSnapshot),
+    /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
+    /// while the seek bar is dragged.
+    Position {
+        entry: banana_core::ids::EntryId,
+        position_ms: u32,
+    },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
     SearchResults {

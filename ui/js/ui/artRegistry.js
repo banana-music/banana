@@ -3,7 +3,7 @@ import {send} from '../host.js';
 import {WIRE, cleanArtBindings, cleanArtPage, cleanArtState} from '../logic/appleWire.js';
 import {artPath} from '../logic/clean.js';
 import {fsOpen, fsQueueOpen} from '../player/fullscreen.js';
-import {UP_NEXT_CAP, npShown, onPlayerChange, upRowHtml, upShown} from '../player/nowplaying.js';
+import {UP_NEXT_CAP, npShown, onPlayerChange, upMoreHtml, upRowHtml, upShown} from '../player/nowplaying.js';
 import {AP, setThumb} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
@@ -305,7 +305,7 @@ function grow(list) {
  if (count >= S.up.length || count < UP_NEXT_CAP || list.classList.contains('drag-on')) return;
  if (list.scrollTop + 2 * list.clientHeight < list.scrollHeight) return;
  const more = S.up.slice(count, count + UP_NEXT_CAP);
- list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join(''));
+ list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join('') + upMoreHtml(count + more.length));
  upShown[which] = count + more.length;
  paintQueue();
 }

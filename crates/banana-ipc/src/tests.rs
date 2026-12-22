@@ -3831,6 +3831,18 @@ fn addons_and_provider_results_have_stable_wire_names() {
 }
 
 #[test]
+fn a_position_message_is_small_and_names_its_song() {
+    let position = Outbound::Position {
+        entry: banana_core::ids::EntryId::from_raw(7),
+        position_ms: 61_250,
+    };
+    assert_eq!(
+        serde_json::to_value(&position).unwrap(),
+        json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
+    );
+}
+
+#[test]
 fn sleep_at_takes_a_time_or_null_and_nothing_else() {
     let decoded = |payload| decode(&input(&envelope("ui", "sleepAt", payload)), Sender::Ui);
     for (payload, wanted) in [
