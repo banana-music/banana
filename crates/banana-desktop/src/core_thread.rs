@@ -1049,6 +1049,8 @@ fn run(
     };
     let mut last_discord_on = false;
     let mut preview = DiscordPreview::default();
+    // The worker that reads a bigger SoundCloud cover, while there is one.
+    let mut cover_reader: Option<thread::JoinHandle<()>> = None;
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
@@ -1487,12 +1489,16 @@ fn run(
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
             break;
         }
+        // One cover at a time: songs skipped while it is read are passed over, and the one playing after it is asked for.
         if let Some((art, tx)) = &soundcloud
+            && cover_reader
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
             && let Some(permalink) = router.take_soundcloud_cover(|path| art.holds(path))
         {
             let (art, tx) = (Arc::clone(art), tx.clone());
             // Without it the song keeps the cover from the list.
-            let _ = thread::Builder::new()
+            cover_reader = thread::Builder::new()
                 .name("banana-soundcloud-cover".into())
                 .spawn(move || {
                     let http = HttpOEmbed::new();
@@ -1503,7 +1509,8 @@ fn run(
                     if let Some(path) = path {
                         let _ = tx.send(CoreMsg::SoundCloudCover { permalink, path });
                     }
-                });
+                })
+                .ok();
         }
         router.sync_queue_art();
         if let Some(request) = router.take_lyrics_request() {
