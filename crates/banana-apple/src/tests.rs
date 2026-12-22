@@ -869,13 +869,13 @@ fn backoff_doubles_and_gives_up_after_the_restart_limit() {
         x,
         Action::Status(Status::Unavailable(UnavailableReason::HelperFailing))
     )));
-    assert_eq!(m.next_deadline(now), None);
+    assert_eq!(m.next_deadline(now), Some(now + secs(30)));
     assert!(
-        !spawns(&m.step(now + secs(100), Input::Tick)),
-        "no respawn without a retry"
+        !spawns(&m.step(now + secs(29), Input::Tick)),
+        "no quick respawn without a retry"
     );
     // The user retries: counters reset.
-    assert!(spawns(&m.step(now + secs(101), Input::Retry)));
+    assert!(spawns(&m.step(now + secs(29), Input::Retry)));
     assert_eq!(m.restarts(), 0);
 }
 
@@ -1065,7 +1065,7 @@ fn after_three_page_recreations_the_process_is_restarted() {
 }
 
 #[test]
-fn token_and_configure_failures_are_final_until_retry() {
+fn a_token_failure_is_tried_again_and_a_configure_failure_is_final_until_retry() {
     let mut m = Machine::new(Policy::default());
     m.step(T0, Input::Start);
     m.step(T0, Input::Spawned);
@@ -1078,7 +1078,8 @@ fn token_and_configure_failures_are_final_until_retry() {
                 Action::Status(Status::Unavailable(UnavailableReason::TokenFailed))
             ))
     );
-    assert!(!spawns(&m.step(secs(100), Input::Tick)));
+    assert!(!spawns(&m.step(secs(30), Input::Tick)));
+    assert!(spawns(&m.step(secs(31), Input::Tick)));
 
     let mut m = Machine::new(Policy::default());
     m.step(T0, Input::Start);
@@ -1104,7 +1105,9 @@ fn token_and_configure_failures_are_final_until_retry() {
                 Action::Status(Status::Unavailable(UnavailableReason::ConfigureFailed))
             ))
     );
-    assert!(spawns(&m.step(secs(3), Input::Retry)));
+    assert_eq!(m.next_deadline(secs(2)), None);
+    assert!(!spawns(&m.step(secs(10_000), Input::Tick)));
+    assert!(spawns(&m.step(secs(10_001), Input::Retry)));
 }
 
 #[test]
@@ -3911,4 +3914,81 @@ fn a_helper_that_ends_by_itself_with_code_zero_is_still_recorded() {
         ]
     );
     handle.shutdown();
+}
+
+/// Fails every start of the helper from `now` until the machine gives up. Returns when that was.
+fn fail_until_unavailable(m: &mut Machine, mut now: Duration) -> Duration {
+    loop {
+        m.step(now, Input::Spawned);
+        let a = m.step(now, Input::Exited(Some(1)));
+        if has(&a, |x| matches!(x, Action::Status(Status::Unavailable(_)))) {
+            return now;
+        }
+        now = m.next_deadline(now).expect("backoff");
+        assert!(spawns(&m.step(now, Input::Tick)));
+    }
+}
+
+/// No network when Banana starts: MusicKit's script does not load and the helper fails every time. Apple Music comes back
+/// without the user once the network does, with one try at a time and longer waits between them.
+#[test]
+fn a_helper_that_kept_failing_is_tried_again_by_itself() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    let mut now = fail_until_unavailable(&mut m, T0);
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        let at = m.next_deadline(now).expect("a next try");
+        assert!(!spawns(&m.step(at - secs(1), Input::Tick)));
+        waits.push((at - now).as_secs());
+        now = at;
+        assert!(spawns(&m.step(now, Input::Tick)));
+        assert_eq!(fail_until_unavailable(&mut m, now), now, "one try only");
+    }
+    assert_eq!(waits, [30, 60, 120, 300, 600, 1800, 1800]);
+    now = m.next_deadline(now).expect("a next try");
+    m.step(now, Input::Tick);
+    m.step(now, Input::Spawned);
+    reconfigure(&mut m, now + secs(5));
+    assert_eq!(m.status(), Status::Ready);
+}
+
+/// The song from before the failure is back in the player, but silent: the user has long moved on.
+#[test]
+fn a_try_by_itself_never_starts_music() {
+    let mut m = ready_machine(secs(864_000));
+    set_target(&mut m, secs(9), Some(target("b", 30.5, true)));
+    m.step(secs(10), Input::Event(track("b")));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    let mut now = fail_until_unavailable(&mut m, secs(12));
+    // The first try fails as well, the second works.
+    for works in [false, true] {
+        now = m.next_deadline(now).expect("a next try");
+        m.step(now, Input::Tick);
+        m.step(now, Input::Spawned);
+        if !works {
+            m.step(now, Input::Exited(Some(1)));
+        }
+    }
+    let a = reconfigure(&mut m, now + secs(5));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(now + secs(6), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5"]);
+}
+
+/// Crashes days apart are not a helper that keeps failing: after a while of running well all restarts are there again.
+#[test]
+fn a_helper_that_ran_well_gets_its_restarts_back() {
+    let mut m = ready_machine(secs(864_000));
+    let mut now = secs(10);
+    for _ in 0..6 {
+        now += secs(3_600);
+        m.step(now, Input::Exited(Some(1)));
+        assert_eq!(m.restarts(), 1);
+        now = m.next_deadline(now).expect("backoff");
+        assert!(spawns(&m.step(now, Input::Tick)));
+        m.step(now, Input::Spawned);
+        reconfigure(&mut m, now + secs(5));
+        assert_eq!(m.status(), Status::Ready);
+    }
 }
