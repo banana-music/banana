@@ -53,6 +53,8 @@ export const RADIO = {
  // The song a search click started and the moment its wait for the first snapshot runs out, and the Up next rows that are
  // related songs (a subset of marks) with the song ids still waiting to be marked as such.
  related: null,
+ // A SoundCloud entry that is current but not playing yet, {key, related}: its batch is asked for once it plays.
+ held: null,
  relatedMarks: new Set(),
  expectRelated: new Set(),
  repaint: null
