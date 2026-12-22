@@ -519,7 +519,7 @@ test('a request for artists that gets lost ends after a time limit and can be tr
     setRoute({name: 'search', q});
     resetProviderSearch();
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
     t.mock.timers.tick(150);
     songs(tracks);
     // A healthy request can wait 15 s for the one before it and then take 15 s of its own.
@@ -560,15 +560,18 @@ test('going back to a query without songs says it is searching until its artists
    selectSource('soundcloud');
    // Left before the artists were answered, and left after they failed.
    for (const [q, before] of [['quiet', () => {}], ['quiet too', () => found(true)]]) {
+    t.mock.timers.tick(500);
     asked = 0;
     setRoute({name: 'search', q});
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
     t.mock.timers.tick(150);
     songs();
     before();
     setRoute({name: 'search', q: 'other'});
     viewSearch('other');
+    // Long enough for the other query to be sent.
+    t.mock.timers.tick(500);
     setRoute({name: 'search', q});
     // The first drawing, before the request goes out, and the one after it.
     for (const wait of [0, 400]) {
@@ -577,7 +580,7 @@ test('going back to a query without songs says it is searching until its artists
      assert.match(html, /Searching SoundCloud\.\.\./);
      assert.doesNotMatch(html, /No results|Could not/);
     }
-    assert.equal(asked, 2);
+    assert.equal(asked, 3);
     found(false);
     const done = viewSearch(q);
     assert.match(done, /No results/);
@@ -609,7 +612,7 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
    for (const [q, tracks, shown] of [['plain', [track], /data-song=/], ['plain nothing', [], /No results/]]) {
     setRoute({name: 'search', q});
     viewSearch(q);
-    t.mock.timers.tick(250);
+    t.mock.timers.tick(1); t.mock.timers.tick(250);
     t.mock.timers.tick(150);
     songs(tracks);
     // The answer is final at once: nothing more is on its way, and no time limit for artists runs out later.
@@ -621,19 +624,19 @@ test('an add-on without catalogSearch (0.2.0) searches as before even on a Banan
    }
    // Going back to a kept answer asks for nothing.
    setRoute({name: 'search', q: 'plain'});
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
    t.mock.timers.tick(150);
    assert.match(viewSearch('plain'), /data-song=/);
    assert.doesNotMatch(viewSearch('plain'), /Searching SoundCloud/);
    // A failed search is tried again as a search, as before.
    setRoute({name: 'search', q: 'plain broken'});
    viewSearch('plain broken');
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
    t.mock.timers.tick(150);
    songs([], true);
    assert.match(viewSearch('plain broken'), /Could not reach SoundCloud\./);
    searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
-   t.mock.timers.tick(250);
+   t.mock.timers.tick(1); t.mock.timers.tick(250);
    t.mock.timers.tick(150);
    assert.deepEqual(asked, ['songs plain', 'songs plain nothing', 'songs plain broken', 'songs plain broken']);
   });
@@ -985,10 +988,10 @@ test('Transient provider search songs are evicted on replacement, reset, and lib
    viewSearch('alpha');
    assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
 
-   // Replacing the search with a new query evicts the old transient search song.
+   // The old songs stay until the new query is answered, then they are evicted.
    setRoute({name: 'search', q: 'beta'});
    viewSearch('beta');
-   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), false);
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
    assert.equal(Lib.songs.has('sc.queued-1'), true);
 
    await new Promise(resolve => setTimeout(resolve, 300));
