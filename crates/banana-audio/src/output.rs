@@ -379,6 +379,8 @@ pub(crate) struct Render {
     shaper: Shaper,
     /// Every frame of the last block was a file's own 16-bit samples (silence counts as exact).
     exact16: bool,
+    /// The generation the last frame belonged to.
+    heard: Option<u64>,
 }
 
 impl Render {
@@ -399,6 +401,7 @@ impl Render {
             ramp_left: 0,
             shaper: Shaper::new(format),
             exact16: true,
+            heard: None,
         };
         (
             render,
@@ -453,6 +456,12 @@ impl Render {
                 }
                 last = Some((frame.index, offset + 1));
                 exact16 &= frame.exact16;
+            }
+            // Silence and the first frame of a new song need no ramp. A song that a blend moves on to must start silent.
+            if frame.is_none() || self.heard != Some(generation) {
+                self.gain = self.target_gain;
+                self.ramp_left = 0;
+                self.heard = frame.as_ref().map(|_| generation);
             }
             let gain = self.next_gain();
             let mut shaped = frame.as_ref().map(|frame| frame.samples);

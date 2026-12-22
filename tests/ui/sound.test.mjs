@@ -457,7 +457,7 @@ test('crossfade stays locked off for a host that does not send it and for the de
   send({ available: false });
   assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.demo);
   send({});
-  assert.match(sound.crossfadeText(true), /Apple Music and SoundCloud songs fade out/);
+  assert.match(sound.crossfadeText(true), /Between two Apple Music songs, the first fades out/);
   assert.doesNotMatch(sound.crossfadeText(false), /Apple/);
   for (const text of [...Object.values(sound.CROSSFADE_NOTES), sound.crossfadeText(true), sound.CROSSFADE_ADDON_NOTE]) assert.doesNotMatch(text, /[\u2013\u2014]/);
 });

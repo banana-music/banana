@@ -430,7 +430,8 @@ impl StreamFade {
         let next = next?;
         let to = service(next.track)?;
         let ready = length_ms > 0
-            && self.tail.is_none()
+            // Also not before the router heard that the last tail is over.
+            && self.tail_of.is_none()
             && song.playing
             && song.started
             && song.moved

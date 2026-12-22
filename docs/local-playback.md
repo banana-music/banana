@@ -57,7 +57,17 @@ The settings types live in `crates/banana-core/src/sound.rs`, shared by the pref
 | Normalization | Off, Track or Album. Aims at the ReplayGain 2 reference of -18 LUFS. Uses the file's own gain tag, or measures the file with the ITU-R BS.1770 gated method on a background thread when it has none | `loudness.rs` |
 | Crossfade | Fades the end of a song into the next one over 1 to 12 seconds (6 by default), with an equal-power curve. The engine worker mixes the two songs before the output | `fade.rs`, `worker.rs` |
 
-Crossfade also covers Apple Music and SoundCloud songs, which Banana does not decode. Each service has one player, so two of its songs cannot overlap. The song that ends fades out over half of the chosen length, and the next one fades in over the other half, with the player's own volume. `crates/banana-host/src/stream_fade.rs` works out the share of the listener's volume from the position of the song. The Apple engine and the SoundCloud transport multiply the two, so the listener's volume is never changed or saved by a fade. A song that the listener starts, skips to or seeks in plays at the full volume at once. The last song of the queue does not fade out. Songs of an add-on with a player of its own, such as Spotify, do not fade.
+Crossfade also covers changes to and from Apple Music and SoundCloud songs, which Banana does not decode. `crates/banana-host/src/stream_fade.rs` decides when and how loud:
+
+| From \ to | This PC | SoundCloud | Apple Music |
+|---|---|---|---|
+| This PC | blend, in the engine | blend | blend |
+| SoundCloud | blend | blend, with two players | blend |
+| Apple Music | blend | blend | fade out, then in |
+
+In a blend the queue moves on to the next song when the overlap starts, with the same two reports the engine gives (`Crossfade` and `Started`), so the covers follow. The song before stays in its player as the tail: the window or command that would stop that player waits in the router (`Held`), and a SoundCloud song moves to a second frame of the hidden page. The tail fades with the same equal-power curve and is then stopped. A pause, a seek, a skip, a sign-out or switching Crossfade off ends it at once, so two songs are never left playing, and the page ends a SoundCloud tail by itself after 20 seconds. The queue moves on a little before the fade (0.3 s for this PC, 0.8 s for SoundCloud, 2.5 s for Apple Music), because the next player needs that long for its first sound. A next song that loads later leaves a gap.
+
+Apple Music has one player with one song, so from one Apple Music song to the next the first fades out over half of the length and the second fades in over the other half. Repeat one and a SoundCloud playlist behind a single link do the same. All of this uses each player's own volume: the listener's volume is multiplied, and never changed or saved. A song that the listener starts, skips to or seeks in plays at the full volume at once. The last song of the queue does not fade out. Songs of an add-on with a player of its own, such as Spotify, do not fade.
 
 The equalizer, normalization and a peak limiter run on the output thread in floating point. With the equalizer flat and normalization off, the output skips them and the samples pass through untouched.
 

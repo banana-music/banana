@@ -22,9 +22,10 @@ const LOCKS = ['apple', 'soundCloud', 'addon'];
 export const NEXT_SONG_KEYS = ['gapless', 'normalization', 'crossfade', 'crossfadeSec'];
 export const NEXT_SONG_NOTE = 'Only for songs from your folders.';
 
-/* Songs from the PC overlap. Apple Music and SoundCloud each play one song at a time, so theirs fade out and then in. An
-   add-on with a player of its own, such as Spotify, does neither. Apple Music is named only while Banana has it. */
-export const crossfadeText = apple => 'Fades each song into the next. Songs from your folders overlap. ' + (apple ? 'Apple Music and SoundCloud' : 'SoundCloud') + ' songs fade out, then the next one fades in.';
+/* Two songs blend when each has a player. Apple Music plays one song at a time, so from one of its songs to the next they fade
+   out and then in. An add-on with a player of its own, such as Spotify, does neither. Apple Music is named only while Banana
+   has it. */
+export const crossfadeText = apple => 'Blends the end of each song into the next.' + (apple ? ' Between two Apple Music songs, the first fades out before the next fades in.' : '');
 export const CROSSFADE_ADDON_NOTE = 'Not used for songs from this add-on.';
 
 /* Why the controls are locked. Each is one short sentence, shown on every locked control. */
