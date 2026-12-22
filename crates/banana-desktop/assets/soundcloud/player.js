@@ -58,8 +58,9 @@
   }
 
   function prepare(command) {
-    if (prepared?.permalink === command.permalink || !window.SC?.Widget) return;
+    if (prepared && prepared.permalink === command.permalink) return;
     forget();
+    if (!command.permalink || !window.SC?.Widget) return;
     prepared = open(command.permalink);
     // One that does not come up is dropped without a word: the song then loads as usual.
     prepared.timeout = setTimeout(forget, 12000);

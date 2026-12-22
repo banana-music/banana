@@ -32,9 +32,9 @@ pub enum WidgetCommand {
         volume: u8,
     },
     /// Loads the player of the song that comes next, so that song's `Load` finds it ready. It plays nothing and reports
-    /// nothing until then.
+    /// nothing until then. Without a link, the one that was loaded ahead is dropped.
     Prepare {
-        permalink: Permalink,
+        permalink: Option<Permalink>,
     },
     Play,
     Pause,
@@ -395,7 +395,8 @@ pub mod windows {
             // Without the hook the transport still notices a player that went quiet, only later.
             let _ = on_process_failed(&webview.webview(), move |failure, _| {
                 // The embed runs in a frame, often with a process of its own. WebView2 names only frames that are
-                // directly in this page, and PLAYER_CSP allows no other than the embed, so this is always the song.
+                // directly in this page, and PLAYER_CSP allows no other than the embed: the song's, the next song's loaded
+                // ahead, or a playlist's being read. It does not say which, so each counts as the song's.
                 if failure.page_lost() || failure == WebViewFailure::FrameExited {
                     lost(WidgetSignal::Lost(failure.name()));
                 }
