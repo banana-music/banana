@@ -1,0 +1,57 @@
+// The Windows installer's parts that need no build: tools/windows.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { collect, linkedCrates, render } from '../../tools/windows/licenses.mjs';
+
+const read = (file) => fs.readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+
+/** `cargo metadata` for an app that links `a`, which links `b`, and only builds with `tool`. */
+function metadata(t, licences) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'banana-licences-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const crate = (name) => {
+    const { license, files = {} } = licences[name];
+    fs.mkdirSync(path.join(dir, name));
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name, file), text);
+    return { id: name, name, version: '1.0.0', license, source: 'registry', manifest_path: path.join(dir, name, 'Cargo.toml') };
+  };
+  const dep = (pkg, kind = null) => ({ pkg, dep_kinds: [{ kind }] });
+  return {
+    packages: [{ id: 'app', name: 'app', source: null }, crate('a'), crate('b'), crate('tool')],
+    resolve: { nodes: [{ id: 'app', deps: [dep('a'), dep('tool', 'build')] }, { id: 'a', deps: [dep('b')] }, { id: 'b', deps: [] }, { id: 'tool', deps: [] }] },
+  };
+}
+
+test('the licence file covers every linked crate, and a build tool is not one', (t) => {
+  const data = metadata(t, {
+    a: { license: 'MIT', files: { 'LICENSE-MIT': 'Text of a\r\n', 'lib.rs': 'not a licence text' } },
+    b: { license: 'MIT OR Apache-2.0' },
+    tool: { license: 'GPL-3.0' },
+  });
+  assert.deepEqual(linkedCrates(data, 'app').map((c) => c.name), ['a', 'b']);
+  const parts = collect(data, 'app');
+  assert.deepEqual(parts.find((p) => p.name === 'b 1.0.0').files.map((f) => path.basename(f)), ['LICENSE'], 'Apache-2.0 is Banana\'s own licence text');
+  const text = render(parts);
+  for (const expected of ['a 1.0.0', 'https://crates.io/crates/a/1.0.0', 'Text of a', 'Apache License', 'SIL OPEN FONT LICENSE', 'Microsoft Corporation']) assert.ok(text.includes(expected), expected);
+  assert.ok(!text.includes('tool 1.0.0') && !text.includes('not a licence text'));
+});
+
+test('a crate whose licence needs its text, and has none, stops the build', (t) => {
+  for (const license of ['MIT', 'Apache-2.0 AND MIT', null]) {
+    assert.throws(() => collect(metadata(t, { a: { license }, b: { license: 'MIT OR Apache-2.0' }, tool: { license: 'MIT' } }), 'app'), /a 1\.0\.0 .* ships no licence text/);
+  }
+});
+
+test('the installer stays out of the data folder and knows the names Banana uses', () => {
+  const script = read('tools/windows/banana.iss');
+  assert.match(script, /^DefaultDirName=\{localappdata\}\\Programs\\\{#AppName\}$/m);
+  assert.match(script, /^PrivilegesRequired=lowest$/m);
+  const code = script.replace(/^\s*(;|\/\/).*$/gm, '');
+  assert.ok(!/\[UninstallDelete\]|DelTree|\{localappdata\}\\\{#AppName\}|\{localappdata\}\\Banana/.test(code), 'nothing touches the listener\'s data');
+  assert.match(read('crates/banana-desktop/src/startup.rs'), /pub const VALUE_NAME: &str = "Banana";/);
+  assert.match(script, /#define AppName "Banana"/);
+  assert.match(code, /RegDeleteValue\(HKCU, RunKey, '\{#AppName\}'\)/);
+});

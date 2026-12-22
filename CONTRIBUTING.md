@@ -12,7 +12,7 @@ You need:
 - **Node.js 22.** CI uses 22.23.4. The root `package.json` has no dependencies, so `npm test` works without an install.
 - **The Microsoft Edge WebView2 runtime**, which the window uses to show the interface.
 
-Apple Music uses the packaged helper when it is installed next to `banana.exe`. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
+Apple Music uses the packaged helper when the [Windows installer](docs/windows-installer.md) put it next to `banana.exe`. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
 
 ## Build and run
 
@@ -74,6 +74,7 @@ Ask before you change the message format between the page and the app (see [docs
 | `ui/` | The interface: `index.html`, `js/`, `styles/`, fonts and images |
 | `tests/ui/` | Interface tests |
 | `apps/apple-player/` | The Apple Music helper |
+| `tools/windows/` | The script that builds the Windows installer |
 | `tools/fixtures/` | The script that writes audio fixtures for the library tests |
 | `docs/` | These developer docs, the product plan and the rights study |
 
@@ -84,3 +85,4 @@ Ask before you change the message format between the page and the app (see [docs
 - [Messages between the page and the app](docs/ipc.md)
 - [Local playback](docs/local-playback.md): scanning, the audio engine and sound settings
 - [Apple Music](docs/apple-music.md): the helper, the gates and covers
+- [Windows installer](docs/windows-installer.md): building, signing and testing it

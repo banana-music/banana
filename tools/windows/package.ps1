@@ -1,0 +1,131 @@
+# Builds Banana for Windows and packs it into one installer file. It publishes nothing. See docs/windows-installer.md.
+#   powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1
+# Needs Git, Rust with the MSVC tools, Node.js 22 and internet access. Everything else is fetched into target\ and checked.
+param(
+    # Signs one file; $f stands for its path, for example: signtool sign /fd sha256 /tr <timestamp address> /td sha256 $f
+    [string]$SignCommand = '',
+    # Signs the Apple helper with castLabs EVS. Needs `pip install castlabs-evs` and a signed-in EVS account.
+    [switch]$EvsSign,
+    # Another name gives a test build its own folder, shortcuts and uninstall entry.
+    [string]$AppName = 'Banana',
+    [string]$Output = (Join-Path $PSScriptRoot '..\..\target\installer'),
+    # Libraries write their source path into the program, so they are fetched outside the user profile. Removed afterwards.
+    [string]$CargoHome = ($env:SystemDrive + '\BananaBuild-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$innoUrl = 'https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg'
+$innoSha256 = 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4'
+$bootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+
+function Step([string]$text) { Write-Host "==> $text" }
+function Invoke-Checked([string]$what, [scriptblock]$run) {
+    & $run
+    if ($LASTEXITCODE) { throw "$what failed ($LASTEXITCODE)." }
+}
+function Set-Signature([string]$file) {
+    if (!$SignCommand) { return }
+    Invoke-Checked "Signing $file" { cmd.exe /d /s /c ('"' + $SignCommand.Replace('$f', '"' + $file + '"') + '"') }
+}
+
+$ownCargoHome = !$PSBoundParameters.ContainsKey('CargoHome')
+$savedEnvironment = @{}
+foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES') {
+    $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+Push-Location (Join-Path $PSScriptRoot '..\..')
+try {
+    if (git status --porcelain) { throw 'The checkout has uncommitted changes. An installer must match a commit.' }
+    $commit = git rev-parse HEAD
+    if ((Get-Content -Raw Cargo.toml) -notmatch '(?ms)^\[workspace\.package\]\s+version = "(\d+\.\d+\.\d+)"') { throw 'No version in Cargo.toml.' }
+    $version = $Matches[1]
+    if ([IO.Path]::GetFullPath($CargoHome).StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) { throw 'CargoHome must be outside the user profile.' }
+    $work = (New-Item -ItemType Directory -Force target\package).FullName
+    $stage = Join-Path $work 'stage'
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    $helper = Join-Path $stage 'apple-player'
+    $null = New-Item -ItemType Directory $stage
+    $Output = (New-Item -ItemType Directory -Force $Output).FullName
+
+    Step 'Fetching the installer compiler and the WebView2 bootstrapper'
+    $inno = Join-Path $work 'inno.zip'
+    if (!(Test-Path $inno) -or (Get-FileHash $inno).Hash -ne $innoSha256) { Invoke-WebRequest -UseBasicParsing $innoUrl -OutFile $inno }
+    if ((Get-FileHash $inno).Hash -ne $innoSha256) { throw 'The Inno Setup package is not the pinned one.' }
+    Expand-Archive $inno (Join-Path $work 'inno') -Force
+    $iscc = Join-Path $work 'inno\tools\ISCC.exe'
+    # Microsoft updates this file in place, so its signature is checked, not a fixed hash.
+    $bootstrapper = Join-Path $work 'MicrosoftEdgeWebview2Setup.exe'
+    Invoke-WebRequest -UseBasicParsing $bootstrapperUrl -OutFile $bootstrapper
+    $signature = Get-AuthenticodeSignature $bootstrapper
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') { throw 'The WebView2 bootstrapper is not signed by Microsoft.' }
+
+    Step 'Preparing the Apple Music helper'
+    Push-Location apps\apple-player
+    try {
+        Invoke-Checked 'Helper setup' { npm.cmd run setup }
+        Invoke-Checked 'verify-dist' { npm.cmd run verify-dist }
+        Invoke-Checked 'Copying the helper' { node scripts/stage.mjs copy $helper }
+    } finally { Pop-Location }
+    # The sign-in window's icon, where the helper looks for it.
+    $icon = 'assets\brand\app-icons\png\yellow\icon-yellow-32.png'
+    $null = New-Item -ItemType Directory (Split-Path (Join-Path $stage $icon))
+    Copy-Item $icon (Join-Path $stage $icon)
+    if ($SignCommand) {
+        Get-ChildItem $helper -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' -and (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' } | ForEach-Object { Set-Signature $_.FullName }
+    }
+    if ($EvsSign) {
+        # On Windows this must come after the code signature, which changes electron.exe.
+        Invoke-Checked 'EVS signing' { python -m castlabs_evs.vmp --no-ask sign-pkg $helper }
+        Invoke-Checked 'EVS check' { python -m castlabs_evs.vmp --no-ask verify-pkg $helper }
+    }
+    # From here on the helper must not change: Banana is built with the hash of each of its files.
+    $list = Join-Path $work 'helper-files.txt'
+    Invoke-Checked 'Listing the helper files' { node apps/apple-player/scripts/stage.mjs list $helper $list }
+
+    Step "Building Banana $version"
+    Remove-Item Env:RUSTFLAGS, Env:CARGO_TARGET_DIR, Env:CARGO_BUILD_TARGET -ErrorAction Ignore
+    $env:CARGO_HOME = (New-Item -ItemType Directory -Force $CargoHome).FullName
+    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:CARGO_HOME=/cargo", "--remap-path-prefix=$PWD=/banana", '-Clink-arg=/PDBALTPATH:banana.pdb') -join [char]31
+    $env:BANANA_APPLE_HELPER_FILES = $list
+    Invoke-Checked 'The build' { cargo build --release --locked -p banana-desktop --bin banana }
+    $exe = Join-Path $stage 'banana.exe'
+    Copy-Item target\release\banana.exe $exe
+
+    Step 'Checking banana.exe'
+    if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw 'banana.exe has another version.' }
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    $plain = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+    $private = @('[a-z]:[\\/]+Users[\\/]', [regex]::Escape($env:USERNAME), [regex]::Escape($PWD.Path))
+    foreach ($pattern in $private) {
+        foreach ($text in $plain, $plain.Replace("`0", '')) {
+            if ($text -match "(?i)$pattern") { throw "banana.exe contains a path or name from this PC ($pattern)." }
+        }
+    }
+    if (!$env:BANANA_DISCORD_CLIENT_ID) { Write-Warning 'BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' }
+    Set-Signature $exe
+
+    Step 'Collecting licences'
+    $metadata = Join-Path $work 'metadata.json'
+    cmd.exe /d /c "cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc > `"$metadata`""
+    if ($LASTEXITCODE) { throw 'cargo metadata failed.' }
+    Invoke-Checked 'Collecting licences' { node tools/windows/licenses.mjs $metadata (Join-Path $stage 'THIRD-PARTY-LICENSES.txt') }
+    Copy-Item LICENSE, THIRD-PARTY-NOTICES.md, PRIVACY.md, TERMS.md $stage
+
+    Step 'Packing the installer'
+    $arguments = @("/DVersion=$version", "/DAppName=$AppName", "/DStage=$stage", "/DBootstrapper=$bootstrapper", "/O$Output", '/Qp')
+    if ($SignCommand) { $arguments += '/DSign', ('/Sbanana=' + $SignCommand.Replace('"', '$q')) }
+    Invoke-Checked 'Inno Setup' { & $iscc @arguments "$PSScriptRoot\banana.iss" }
+
+    $installer = Get-Item (Join-Path $Output "$AppName-Setup-$version.exe")
+    Write-Host ''
+    Write-Host "Installer: $($installer.FullName)"
+    Write-Host ('Size:      {0:N1} MB' -f ($installer.Length / 1MB))
+    Write-Host "SHA-256:   $((Get-FileHash $installer).Hash)"
+    Write-Host "Commit:    $commit"
+    if (!$SignCommand) { Write-Warning 'Not code signed: Windows SmartScreen will warn about an unknown publisher.' }
+    if (!$EvsSign) { Write-Warning 'The Apple helper is not EVS signed: Apple Music opens but Apple refuses to play full songs.' }
+} finally {
+    foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
+    if ($ownCargoHome -and (Test-Path $CargoHome)) { Remove-Item $CargoHome -Recurse -Force -ErrorAction Continue }
+    Pop-Location
+}

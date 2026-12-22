@@ -30,7 +30,7 @@ Banana brings your own music files and SoundCloud links into one fast Windows pl
 
 ## Get Banana
 
-There are no installers or releases yet, so for now you build Banana from source. It runs on Windows only.
+There are no releases yet, so for now you build Banana from source. It runs on Windows only.
 
 **You need:**
 
