@@ -39,6 +39,8 @@ pub enum WidgetCommand {
     Volume {
         percent: u8,
     },
+    /// Asks the player for an [`WidgetEvent::Alive`].
+    Check,
     Clear,
 }
 
@@ -96,6 +98,10 @@ pub enum WidgetEvent {
         load_id: u32,
         reason: WidgetError,
     },
+    /// The player answered [`WidgetCommand::Check`]: it works and is not paused, also when the song waits for the network.
+    Alive {
+        load_id: u32,
+    },
     /// The sound playing now inside a playlist, for its credit. Text is
     /// literal and sanitized again into `PlainText` before it leaves the shell.
     Sound {
@@ -140,6 +146,7 @@ impl WidgetEvent {
             | Self::Progress { load_id, .. }
             | Self::Duration { load_id, .. }
             | Self::Error { load_id, .. }
+            | Self::Alive { load_id }
             | Self::Sound { load_id, .. } => Some(load_id),
         }
     }
@@ -307,7 +314,8 @@ pub mod windows {
                 .map_err(|_| WidgetViewError::WebView)?;
             // Without the hook the transport still notices a player that went quiet, only later.
             let _ = on_process_failed(&webview.webview(), move |failure, _| {
-                // The embed runs in a frame, often with a process of its own.
+                // The embed runs in a frame, often with a process of its own. WebView2 names only frames that are
+                // directly in this page, and PLAYER_CSP allows no other than the embed, so this is always the song.
                 if failure.page_lost() || failure == WebViewFailure::FrameExited {
                     lost(WidgetSignal::Lost(failure.name()));
                 }
