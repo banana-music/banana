@@ -117,6 +117,7 @@ Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/
 | Host | Use | Status |
 |---|---|---|
 | `js-cdn.music.apple.com` (`/musickit/`) | MusicKit JS | recorded in P0 |
+| `js-cdn.music.apple.com` (`/hls.js/`, scripts only) | the HLS player and stream reporter MusicKit loads at play time | confirm in P1 |
 | `authorize.music.apple.com`, `idmsa.apple.com`, `appleid.apple.com`, `appleid.cdn-apple.com` | sign-in popup | confirm in P1 |
 | `api.music.apple.com` | catalog and library API | confirm in P1 |
 | `amp-api.music.apple.com` | catalog reads with an `editorial` extension | confirm in P1 |
@@ -124,7 +125,7 @@ Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/
 | `*.mzstatic.com` | artwork (images) | confirm in P1 |
 | `update.googleapis.com`, `clients2.google.com`, `*.gvt1.com`, `dl.google.com` | Widevine component updater, browser process only | confirm in P1 |
 
-The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, no inline script or style, no frames.
+The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, `media-src 'self' blob:` plus the table's media hosts (a preview or plain asset plays from an https `src`), no inline script or style, no frames.
 
 The hidden player's requests to `api.music.apple.com`, `amp-api.music.apple.com` and `*.itunes.apple.com` are sent with the web player's
 `Origin` and `Referer` (`https://music.apple.com`), which Apple requires for its token, and the answers are made readable for the

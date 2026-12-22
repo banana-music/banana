@@ -667,18 +667,21 @@ mod tests {
     }
 
     #[test]
-    fn spawn_refuses_while_the_gate_is_closed() {
+    fn spawn_validates_the_spec_while_the_gate_is_on() {
         let tmp = std::env::temp_dir();
         let spec = SpawnSpec {
-            electron_exe: std::env::current_exe().expect("test exe"),
+            electron_exe: tmp.join("banana-apple-no-such.exe"),
             app_dir: tmp.clone(),
             data_dir: tmp,
         };
         let sink: Sink = Arc::new(|_| {});
-        assert!(spec.validate().is_ok(), "a spec that would otherwise start");
+        assert!(matches!(
+            spec.validate(),
+            Err(SpawnError::MissingExecutable)
+        ));
         assert!(matches!(
             HelperProcess::spawn(&spec, sink),
-            Err(SpawnError::Disabled)
+            Err(SpawnError::MissingExecutable)
         ));
     }
 
