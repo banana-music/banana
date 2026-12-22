@@ -198,6 +198,7 @@ export function onLinkQueued(entries) {
    far, in order: state is wait (a page is on its way and wakes the run), more (there is more, asked for only with `wantMore`),
    failed, or end. */
 export const RUN_AHEAD = 100;
+const START_FAILED = 'Couldn\'t load the songs. Try again in a moment.';
 const PAGE_FAILED = 'Couldn\'t load the rest of the songs. The ones already added will still play.';
 const linkOf = track => scLink(track && track.identity && track.identity.soundCloud);
 const entryLink = e => (e && song(e.song) && song(e.song).sc && song(e.song).sc.link) || null;
@@ -208,7 +209,7 @@ function freshSongs(run, wantMore) {
  const res = run.source(wantMore) || {tracks: [], state: 'end'};
  run.loading = res.state === 'wait';
  if (res.state === 'end' || res.state === 'failed') run.source = null;
- if (res.state === 'failed' && !run.wantStart) toast(PAGE_FAILED);
+ if (res.state === 'failed') toast(run.wantStart && !res.tracks.length ? START_FAILED : PAGE_FAILED);
  return (res.tracks || []).filter(track => {
   const link = linkOf(track);
   return link && !run.links.has(link) && !!run.links.add(link);

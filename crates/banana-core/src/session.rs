@@ -1908,6 +1908,12 @@ impl Session {
                     self.list_fails = 0;
                 } else if self.queue.upcoming().next().is_some() {
                     self.advance(changes);
+                    if !self.queue.current.as_ref().is_some_and(|entry| {
+                        matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
+                    }) {
+                        // A song from somewhere else plays in between, so the failures are not in a row.
+                        self.list_fails = 0;
+                    }
                 }
             }
             PlayerReport::Started { entry }

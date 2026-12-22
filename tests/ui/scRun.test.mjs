@@ -415,6 +415,19 @@ test('a press that waits for the first page is dropped when the listener plays s
  answer({tracks: [], failed: true});
  assert.equal(SC.run, null);
  assert.deepEqual(env.take(), []);
+ assert.match(document.querySelector('#toast').innerHTML, /Couldn&#39;t load the songs\.|Couldn't load the songs\./, 'the press is answered');
+});
+
+test('Undo of Add to queue also stops the songs still loading', () => {
+ const {answerPage} = setupRelease();
+ queuePage(SET);
+ settleHost();
+ onBridge({op: 'notice', payload: {id: 1, kind: {kind: 'inserted', count: 50, position: 1}, undo: 7}});
+ document.querySelector('#toast')._undo();
+ assert.deepEqual(env.take(), [['undo', {scope: {kind: 'notice', token: 7}}]]);
+ answerPage({tracks: range(1, 50), next: 'set~50'});
+ assert.equal(asked.length, 1, 'no further page is asked for');
+ assert.deepEqual(env.take(), []);
 });
 
 test('Add to queue on a release of 74 songs adds the 50 it holds in one step, then the rest in order as pages arrive', () => {

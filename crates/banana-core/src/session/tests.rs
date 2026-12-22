@@ -2767,6 +2767,21 @@ fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
 }
 
 #[test]
+fn soundcloud_failures_between_other_songs_do_not_add_up() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two", "three", "four"]);
+    for next in ["a", "b", "c"] {
+        pick(&mut s, next);
+        fail(&mut s);
+        assert_eq!((playing(&s), s.playing), (next, true));
+        let entry = s.queue.current.as_ref().unwrap().id;
+        s.handle(Input::Player(PlayerReport::Ended { entry }));
+        s.handle(Input::Tick { now_ms: 0 });
+    }
+    assert_eq!((playing(&s), s.playing), ("four", true));
+}
+
+#[test]
 fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
     let mut s = session();
     soundcloud_list(&mut s, &["one", "two"]);

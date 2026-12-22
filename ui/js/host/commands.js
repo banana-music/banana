@@ -421,5 +421,9 @@ export function onNotice(p) {
   }
   return;
  }
- toast(NOTICE[k.kind](k), p.undo != null ? () => send('undo', {scope: {kind: 'notice', token: p.undo}}) : null);
+ toast(NOTICE[k.kind](k), p.undo != null ? () => {
+  // Songs of a page taken back with Undo are not followed by the ones still loading.
+  if (k.kind === 'inserted') cancelAdds();
+  send('undo', {scope: {kind: 'notice', token: p.undo}});
+ } : null);
 }
