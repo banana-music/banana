@@ -109,7 +109,10 @@ fn nothing_is_sent_without_a_sign_in_and_a_sign_out_answers_what_waits() {
     let mut rig = signed_in_rig(&[]);
     rig.link.0.lock().unwrap().lyrics_silent = true;
     rig.send(ask(2, "901"));
-    let out = rig.send(auth(AuthState::SignedOut));
+    let link = rig.link.clone();
+    rig.until(|_| !link.0.lock().unwrap().lyrics_sent.is_empty());
+    rig.send(auth(AuthState::SignedOut));
+    let out = rig.until(|seen| !answers(seen).is_empty());
     assert_eq!(answers(&out), [(2, None)]);
 }
 
