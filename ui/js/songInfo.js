@@ -19,6 +19,10 @@ const list = v => Array.isArray(v) ? v.map(str).filter(Boolean).join(', ') : str
 const APPLE_CATALOG = /^(?=.*[A-Za-z0-9])[A-Za-z0-9._-]{1,64}$/;
 const LOCAL_ID = /^l\.[0-9a-f]{32}$/;
 
+/* The store country of the Apple Music account, as Apple answered the host (appleStatus). Empty until it is known. */
+let accountStorefront = '';
+export function setAppleStorefront(value) { accountStorefront = typeof value === 'string' && /^[a-z]{2}$/.test(value) ? value : ''; }
+
 /* The canonical provider link a page can honestly offer, or null. Local songs have none; Apple requires both a catalog id
    and a real two-letter storefront on the row; SoundCloud uses the validated permalink the host already sent. */
 export function providerLink(s) {
@@ -29,7 +33,8 @@ export function providerLink(s) {
  }
  if (s.apple) {
   const catalog = s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : '';
-  const storefront = typeof s.appleStorefront === 'string' ? s.appleStorefront.trim().toLowerCase() : '';
+  const own = typeof s.appleStorefront === 'string' ? s.appleStorefront.trim().toLowerCase() : '';
+  const storefront = own || accountStorefront;
   if (APPLE_CATALOG.test(catalog) && /^[a-z]{2}$/.test(storefront)) {
    return {service: 'Apple Music', url: 'https://music.apple.com/' + storefront + '/song/' + catalog};
   }
@@ -217,16 +222,14 @@ export async function copySongField(id, field) {
  return ok;
 }
 
+/* Share copies the song's link from the service it plays from. A song with no link (one on this PC) copies its title and
+   artist instead and says so. A file path is never copied. */
 export async function shareSong(id) {
  const m = songInfo(id);
  if (!m) return false;
- const text = m.copy.info, title = m.title || 'Song';
- const nav = typeof navigator !== 'undefined' ? navigator : null;
- if (nav && typeof nav.share === 'function') {
-  try { await nav.share({title, text}); toast('Shared'); return true; }
-  catch (e) { if (e && e.name === 'AbortError') return false; }
- }
+ const link = m.copy.link;
+ const text = link || (m.artists ? (m.title || 'Song') + ' by ' + m.artists : m.title || 'Song');
  const ok = await copyText(text);
- toast(ok ? 'Copied song info for sharing.' : 'Couldn\'t share or copy song info.');
+ toast(!ok ? 'Couldn\'t copy to clipboard.' : link ? 'Link copied' : 'No link for this song. Copied title and artist.');
  return ok;
 }
