@@ -1240,10 +1240,16 @@ impl Session {
                 .map(|source| source.title.clone())
                 .filter(|title| !title.as_str().is_empty()),
         };
+        let returned = previous_lane
+            .iter()
+            .map(|entry| entry.id)
+            .filter(|id| self.queue.played.contains(id))
+            .collect();
         let source = UndoAction::RestoreSource {
             added,
             previous_lane,
             previous_source,
+            returned,
         };
         let undo = match autos {
             Some(autos) => self.record(

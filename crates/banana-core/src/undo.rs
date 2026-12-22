@@ -181,6 +181,8 @@ pub enum UndoAction {
         added: Vec<EntryId>,
         previous_lane: Vec<Entry>,
         previous_source: Option<SourceRef>,
+        /// Songs of the old lane that had played and that Previous had put back in Up next.
+        returned: BTreeSet<EntryId>,
     },
     /// Undo a new start that took Banana's songs out of Up next: the song before it plays again from where it was, with
     /// those songs behind it. `source` also puts back a replaced collection. The session applies it.
@@ -337,12 +339,15 @@ impl UndoAction {
                 added,
                 previous_lane,
                 previous_source,
+                returned,
             } => {
                 if previous_source != &state.lane_source
                     || added.iter().any(|id| state.find(*id).is_some())
                     || previous_lane
                         .iter()
-                        .filter(|entry| !state.played.contains(&entry.id))
+                        .filter(|entry| {
+                            returned.contains(&entry.id) || !state.played.contains(&entry.id)
+                        })
                         .enumerate()
                         .any(|(index, entry)| {
                             state
@@ -459,11 +464,14 @@ impl UndoAction {
                 added,
                 mut previous_lane,
                 previous_source,
+                returned,
             } => {
                 for id in added {
                     state.remove(id);
                 }
-                previous_lane.retain(|entry| !state.played.contains(&entry.id));
+                previous_lane.retain(|entry| {
+                    returned.contains(&entry.id) || !state.played.contains(&entry.id)
+                });
                 let previous_ids: BTreeSet<_> =
                     previous_lane.iter().map(|entry| entry.id).collect();
                 state.lane.retain(|entry| !previous_ids.contains(&entry.id));
