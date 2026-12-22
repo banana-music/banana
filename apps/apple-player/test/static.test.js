@@ -174,15 +174,30 @@ test('a rate limited command is refused with its own id, read without parsing th
   assert.ok(main.indexOf("emitError('rate-limited'") < main.indexOf('proto.parseCommand(line)'), 'the refusal comes before the parse');
 });
 
-test('a configure only reaches the page through the token keeper, and a sign out ends the sign in of the other token too', () => {
-  const main = read('main.js').replace(/\/\/.*$/gm, '');
+test('a configure only reaches the page through the token keeper, and only a sign out clears Apple cookies and storage', () => {
+  const source = read('main.js');
+  const main = source.replace(/\/\/.*$/gm, '');
   assert.match(main, /if \(cmd\.op === 'configure'\) \{\s*configurePlayer\(cmd\)/);
   assert.ok(main.indexOf("cmd.op === 'configure'") < main.indexOf('payload: cmd.payload }'), 'configure never takes the plain way');
   const body = /async function configurePlayer\(cmd\) \{[^]*?\n\}\n/.exec(main)[0];
   assert.ok(body.indexOf('seq !== configureSeq') < body.indexOf('webContents.send'), 'a page that went away gets nothing');
   assert.ok(body.indexOf("emit('token'") < body.indexOf('webContents.send'), 'the host knows the token source before the answer');
-  assert.match(main, /state === 'signedOut'\) forgetOtherSignIns\(\)/);
-  assert.match(main, /clearStorageData\(\{ origin: policy\.PLAYER_ORIGIN, storages: \['localstorage'\] \}\)/);
+  assert.match(main, /if \(signingOut && r\.op === 'authStatus'\) \{\s*signingOut = false;\s*if \(r\.payload && r\.payload\.state === 'signedOut'\) forgetOtherSignIns\(\);\s*\}/);
+  assert.equal((main.match(/forgetOtherSignIns\(\);/g) || []).length, 1, 'one sign-out clear call');
+  assert.equal((main.match(/clearStorageData\(/g) || []).length, 1, 'the sign-out clear is the only storage clear');
+  assert.equal((main.match(/cmd\.op === 'signOut'/g) || []).length, 1, 'the signOut command alone sets the flag');
+  assert.match(main, /signingOut = signingOut \|\| cmd\.op === 'signOut';/);
+  assert.equal((main.match(/signingOut\s*=/g) || []).length, 3, 'the flag starts false, is armed by signOut, and is cleared by authStatus');
+  for (const startup of [main.slice(main.indexOf('function createPlayerWindow'), main.indexOf('function senderIsPlayer')), main.slice(main.indexOf('app.whenReady()'))]) {
+    assert.ok(!/forgetOtherSignIns|clearStorageData/.test(startup), 'startup leaves the saved session alone');
+  }
+  // Run the real clear function: it wipes cookies and local storage for every origin in the shared session.
+  const fn = /function forgetOtherSignIns\(\) \{[^]*?\n\}/.exec(source)[0];
+  const calls = [];
+  const ctx = { ses: { clearStorageData: (options) => { calls.push({ ...options, storages: [...options.storages] }); return Promise.resolve(); } }, slog: () => {} };
+  vm.runInNewContext(fn + '\nforgetOtherSignIns();', ctx);
+  assert.deepEqual(calls, [{ storages: ['cookies', 'localstorage'] }]);
+  assert.equal(Object.hasOwn(calls[0], 'origin'), false, 'no origin filter leaves no Apple cookie behind');
 });
 
 test('preload exposes exactly send and onCommand', () => {

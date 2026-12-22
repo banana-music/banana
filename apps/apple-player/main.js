@@ -159,9 +159,9 @@ function watchTokenRefusals(s) {
 }
 
 // MusicKit files the sign in under the issuer of the developer token, so a sign in made with the other token can be left over.
-// A sign out ends that one too.
+// A sign out clears cookies and local storage for every origin in the shared player and popup session.
 function forgetOtherSignIns() {
-  ses.clearStorageData({ origin: policy.PLAYER_ORIGIN, storages: ['localstorage'] }).catch(() => slog('storage not cleared'));
+  ses.clearStorageData({ storages: ['cookies', 'localstorage'] }).catch(() => slog('storage not cleared'));
 }
 
 // ---------- web player origin ----------

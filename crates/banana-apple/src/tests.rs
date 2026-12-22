@@ -78,9 +78,27 @@ fn apple_host_is_on_and_references_stay_confined() {
     desktop_reaches_its_apple_module_only_through_the_allowlist(&crates.join("banana-desktop"));
 }
 
+/// Whether Rust source has the identifier `name` followed by the `as` keyword, the shape of a use alias.
+fn is_aliased(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            return false;
+        }
+        let Some(after) = text[at + name.len()..].trim_start().strip_prefix("as") else {
+            return false;
+        };
+        !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
 /// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), only the
 /// token importer names it as `apple::token`, and the core thread names it once as `apple::wiring::starter(`, the builder
-/// of the Apple side (it returns nothing while a gate is off).
+/// of the Apple side. Only `main.rs` and its test call `core_thread::apple_side`, once each, and no file aliases either
+/// name with `as`.
 fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     let mut files = Vec::new();
     walk(desktop, &mut files);
@@ -88,14 +106,24 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     let lib = desktop.join("src").join("lib.rs");
     let importer = desktop.join("src").join("bin").join("musickit_token.rs");
     let core_thread = desktop.join("src").join("core_thread.rs");
+    let startup = desktop.join("src").join("main.rs");
+    let library_tests = desktop.join("src").join("library_tests.rs");
     let mut declared = 0;
     let mut named = 0;
     let mut wired = 0;
+    let mut apple_side_callers = 0;
     for file in files
         .iter()
         .filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.starts_with(&module))
     {
         let text = std::fs::read_to_string(file).expect("read source for the apple module scan");
+        for name in ["apple", "apple_side"] {
+            assert!(
+                !is_aliased(&text, name),
+                "{} aliases `{name}` with `as`",
+                file.display()
+            );
+        }
         for (at, _) in text.match_indices("mod apple") {
             assert!(
                 file == &lib
@@ -118,6 +146,23 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
             );
             named += 1;
         }
+        let side_sites = text.match_indices("apple_side(").count();
+        if file == &core_thread {
+            assert_eq!(side_sites, 1, "core_thread defines apple_side once");
+        } else if side_sites > 0 {
+            assert!(
+                (file == &startup || file == &library_tests) && side_sites == 1,
+                "{} calls apple_side outside the allowlist or more than once",
+                file.display()
+            );
+            assert_eq!(
+                text.match_indices("core_thread::apple_side(").count(),
+                1,
+                "{} must call core_thread::apple_side directly",
+                file.display()
+            );
+            apple_side_callers += side_sites;
+        }
     }
     assert_eq!(declared, 1, "lib.rs declares the module once");
     assert_eq!(named, 1, "only the importer names apple::token");
@@ -125,6 +170,33 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
         wired, 1,
         "only the core thread names apple::wiring::starter, once"
     );
+    assert_eq!(
+        apple_side_callers, 2,
+        "only main.rs and library_tests.rs call core_thread::apple_side, once each"
+    );
+}
+
+#[test]
+fn alias_scan_catches_apple_and_apple_side_as_aliases() {
+    assert!(is_aliased("use crate::apple as fruit;", "apple"));
+    assert!(is_aliased("use crate::apple as _fruit;", "apple"));
+    assert!(is_aliased("use crate::apple\tas fruit;", "apple"));
+    assert!(is_aliased("use crate::apple as/*c*/fruit;", "apple"));
+    assert!(is_aliased(
+        "use crate::core_thread::apple_side as start;",
+        "apple_side"
+    ));
+    assert!(!is_aliased("let apple = 1;", "apple"));
+    assert!(!is_aliased("apple_assist();", "apple"));
+    assert!(!is_aliased("use crate::apple asmut;", "apple"));
+    assert!(!is_aliased(
+        "let side = crate::core_thread::apple_side(&dir, art);",
+        "apple_side"
+    ));
+    assert!(!is_aliased(
+        "fn the_desktop_builds_the_apple_side_when_on() {}",
+        "apple_side"
+    ));
 }
 
 // ---------- protocol ----------
