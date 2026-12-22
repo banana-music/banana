@@ -433,6 +433,7 @@ fn browse_song_row(
         track,
         availability,
         art_key: None,
+        year: None,
     })
 }
 
