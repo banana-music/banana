@@ -231,6 +231,24 @@ test('a band dragged away and back, then let go with no change event, still ends
   env.take();
 });
 
+test('settings keeps the slider through host replies and unrelated refreshes until release', () => {
+  send({crossfade: true});
+  settings.setSettingsTab('playback');
+  const dialog = env.el('#settings');
+  dialog.querySelector = sel => sel === '.sbody' ? {scrollTop: 0} : null;
+  dialog.open = true;
+  dialog.innerHTML = 'held';
+  settings.holdRange(7);
+  send({crossfade: true, crossfadeSecs: 9});
+  settings.refreshSettings();
+  settings.releaseRange(8);
+  assert.equal(dialog.innerHTML, 'held');
+  settings.releaseRange(7);
+  assert.match(dialog.innerHTML, /9 s<\/output>/);
+  dialog.open = false;
+  env.take();
+});
+
 test('a window held back while a band was moved is redrawn when it is let go, also with nothing left to send', () => {
   send({});
   settings.setSettingsTab('audio');

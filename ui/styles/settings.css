@@ -45,6 +45,8 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .pfrow .tick{flex:none;width:16px;height:16px;color:var(--accent-text);visibility:hidden}
 .pfrow[aria-checked="true"] .tick{visibility:visible}
 .srow .rng{display:flex;align-items:center;gap:16px;width:280px}
+.setwin .rng input[type=range]{touch-action:none}
+.setwin .rng input[type=range]::-webkit-slider-thumb{opacity:1}
 .srow .rng output{width:36px;text-align:right;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
 .srow.off .rng{opacity:.7}
 .srow .zoomctl{gap:8px;width:300px}
