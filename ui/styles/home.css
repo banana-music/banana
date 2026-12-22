@@ -28,10 +28,39 @@
 .acard.off .open{cursor:default}
 .acard.off .hoverplay{opacity:1;transform:none;background:var(--s5);color:var(--text2);box-shadow:none}
 .card .s.note{color:var(--text-soft)}
+.card .s.mixline{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;white-space:normal;overflow-wrap:anywhere}
 .skel .art{aspect-ratio:1;border-radius:10px;width:100%;background:var(--s4)}
 .skel .t,.skel .s{height:12px;border-radius:6px;background:var(--s4);margin-top:13px;width:72%}
 .skel .s{margin-top:8px;width:46%;height:10px}
 .agrid{row-gap:28px}
+/* Top picks: one 3:4 card with no separate text box. The cover fills the width; below it the same cover goes on, mirrored
+   and blurred, under a shade that keeps white text readable on any picture. The card looks the same in both themes. */
+.card.pick{aspect-ratio:3/4;border-radius:18px;transition:transform var(--t) var(--ease),box-shadow var(--t)}
+.card.acard.pick:hover,.card.acard.pick.hv{transform:translateY(-3px);box-shadow:0 12px 26px rgba(0,0,0,.35)}
+.reduce-motion .card.acard.pick:hover,.reduce-motion .card.acard.pick.hv{transform:none;box-shadow:none}
+.card.pick .open{width:100%;height:100%;border-radius:18px;position:relative}
+.pickart{position:absolute;inset:0;border-radius:18px;overflow:hidden;contain:paint;isolation:isolate}
+.pickart::after{content:"";position:absolute;inset:0;border-radius:18px;background:linear-gradient(to top,rgba(0,0,0,.72),rgba(0,0,0,.69) 30px,rgba(0,0,0,.65) 50px,rgba(0,0,0,.61) 66px,rgba(0,0,0,.56) 74px,rgba(0,0,0,.47) 82px,rgba(0,0,0,.36) 90px,rgba(0,0,0,.21) 100px,rgba(0,0,0,.08) 112px,transparent 126px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+.card.pick .art{display:block;border-radius:0;overflow:hidden}
+.card.pick .art>svg,.card.pick .art>img{display:block;width:100%;height:100%;object-fit:cover}
+.card.pick .open .art,.card.pick:hover .open .art,.card.pick.hv .open .art{transform:none;box-shadow:none;transition:none}
+.pickfoot{position:absolute;inset:0;-webkit-mask-image:linear-gradient(transparent calc(75% - 18px),#000 75%);mask-image:linear-gradient(transparent calc(75% - 18px),#000 75%)}
+.picksoft{position:absolute;left:0;right:0;top:0;filter:blur(14px) saturate(1.25);transform:scale(1.14)}
+.card.pick .open .picksoft .art+.art,.card.pick .picksoft .art+.art{transform:scaleY(-1)}
+.pickinfo{position:absolute;left:14px;right:14px;bottom:10px;display:flex;flex-direction:column;pointer-events:none;color:#fff}
+.card.pick .pickinfo>span{margin:0;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card.pick .pickinfo .r{font-size:13px;line-height:18px;color:rgba(255,255,255,.84)}
+.card.pick .pickinfo .t{font-size:15px;font-weight:600;line-height:20px}
+.card.pick .pickinfo .s{font-size:13px;line-height:18px}
+/* A personal mix's cover already says its name in large letters, so its card gives the room to Apple's text. */
+.card.pick:has(.pickart>.art>img) .pickinfo>.mixname{position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)}
+.card.pick .pickinfo>.mixline{white-space:normal;-webkit-line-clamp:3;line-clamp:3}
+.card.pick.pale .pickart::after{background:linear-gradient(to top,rgba(255,255,255,.86),rgba(255,255,255,.82) 50px,rgba(255,255,255,.74) 66px,rgba(255,255,255,.66) 82px,rgba(255,255,255,.4) 96px,rgba(255,255,255,.14) 112px,transparent 126px);box-shadow:inset 0 0 0 1px rgba(0,0,0,.14)}
+.card.pick.pale .pickinfo>span{color:#141414}
+.card.pick.pale .pickinfo>.r{color:rgba(0,0,0,.74)}
+.card.pick .hoverplay{top:calc(75% - 60px)}
+.card.pick.skel .art{aspect-ratio:3/4;border-radius:18px}
+@media (prefers-reduced-motion:reduce){.card.pick{transition:none}}
 /* Home shelves scroll sideways past the first row: the same column width as the grid, snapping to a card, no visible bar.
    A scrolling row clips on every side, so it is padded for the focus ring, the hover lift and the card shadow and the
    padding is cancelled with the same negative margin: the cards stay where the grid had them.

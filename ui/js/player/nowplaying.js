@@ -2,7 +2,7 @@ import {afterQueueRender} from '../selection.js';
 import {applyAccent} from '../appearance.js';
 import {live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
-import {fmt} from '../logic/util.js';
+import {fmt, plural} from '../logic/util.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {pickSleepOption, sleepButtonLabel, sleepMenuItems, sleepStatus} from '../sleepTimer.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
@@ -146,6 +146,8 @@ function upArtistHtml(u) {
  if (u.sc && name) return '<span data-artist-name="' + esc(name) + '" data-artist-source="soundcloud">' + esc(name) + '</span>';
  return esc(name);
 }
+/* The row after the last song the page knows of, once `count` rows are drawn. */
+export const upMoreHtml = count => (S.upMore && count >= S.up.length ? '<div class="upmore" role="listitem">and ' + plural(S.upMore, 'more song', 'more songs') + '</div>' : '');
 export function upRowHtml(e, i, list) {
  const u = song(e.song); if (!u) return '';
  const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled';
@@ -221,7 +223,7 @@ export function renderNP() {
  const scrolled = upScroll(np, 'np');
  const up = S.up.slice(0, upShown.np);
  const notice = autoplayNotice();
- const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
+ const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
  keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '[data-act="hideNP"]');
@@ -287,7 +289,7 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.locked, side, autoplayNotice()]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.upMore, S.locked, side, autoplayNotice()]);
  // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
  const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
  if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }

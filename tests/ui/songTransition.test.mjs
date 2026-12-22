@@ -542,6 +542,9 @@ test('a crossfade fades the old cover for as long as the sound does and changes 
  out.playState = 'finished'; out.currentTime = 3025; into.currentTime = 3060;
  snap(2, { crossfade_ms: 6000, position_ms: 2100 });
  assert.ok(Math.abs(out.currentTime - 2100) < 100 && Math.abs(into.currentTime - 2100) < 100);
+ // A position alone corrects it too.
+ onBridge({ op: 'position', payload: { entry: 62, position_ms: 1500 } });
+ assert.ok(Math.abs(into.currentTime - 1500) < 100);
  // Past its end it is left alone.
  out.playState = 'finished'; out.currentTime = 3025;
  snap(2, { crossfade_ms: 6000, position_ms: 4000 });

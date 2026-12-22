@@ -173,7 +173,7 @@ const running = f => {
 };
 /* Every later player change of the same song: a redraw gets the copies back, Pause holds the blend, Play goes on, and the
    song's own position corrects a clock that ran away. A mix that is over or was cut short ends it. */
-export function syncBlend(songId) {
+export function syncBlend(songId = run && run.songId) {
  if (!run) return;
  if (run.songId !== songId) return settleBlend();
  const now = position();

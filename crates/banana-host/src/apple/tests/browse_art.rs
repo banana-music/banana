@@ -27,6 +27,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
             catalog_id: None,
             art_key: Some(key("b3c-1")),
             year: None,
+            mix_line: None,
         }),
         AppleBrowseItem::Shelf(AppleBrowseShelf {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d8"),
@@ -40,6 +41,7 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
                     catalog_id: None,
                     art_key: Some(key("b3c-2")),
                     year: None,
+                    mix_line: None,
                 }),
                 AppleBrowseItem::Song(AppleBrowseSongRow {
                     popular: false,
@@ -358,6 +360,7 @@ fn browse_art_binds_only_items_that_survive_frame_fitting() {
                 catalog_id: None,
                 art_key: Some(key),
                 year: None,
+                mix_line: None,
             }));
         }
         items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
