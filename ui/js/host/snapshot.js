@@ -4,7 +4,7 @@ import {tickSleep} from '../sleepTimer.js';
 import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
-import {onLinkQueued, scSong} from '../soundcloud.js';
+import {onLinkQueued, runPump, scSong} from '../soundcloud.js';
 import {trimScQueueSongs} from '../scQueueSongs.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../apple.js';
 import {onQueueSnapshot} from '../radio.js';
@@ -18,7 +18,7 @@ export function entryOf(v) {
  const e = v && v.entry; if (!e) return null;
  const av = v.availability, state = av && typeof av === 'object' ? av.state : av;
  const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
- return {key: e.id, song: scSong(e) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking'};
+ return {key: e.id, song: scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking'};
 }
 /* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
    metadata-only snapshot that repeats the core's last position. */
@@ -92,6 +92,7 @@ export function applySnapshot(p) {
  if (S.cur && S.cur.key !== prevKey) played(S.cur.song);
  if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
  if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
+ runPump();
  onQueueSnapshot({upKeys: prevUpKeys});
  onPlayerChange();
  trimScQueueSongs();

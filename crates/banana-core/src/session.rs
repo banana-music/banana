@@ -26,6 +26,10 @@ pub struct SessionConfig {
     pub shuffle_seed: u64,         // injected; tests use a constant
 }
 
+/// Songs of a SoundCloud list that may fail in a row before playback stops at one. A removed song is passed over, but when
+/// SoundCloud itself is out of reach the whole list must not run through.
+const MAX_LIST_FAILS: u8 = 3;
+
 /// Where a resolved SoundCloud link goes: the same three places a local song can be sent to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,6 +398,8 @@ pub struct Session {
     evicted_through: u64,
     pending: Option<PendingCollection>,
     open_list: Option<OpenList>,
+    /// SoundCloud songs of a list that failed in a row, see [`MAX_LIST_FAILS`].
+    list_fails: u8,
     last_prompt: u64,
     lane_seq: u64,
     shuffle: bool,
@@ -1023,6 +1029,7 @@ impl Session {
         changes: &mut Changes,
     ) {
         self.open_list = None;
+        self.list_fails = 0;
         // Repeat all starts this collection again, not the songs of the one before it.
         self.take_back_next_round();
         let replaced = std::mem::take(&mut self.round);
@@ -1533,6 +1540,10 @@ impl Session {
     /// Makes `entry` the current one without counting it for Repeat all.
     fn play_entry(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
         let id = entry.id;
+        if matches!(entry.track.identity, TrackIdentity::SoundCloud(_)) {
+            // Its own player finds out whether it plays, so a song that failed before gets a new try.
+            self.unavailable.remove(&entry.track.identity);
+        }
         if let Some(old) = self.queue.current.replace(entry) {
             self.history
                 .push(old, self.config.history_cap.min(HISTORY_CAP));
@@ -1891,12 +1902,33 @@ impl Session {
                 }
             }
             PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
-                self.reject(entry, reason, changes)
+                let of_list = self.playing
+                    && self.queue.current.as_ref().is_some_and(|entry| {
+                        entry.group() == Group::Lane
+                            && matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
+                    });
+                self.reject(entry, reason, changes);
+                if !of_list {
+                    return;
+                }
+                self.list_fails += 1;
+                if self.list_fails >= MAX_LIST_FAILS {
+                    self.list_fails = 0;
+                } else if self.queue.upcoming().next().is_some() {
+                    self.advance(changes);
+                    if !self.queue.current.as_ref().is_some_and(|entry| {
+                        matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
+                    }) {
+                        // A song from somewhere else plays in between, so the failures are not in a row.
+                        self.list_fails = 0;
+                    }
+                }
             }
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_external() =>
             {
                 self.external_started = self.playing;
+                self.list_fails = 0;
                 changes.state = true;
             }
             PlayerReport::Started { entry }

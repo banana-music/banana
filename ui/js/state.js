@@ -58,7 +58,7 @@ export function noteDuration(id, tr) {
  if (addonSong(s) && ms > 0) s.durationMs = ms;
 }
 export function metaOf(id) {
- // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
+ // The host refuses a SoundCloud song that no add-on listed, so a row's song goes by its link and a page's songs as a list (soundcloud.js).
  const s = song(id); if (!s || s.sc) return null;
  // Provider songs play by their own service id; the qualified library id never becomes the playback identity.
  let identity = s.identity;
