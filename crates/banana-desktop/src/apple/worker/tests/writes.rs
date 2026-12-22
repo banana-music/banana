@@ -160,7 +160,7 @@ fn a_new_playlist_and_saves_are_sent_once_and_stay_unknown_without_an_answer() {
             let out = ask(&mut rig, 7, write.clone());
             assert_eq!(told(&out), [(7, result)], "{reply:?}");
             rig.drain(Duration::from_millis(60));
-            assert_eq!(sent(&rig), [expected.clone()], "{reply:?}");
+            assert_eq!(sent(&rig), std::slice::from_ref(&expected), "{reply:?}");
         }
     }
 }

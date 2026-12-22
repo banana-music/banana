@@ -100,3 +100,43 @@ fn a_sign_out_or_another_account_ends_waiting_likes() {
         );
     }
 }
+
+/// The worker drops its likes when the connection or the sign-in goes. Each gets its answer, and none keeps its place.
+#[test]
+fn a_lost_connection_or_sign_in_answers_every_waiting_like_and_frees_its_place() {
+    for lost in [
+        AppleEvent::Status {
+            state: AppleState::Recovering,
+            reason: None,
+        },
+        AppleEvent::Account(AppleAccount::Expired),
+    ] {
+        let (mut router, _) = router();
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        found(&mut router, &[apple("100", "Song")]);
+        like(&mut router, 1, "100");
+        like(&mut router, 2, "100");
+        assert_eq!(asked(&mut router).len(), 2, "the worker has these");
+        like(&mut router, 3, "100");
+        like(&mut router, 4, "100");
+        let out = router.apple_event(lost);
+        assert_eq!(
+            told(&out),
+            [
+                (1, Told::Unconfirmed),
+                (2, Told::Unconfirmed),
+                (3, Told::AppleUnavailable),
+                (4, Told::AppleUnavailable)
+            ]
+        );
+        assert!(asked(&mut router).is_empty(), "taken back from the worker");
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        assert!(like(&mut router, 9, "100").is_empty(), "its place is free");
+        assert_eq!(asked(&mut router).len(), 1);
+    }
+}

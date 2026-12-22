@@ -6,7 +6,7 @@ import { installEnv } from './env.mjs';
 
 const env = installEnv();
 const { onBridge } = await import('../../ui/js/host.js');
-const { KEY, flushSave, song, store } = await import('../../ui/js/state.js');
+const { KEY, Lib, flushSave, song, store } = await import('../../ui/js/state.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { toggleLike, setLiked } = await import('../../ui/js/actions.js');
 const { FAV, FAVORITE_GAP_MS, FAVORITE_TIMEOUT_MS, FAVORITES_WAITING, likesGoToApple, resetFavorites, sendLikes } = await import('../../ui/js/appleFavorites.js');
@@ -165,12 +165,78 @@ test('a rate limit stops the rest of the songs instead of asking for each', () =
  assert.equal(sent.length, 1);
 });
 
+test('a song without an answer stops the ones behind it', () => {
+ setup();
+ const ids = [9001, 9002, 9003].map(apple);
+ for (const id of ids) setLiked(id, true);
+ sendLikes(ids);
+ answer('unconfirmed');
+ assert.equal(sent.length, 1);
+ assert.equal(FAV.waiting.length, 0);
+ assert.deepEqual([9001, 9002, 9003].map(liked), [true, true, true]);
+ assert.match(text(), /3 songs stay liked in Banana. Apple Music did not confirm them/);
+});
+
+test('likes waiting when the connection goes never reach the next sign-in', () => {
+ mock.timers.enable({ apis: ['setTimeout'] });
+ try {
+  for (const lost of ['signedOut', 'recovering']) for (const answered of [false, true]) {
+   setup();
+   const ids = [9001, 9002, 9003].map(apple);
+   for (const id of ids) setLiked(id, true);
+   sendLikes(ids);
+   // Also in the short pause between two songs, when none is with Apple.
+   if (answered) answer('added');
+   status(lost);
+   status('connected');
+   mock.timers.tick(FAVORITE_TIMEOUT_MS * 2);
+   assert.deepEqual(sent, [{ song: '9001' }], lost + answered);
+   assert.equal(FAV.sent, null);
+   assert.deepEqual([9001, 9002, 9003].map(liked), [true, true, true]);
+  }
+ } finally { mock.timers.reset(); }
+});
+
+test('a refusal also takes back the like of a song that has left the page', () => {
+ setup();
+ const id = apple(9001);
+ toggleLike(id);
+ const like = store.appleLikes['9001'], was = song(id);
+ Lib.songs.delete(id);
+ answer('refused');
+ assert.equal(liked(9001), false);
+ assert.equal(saved()['9001'], undefined);
+ toastEl._undo();
+ assert.deepEqual(store.appleLikes['9001'], like);
+ assert.deepEqual(saved()['9001'], like);
+ Lib.songs.set(id, was);
+});
+
+test('a click on many songs keeps its own message unless something went wrong', () => {
+ setup();
+ const id = apple(9001);
+ setLiked(id, true);
+ sendLikes([id], { quiet: true });
+ answer('added');
+ assert.equal(text(), '');
+ sendLikes([id], { quiet: true });
+ answer('refused');
+ assert.match(text(), /did not accept/);
+});
+
 test('no more than a set number of songs wait', () => {
  setup();
  const ids = Array.from({ length: FAVORITES_WAITING + 20 }, (_, i) => apple(20000 + i));
  for (const id of ids) setLiked(id, true);
  assert.equal(sendLikes(ids), FAVORITES_WAITING);
+ answer('appleUnavailable');
+ assert.match(text(), /220 songs are liked in Banana only/);
  resetFavorites();
+ const one = Array.from({ length: FAVORITES_WAITING + 1 }, (_, i) => apple(20000 + i));
+ sendLikes(one);
+ for (const job of FAV.waiting.splice(0)) job.group.left--;
+ answer('added');
+ assert.match(text(), /1 song is liked in Banana only. Up to 200 likes/);
 });
 
 test('nothing but a click sends a like: not setLiked, not a connection, not the saved list', () => {

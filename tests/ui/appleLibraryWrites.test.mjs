@@ -79,6 +79,19 @@ test('no answer at all ends as not confirmed, and a late one is dropped', () => 
  } finally { mock.timers.reset(); }
 });
 
+test('a lost connection keeps the change until the host says what became of it', () => {
+ for (const [result, words] of [['unconfirmed', /Look at Mine before you add again/], ['appleUnavailable', /nothing was changed/]]) {
+  setup();
+  addToApplePlaylist(mine(), [apple(9001)]);
+  status('recovering');
+  assert.equal(WRITES.size, 1);
+  answer(result);
+  assert.match(text(), words);
+  assert.equal(WRITES.size, 0);
+  assert.equal(sent.length, 1);
+ }
+});
+
 test('an open playlist is read again a moment after the change', () => {
  setup();
  mock.timers.enable({ apis: ['setTimeout'] });

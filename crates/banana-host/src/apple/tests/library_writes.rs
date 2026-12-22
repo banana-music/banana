@@ -114,3 +114,47 @@ fn another_account_ends_waiting_changes() {
         assert!(asked(&mut router).is_empty());
     }
 }
+
+#[test]
+fn a_lost_connection_or_sign_in_answers_every_waiting_change_and_frees_its_place() {
+    for lost in [
+        AppleEvent::Status {
+            state: AppleState::Recovering,
+            reason: None,
+        },
+        AppleEvent::Account(AppleAccount::Expired),
+    ] {
+        let (mut router, _) = router();
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        found(&mut router, &[apple("100", "Song")]);
+        ask(&mut router, 1, add(&["100"]));
+        assert_eq!(asked(&mut router).len(), 1, "the worker has this one");
+        ask(&mut router, 2, add(&["100"]));
+        router.relay_with_id(3, Inbound::AppleFavorite { song: cid("100") });
+        let out = router.apple_event(lost);
+        assert_eq!(
+            told(&out),
+            [(1, Told::Unconfirmed), (2, Told::AppleUnavailable)]
+        );
+        assert!(out.iter().any(|message| matches!(
+            message,
+            Outbound::AppleFavorite {
+                request: 3,
+                result: Told::AppleUnavailable
+            }
+        )));
+        assert!(asked(&mut router).is_empty(), "taken back from the worker");
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        for id in 10..10 + APPLE_FAVORITE_REQUESTS as u32 {
+            assert!(
+                ask(&mut router, id, add(&["100"])).is_empty(),
+                "every place is free"
+            );
+        }
+    }
+}

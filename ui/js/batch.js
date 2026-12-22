@@ -95,11 +95,12 @@ export function likeSelected() {
  if (!k.like.length) return;
  const on = !k.like.every(isLikedSong), was = new Map(k.like.map(id => [id, isLikedSong(id)]));
  const changed = k.like.filter(id => setLiked(id, on, {render: false}));
- if (on) sendLikes(changed);
+ // Apple's yes says nothing more, so this message keeps its Undo; a refusal has its own.
+ const asked = on && sendLikes(changed, {quiet: true}) > 0;
  if (route.name === 'liked') renderView({keepFocus: true});
  drawBar();
  const words = plural(changed.length || k.like.length, 'song', 'songs');
- toast((on ? 'Liked ' : 'Unliked ') + words, () => { for (const [id, w] of was) setLiked(id, w, {render: false}); if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); });
+ toast((on ? 'Liked ' : 'Unliked ') + words + (asked ? '. Asking Apple Music too.' : ''), () => { for (const [id, w] of was) setLiked(id, w, {render: false}); if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); });
 }
 export function addSelectedToPlaylist(plId) {
  const k = selectionInfo();
