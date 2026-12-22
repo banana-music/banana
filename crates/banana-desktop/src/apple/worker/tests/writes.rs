@@ -612,6 +612,10 @@ fn a_partly_loaded_playlist_keeps_its_unloaded_end() {
     let list: Vec<&str> = ids.iter().map(String::as_str).collect();
     let (mut rig, mine, keys) = ordered(&list);
     assert_eq!(keys.len(), 25);
+    // Three pages and no count: a change between two of them would not show.
+    let out = ask(&mut rig, 6, put(&mine, &keys[0], Some(&keys[24])));
+    assert_eq!(told(&out), [(6, Told::CannotReorder)]);
+    rig.link.0.lock().unwrap().browse_total = Some(230);
     let out = ask(&mut rig, 7, put(&mine, &keys[0], Some(&keys[24])));
     assert_eq!(told(&out), [(7, Told::Moved)]);
     let mut expected = ids.clone();
@@ -713,7 +717,7 @@ fn an_addition_apple_does_not_show_yet_stops_a_new_order() {
         [(7, Told::Added)]
     );
     let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
-    assert_eq!(told(&out), [(8, Told::NotListed)]);
+    assert_eq!(told(&out), [(8, Told::AppleBusy)]);
     assert!(orders(&rig).is_empty());
     {
         let mut a = rig.link.0.lock().unwrap();
@@ -757,4 +761,98 @@ fn a_new_order_waiting_for_its_reading_dies_with_its_account() {
     let out = rig.drain(Duration::from_millis(500));
     assert!(told(&out).is_empty(), "the host ended the request itself");
     assert!(sent(&rig).is_empty());
+}
+
+/// The removed song was the last one shown, so an old list still starts with the rows on the page.
+#[test]
+fn an_old_list_never_brings_back_a_removed_song() {
+    for reply in [None, Some(500)] {
+        let ids: Vec<String> = (0..26).map(|n| format!("i.n{n}")).collect();
+        let list: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let (mut rig, mine, keys) = ordered(&list);
+        rig.link.0.lock().unwrap().write_replies.push_back(reply);
+        let remove = Ask::RemoveFromPlaylist {
+            playlist: mine.reference.clone(),
+            row: keys[24].clone(),
+        };
+        ask(&mut rig, 7, remove);
+        // The page reads it again too, and also gets the old list.
+        let keys = rows(&mut rig, 210, &mine);
+        let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(8, Told::AppleBusy)]);
+        assert!(orders(&rig).is_empty());
+    }
+    let ids: Vec<String> = (0..26).map(|n| format!("i.n{n}")).collect();
+    let list: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (mut rig, mine, keys) = ordered(&list);
+    let remove = Ask::RemoveFromPlaylist {
+        playlist: mine.reference.clone(),
+        row: keys[24].clone(),
+    };
+    assert_eq!(told(&ask(&mut rig, 7, remove)), [(7, Told::Removed)]);
+    let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+    assert_eq!(
+        told(&out),
+        [(8, Told::AppleBusy)],
+        "without reading the page again"
+    );
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.mine.remove(24);
+        a.mine_ids.remove(24);
+    }
+    let out = ask(&mut rig, 9, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(9, Told::Moved)]);
+    assert!(!orders(&rig)[0].contains(&"i.n24".to_owned()));
+}
+
+#[test]
+fn an_old_list_never_drops_a_second_copy_just_added() {
+    let (mut rig, mine, keys) = ordered(&["i.a", "i.b"]);
+    assert_eq!(
+        told(&ask(&mut rig, 7, add(&mine, &["7000"]))),
+        [(7, Told::Added)]
+    );
+    let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(8, Told::AppleBusy)]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.mine.push("7000".into());
+        a.mine_ids.push("i.a".into());
+    }
+    let out = ask(&mut rig, 9, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(9, Told::Moved)]);
+    // Moved back: a list from before the addition starts as the page shows it again.
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.mine.pop();
+        a.mine_ids = names(&["i.b", "i.a"]);
+    }
+    let out = ask(&mut rig, 10, put(&mine, &keys[0], None));
+    assert_eq!(told(&out), [(10, Told::AppleBusy)]);
+    assert_eq!(orders(&rig), [names(&["i.b", "i.a", "i.a", "videos []"])]);
+}
+
+/// Apple does not say which playlist it made, so any that was not listed before waits.
+#[test]
+fn a_playlist_that_may_have_just_been_made_waits() {
+    for (songs, listed_before, result) in [
+        (&["1"][..], false, Told::AppleBusy),
+        (&["1"], true, Told::Moved),
+        (&[], false, Told::Moved),
+    ] {
+        let mut rig = signed_in(Duration::from_millis(400), &["7000", "7001"]);
+        if listed_before {
+            card(&mut rig, 201, "Mine");
+        }
+        let new = Ask::NewPlaylist {
+            name: "New".into(),
+            songs: names(songs),
+        };
+        assert_eq!(told(&ask(&mut rig, 7, new)), [(7, Told::Added)]);
+        let mine = card(&mut rig, 202, "Mine");
+        let keys = rows(&mut rig, 203, &mine);
+        let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(8, result)], "{songs:?} {listed_before}");
+    }
 }

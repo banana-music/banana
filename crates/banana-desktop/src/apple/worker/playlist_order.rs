@@ -138,11 +138,48 @@ fn move_entry<T>(list: &mut Vec<T>, from: usize, to: usize) {
     list.insert(to, entry);
 }
 
-/// A change Banana made in a playlist: when, and which songs it added. Apple's list must hold them before it goes back, or the new
-/// order would take them out again.
+/// What Banana changed in a playlist a moment ago. Apple's list must show all of it before it goes back. An old list would lose
+/// what was added since, or bring back what was removed.
 pub(super) struct RecentEdit {
     at: Instant,
+    /// The songs added since the last new order. They stand at the end.
     added: Vec<CatalogId>,
+    /// The songs taken out, also when nobody knows whether Apple did it.
+    removed: Vec<(LibraryId, Option<CatalogId>)>,
+    /// Everything the list held when its last new order was sent, without what was removed since.
+    known: Vec<LibraryId>,
+}
+
+impl RecentEdit {
+    fn shows_in(&self, fresh: &[PlaylistEntry]) -> bool {
+        let Some(start) = fresh.len().checked_sub(self.added.len()) else {
+            return false;
+        };
+        let (before, end) = fresh.split_at(start);
+        let mut missing: HashMap<&LibraryId, usize> = HashMap::new();
+        for id in &self.known {
+            *missing.entry(id).or_default() += 1;
+        }
+        for entry in before {
+            if let Some(count) = missing.get_mut(&entry.library_id) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        end.iter()
+            .zip(&self.added)
+            .all(|(entry, song)| entry.catalog.as_ref() == Some(song))
+            && missing.values().all(|count| *count == 0)
+            && !fresh
+                .iter()
+                .any(|entry| self.removed.iter().any(|(id, _)| *id == entry.library_id))
+    }
+}
+
+/// The last playlist made here with songs in it: when, and the editable playlists there were before. Apple does not tell its id,
+/// so one that was not among them may be it, and Apple may not show all of its songs yet.
+pub(super) struct RecentPlaylist {
+    at: Instant,
+    before: HashSet<String>,
 }
 
 /// Everything a playlist holds, read page by page before its new order is sent.
@@ -187,10 +224,11 @@ impl<P: HelperPort> Worker<P> {
         out: &mut Vec<WorkerOut>,
     ) {
         let step = self.order_step(&mut read);
-        let write = |read: OrderRead| Write::Reorder {
+        let write = |read: OrderRead, sent: Vec<LibraryId>| Write::Reorder {
             playlist: read.playlist,
             row: read.row,
             after: read.after,
+            sent,
         };
         match step {
             OrderStep::Wait => self.waiting.push(Waiting::WriteCheck(
@@ -206,18 +244,20 @@ impl<P: HelperPort> Worker<P> {
                 out.push(WorkerOut::Log(format!(
                     "apple playlist order not sent: {why}"
                 )));
-                out.push(told(request, &write(read), result));
+                out.push(told(request, &write(read, Vec::new()), result));
             }
             OrderStep::Send(entries) => {
-                match self.catalog.reorder_playlist(&read.playlist, &entries) {
+                let result = self.catalog.reorder_playlist(&read.playlist, &entries);
+                let sent = entries.into_iter().map(|entry| entry.library_id).collect();
+                let write = write(read, sent);
+                match result {
                     Ok(pending) => {
-                        self.waiting
-                            .push(Waiting::Write(request, write(read), pending));
+                        self.waiting.push(Waiting::Write(request, write, pending));
                     }
                     Err(CatalogError::TooManyInFlight) => {
-                        out.push(told(request, &write(read), AppleFavoriteResult::AppleBusy));
+                        out.push(told(request, &write, AppleFavoriteResult::AppleBusy));
                     }
-                    Err(error) => out.extend(failed(request, &write(read), &error)),
+                    Err(error) => out.extend(failed(request, &write, &error)),
                 }
             }
         }
@@ -240,12 +280,18 @@ impl<P: HelperPort> Worker<P> {
             read.total = page.total;
         }
         let too_long = |count: usize| count > MAX_PLAYLIST_ORDER;
+        let added = page.entries.len();
         read.entries.extend(page.entries);
         if too_long(read.entries.len()) || page.total.is_some_and(|total| too_long(total as usize))
         {
             return OrderStep::Tell(AppleFavoriteResult::CannotReorder);
         }
         let changed = page.total != read.total;
+        let first = read.entries.len() == added;
+        if page.total.is_none() && (page.more || !first) {
+            // Without a count nobody sees that the list changed between two pages.
+            return OrderStep::Tell(AppleFavoriteResult::CannotReorder);
+        }
         if page.more && !changed {
             return self.ask_order_page(read);
         }
@@ -253,13 +299,7 @@ impl<P: HelperPort> Worker<P> {
             read.playlist.as_str().to_owned(),
         ));
         let edit = self.recent_edit(&read.playlist);
-        let whole = edit.is_none_or(|edit| {
-            edit.added.iter().all(|song| {
-                read.entries
-                    .iter()
-                    .any(|e| e.catalog.as_ref() == Some(song))
-            })
-        });
+        let whole = edit.is_none_or(|edit| edit.shows_in(&read.entries));
         let order = self
             .browse
             .collections
@@ -276,7 +316,11 @@ impl<P: HelperPort> Worker<P> {
                 read.total = None;
                 return OrderStep::Wait;
             }
-            return OrderStep::Tell(AppleFavoriteResult::NotListed);
+            return OrderStep::Tell(if order.is_some() && !whole {
+                AppleFavoriteResult::AppleBusy
+            } else {
+                AppleFavoriteResult::NotListed
+            });
         };
         let mut entries = std::mem::take(&mut read.entries);
         move_entry(&mut entries, from, to);
@@ -293,6 +337,11 @@ impl<P: HelperPort> Worker<P> {
 
     fn ask_order_page(&self, read: &mut OrderRead) -> OrderStep {
         if read.began.elapsed() >= ORDER_TIME {
+            return OrderStep::Tell(AppleFavoriteResult::AppleBusy);
+        }
+        if self.browse.made.as_ref().is_some_and(|made| {
+            made.at.elapsed() < EDIT_TIME && !made.before.contains(read.playlist.as_str())
+        }) {
             return OrderStep::Tell(AppleFavoriteResult::AppleBusy);
         }
         let looked = SETTLE_TIME * u32::from(read.looks);
@@ -323,6 +372,23 @@ impl<P: HelperPort> Worker<P> {
             .filter(|edit| edit.at.elapsed() < EDIT_TIME)
     }
 
+    /// A new playlist with songs in it is about to be sent, or was just answered.
+    pub(super) fn note_new_playlist(&mut self, write: &Write) {
+        if !matches!(write, Write::NewPlaylist { songs, .. } if !songs.is_empty()) {
+            return;
+        }
+        let at = Instant::now();
+        match &mut self.browse.made {
+            Some(made) if made.at.elapsed() < EDIT_TIME => made.at = at,
+            made => {
+                *made = Some(RecentPlaylist {
+                    at,
+                    before: self.browse.editable.clone(),
+                });
+            }
+        }
+    }
+
     /// Keeps what a change of a playlist means for its next new order. `done` is false when nobody knows whether Apple made it.
     pub(super) fn note_edit(&mut self, write: &Write, done: bool) {
         let (Write::AddToPlaylist { playlist, .. }
@@ -342,6 +408,8 @@ impl<P: HelperPort> Worker<P> {
             .or_insert_with(|| RecentEdit {
                 at: Instant::now(),
                 added: Vec::new(),
+                removed: Vec::new(),
+                known: Vec::new(),
             });
         edit.at = Instant::now();
         let key = BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(id));
@@ -351,14 +419,22 @@ impl<P: HelperPort> Worker<P> {
             .get_mut(&key)
             .map(|collection| &mut collection.order);
         match write {
-            Write::AddToPlaylist { songs, .. } => edit.added.extend(songs.iter().cloned()),
+            Write::AddToPlaylist { songs, .. } => {
+                // Apple may give a song that comes back the id it had.
+                edit.removed
+                    .retain(|(_, song)| song.as_ref().is_none_or(|song| !songs.contains(song)));
+                edit.added.extend(songs.iter().cloned());
+            }
             Write::RemoveSong { song, .. } => {
+                let catalog = order
+                    .as_ref()
+                    .and_then(|order| order.as_ref()?.rows.iter().find(|row| row.id == *song))
+                    .and_then(|row| row.catalog.clone());
+                edit.added.retain(|added| Some(added) != catalog.as_ref());
+                edit.known.retain(|id| id != song);
+                edit.removed.push((song.clone(), catalog));
                 if let Some(slot) = order {
                     if let Some(order) = slot.as_mut().filter(|_| done) {
-                        for row in order.rows.iter().filter(|row| row.id == *song) {
-                            edit.added
-                                .retain(|added| Some(added) != row.catalog.as_ref());
-                        }
                         order.rows.retain(|row| row.id != *song);
                         // What stands behind the rows moved up, so the next page does not follow them.
                         order.next = None;
@@ -367,7 +443,12 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
             }
-            Write::Reorder { row, after, .. } => {
+            Write::Reorder {
+                row, after, sent, ..
+            } => {
+                // In the old order or the new one, it holds these.
+                edit.known.clone_from(sent);
+                edit.added.clear();
                 if let Some(slot) = order {
                     let known = slot
                         .as_mut()

@@ -47,6 +47,8 @@ pub(super) enum Write {
         playlist: LibraryId,
         row: String,
         after: Option<String>,
+        /// Everything that went to Apple. Empty until then.
+        sent: Vec<LibraryId>,
     },
 }
 
@@ -124,6 +126,7 @@ impl<P: HelperPort> Worker<P> {
                     playlist,
                     row,
                     after,
+                    sent: Vec::new(),
                 }),
             AppleLibraryWrite::NewPlaylist { name, .. } => Ok(Write::NewPlaylist { name, songs }),
             AppleLibraryWrite::SaveSongs { .. } => Ok(Write::Save(LibraryKind::Songs, songs)),
@@ -281,6 +284,7 @@ impl<P: HelperPort> Worker<P> {
                 playlist,
                 row,
                 after,
+                ..
             } = &next.write
             {
                 let request = next.request;
@@ -306,8 +310,9 @@ impl<P: HelperPort> Worker<P> {
             };
             match sent {
                 Ok(pending) => {
-                    self.waiting
-                        .push(Waiting::Write(next.request, next.write.clone(), pending));
+                    let (request, write) = (next.request, next.write.clone());
+                    self.note_new_playlist(&write);
+                    self.waiting.push(Waiting::Write(request, write, pending));
                 }
                 // Background reads fill the catalog for a moment. Nothing was sent, so it waits for a slot.
                 Err(CatalogError::TooManyInFlight) => return,
@@ -329,6 +334,7 @@ impl<P: HelperPort> Worker<P> {
             Some(Ok(())) => {
                 self.mark_changed(&write);
                 self.note_edit(&write, true);
+                self.note_new_playlist(&write);
                 let done = match write {
                     Write::Unfavorite(..) | Write::RemoveSong { .. } | Write::DeletePlaylist(_) => {
                         AppleFavoriteResult::Removed
@@ -347,6 +353,7 @@ impl<P: HelperPort> Worker<P> {
                 )));
                 self.mark_changed(&write);
                 self.note_edit(&write, false);
+                self.note_new_playlist(&write);
                 match self.check(&write) {
                     Some(check) => self.waiting.push(Waiting::WriteCheck(request, check)),
                     None => out.push(told(request, &write, AppleFavoriteResult::Unconfirmed)),

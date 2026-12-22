@@ -343,6 +343,8 @@ pub(super) struct Browse {
     pub(super) deletable: HashSet<String>,
     /// What Banana changed in a library playlist a moment ago, by library id.
     pub(super) edits: HashMap<String, RecentEdit>,
+    /// The last playlist made here with songs in it.
+    pub(super) made: Option<RecentPlaylist>,
     pub(super) jobs: Vec<BrowseJob>,
     /// Bounded background playlist count reads for cards without Apple's count.
     pub(super) counts: Vec<PlaylistCountJob>,
@@ -387,6 +389,7 @@ impl Default for Browse {
             editable: HashSet::new(),
             deletable: HashSet::new(),
             edits: HashMap::new(),
+            made: None,
             jobs: Vec::new(),
             counts: Vec::new(),
             count_seen: HashSet::new(),
