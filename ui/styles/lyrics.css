@@ -30,6 +30,23 @@
 .lyrics-np .lyr-plain{font-size:15px;line-height:22px}
 .lyrics-np .lyr-msg{font-size:14px}
 
+/* The panel's synced lines (lyricsPanel.js), which writes each line's scale, opacity and blur and the current line's letters.
+   These rules give the layout and the colours, which in the dark theme are the design's own creams. */
+.lyrics-np.is-moving{--lyr-sung:var(--text);--lyr-unsung:color-mix(in srgb,var(--text) 58%,transparent);--lyr-future:var(--text2)}
+.lyrics.lyrics-np.is-moving{mask-image:linear-gradient(transparent,#000 14%,#000 82%,transparent)}
+.lyrics-np.is-moving .lyr-lines{padding-top:33.2cqh;padding-bottom:67cqh}
+/* Narrower by the current line's scale, so it never grows past the edge. Without kerning and ligatures a line takes the same
+   room as letters and as plain text. */
+.lyrics-np.is-moving .lyr-line{width:calc(100% / 1.1);padding:9px 8px;transform-origin:left center;font-kerning:none;font-variant-ligatures:none;color:var(--lyr-future)}
+.lyrics-np.is-moving .lyr-line.lyr-past,.lyrics-np.is-moving .lyr-line.is-now{color:var(--lyr-sung)}
+.lyrics-np.is-moving .lyr-text{display:block}
+.lyrics-np.is-moving .lyr-word{display:inline-block;max-width:100%}
+.lyrics-np.is-moving .lyr-l{display:inline-block;white-space:pre;color:transparent;background-clip:text;will-change:transform;backface-visibility:hidden}
+.lyrics-np.is-moving .lyr-whole{color:transparent;background-clip:text}
+.lyrics-np.is-moving .lyr-dots{display:flex;align-items:center;gap:7px;height:26px}
+.lyr-dot{width:8px;height:8px;border-radius:50%;background:var(--lyr-sung)}
+.lyrics-np.is-moving.is-browsing .lyr-line:not(.is-now){opacity:.55!important;filter:none!important}
+
 /* The full-screen view is dark in both themes. Lyrics take the column beside the cover and the controls, or, in a narrow
    window, the room above the controls. The cards under the controls wait until lyrics are closed. */
 .fs-lyrics{display:none}
