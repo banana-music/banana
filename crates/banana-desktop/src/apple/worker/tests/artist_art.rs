@@ -92,7 +92,7 @@ fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
         "the page still goes out before its pictures"
     );
     let fetched_urls = fetched(&rig);
-    assert!(fetched_urls.contains(&editorial_url("artist-banner", 1200, 420, false)));
+    assert!(fetched_urls.contains(&editorial_url("artist-banner", 2400, 1350, false)));
     assert!(fetched_urls.contains(&editorial_url("artist-logo", 800, 240, true)));
     assert!(
         !fetched_urls.contains(&thumb_url("artist-banner", Art::Own))
@@ -299,4 +299,83 @@ fn editorial_art_templates_that_cannot_derive_a_wide_or_png_rendition_are_refuse
         editorial_source(Some(&other), EDITORIAL_LOGO_BOX, true).is_none(),
         "only a jpg or jpeg ending is swapped for png"
     );
+}
+
+fn motion_request(request: u32, artist: &str, still_only: bool) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::ArtistMotion {
+        request,
+        artist: CatalogId::new(artist).unwrap(),
+        wide: false,
+        still_only,
+    }])
+}
+
+fn motions(out: &[WorkerOut]) -> Vec<(u32, Option<String>, Option<String>)> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::ArtistMotion {
+                request,
+                still,
+                video,
+            } => Some((*request, still.clone(), video.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn open_motion_page(rig: &mut Rig) -> bool {
+    rig.link.0.lock().unwrap().artist_motion = true;
+    rig.send(artist_request(203, "5765"));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::ArtistPage { .. }))
+    });
+    events(&out)
+        .into_iter()
+        .any(|event| matches!(event, AppleEvent::ArtistPage { motion: true, .. }))
+}
+
+#[test]
+fn a_motion_header_arrives_still_first_then_the_clip_and_goes_when_the_page_is_left() {
+    let mut rig = new_rig(&[]).showing();
+    assert!(open_motion_page(&mut rig), "the page says it has a header");
+    rig.send(motion_request(7, "5765", false));
+    let out = rig.until(|seen| motions(seen).len() == 2);
+    let told = motions(&out);
+    assert_eq!((told[0].0, told[0].2.as_ref()), (7, None));
+    assert!(
+        told[0]
+            .1
+            .as_deref()
+            .is_some_and(|path| path.starts_with("/art/"))
+    );
+    let video = told[1].2.clone().expect("the clip");
+    assert!(video.starts_with("/media/") && video.ends_with(".mp4"));
+    assert_eq!(told[1].1, told[0].1);
+    let urls = fetched(&rig);
+    assert!(urls.contains(&editorial_url("motion-still", 1280, 720, false)));
+    assert!(urls.contains(&"https://mvod.itunes.apple.com/clip/small.mp4".to_owned()));
+    let store = Arc::clone(&rig.worker.art.store);
+    let sources = crate::art::ArtSources::new(Arc::new(crate::art::ArtMap::default()), store);
+    let key = crate::art::match_media_request("GET", &format!("banana://localhost{video}"))
+        .expect("a media address");
+    assert!(crate::art::ArtSource::clip(&sources, &key).is_some());
+
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::CancelArtistMotion]));
+    assert!(crate::art::ArtSource::clip(&sources, &key).is_none());
+}
+
+#[test]
+fn reduced_motion_fetches_the_still_alone_and_an_unknown_artist_gets_nothing() {
+    let mut rig = new_rig(&[]).showing();
+    assert!(open_motion_page(&mut rig));
+    rig.send(motion_request(8, "5765", true));
+    let out = rig.until(|seen| !motions(seen).is_empty());
+    assert!(motions(&out)[0].1.is_some());
+    assert!(!fetched(&rig).iter().any(|url| url.contains("mvod")));
+
+    let out = rig.send(motion_request(9, "1234", false));
+    assert_eq!(motions(&out), [(9, None, None)]);
 }

@@ -9,10 +9,11 @@ pub const WINDOW_TITLE: &str = "Banana";
 
 /// The one policy for the page. It is sent as a header on every UI response and
 /// is not repeated in a `<meta>` tag. Scripts and styles come only from the
-/// app's own files: no inline script or style, no eval, no `data:` or `blob:`.
+/// app's own files: no inline script or style, no eval, no `data:` or `blob:`. The
+/// only media is an artist page's motion header, served from memory at `/media/`.
 pub const CSP_HEADER: &str = concat!(
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; ",
-    "connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; ",
+    "connect-src 'none'; media-src 'self'; object-src 'none'; frame-src 'none'; worker-src 'none'; ",
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 );
 

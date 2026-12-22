@@ -12,7 +12,7 @@ const ORIGIN: &str = "banana://localhost";
 
 /// The policy from the Wave 6 contract, section 4.
 const CONTRACT_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; \
+img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'self'; object-src 'none'; \
 frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; \
 frame-ancestors 'none'";
 
@@ -162,7 +162,14 @@ fn the_csp_is_the_contract_policy_exactly() {
             assert!(!directive.contains(loose), "{directive} allows {loose}");
         }
     }
-    for open in ["script-src", "style-src", "img-src", "font-src"] {
+    // `media-src` is the artist page's motion header, served from memory on the app's own origin.
+    for open in [
+        "script-src",
+        "style-src",
+        "img-src",
+        "font-src",
+        "media-src",
+    ] {
         assert!(
             directives.contains(&format!("{open} 'self'").as_str()),
             "{open} is exactly 'self'"
@@ -171,7 +178,6 @@ fn the_csp_is_the_contract_policy_exactly() {
     for closed in [
         "default-src",
         "connect-src",
-        "media-src",
         "object-src",
         "frame-src",
         "worker-src",

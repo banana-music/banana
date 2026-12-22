@@ -10,10 +10,12 @@
 //! * [`process`]: spawn hygiene (absolute paths, environment allowlist, job object) and the pipes.
 //! * [`supervisor`]: the thread that drives the machine, the process and the token source.
 //! * [`art`]: artwork download, validation and the in-memory store for the `/art/<hex>` route.
+//! * [`motion`]: the download of an artist page's motion header clip.
 
 pub mod art;
 pub mod framing;
 pub mod machine;
+pub mod motion;
 pub mod process;
 pub mod protocol;
 pub mod supervisor;
