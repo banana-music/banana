@@ -30,7 +30,7 @@ test('the browse payload is exact and refuses shapes the host would refuse', () 
 test('browse messages are kept only in their exact shape, bounded, with hostile text left as text', () => {
   assert.equal(wire.cleanBrowseState({ provider: 'appleMusic', generation: -1, enabled: ALL }), null);
   assert.equal(wire.cleanBrowseState({ provider: 'fixture', generation: 1, enabled: ALL }), null);
-  assert.deepEqual(wire.cleanBrowseState({ provider: 'appleMusic', generation: 2, enabled: { recent: true, recommendations: 'yes', extra: true } }).enabled, { recommendations: false, recent: true, librarySongs: false, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: false, playlistTracks: false, albumTracks: false, artistAlbums: false, search: false, genres: false, charts: false });
+  assert.deepEqual(wire.cleanBrowseState({ provider: 'appleMusic', generation: 2, enabled: { recent: true, recommendations: 'yes', extra: true } }).enabled, { recommendations: false, recent: true, librarySongs: false, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: false, playlistTracks: false, albumTracks: false, artistAlbums: false, artistSingles: false, search: false, genres: false, charts: false });
   const base = { id: 3, provider: 'appleMusic', generation: 2, view: 'recent', collection: { provider: 'appleMusic', key: 'c1', revision: 0 } };
   const p = wire.cleanBrowsePage({ ...base, items: [
     row(1), row(2, { availability: 'bogus' }), { ...row(3), track: { ...track(3), identity: { local: 'l.' + '0'.repeat(32) } } },

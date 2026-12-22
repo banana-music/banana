@@ -107,6 +107,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 .iter()
                 .map(|song| song.id.as_str().to_owned())
                 .collect();
+            let single = group.iter().all(|song| song.record.single);
             artist_order.extend(song_ids.iter().cloned());
             library.albums.push(LibAlbum {
                 id: album_id.clone(),
@@ -118,6 +119,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 cover: cover(&album_id),
                 song_ids,
                 collection: true,
+                single,
                 art: album_art,
             });
             for song in group {

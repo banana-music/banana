@@ -1005,3 +1005,14 @@ test('album cards without a year end at the artist name, with no loose dot', () 
   Lib.albums.get('al.dated').released = '2021-05-02';
   assert.ok(viewHome().includes('<span class="s">Artist One · 2021</span>'));
 });
+
+test('an artist on this PC shows Albums, then Singles and EPs, and only the files\' own tag makes a single', () => {
+ const id = n => 'loc.' + String(n).repeat(32);
+ const release = (n, title, released, extra = {}) => ({ id: 'al.r' + n, title, artistId: 'ar.r', genre: '', released, added: '', cover: ['orb', '#111111', '#222222', '#333333'], songIds: [id(n)], ...extra });
+ const load = albums => onBridge({ op: 'library', payload: { artists: [{ id: 'ar.r', name: 'Releases', avatar: ['#111111', '#222222', '#333333'] }], albums, songs: albums.map((al, i) => ({ id: al.songIds[0], title: 'Song ' + i, artistId: 'ar.r', albumId: al.id, durationMs: 1000, identity: { local: al.songIds[0] } })), playlists: [] } });
+ const shelves = () => [...viewArtist('ar.r').matchAll(/<section class="sec"><div class="sechead"><h2>([^<]+)<\/h2><\/div>([^]*?)<\/section>/g)].map(m => [m[1], [...m[2].matchAll(/aria-label="Open ([^"]+)"/g)].map(x => x[1])]);
+ load([release(1, 'Old single', '2001', { single: true }), release(2, 'One song, no tag', '2003'), release(3, 'New EP', '2010', { single: true }), release(4, 'Album', '2005', { single: 'yes' })]);
+ assert.deepEqual(shelves(), [['Albums', ['Album', 'One song, no tag']], ['Singles and EPs', ['New EP', 'Old single']]]);
+ load([release(1, 'Album', '2001')]);
+ assert.deepEqual(shelves(), [['Albums', ['Album']]], 'no empty shelf');
+});

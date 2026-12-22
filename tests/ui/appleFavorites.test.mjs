@@ -10,6 +10,10 @@ const { KEY, Lib, flushSave, song, store } = await import('../../ui/js/state.js'
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { toggleLike, setLiked } = await import('../../ui/js/actions.js');
 const { FAV, FAVORITE_GAP_MS, FAVORITE_TIMEOUT_MS, FAVORITES_WAITING, likesGoToApple, likeAgain, resetFavorites, sendLikes, sendUnlikes, unlikesGoToApple } = await import('../../ui/js/appleFavorites.js');
+const { REREAD_MS } = await import('../../ui/js/appleLibraryWrites.js');
+const { AB, ensureCol } = await import('../../ui/js/appleBrowse.js');
+const { BROWSE_VIEWS } = await import('../../ui/js/logic/appleWire.js');
+const { setRoute } = await import('../../ui/js/router.js');
 const { streamedLikeLabel } = await import('../../ui/js/views/shared.js');
 const { WIRE, cleanFavorite } = await import('../../ui/js/logic/appleWire.js');
 
@@ -66,6 +70,37 @@ test('a click on the heart shows the like at once and asks Apple Music for that 
  answer('refused');
  assert.equal(liked(9001), true, 'a second answer to the same message changes nothing');
  assert.equal(sent.length, 1);
+});
+
+test('a like or an unlike that Apple took makes Liked songs read the favorites again: at once while open, else when it opens', () => {
+ withTimers(tick => {
+  setup();
+  const asked = [], was = window.banana.appleBrowse;
+  window.banana.appleBrowse = payload => { asked.push(payload); return ++nextId; };
+  onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: 71, enabled: Object.fromEntries(BROWSE_VIEWS.map(v => [v, v === 'favorites'])) } });
+  const list = ensureCol('favorites');
+  Object.assign(list, { state: 'done', reqId: null, askedAt: Date.now() });
+  AB.pending.clear();
+  asked.length = 0;
+  try {
+   const id = apple(9001);
+   toggleLike(id);
+   answer('added');
+   tick(REREAD_MS);
+   assert.equal(list.askedAt, 0, 'the next visit reads them again');
+   assert.deepEqual(asked, [], 'nothing is read while another page is open');
+   setRoute({ name: 'liked' });
+   list.askedAt = Date.now();
+   toggleLike(id);
+   answerUnlike('refused');
+   tick(REREAD_MS);
+   assert.deepEqual(asked, [], 'Apple changed nothing');
+   toggleLike(id);
+   answer('added');
+   tick(REREAD_MS);
+   assert.deepEqual(asked.map(p => [p.view, p.refresh]), [['favorites', true]]);
+  } finally { setRoute({ name: 'home' }); window.banana.appleBrowse = was; }
+ });
 });
 
 test('a refusal takes the like back, also from the saved data, and offers to keep it in Banana', () => {
