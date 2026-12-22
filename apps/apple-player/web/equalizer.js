@@ -138,8 +138,10 @@
       });
       if (!known) {
         // Only a stream that MusicKit feeds itself. A preview comes straight from another site, and the browser gives
-        // silence for the sound of another site.
-        if (flat() || !/^blob:/.test(media.currentSrc || '')) return false;
+        // silence for the sound of another site. An element that was connected before makes no sound of its own any more, so
+        // it always gets its way out back.
+        var node = nodes.get(media);
+        if (!node && (flat() || !/^blob:/.test(media.currentSrc || ''))) return false;
         if (!context) build();
         // Elements that MusicKit took out of the page would otherwise pile up over a long day.
         sources = sources.filter(function (entry) {
@@ -147,8 +149,7 @@
           entry[1].disconnect();
           return false;
         });
-        var node = nodes.get(media) || context.createMediaElementSource(media);
-        nodes.set(media, node);
+        if (!node) nodes.set(media, (node = context.createMediaElementSource(media)));
         sources.push([media, node]);
         lead(node);
         apply();

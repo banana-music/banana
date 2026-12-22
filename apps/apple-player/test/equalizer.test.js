@@ -94,7 +94,7 @@ test('a curve that only cuts is not lowered, and flat again leads the sound past
 });
 
 test('a curve set before any song waits for the first one, and a new element is connected too', () => {
-  const { eq, log, page } = graph();
+  const { eq, log, page, wait } = graph();
   const first = page.media;
   page.media = null;
   assert.equal(eq.set(BASS), false);
@@ -111,9 +111,11 @@ test('a curve set before any song waits for the first one, and a new element is 
   page.media = { currentSrc: 'blob:3', isConnected: true };
   eq.follow();
   assert.equal(firstNode.to.length, 0, 'one that left the page is let go');
+  eq.set(FLAT);
+  wait();
   page.media = first;
-  assert.equal(eq.follow(), true, 'and can still come back');
-  assert.deepEqual([firstNode.to.length, log.connected.length], [1, 3]);
+  assert.equal(eq.follow(), true, 'and can still come back, also with a flat curve');
+  assert.deepEqual([firstNode.to.map((n) => n.kind), log.connected.length], [['speakers'], 3]);
 });
 
 test('a preview from another site is left alone, because the browser would make it silent', () => {
