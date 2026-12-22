@@ -221,9 +221,7 @@ impl<V: Player> WidgetTransport<V> {
     ) -> Option<PlayerReport> {
         let new_view = output.device.is_some() != self.wants_device();
         self.output = output;
-        if self.view.is_none() {
-            return None;
-        }
+        self.view.as_ref()?;
         if new_view {
             self.drop_view_keeping_listing();
             if let Some(load) = &mut self.current {
