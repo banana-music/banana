@@ -8,7 +8,8 @@ import {albumCard, artistCircle, circleCols, ctxs, notFound, overflowBtn, setTin
 export let uid = 0;
 export function viewArtist(id) {
  const a = artist(id); if (!a) return notFound();
- const albums = artistAlbums(id), top = artistSongs(id).filter(x => !x.unplayable).sort((x, y) => songPlays(y.id) - songPlays(x.id)).slice(0, 6).map(s => s.id);
+ const byTitle = (x, y) => String(x.title).localeCompare(String(y.title), undefined, {sensitivity: 'base', numeric: true});
+ const albums = artistAlbums(id), top = artistSongs(id).filter(x => !x.unplayable).sort((x, y) => songPlays(y.id) - songPlays(x.id) || byTitle(x, y)).slice(0, 6).map(s => s.id);
  const ctx = {key: 'artist:' + id, ids: top.length ? top : artistSongs(id).filter(x => !x.unplayable).map(s => s.id), src: {kind: 'artist', id, title: a.name}};
  ctxs.set(ctx.key, ctx);
  const following = store.follows.has(id);
