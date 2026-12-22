@@ -61,6 +61,9 @@ $savedEnvironment = @{}
 foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES', 'npm_config_ignore_scripts') {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
+# The helper ignores an address it doesn't like and says so only in its log, so a wrong one must stop the build here.
+$tokenServer = "$env:BANANA_APPLE_TOKEN_SERVER".Trim()
+if ($tokenServer -and $tokenServer -cnotmatch '^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$') { throw 'BANANA_APPLE_TOKEN_SERVER must look like https://tokens.example.com, with nothing after the name.' }
 if ($VmpSignature) {
     # A code signature changes BananaMusicPlayer.exe, and then an older EVS signature no longer fits it.
     if ($SignCommand -or $EvsSign) { throw '-VmpSignature is for a build without code signing. Use -EvsSign with -SignCommand.' }
@@ -152,6 +155,8 @@ try {
         }
     }
     if (!$env:BANANA_DISCORD_CLIENT_ID) { Write-Warning 'BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' }
+    if (!$tokenServer) { Write-Warning 'BANANA_APPLE_TOKEN_SERVER is not set. Apple Music stops in this build whenever the token of Apple''s web player stops working.' }
+    elseif (!$plain.Contains($tokenServer)) { throw 'banana.exe does not contain the address of the backup token server.' }
     Set-Signature $exe
 
     Step 'Collecting licences'
@@ -174,6 +179,7 @@ try {
     Write-Host ('Size:      {0:N1} MB' -f ($installer.Length / 1MB))
     Write-Host "SHA-256:   $((Get-FileHash $installer).Hash)"
     Write-Host "Commit:    $commit"
+    Write-Host "Backup token server: $(if ($tokenServer) { $tokenServer } else { 'none' })"
     if (!$SignCommand) { Write-Warning 'Not code signed: Windows SmartScreen will warn about an unknown publisher.' }
     if (!$EvsSign -and !$VmpSignature) { Write-Warning 'The Apple helper is not EVS signed: Apple Music opens but Apple refuses to play full songs.' }
 } finally {

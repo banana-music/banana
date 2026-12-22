@@ -8,6 +8,14 @@ powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1
 
 Run it from a checkout with no uncommitted changes. You need Git, Rust with the MSVC tools, Node.js 22 and internet access. The script downloads the rest into `target\` and checks it: Inno Setup against a pinned hash, castLabs Electron and `rcedit` against the pins in `apps/apple-player/lib/pins.js`, and Microsoft's WebView2 bootstrapper by its Microsoft signature. If the build should offer Discord status, set `BANANA_DISCORD_CLIENT_ID` first.
 
+A public release also needs the address of the backup token server, or Apple Music stops for everyone when Apple's web player token does:
+
+```
+$env:BANANA_APPLE_TOKEN_SERVER = 'https://tokens.example.com'
+```
+
+The script stops on an address the helper would ignore, warns when there is none, and prints the one it built in. The address isn't a secret, and the private key never comes near the build. Use a name on a domain you own, because an installed Banana keeps the address it was built with ([apple-music.md](apple-music.md#the-backup-token-server)).
+
 The version is set only in `[workspace.package]` in `Cargo.toml`. Settings, the file properties of `banana.exe`, the installer and the uninstall entry all read it from there.
 
 ## Keeping other accounts out of the build

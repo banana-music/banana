@@ -132,7 +132,7 @@ test('every reason has a plain line: as the whole line when unavailable, as a ca
     const plain = words.REASON_LINES[reason];
     assert.ok(plain && !plain.endsWith('.'), reason);
     status('unavailable', { reason });
-    const restart = reason === 'tokenExpired' || reason === 'tokenInvalid' ? [esc(words.TOKEN_RESTART_NOTE)] : [];
+    const restart = { tokenExpired: [esc(words.TOKEN_RESTART_NOTE)], tokenInvalid: [esc(words.NO_TOKEN_NOTE)] }[reason] || [];
     assert.deepEqual(lines(card()), [esc(plain), ...restart], reason + ' replaces the line');
     assert.deepEqual(acts(card()), ['appleRetry'], reason + ' keeps Retry');
     status('signedOut', { reason, click: 3 });
@@ -150,22 +150,22 @@ test('every reason has a plain line: as the whole line when unavailable, as a ca
   }
 });
 
-test('an expired or invalid developer token tells the user to save a new one and restart, and keeps Retry', () => {
+test('an expired developer token tells the user to save a new one and restart, and keeps Retry', () => {
   const note = 'Save a new Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
   assert.equal(words.TOKEN_RESTART_NOTE, note);
-  for (const reason of ['tokenExpired', 'tokenInvalid']) {
+  for (const reason of ['tokenExpired']) {
     status('unavailable', { reason });
     assert.deepEqual(lines(card()), [esc(words.reasonLine(reason)), esc(note)], reason + ': the reason line, then the restart note');
     assert.deepEqual(acts(card()), ['appleRetry'], reason + ' keeps Retry, enabled');
     assert.equal(words.describeStatus({ state: 'unavailable', reason }).note, note, reason);
   }
   // No other reason, state or combination shows it.
-  for (const reason of wire.REASONS.filter(r => r !== 'tokenExpired' && r !== 'tokenInvalid')) {
+  for (const reason of wire.REASONS.filter(r => r !== 'tokenExpired')) {
     for (const state of ['unavailable', 'cdmUnavailable', 'signedOut', 'connected']) {
       assert.doesNotMatch(lines((status(state, { reason, click: 5 }), card())).join(' '), /restart Banana/, state + ' ' + reason);
     }
   }
-  // The same two reasons under any other state stay the calm note they were.
+  // Under any other state a token reason stays the calm note it was.
   for (const state of ['cdmUnavailable', 'signedOut', 'connected', 'starting', 'notInstalled']) {
     for (const reason of ['tokenExpired', 'tokenInvalid']) {
       assert.doesNotMatch(lines((status(state, { reason, click: 5 }), card())).join(' '), /restart Banana/, state + ' ' + reason);
@@ -208,8 +208,14 @@ test('a developer token that expires soon is a calm note under Connected and und
 test('on the backup token the card says why Sign in is offered, and Sign in works as usual', () => {
   status('signedOut', { reason: 'backupSignIn', click: 22 });
   assert.deepEqual(lines(card()), ['Sign in to play Apple Music',
-    'Apple Music is on its backup key, so sign in once to use it. An earlier sign-in is kept.']);
+    esc('Banana is using its backup connection to Apple Music, so you need to sign in once more. Your earlier sign-in is kept.')]);
   assert.deepEqual(acts(card()), ['appleSignIn']);
+});
+
+test('with no token from anywhere the card asks nothing of the listener and says that Banana keeps trying', () => {
+  status('unavailable', { reason: 'tokenInvalid' });
+  assert.deepEqual(lines(card()), [esc('Banana can\'t connect to Apple Music right now'), 'Banana keeps trying by itself. Your other music still plays.']);
+  assert.deepEqual(acts(card()), ['appleRetry']);
 });
 
 test('helper strings never reach the card: the host sends closed values and anything else is ignored', () => {
@@ -1257,7 +1263,7 @@ test('the contract module holds the message names, fields and enum values the ho
 
 test('every sentence the page says about Apple Music is plain prose: no dashes, no emoji, no stray spaces', () => {
   const sentences = [
-    ...Object.values(words.STATE_LINES), words.SETUP_NOTE, words.TOKEN_RESTART_NOTE, words.SIGNING_IN_NOTE, ...Object.values(words.REASON_LINES),
+    ...Object.values(words.STATE_LINES), words.SETUP_NOTE, words.TOKEN_RESTART_NOTE, words.NO_TOKEN_NOTE, words.SIGNING_IN_NOTE, ...Object.values(words.REASON_LINES),
     ...Object.values(words.SEARCH_LINES), ...Object.values(words.ERROR_TOASTS), words.APPLE_LOCK_NOTE,
     ...wire.QUEUE_REASONS.map(reasonText), 'Retry', 'Sign in', 'Sign out', 'Open Settings'
   ];

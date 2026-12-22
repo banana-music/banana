@@ -18,7 +18,7 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 ## The short version
 
-- Banana runs on your device and has no Banana servers or accounts that collect data. It has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
+- Banana runs on your device and has no Banana servers or accounts that collect data. A build can have the address of one small server, which only hands out a key for Apple Music when Apple's own can't be used ([details](#backup-token-server)). Banana has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. That includes your likes, playlists and play counts, so they are there the next time you open Banana.
 - Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics if you turn them on, GitHub for optional add-ons, and services you reach through an installed add-on.
 - Discord sharing and online lyrics are off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
@@ -166,11 +166,11 @@ Banana can also add Apple Music songs to a playlist in your Apple Music library,
 
 A separate command-line tool, `banana-musickit-token`, lets a developer store an Apple developer token in Windows Credential Manager. Running it with `--remove` deletes the token. The Apple helper uses a stored token only as a fallback for Apple's web player token.
 
-#### Backup token server, only in builds that have its address
+#### Backup token server
 
-A build of Banana can be given the address of a backup token server, which the person who builds it runs on Cloudflare. A build made from this source without that setting has no address, contacts no such server, and the rest of this part does not apply to it.
+This part applies only to builds that were given the address of a backup token server. For installers published by the Banana project, the Banana maintainer runs that server on Cloudflare. For any other build, it is whoever made the build. A build made from this source without that setting contacts no such server.
 
-In a build with an address, Banana asks the server for a short-lived Apple Music developer token only when the web player token is missing, refused or too slow to fetch. It does not ask at other times. The request carries no account, library or listening information. The server and Cloudflare receive your IP address and ordinary request details; the server is meant to use the address only to limit how often it can be asked, and not to log it. Banana then tests the token with Apple. The token stays in memory. Apple Music files a sign-in made with this token apart from your usual one, so you are asked to sign in once, and Sign out clears both.
+In a build with an address, Banana asks the server for a short-lived Apple Music developer token only when the helper starts and the web player token is missing, refused or too slow to fetch. The request carries no account, library or listening information. Cloudflare and the server receive your IP address and ordinary request details. The maintainer's server uses the address only to limit how often it can be asked, and does not store or log it. Cloudflare handles the request under its own privacy policy. Banana then tests the token with Apple. The token stays in memory. Apple Music files a sign-in made with this token apart from your usual one, so you are asked to sign in once, and Sign out clears both.
 
 ### Links you open
 
@@ -187,7 +187,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 ## What Banana does not do
 
-- No Banana servers, accounts, cloud sync, analytics, tracking pixels, advertising or crash uploads.
+- No Banana servers that collect data, and no accounts, cloud sync, analytics, tracking pixels, advertising or crash uploads.
 - No upload of your music files, library, playlists or listening history to the Banana project.
 - No online lookup for covers of your local files. Banana uses cover art inside your files or image files in your music folders, as shown in Settings.
 - No selling or renting of personal information.
@@ -208,6 +208,7 @@ These links open the privacy policies of the services named in this policy. They
 - [Spotify Privacy Policy](https://www.spotify.com/legal/privacy-policy/)
 - [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 - [Discord Privacy Policy](https://discord.com/privacy)
+- [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/)
 - [LRCLIB](https://lrclib.net), the lyrics service's own website
 - [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)
 
