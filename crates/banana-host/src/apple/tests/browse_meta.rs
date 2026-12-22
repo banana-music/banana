@@ -19,6 +19,8 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
@@ -29,6 +31,8 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         }),
         AppleBrowseItem::Card(AppleBrowseCard {
@@ -39,6 +43,8 @@ fn browse_meta_forwards_only_live_library_playlist_cards_and_matching_collection
             catalog_id: None,
             art_key: None,
             year: None,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         }),
     ];

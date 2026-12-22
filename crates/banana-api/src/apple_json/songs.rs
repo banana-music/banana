@@ -52,6 +52,20 @@ pub struct SongList {
     pub next_offset: Option<u32>,
 }
 
+/// Whether the song with this id is one of the listener's favorites, from a songs lookup that asked for `inFavorites`.
+/// `None` when the answer does not hold the song or does not say.
+pub fn in_favorites(value: &Value, id: &str) -> Option<bool> {
+    value
+        .get("data")?
+        .as_array()?
+        .iter()
+        .take(MAX_ITEMS)
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))?
+        .get("attributes")?
+        .get("inFavorites")?
+        .as_bool()
+}
+
 /// `GET /v1/catalog/{storefront}/search?types=songs`.
 pub fn parse_search_songs(value: &Value) -> Result<SongList, AppleJsonError> {
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
