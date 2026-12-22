@@ -23,6 +23,8 @@ import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from '
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
+import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
+import {onAppleLibraryWrite} from './appleLibraryWrites.js';
 import {onApplePlaylistGenreKey} from './browse/responses.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
@@ -164,7 +166,7 @@ export function onSettings(p) {
 }
 
 let listenerSaver = null;
-const tellListener = text => { if (text) toast(text, undefined, undefined, 12000); };
+const tellListener = text => { if (text) toast(text, undefined, undefined, undefined, 12000); };
 /* The host refused while the first library was still awaited: say so instead of loading for ever. A library that does
    arrive later replaces this like the loading state. */
 function libraryFailed() {
@@ -236,6 +238,8 @@ export function onBridge(m) {
    case WIRE.out.artistMotion: if (onArtistMotion(m.payload)) renderView({keepFocus: true}); break;
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
+   case WIRE.out.favorite: onAppleFavorite(m.payload); break;
+   case WIRE.out.libraryWrite: onAppleLibraryWrite(m.payload); onAppleUnlike(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;
    case WIRE.out.browseState: onAppleBrowseState(m.payload); break;
    case WIRE.out.playlistGenreKey: onApplePlaylistGenreKey(m.payload); break;
