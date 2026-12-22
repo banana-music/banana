@@ -88,6 +88,8 @@ Banana does not send file paths or file names, and does not look up a local file
    - Signing out in Banana clears the Apple helper's cookies and local storage. If a sign-in still remains, delete `%LOCALAPPDATA%\Banana\apple-player` after quitting.
    - If a failed Spotify sign-in window opened in your default browser instead, its cookies and site data are in your browser's profile, which Banana does not control or clean. Clear them through your browser.
 
+If Banana came from its Windows installer, remove the program in Windows Settings under **Installed apps**. Do steps 1 and 2 first, because they need Banana. Removing the program deletes its own folder, `%LOCALAPPDATA%\Programs\Banana`, and the startup value above. It leaves everything else in this list, so installing Banana again brings back your likes, playlists and settings. Steps 4 and 5 delete the rest.
+
 If you only need to remove one thing, **Clear cache** deletes cached artwork, **Disconnect** or **Uninstall** handles an add-on, and the **Resume** and **Discord** switches stop those features. If removing `playback.json` fails when you turn Resume off, delete it with the data folder after quitting.
 
 Banana has no server copy of this information, so deleting it on your PC removes it from Banana. Records held by other services, such as GitHub, SoundCloud, Spotify or Discord, are not deleted by this and need to be handled through those services. Separate credentials or browser data are covered by the leftover checks above.
@@ -143,7 +145,7 @@ Discord receives that information on your PC and may share it according to your 
 
 ### Microsoft Edge WebView2
 
-Banana displays its interface, the SoundCloud widget and the SoundCloud and Spotify sign-in windows using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. The interface and SoundCloud widget run in InPrivate mode; the two sign-in windows use separate temporary profiles. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement.
+Banana displays its interface, the SoundCloud widget and the SoundCloud and Spotify sign-in windows using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. The interface and SoundCloud widget run in InPrivate mode; the two sign-in windows use separate temporary profiles. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement. If the runtime is missing, Banana's Windows installer runs Microsoft's own installer, which downloads it from Microsoft.
 
 ### Apple Music
 

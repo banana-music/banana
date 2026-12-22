@@ -296,6 +296,26 @@ fn settings_requests_also_get_the_apple_status() {
     ));
 }
 
+/// What the helper reported before the page had loaded never reached the page. A refused helper reports only once.
+#[test]
+fn a_page_that_has_just_loaded_gets_the_apple_status() {
+    let (mut router, _) = router();
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::Unavailable,
+        reason: Some(AppleReason::ConfigureFailed),
+    });
+    assert_eq!(
+        status_in(&router.relay(Inbound::Activate)),
+        Some((
+            AppleState::Unavailable,
+            Some(AppleReason::ConfigureFailed),
+            None
+        ))
+    );
+    let mut plain = Router::with_local(Box::new(Recorder::default()), library());
+    assert_eq!(status_in(&plain.relay(Inbound::Activate)), None);
+}
+
 #[test]
 fn the_first_sign_in_keeps_the_queue_and_a_different_account_wipes_it() {
     let (mut router, _) = router();
