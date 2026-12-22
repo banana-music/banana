@@ -620,8 +620,13 @@
             return;
           case 'signOut':
             if (!needMusic(id)) return;
-            await music.unauthorize();
-            sendAuth();
+            // The answer names the command either way: still signed in means Apple's script refused.
+            try {
+              await music.unauthorize();
+            } catch (e) {
+              send('error', { code: 'auth-failed', message: safeMessage(e) }, id);
+            }
+            sendAuth(undefined, undefined, id);
             return;
           case 'setQueue': {
             if (!needMusic(id)) return;

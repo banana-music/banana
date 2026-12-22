@@ -22,8 +22,23 @@ impl History {
         }
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Entry> {
+        self.0.iter()
+    }
+
+    pub(crate) fn last(&self) -> Option<EntryId> {
+        self.0.back().map(|entry| entry.id)
+    }
+
     pub(crate) fn pop(&mut self) -> Option<Entry> {
         self.0.pop_back()
+    }
+
+    pub(crate) fn edit<T>(&mut self, edit: impl FnOnce(&mut Vec<Entry>) -> T) -> T {
+        let mut items = Vec::from(std::mem::take(&mut self.0));
+        let result = edit(&mut items);
+        self.0 = items.into();
+        result
     }
 
     pub(crate) fn remove(&mut self, entry: EntryId) {
