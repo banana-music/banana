@@ -1,3 +1,4 @@
+import {albumLinkHtml, appleCredits, appleLink, artistLinkHtml} from './ui/links.js';
 import {fmt} from './logic/util.js';
 import {serviceName} from './logic/playlists.js';
 import {addonSong, album, albumTitle, artistName, song} from './state.js';
@@ -143,6 +144,13 @@ export function songInfo(id, s = song(id)) {
 
 const row = (label, value) => '<div class="infoRow"><dt>' + esc(label) + '</dt><dd>' + (value ? value : '<span class="notprovided">' + NOT_PROVIDED + '</span>') + '</dd></div>';
 const textRow = (label, value) => row(label, value ? esc(value) : '');
+/* Song info lists Apple's named credits one by one, so each of them opens its own page. */
+function artistsHtml(s) {
+ const named = appleCredits(s).filter(c => c && str(c.name));
+ return named.length ? named.map(c => c.id ? appleLink(c.id, str(c.name)) : esc(str(c.name))).join(', ') : artistLinkHtml(s);
+}
+/* A name with a page shows as its link, else as plain text. */
+const linkRow = (label, html, text) => html.includes('class="textlink"') ? row(label, html) : textRow(label, text);
 
 export function songInfoHtml(id, s = song(id)) {
  const m = songInfo(id, s);
@@ -151,7 +159,7 @@ export function songInfoHtml(id, s = song(id)) {
  let html = '<div class="prompt songinfo" role="document"><h2 id="songInfoTitle">Song info</h2>' +
   '<p class="infoStatus" id="songInfoStatus" role="status" aria-live="polite" hidden></p>' +
   '<dl class="infoRows" aria-label="Song details">' +
-  textRow('Title', m.title) + textRow('Artists', m.artists) + textRow('Album', m.album) + textRow('Year', m.year) + textRow('Duration', m.duration) + textRow('Source', m.source) +
+  textRow('Title', m.title) + linkRow('Artists', artistsHtml(s), m.artists) + linkRow('Album', albumLinkHtml(s), m.album) + textRow('Year', m.year) + textRow('Duration', m.duration) + textRow('Source', m.source) +
   ((m.apple || m.sc || m.link) ? row('Link', linkValue) : '') + '</dl>' +
   '<h3>Credits</h3><dl class="infoRows" aria-label="Credits">' +
   textRow('Label', m.label) + textRow('Writers', m.writers) + textRow('Producers', m.producers) + textRow('Composers', m.composers) + '</dl>';

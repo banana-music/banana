@@ -105,8 +105,8 @@ document.addEventListener('click', e => {
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
  switch (act) {
-  case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
-  case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) openList('albumTracks', s.appleAlbum, albumTitle(s)); break; }
+  case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; leaveOverlay(b); go(r); break; }
+  case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) { leaveOverlay(b); openList('albumTracks', s.appleAlbum, albumTitle(s)); } break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
   // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
   case 'libSource': go(libRoute(cleanLibSource(b.dataset.source))); break;
@@ -276,6 +276,11 @@ document.addEventListener('click', e => {
  // Merged search results change which version they play and the order of their logos at once.
  if (setEl.dataset.set === 'playFrom' && route.name === 'search') renderView({keepFocus: true});
 });
+/* A name link in the mini player or Song info covers the page it opens, so that cover goes first. */
+function leaveOverlay(el) {
+ if (el.closest?.('#mini')) exitMini();
+ else if (el.closest?.('#songInfo')) closeSongInfo();
+}
 document.addEventListener('dblclick', e => {
  if (e.ctrlKey || e.metaKey || e.shiftKey) return;
  const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;

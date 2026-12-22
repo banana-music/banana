@@ -69,6 +69,13 @@
 .bplay svg{box-sizing:content-box;width:16px;height:16px;padding:9px 9px 9px 11px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
 .bigrow:hover .bplay,.bigrow:focus-visible .bplay,.bigrow.hv .bplay{opacity:1}
 .bigrow:focus-visible{outline-offset:-2px}
+/* A row whose second line holds a link: Play lies under the content, and only the link takes its own clicks. */
+.bigrow.linked{position:relative}
+.bighit{position:absolute;inset:0;border-radius:inherit}
+.bighit:focus-visible{outline-offset:-2px}
+.bigrow.linked>:not(.bighit){position:relative;pointer-events:none}
+.bigrow.linked .textlink{pointer-events:auto;vertical-align:top}
+.bigrow.linked:has(.bighit:focus-visible) .bplay{opacity:1}
 .bigrow .tx{flex:1;min-width:0}
 .bigrow .tl{font-size:16px;font-weight:500}
 .bigrow .ar{font-size:14px;color:var(--text2);margin-top:2px}
