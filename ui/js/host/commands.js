@@ -282,7 +282,8 @@ export const A = {
   if (!live) return Sim.now(id);
   cancelQueueJobs();
   const link = scTrackLink(song(id));
-  if (link) { if (ctx && ctx.solo) wantRelated(id); return playLink(link); }
+  // Playing a link drops any waiting wish, so the wish for related songs follows it.
+  if (link) { const sent = playLink(link); if (ctx && ctx.solo) wantRelated(id); return sent; }
   const m = metaOf(id);
   if (m) { send('playNow', {track: m, origin: 'pick'}); if (ctx && ctx.solo) wantRelated(id); }
  },
