@@ -68,6 +68,12 @@ pub enum AddonRequest {
         list: LibraryList,
         cursor: Option<String>,
     },
+    /// Ask an add-on with `related` for songs similar to one track. Answered by `providerRelated`.
+    Related {
+        query_id: u32,
+        source: String,
+        target: String,
+    },
     /// Turn an add-on on or off.
     SetEnabled { id: String, enabled: bool },
     /// Install an official add-on, or update it to its newest release.
@@ -318,6 +324,9 @@ impl Router {
                     query_id, tracks, ..
                 }
                 | Outbound::ProviderLibrary {
+                    query_id, tracks, ..
+                }
+                | Outbound::ProviderRelated {
                     query_id, tracks, ..
                 } => (*query_id, true, tracks),
                 Outbound::ProviderSearchArt {
