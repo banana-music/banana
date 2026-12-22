@@ -2,7 +2,7 @@
 
 ## Overview
 
-Banana is one Windows process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
+Banana is one Windows process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
 
 The page never touches files, the network or the audio device. It sends small JSON commands to the app and redraws from what the app sends back.
 
@@ -26,7 +26,7 @@ flowchart LR
     shell -.-> apple
 ```
 
-Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. The Apple Music helper is a separate Electron process. Its two gates are on, and it starts when the helper is installed next to Banana (see [apple-music.md](apple-music.md)).
+Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. A playlist link is read in that view first (`crates/banana-host/src/soundcloud/playlist.rs`), then queued as one entry for each song, each credited to its own uploader before it can play. The Apple Music helper is a separate Electron process. Its two gates are on, and it starts when the helper is installed next to Banana (see [apple-music.md](apple-music.md)).
 
 ## Crates
 
