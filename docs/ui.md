@@ -30,6 +30,14 @@ Drag a song, selection, album or playlist card onto a local playlist, the New pl
 
 With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to choose a destination. Arrow keys move through the menu, Enter adds the songs and Escape cancels. Alt+Up and Alt+Down reorder rows within their list. Queue moves stay within the same source.
 
+## Lyrics
+
+`player/lyrics.js` draws the lyrics of the song playing, both in the Now playing panel and in full screen. The Lyrics button in each place turns them on. In the panel they replace the cover and Up next, and the choice is saved. A warning about an unavailable song stays above them.
+
+The page asks the app once per queue entry, and only while a view is open. Each view keeps one element, so a redraw of the panel does not lose its scroll position or focus. Synced lyrics follow the playback clock, and clicking a line seeks to it. Scrolling by hand stops the following for a few seconds. With Reduce motion on, the view jumps instead of gliding.
+
+Only local songs have lyrics so far. They come from the file's tags or a `.lrc` file with the same name beside it.
+
 ## Talking to the host
 
 Only `ui/js/host.js` may use `window.banana`, the object that `crates/banana-ipc/src/bridge.js` puts on the page. A test fails if any other file names it.
