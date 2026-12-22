@@ -2703,7 +2703,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "librarySongs": true,
                     "libraryAlbums": true,
                     "libraryArtists": true,
-                    "favorites": false,
+                    "favorites": true,
                     "libraryPlaylists": true,
                     "playlistTracks": true,
                     "albumTracks": true,

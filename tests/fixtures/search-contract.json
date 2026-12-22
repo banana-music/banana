@@ -473,7 +473,7 @@
           "albumTracks": true,
           "artistAlbums": true,
           "charts": true,
-          "favorites": false,
+          "favorites": true,
           "genres": true,
           "libraryAlbums": true,
           "libraryArtists": true,
