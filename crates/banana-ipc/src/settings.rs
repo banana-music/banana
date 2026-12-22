@@ -156,6 +156,9 @@ pub struct SettingsSnapshot {
     pub locked: Vec<LockedSetting>,
     /// Folder roots as display text only. Empty until local folders exist.
     pub folders: Vec<PlainText>,
+    /// The entries of `folders` that cannot be reached just now, such as one on an unplugged drive. Their songs stay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<PlainText>,
     pub scan: ScanStatus,
     /// Changes when the local library does. A page asks for the library again after a scan only when it did.
     pub library_rev: u32,

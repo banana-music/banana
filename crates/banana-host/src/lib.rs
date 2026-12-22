@@ -81,6 +81,7 @@ pub struct Router {
     local_engine: Option<Box<dyn PlaybackEngine + Send>>,
     local: local::Local,
     roots: Vec<PlainText>,
+    missing_roots: Vec<PlainText>,
     scan: ScanStatus,
     shell_requests: Vec<ShellRequest>,
     wiped: Vec<WipeReason>,
@@ -206,6 +207,7 @@ impl Router {
             local_engine,
             local: local::Local::default(),
             roots: Vec::new(),
+            missing_roots: Vec::new(),
             scan: idle_scan(),
             shell_requests: Vec::new(),
             wiped: Vec::new(),
@@ -403,6 +405,8 @@ impl Router {
     pub fn set_roots(&mut self, roots: Vec<PlainText>) -> Vec<Outbound> {
         self.roots = roots;
         self.roots.truncate(16);
+        self.missing_roots
+            .retain(|folder| self.roots.contains(folder));
         // With Apple Music on, the mode was decided at startup and stays Local.
         let switched = if self.apple.enabled {
             Vec::new()
@@ -416,6 +420,11 @@ impl Router {
         } else {
             switched
         }
+    }
+
+    /// The saved folders the last finished scan could not reach. The page learns of them with the next settings.
+    pub fn set_missing_folders(&mut self, folders: Vec<PlainText>) {
+        self.missing_roots = folders;
     }
 
     /// Returns the settings update for the page. A completed scan should
@@ -564,6 +573,7 @@ impl Router {
             muted: self.prefs.muted,
             locked,
             folders: self.roots.clone(),
+            missing: self.missing_roots.clone(),
             scan: self.scan,
             library_rev: self.local.revision(),
             audio_output: self.audio_output(),

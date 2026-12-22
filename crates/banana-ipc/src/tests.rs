@@ -1635,6 +1635,7 @@ fn settings_serialize_to_the_agreed_json() {
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
         folders: Vec::new(),
+        missing: Vec::new(),
         scan: ScanStatus::Idle {
             songs: 0,
             skipped: Skipped::default(),
