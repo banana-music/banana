@@ -1049,3 +1049,12 @@ test('right click on the playing song in the play bar, Now playing or full scree
  closeMenu();
  S.cur = before;
 });
+
+test('going to a page closes full screen, so the page is not left hidden behind it', async () => {
+ resetDemo();
+ const fs = await import('../../ui/js/player/fullscreen.js');
+ fs.openFullscreen();
+ assert.equal(fs.fsOpen(), true);
+ router.go({ name: 'album', id: 'al.shoreline' });
+ assert.equal(fs.fsOpen(), false);
+});

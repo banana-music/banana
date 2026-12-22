@@ -1,3 +1,4 @@
+import {onLeavingForPage} from '../router.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {S, album, albumTitle, artistName, curSong} from '../state.js';
@@ -251,6 +252,7 @@ export function closeFullscreen(opts = {}) {
  }
  return true;
 }
+onLeavingForPage(() => closeFullscreen({restoreFocus: false}));
 export function toggleFullscreen(opts) { return open ? closeFullscreen(opts) : openFullscreen(opts); }
 export function toggleFsQueue(on) {
  clearSel();
