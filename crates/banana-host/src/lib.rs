@@ -594,9 +594,12 @@ impl Router {
     }
 
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
-        // The choices only mean something for audio that passes through Banana's engine. They
-        // are refused, not stored, while a streaming source plays or in the silent demo.
-        if self.sound_lock().is_some() || !self.engine_shapes_sound() {
+        // The choices only mean something for audio that passes through Banana's engine. All are
+        // refused, not stored, in the silent demo. The equalizer is set by ear, so it is also refused
+        // while a streaming source plays; the other choices count for the next song from the PC.
+        let equalizer =
+            change.eq_on.is_some() || change.preset.is_some() || change.custom.is_some();
+        if (equalizer && self.sound_lock().is_some()) || !self.engine_shapes_sound() {
             return vec![
                 Outbound::Error {
                     code: IpcError::NotAllowed,
