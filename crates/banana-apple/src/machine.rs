@@ -10,9 +10,14 @@
 //! * `configure` is sent once per helper run (and again after the helper recreates its page);
 //! * after `player-crashed` or `player-load-failed` the host waits for a new `ready`, configures again and restores the queue,
 //!   for up to `max_page_recreations` times; after that, a helper exit, a ready deadline miss, a flood of malformed lines or
-//!   `musickit: unavailable` the process is restarted with backoff, up to `max_restarts` times per session, then the session
-//!   becomes [`Status::Unavailable`] until the user retries;
-//! * exit code 4 (bad data dir) and 5 (another instance) and a failed configure or token mint are final until retry;
+//!   `musickit: unavailable` the process is restarted with backoff, up to `max_restarts` times, then the session becomes
+//!   [`Status::Unavailable`]. After [`HEALTHY_AFTER`] of running well the restarts count from zero again;
+//! * from there, and after a missing token, one start is tried again after each of [`AUTO_RETRY_WAITS`]: both are what a computer
+//!   without a network looks like. Such a try never resumes music. The user's retry works at any time;
+//! * while music should play, a helper that has said nothing for `silence` is asked for its state. After [`ASK_TIMES`] questions
+//!   without a word, each given `answer_within`, it counts as hung and is replaced like a crashed one. The page answers from
+//!   what it already has, so waiting for the network is not silence, and neither is the time the computer slept;
+//! * exit code 4 (bad data dir) and 5 (another instance) and a failed configure are final until the user retries;
 //! * the helper takes the developer token of Apple's web player and falls back to the one the host sent. It says which, and how
 //!   long the web one lasts. When Apple refuses the token of a running helper, the token is renewed at the next quiet moment,
 //!   at most once per [`TOKEN_REJECTED_GAP`];
@@ -46,6 +51,19 @@ pub const RESTART_NOTICE: Duration = Duration::from_secs(5);
 pub const TOKEN_REJECTED_GAP: Duration = Duration::from_secs(3600);
 /// How long that restart may wait for idle or a track boundary before it interrupts a track.
 const TOKEN_REJECTED_GRACE: Duration = Duration::from_secs(10 * 60);
+/// The waits before an unavailable helper is started again without the user. The last one repeats.
+const AUTO_RETRY_WAITS: [Duration; 6] = [
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(30 * 60),
+];
+/// How often a silent helper is asked before it counts as hung.
+const ASK_TIMES: u32 = 3;
+/// A helper that was ready for this long ran well: its earlier failures no longer count.
+const HEALTHY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// After a seek is sent, `time` reports that are not near the new position are taken as older than the seek for this long.
 const SEEK_SETTLE: Duration = Duration::from_secs(10);
 /// How near the new position a `time` report must be to show that a seek has landed.
@@ -86,6 +104,11 @@ pub struct Policy {
     pub token_refresh_margin: Duration,
     /// Renew regardless of playback this long before it expires.
     pub token_hard_margin: Duration,
+    /// How long the helper may say nothing while music should play before it is asked for its state. A playing song reports its
+    /// position several times a second.
+    pub silence: Duration,
+    /// How long each of those questions may go unanswered.
+    pub answer_within: Duration,
 }
 
 impl Default for Policy {
@@ -100,6 +123,8 @@ impl Default for Policy {
             malformed_window: Duration::from_secs(60),
             token_refresh_margin: Duration::from_secs(3600),
             token_hard_margin: Duration::from_secs(120),
+            silence: Duration::from_secs(20),
+            answer_within: Duration::from_secs(10),
         }
     }
 }
@@ -201,6 +226,8 @@ pub enum Action {
     Kill,
     /// The planned restart comes soon.
     RestartSoon,
+    /// A line for the local diagnostics.
+    Note(&'static str),
     Status(Status),
 }
 
@@ -229,6 +256,16 @@ pub struct Machine {
     restart_at: Option<Duration>,
     /// An Apple sign-in window is open: an idle restart would close it under the listener's hands.
     window_open: bool,
+    /// How many starts were tried without the user since the helper last ran well, and when the next one is due.
+    auto_retries: usize,
+    retry_at: Option<Duration>,
+    /// The running start is one of those: when it works, the helper gets its restarts back, once.
+    trial: bool,
+    /// Since when this helper process has been ready.
+    ready_since: Option<Duration>,
+    /// When the helper last said anything, or was last asked for its state, and how many questions it left open since.
+    heard_or_asked: Duration,
+    unanswered: u32,
     page_recreations: u32,
     /// When each recent malformed line arrived, oldest first, limited to the policy window.
     malformed: VecDeque<Duration>,
@@ -289,6 +326,12 @@ impl Machine {
             announced: false,
             restart_at: None,
             window_open: false,
+            auto_retries: 0,
+            retry_at: None,
+            trial: false,
+            ready_since: None,
+            heard_or_asked: Duration::ZERO,
+            unanswered: 0,
             page_recreations: 0,
             malformed: VecDeque::new(),
             resume_playing: false,
@@ -362,16 +405,21 @@ impl Machine {
             | Phase::PlannedRestart { deadline }
             | Phase::ShuttingDown { deadline } => Some(deadline),
             Phase::Backoff { until } => Some(until),
-            Phase::Ready => self.token_expires.map(|expires| {
-                let idle_at = expires.saturating_sub(self.policy.token_refresh_margin);
-                let hard_at = expires.saturating_sub(self.policy.token_hard_margin);
-                if now < idle_at {
-                    idle_at
-                } else {
-                    // Past the soft margin the restart waits for playback to go idle, so look again soon.
-                    hard_at.min(self.restart_at.unwrap_or(now + Duration::from_secs(30)))
-                }
-            }),
+            Phase::Unavailable(_) => self.retry_at,
+            Phase::Ready => {
+                let token = self.token_expires.map(|expires| {
+                    let idle_at = expires.saturating_sub(self.policy.token_refresh_margin);
+                    let hard_at = expires.saturating_sub(self.policy.token_hard_margin);
+                    if now < idle_at {
+                        idle_at
+                    } else {
+                        // Past the soft margin the restart waits for playback to go idle, so look again soon.
+                        hard_at.min(self.restart_at.unwrap_or(now + Duration::from_secs(30)))
+                    }
+                });
+                let silence = self.should_play().then(|| self.silence_due());
+                token.into_iter().chain(silence).min()
+            }
             _ => None,
         }
     }
@@ -387,6 +435,9 @@ impl Machine {
     }
 
     fn apply(&mut self, now: Duration, input: Input) {
+        if matches!(input, Input::Event(_) | Input::Malformed) {
+            self.heard(now);
+        }
         match input {
             Input::Start => {
                 if self.phase == Phase::Stopped {
@@ -432,12 +483,15 @@ impl Machine {
             Input::TokenFailed => {
                 if matches!(self.phase, Phase::Configuring { .. }) {
                     self.fail_final(UnavailableReason::TokenFailed);
+                    self.plan_retry(now);
                 }
             }
             Input::Tick => self.on_tick(now),
             Input::Retry => match self.phase {
                 Phase::Unavailable(_) => {
                     self.restarts = 0;
+                    self.trial = false;
+                    self.auto_retries = 0;
                     self.page_recreations = 0;
                     // A manual retry starts clean: it never resumes music from before the failure.
                     self.forget_resume();
@@ -597,6 +651,8 @@ impl Machine {
         self.announced = false;
         self.restart_at = None;
         self.window_open = false;
+        self.retry_at = None;
+        self.ready_since = None;
         self.malformed.clear();
         self.page_recreations = 0;
         self.playback = Playback::Idle;
@@ -711,19 +767,96 @@ impl Machine {
 
     fn start_planned_restart(&mut self, now: Duration) {
         self.restart_at = None;
+        self.forgive_old_failures(now);
         self.out.push(Action::CloseStdin);
         self.phase = Phase::PlannedRestart {
             deadline: now + self.policy.shutdown_grace,
         };
     }
 
-    /// The helper must be replaced: restart after backoff, or give up for this session.
+    fn heard(&mut self, now: Duration) {
+        self.heard_or_asked = now;
+        self.unanswered = 0;
+    }
+
+    /// Whether the music should be heard now. The queue owner decides, as for a restore.
+    fn should_play(&self) -> bool {
+        self.target
+            .as_ref()
+            .map_or_else(|| wants_playback(self.playback), |target| target.playing)
+    }
+
+    /// When the silence of the helper has lasted long enough for the next question, or for the verdict.
+    fn silence_due(&self) -> Duration {
+        self.heard_or_asked
+            + if self.unanswered == 0 {
+                self.policy.silence
+            } else {
+                self.policy.answer_within
+            }
+    }
+
+    /// Asks a helper that says nothing while music should play, and replaces one that never answers.
+    fn check_silence(&mut self, now: Duration) {
+        let due = self.silence_due();
+        if !self.should_play() || now < due {
+            return;
+        }
+        if now - due > self.policy.answer_within / 2 {
+            // Nobody looked for a while: the computer slept, or nothing was playing. That silence says nothing.
+            self.heard(now);
+        } else if self.unanswered < ASK_TIMES {
+            self.unanswered += 1;
+            self.heard_or_asked = now;
+            self.out.push(Action::Send(Command::GetState));
+        } else {
+            self.out.push(Action::Note(
+                "helper: no answer while music should play, replaced",
+            ));
+            self.process_failure(now);
+        }
+    }
+
+    /// Called when a helper ends: after a long time of running well the failures before it no longer count.
+    fn forgive_old_failures(&mut self, now: Duration) {
+        if self
+            .ready_since
+            .take()
+            .is_some_and(|since| now.saturating_sub(since) >= HEALTHY_AFTER)
+        {
+            self.restarts = 0;
+            self.auto_retries = 0;
+        }
+    }
+
+    /// The helper is unavailable for a reason that may pass by itself: when to start it again.
+    fn plan_retry(&mut self, now: Duration) {
+        let wait = AUTO_RETRY_WAITS[self.auto_retries.min(AUTO_RETRY_WAITS.len() - 1)];
+        self.retry_at = Some(now + wait);
+    }
+
+    /// One start without the user. Like a manual retry it resumes no music, also when it fails and a later one works.
+    fn auto_retry(&mut self) {
+        self.auto_retries += 1;
+        self.restarts = self.policy.max_restarts;
+        self.trial = true;
+        self.forget_resume();
+        if let Some(target) = &mut self.target {
+            target.playing = false;
+        }
+        self.begin_spawn();
+    }
+
+    /// The helper must be replaced: restart after backoff, or give up for now.
     fn process_failure(&mut self, now: Duration) {
+        self.forgive_old_failures(now);
         self.note_playing(now);
         self.out.push(Action::Kill);
         self.restarts += 1;
         if self.restarts > self.policy.max_restarts {
             self.phase = Phase::Unavailable(UnavailableReason::HelperFailing);
+            self.trial = false;
+            self.plan_retry(now);
         } else {
             self.phase = Phase::Backoff {
                 until: now + Policy::backoff(self.restarts),
@@ -770,6 +903,9 @@ impl Machine {
     fn on_tick(&mut self, now: Duration) {
         match self.phase {
             Phase::Backoff { until } if now >= until => self.begin_spawn(),
+            Phase::Unavailable(_) if self.retry_at.is_some_and(|at| now >= at) => {
+                self.auto_retry();
+            }
             Phase::AwaitingReady { deadline } | Phase::Configuring { deadline }
                 if now >= deadline =>
             {
@@ -789,7 +925,11 @@ impl Machine {
             Phase::Ready => {
                 if let Some(expires) = self.token_expires {
                     self.renew_token(now, expires);
+                    if self.phase != Phase::Ready {
+                        return;
+                    }
                 }
+                self.check_silence(now);
             }
             _ => {}
         }
@@ -872,7 +1012,8 @@ impl Machine {
                     self.fail_final(UnavailableReason::ConfigureFailed)
                 }
                 ErrorCode::NoToken if matches!(self.phase, Phase::Configuring { .. }) => {
-                    self.fail_final(UnavailableReason::TokenFailed)
+                    self.fail_final(UnavailableReason::TokenFailed);
+                    self.plan_retry(now);
                 }
                 ErrorCode::TokenRejected if self.phase == Phase::Ready => {
                     self.on_token_rejected(now);
@@ -942,6 +1083,10 @@ impl Machine {
         self.configured_once = true;
         self.announced = false;
         self.restart_at = None;
+        self.ready_since.get_or_insert(now);
+        if std::mem::take(&mut self.trial) {
+            self.restarts = 0;
+        }
         self.config_generation = self.config_generation.wrapping_add(1);
         self.fold_restore();
         // A new page starts at MusicKit's own volume: sync the desired level before any restore or play reaches it.
