@@ -57,7 +57,7 @@ function mixLineHtml(text) {
    card, with Play turned off and the reason next to it. */
 const artOf = it => artHtml(coverOf(it));
 /* An Apple browse song gets the shared heart when it can be liked in Banana: Apple catalog songs, never uploads. */
-const songHeart = (it, extra = '', library = false) => it && it.kind === 'song' && it.sid && likeableSong(song(it.sid)) ? heartBtn(it.sid, extra, library) : '';
+const songHeart = (it, extra = '') => it && it.kind === 'song' && it.sid && likeableSong(song(it.sid)) ? heartBtn(it.sid, extra) : '';
 /* A Top picks card is one tall picture with the words on it: the square cover at the top, and under it the same cover
    mirrored and blurred. The two copies name their cover as `data-art-copy`: a picture that arrives later is laid on them
    too, and only the cover itself counts as something on screen. */
@@ -344,7 +344,7 @@ export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) 
  const x = reg({item: it, entry, title});
  const id = 'arn' + i;
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
- const heart = hearts ? songHeart(it, '', entry.view === 'librarySongs') : '';
+ const heart = hearts ? songHeart(it) : '';
  const more = playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '';
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (moves ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +

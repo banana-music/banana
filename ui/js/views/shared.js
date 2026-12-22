@@ -2,13 +2,13 @@ import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
 import {drawnCount, holdRows} from '../logic/rowWindow.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
-import {S, addonSong, albumTitle, artistName, isLikedSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
+import {S, addonSong, albumTitle, artistName, isLocal, likeSlot, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
-import {isAppleFavorite, likesGoToApple, unlikesGoToApple} from '../appleFavorites.js';
+import {isFavoriteOnly, isHearted, likesGoToApple, unlikesGoToApple} from '../appleFavorites.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 
 /* ---------- Rendering: shared pieces ---------- */
@@ -20,20 +20,15 @@ export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && 
 export const streamedLikeLabel = (s, on) => (on ? 'Unlike ' : 'Like ') + (s.title || '') + ((on ? unlikesGoToApple : likesGoToApple)(s) ? ' in Banana and on Apple Music' : ' in Banana');
 /* A local format the scanner lists but the engine cannot play yet. */
 export const unplayableNote = s => s && s.unplayable === 'opus' ? 'Opus files can\'t play yet' : '';
-/* The heart of a row in the Apple Music library is also filled for a song that is only a favorite at Apple. */
-export function libraryHeart(s) {
- const liked = isLikedSong(s.id), on = liked || isAppleFavorite(s);
- return {on, label: on && !liked ? 'Remove ' + (s.title || '') + ' from your Apple Music favorites' : streamedLikeLabel(s, on)};
-}
-export function heartBtn(id, extra = '', library = false) {
+export const heartLabel = (s, on) => isFavoriteOnly(s.id) ? 'Remove ' + (s.title || '') + ' from your Apple Music favorites' : streamedLikeLabel(s, on);
+export function heartBtn(id, extra = '') {
  const s = song(id);
  if (!likeableSong(s)) return '';
- const own = library ? libraryHeart(s) : null;
- const on = own ? own.on : isLikedSong(id);
+ const on = isHearted(id);
  const slot = likeSlot(s);
  const key = slot ? ' data-like-key="' + esc(slot.name) + '"' : '';
- const label = own ? esc(own.label) : slot ? esc(streamedLikeLabel(s, on)) : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
- return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '"' + (library ? ' data-library' : '') + '>' + heartInner() + '</button>';
+ const label = slot ? esc(heartLabel(s, on)) : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
+ return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
 }
 export function overflowBtn(label, extra = '', attrs = '') {
  return '<button class="iconbtn' + (extra ? ' ' + extra : '') + '" data-act="rowMore"' + attrs + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(label) + '">' + icon('more') + '</button>';
