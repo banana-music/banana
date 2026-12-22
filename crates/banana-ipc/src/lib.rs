@@ -2462,7 +2462,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
         }
         ProviderRelated => {
-            let ProviderPagePayload { source, target } = parse(payload)?;
+            let ProviderBrowsePayload { source, target } = parse(payload)?;
             if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
                 return Err(IpcError::Bounds);
             }
