@@ -32,7 +32,7 @@ mod startup;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use local::ShellRequest;
-pub use lyrics::{LyricsRequest, OnlineRequest, STARTED_MS};
+pub use lyrics::{LyricsRequest, OnlineRequest};
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
 pub use startup::StartupRegistration;
@@ -105,7 +105,7 @@ pub struct Router {
     discord_available: bool,
     addons: addons::Addons,
     lyrics_request: Option<LyricsRequest>,
-    online: lyrics::Online,
+    lookups: lyrics::Lookups,
 }
 
 impl std::fmt::Debug for Router {
@@ -213,7 +213,7 @@ impl Router {
             discord_available: false,
             addons: addons::Addons::default(),
             lyrics_request: None,
-            online: lyrics::Online::default(),
+            lookups: lyrics::Lookups::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -716,8 +716,8 @@ impl Router {
             }
         }
         let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
-        if key == SettingKey::OnlineLyrics && !value {
-            outbound.extend(self.drop_online_lyrics());
+        if key == SettingKey::OnlineLyrics {
+            outbound.extend(self.online_lyrics_switched());
         }
         outbound
     }
@@ -1055,7 +1055,7 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
-        self.tick_online_lyrics(now_ms);
+        self.tick_online_lyrics();
         let audio_output = self.audio_output();
         if audio_output != self.last_audio_output {
             self.last_audio_output = audio_output;

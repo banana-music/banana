@@ -1233,6 +1233,10 @@ fn run(
                 }
             }
         }
+        // After the new request is in, so a song skipped meanwhile is not sent.
+        if let Some(worker) = &online_lyrics {
+            worker.want(router.online_lyrics_wanted());
+        }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()
             && !requests.is_empty()

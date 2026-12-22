@@ -74,8 +74,7 @@ export const setInTray = value => { inTray = !!value; };
 document.addEventListener('banana:tray-hidden', () => setInTray(true));
 document.addEventListener('banana:tray-shown', () => setInTray(false));
 
-/* The app sends a lookup only when asked again after the song has started, so ask while lyrics are on screen and not
-   otherwise: closed or hidden lyrics send nothing. */
+/* The app answers on its own when a lookup ends. Asking again while lyrics are on screen covers a lost answer. */
 function ping() {
  clearTimeout(song.timer);
  song.timer = setTimeout(() => {
