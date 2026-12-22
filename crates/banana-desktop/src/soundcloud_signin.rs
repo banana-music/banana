@@ -22,7 +22,7 @@
 //! This module never touches, fills or bypasses captchas or bot checks; the person using the window solves those.
 
 use crate::addons::SessionStore;
-use crate::signin_window;
+use crate::{app_icon, signin_window};
 use banana_addon::AccountToken;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -250,16 +250,15 @@ impl fmt::Debug for SignInWindow {
 
 /// The hidden window a popup will be shown in, owned by the sign-in window so it stays above it and off the taskbar.
 fn popup_window<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Option<Window> {
-    let icon = signin_window::app_icon();
-    WindowBuilder::new()
+    let window = WindowBuilder::new()
         .with_title(POPUP_TITLE)
         .with_inner_size(LogicalSize::new(POPUP_SIZE.0, POPUP_SIZE.1))
-        .with_window_icon(icon.clone())
-        .with_taskbar_icon(icon)
         .with_visible(false)
         .with_owner_window(owner.hwnd())
         .build(target)
-        .ok()
+        .ok()?;
+    app_icon::apply(&window, window.scale_factor());
+    Some(window)
 }
 
 /// Hosts a popup the sign-in page asked for in the popup window, as a web view of the opener's own environment.
@@ -321,15 +320,13 @@ impl SignInWindow {
         let profile = profile_dir(app_data);
         remove_profile_dir(&profile).map_err(|_| SignInError::Profile)?;
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
-        let icon = signin_window::app_icon();
         let window = WindowBuilder::new()
             .with_title(WINDOW_TITLE)
             .with_inner_size(LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
             .with_min_inner_size(LogicalSize::new(WINDOW_MIN.0, WINDOW_MIN.1))
-            .with_window_icon(icon.clone())
-            .with_taskbar_icon(icon)
             .build(target)
             .map_err(|_| SignInError::Window)?;
+        app_icon::apply(&window, window.scale_factor());
         signin_window::fit_to_work_area(&window, WINDOW_SIZE);
         let popup = Rc::new(RefCell::new(Popup {
             window: popup_window(target, &window),

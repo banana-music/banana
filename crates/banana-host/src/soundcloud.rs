@@ -233,6 +233,7 @@ impl SoundCloud {
             command,
             Command::PlayNow { .. }
                 | Command::StartCollection { .. }
+                | Command::StartList { .. }
                 | Command::Jump { .. }
                 | Command::Next
                 | Command::Previous
@@ -526,6 +527,15 @@ mod tests {
                 Command::InsertBefore {
                     tracks: vec![track.clone()],
                     before: None,
+                },
+                Command::StartList {
+                    list: 1,
+                    source: banana_core::track::SourceRef {
+                        kind: banana_core::track::SourceKind::Playlist,
+                        id: banana_core::ids::SourceId::new("p1").unwrap(),
+                        title: "Mine".to_owned().into(),
+                    },
+                    tracks: vec![track.clone()],
                 },
             ] {
                 assert!(

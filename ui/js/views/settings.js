@@ -1,10 +1,10 @@
 import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
-import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
+import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
-import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -33,15 +33,16 @@ export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {v
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
-/* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. They are locked
-   while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
-   which plays no sound. Each lock says why; a locked control still shows the saved choice, and nothing is sent while it is locked. */
+/* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. The equalizer is
+   locked while a streaming song is current, because that audio never passes through Banana. Normalization and crossfade count
+   for the next song from the PC, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
+   a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
 const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
 export function soundLockOf(k) {
- const lock = soundLock(soundOf(), streamingNow(), live);
+ const sound = soundOf(), next = NEXT_SONG_KEYS.includes(k);
+ const lock = next ? soundLock(sound && {...sound, lock: null}, null, live) : soundLock(sound, streamingNow(), live);
  // A host that plays sound but does not send the crossfade choice cannot fade, so those two rows stay locked off.
- const sound = soundOf();
  if (!lock && (k === 'crossfade' || k === 'crossfadeSec') && sound && sound.crossfade === null) return {value: soundValue(sound, k), note: k === 'crossfade' ? LATER_NOTE : ''};
  if (!lock) return null;
  // The preset and the bands sit under the equalizer switch, which already says why.
@@ -49,6 +50,8 @@ export function soundLockOf(k) {
  if (k === 'crossfade' || k === 'crossfadeSec') return crossfadeLock(k, lock);
  return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
 }
+/* The note a row adds while a streaming song plays, for a choice that counts from the next song from the PC. */
+const nextSongNote = k => NEXT_SONG_KEYS.includes(k) && (soundOf()?.lock || streamingNow()) && (k === 'gapless' || !lockOf(k)) ? NEXT_SONG_NOTE : '';
 /* Crossfade says its own reason. The length row is not locked while the switch is off; it is just not needed yet. */
 function crossfadeLock(k, lock) {
  const note = lock.reason === 'older' ? LATER_NOTE : CROSSFADE_NOTES[lock.reason] || '';
@@ -102,7 +105,7 @@ export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 // What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
 export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : own(DISCORD_CHOICES, k) ? H.settings.discordCard[DISCORD_CHOICES[k][0]] : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
-const describe = (k, desc) => { const lock = lockOf(k); return lock ? [desc, lock.note].filter(Boolean).join(' ') : desc; };
+const describe = (k, desc) => [desc, lockOf(k)?.note, nextSongNote(k)].filter(Boolean).join(' ');
 const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
  const d = describe(k, desc);
@@ -120,6 +123,8 @@ export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + 
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => keysHtml([ks]);
 const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
+// A row with nothing to press yet: the line is all there is to say.
+const waitingRow = (id, line) => '<div class="srow acctrow"><div class="l" role="status"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div></div>';
 function accountRowsHtml() {
  if (P.active) {
   return SERVICES.map(id => {
@@ -137,6 +142,8 @@ function accountRowsHtml() {
   if (appleConnected()) {
    const count = servicePlaylistCount('apple');
    rows.push(accountRow('apple', 'Connected' + (count ? ' ' + MIDDLE_DOT + ' ' + plural(count, 'playlist', 'playlists') : ''), 'accountDisconnect', 'Disconnect'));
+  } else if (appleBusyLine()) {
+   rows.push(waitingRow('apple', appleBusyLine()));
   } else {
    rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
   }
@@ -148,8 +155,9 @@ function accountRowsHtml() {
 }
 function crossfadeLengthRow() {
  const locked = isLocked('crossfadeSec'), idle = !locked && !valueOf('crossfade'), v = valueOf('crossfadeSec');
- const attrs = (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
- return row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
+ const d = describe('crossfadeSec', '');
+ const attrs = (d ? ' aria-describedby="dsc-crossfadeSec"' : '') + (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
+ return row('crossfadeSec', 'Crossfade length', d, '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
 }
 export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one.';
 /* One choice of service for songs that search finds on more than one: a radio list with each service's logo and a check on
@@ -177,8 +185,8 @@ function appVersionLabel() {
 
 const NORMALIZATION_NOTE = 'Evens out loudness between songs. Track matches every song; Album keeps each album\'s dynamics.';
 function normalizationRow() {
- // Where the loudness of the song playing comes from is only said while the setting can apply.
- const line = isLocked('normalization') ? '' : loudnessLine(soundOf());
+ // Where the loudness of the song playing comes from is only said while the setting can apply to it.
+ const line = isLocked('normalization') || nextSongNote('normalization') ? '' : loudnessLine(soundOf());
  return seg('normalization', 'Volume normalization', esc(NORMALIZATION_NOTE + (line ? ' ' + line : '')), NORMALIZATION);
 }
 // Ten sliders, one per band, each from -12 to +12 decibels in half-decibel steps. A slider that moves switches to Custom.
@@ -197,7 +205,7 @@ export function sectionHtml(id) {
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks.'),
    sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
-   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next, for songs from your folders.'),
+   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next' + (nextSongNote('crossfade') ? '.' : ', for songs from your folders.')),
    crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),
@@ -345,10 +353,13 @@ export function refreshSettings() {
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
  const panelFocused = inside && a === inside;
  const tabFocused = !!a && a === $('#tab-' + settingsTab);
+ const closeFocused = a?.dataset?.act === 'closeSettings';
  const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') : null;
  renderSettings();
- const target = tabFocused ? $('#tab-' + settingsTab) : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
+ const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});
+ // A control that is gone hands focus to the panel, so it never drops out to the page.
+ else if (inside) $('#setPanel')?.focus({preventScroll: true});
 }
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {

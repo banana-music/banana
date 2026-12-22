@@ -2,7 +2,7 @@ use crate::{Failure, art};
 use banana_core::track::PlainText;
 use lofty::{
     config::{GlobalOptions, ParseOptions, ParsingMode, apply_global_options},
-    file::TaggedFileExt,
+    file::{AudioFile, TaggedFileExt},
     picture::PictureType,
     probe::Probe,
     tag::{Accessor, ItemKey, Tag},
@@ -32,6 +32,9 @@ pub(crate) struct Track {
     pub title: PlainText,
     pub album: PlainText,
     pub album_artist: PlainText,
+    /// The file's track artist, kept only when it differs from the album artist, as on a compilation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performer: Option<PlainText>,
     pub genre: PlainText,
     pub released: String,
     pub track: u16,
@@ -48,11 +51,19 @@ pub(crate) fn configure_tags() {
     );
 }
 
+pub(crate) fn is_opus(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("opus"))
+}
+
 pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     let mut file = open_media(path)?;
     check_id3_size(&mut file)?;
+    // Opus is listed but not decoded yet, so its length comes from Lofty's own audio properties.
+    let opus = is_opus(path);
     let options = ParseOptions::new()
-        .read_properties(false)
+        .read_properties(opus)
         .parsing_mode(ParsingMode::Strict);
     // Apply Lofty's strict tag limits before the demuxer examines metadata.
     let tagged = Probe::new(&mut file)
@@ -62,7 +73,13 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
         .read()
         .map_err(|_| Failure::Unreadable)?;
     file.rewind().map_err(|_| Failure::Unreadable)?;
-    let duration_ms = duration(file)?;
+    let duration_ms = if opus {
+        u32::try_from(tagged.properties().duration().as_millis())
+            .unwrap_or(MAX_DURATION_MS)
+            .min(MAX_DURATION_MS)
+    } else {
+        duration(file)?
+    };
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
     let title = field(tag, ItemKey::TrackTitle)
         .or_else(|| {
@@ -76,6 +93,8 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     let album_artist = field(tag, ItemKey::AlbumArtist)
         .or_else(|| field(tag, ItemKey::TrackArtist))
         .unwrap_or_else(|| PlainText::sanitize("Unknown Artist"));
+    let performer = field(tag, ItemKey::TrackArtist)
+        .filter(|name| name.as_str().to_lowercase() != album_artist.as_str().to_lowercase());
     let genre = field(tag, ItemKey::Genre).unwrap_or_else(|| PlainText::sanitize(""));
     let pictures = tagged.tags().iter().flat_map(Tag::pictures);
     // Some containers and encoders store the front cover without a role.
@@ -94,6 +113,7 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
             title,
             album,
             album_artist,
+            performer,
             genre,
             embedded_art: None,
             duration_ms,
