@@ -68,7 +68,7 @@ test('without the library read there is no switch, and signing out leaves the li
  status('notInstalled');
 });
 
-test('the library reads on near the end of what is loaded, up to 2,000 songs, and not while a filter is on', t => {
+test('the library reads on near the end of what is loaded, up to 2,000 songs, and not while a filter or a sort is on', t => {
  t.mock.timers.enable({ apis: ['setTimeout'] });
  connectApple(BOTH);
  openLikedLibrary();
@@ -87,6 +87,10 @@ test('the library reads on near the end of what is loaded, up to 2,000 songs, an
  browse.followScroll();
  assert.equal(step(), 0, 'a filter shows few rows and reads no whole library');
  env.el('#view .listq').value = '';
+ store.listSort.librarySongs = { key: 'title', dir: 'asc' };
+ browse.followScroll();
+ assert.equal(step(), 0, 'nor does a sorted list');
+ delete store.listSort.librarySongs;
  browse.followScroll(); browse.followScroll();
  assert.equal(step(), 1, 'one read for many scroll events');
  windowAt(5400, 125);

@@ -4,7 +4,9 @@ import {appleArtistOf} from '../appleArtist.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from '../logic/appleLibrary.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {sameRef} from '../logic/appleWire.js';
+import {sortStateOf} from '../logic/listTools.js';
 import {focusView, route} from '../router.js';
+import {store} from '../state.js';
 import {$} from '../ui/dom.js';
 import {renderView} from '../views/index.js';
 import {AB, HOME_FEEDS, isSidebar, likedLibraryOn} from './collections.js';
@@ -48,10 +50,11 @@ export const repaintFor = entry => {
  renderView({keepFocus: true});
 };
 /* The end of the list on screen is close: the listener has scrolled there, or the list is shorter than the window. A filter shows
-   few rows, which is no reason to read a whole library, so the button stays the way on then. */
+   few rows, and a sorted list puts new songs anywhere, so its end would stay close. Neither is a reason to read a whole library,
+   so the button stays the way on then. */
 const NEAR_END_PX = 1500;
 export function nearListEnd(entry) {
- if (!pageRegion(entry) || $('#view .listq')?.value) return false;
+ if (!pageRegion(entry) || $('#view .listq')?.value || sortStateOf(store.listSort, entry.key).key) return false;
  const main = $('#main'), end = $('#view .amore');
  return !!(main && end && main.clientHeight && end.getBoundingClientRect().top - main.getBoundingClientRect().bottom < NEAR_END_PX);
 }
