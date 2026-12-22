@@ -60,7 +60,10 @@ function writeLine(line) {
 }
 function emit(op, payload, replyTo) {
   const r = proto.encodeEvent(op, payload, replyTo);
-  if (r.ok) return writeLine(r.line);
+  if (r.ok) {
+    if (r.withheld) slog('left out', String(r.withheld), 'item(s) that looked like a credential');
+    return writeLine(r.line);
+  }
   slog('dropped event', op, r.code);
   const keepCode = r.code === 'response-too-large' || r.code === 'response-filtered';
   const fallback = proto.encodeEvent('error', { code: keepCode ? r.code : 'bad-event', message: `event ${op} dropped` }, replyTo);
@@ -84,6 +87,7 @@ let crashes = 0;
 let tokens = null; // the TokenKeeper, once the app is ready
 let configureSeq = 0;
 let signingOut = false;
+let signInWindows = 0; // allowed and not closed yet
 const blockedSeen = new Set();
 
 function emitReady() {
@@ -98,6 +102,14 @@ function emitReady() {
   if (state.cdm.version) p.cdmVersion = state.cdm.version;
   if (state.musickitVersion) p.musickitVersion = state.musickitVersion;
   emit('ready', p);
+  reportSignInWindow();
+}
+
+// The account can change while Apple's sign-in window is open, whoever opened it, and MusicKit does not always say so. The host
+// hears of every window before anything in it can happen, and of its end. A window that was allowed but never made stays open
+// here, which only keeps the host careful.
+function reportSignInWindow() {
+  emit('signInWindow', { state: signInWindows > 0 ? 'open' : 'closed' });
 }
 
 async function checkCdm() {
@@ -159,9 +171,9 @@ function watchTokenRefusals(s) {
 }
 
 // MusicKit files the sign in under the issuer of the developer token, so a sign in made with the other token can be left over.
-// A sign out ends that one too.
+// A sign out clears cookies and local storage for every origin in the shared player and popup session.
 function forgetOtherSignIns() {
-  ses.clearStorageData({ origin: policy.PLAYER_ORIGIN, storages: ['localstorage'] }).catch(() => slog('storage not cleared'));
+  ses.clearStorageData({ storages: ['cookies', 'localstorage'] }).catch(() => slog('storage not cleared'));
 }
 
 // ---------- web player origin ----------
@@ -253,8 +265,7 @@ function lockNavigation(wc, role) {
 }
 
 // The sign in popup wears Banana's own icon (the yellow one the desktop app uses, banana.rc resource 1) instead of Electron's.
-// It is the 32 px picture, the one Windows gives Banana's own window (resource 1 at its default size), so the two look the same
-// in the title bar and on the taskbar. The .ico file alone would hand the popup the larger drawing that fits a scaled screen.
+// It is the 32 px picture, which has the same simple logo as Banana's own window in the title bar and on the taskbar.
 // Resolved from the repo layout; a helper without the repo assets keeps the default icon.
 const POPUP_ICON = (() => {
   const file = path.join(__dirname, '..', '..', 'assets', 'brand', 'app-icons', 'png', 'yellow', 'icon-yellow-32.png');
@@ -339,6 +350,8 @@ function createPlayerWindow() {
       slog('window.open denied', decision.reason);
       return { action: 'deny' };
     }
+    signInWindows += 1;
+    reportSignInWindow();
     return openAuthPopup();
   });
   wc.on('did-create-window', (child) => {
@@ -356,6 +369,8 @@ function createPlayerWindow() {
     child.on('closed', () => {
       clearTimeout(popupTimer);
       popupWin = null;
+      signInWindows -= 1;
+      reportSignInWindow();
     });
   });
 
@@ -393,9 +408,9 @@ ipcMain.on('banana:event', (event, json) => {
     state.musickitVersion = r.payload.version;
     return emitReady();
   }
-  if (signingOut && r.op === 'authStatus') {
+  if (signingOut && r.op === 'authStatus' && r.payload && r.payload.state === 'signedOut') {
     signingOut = false;
-    if (r.payload && r.payload.state === 'signedOut') forgetOtherSignIns();
+    forgetOtherSignIns();
   }
   return emit(r.op, r.payload, r.replyTo);
 });

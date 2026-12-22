@@ -201,23 +201,15 @@ test('Copy actions report success and failure through the clipboard, and Share p
  });
 });
 
-test('Now Playing shows sleep timer and song info controls, and info is disabled when nothing plays', () => {
+test('Now Playing shows the lyrics toggle where song info was, beside the sleep timer', () => {
  reset();
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing: false, position_ms: 0, picks: [], lane: [] } });
- let np = env.el('#np').innerHTML;
+ const np = env.el('#np').innerHTML;
  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns">/);
  assert.match(np, /<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">[^]*?<\/button><\/span><\/div>/);
- assert.match(np, /<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits" disabled>/);
+ assert.match(np, /data-act="openFS"[^]*?<\/button><button class="iconbtn" data-act="lyrics" aria-pressed="false" aria-label="Show lyrics" title="Show lyrics">[^]*?<\/button><button class="iconbtn sleepbtn"/);
  assert.match(np, /<button class="iconbtn sleepbtn" data-act="sleepMenu" aria-label="Sleep timer" aria-haspopup="menu" aria-expanded="false" title="Sleep timer">/);
- localSong(); snapshot(true, 600);
- np = env.el('#np').innerHTML;
- assert.match(np, /<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits">/);
- assert.doesNotMatch(np, /data-act="songInfo"[^>]* disabled/);
- fire('click', { target: button({ act: 'songInfo' }) });
- assert.equal(dialog.open, true, 'the Now Playing info button opens the current song dialog');
- assert.ok(dialog.innerHTML.includes('Song 1'));
- fire('click', { target: button({ act: 'closeInfo' }) });
- assert.equal(dialog.open, false);
+ assert.doesNotMatch(np, /data-act="songInfo"/, 'song info stays in the song menu and full screen');
 });
 
 test('the sleep menu starts 15, 30 and 60 minute timers, shows the countdown, extends and cancels', () => {
@@ -344,8 +336,32 @@ test('a modal dialog owns Esc over the full-screen view, and the keys that act o
  } finally { document.querySelector = realQuery; if (fsMod.fsOpen()) fsMod.closeFullscreen(); }
 });
 
-test('an expired minute timer clears first and pauses only if music is playing', () => {
+test('a minute timer is handed to the host, which pauses; the page sends no pause of its own', () => {
  reset();
+ localSong(); snapshot(true, 700);
+ env.take();
+ assert.equal(sleep.setSleepMinutes(15, 5_000), true);
+ assert.deepEqual(env.take(), [['sleepAt', { at: 905_000 }]]);
+ assert.equal(sleep.tickSleep(905_000), true);
+ assert.deepEqual(env.take(), [], 'expiry neither pauses from the page nor cancels the host timer');
+ sleep.setSleepMinutes(30, 5_000); env.take();
+ sleep.cancelSleep();
+ assert.deepEqual(env.take(), [['sleepAt', { at: null }]]);
+});
+
+test('end of track is judged when the snapshot arrives, without waiting for a page timer', () => {
+ reset();
+ localSong(); snapshot(true, 700);
+ assert.equal(sleep.setSleepEndOfTrack(), true);
+ env.take();
+ snapshot(true, 701);
+ assert.equal(sleep.sleepStatus().active, false);
+ assert.ok(env.take().some(([op]) => op === 'togglePlay'));
+});
+
+test('without a host to hold it, an expired minute timer clears first and pauses only if music is playing', () => {
+ reset();
+ sleep.initSleepTimer({ pause: () => { if (S.cur && S.playing) A.toggle(); } });
  localSong(); snapshot(true, 700);
  let now = 5_000;
  assert.equal(sleep.setSleepMinutes(15, now), true);

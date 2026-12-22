@@ -698,6 +698,11 @@ wire_enum!(
     TokenOrigin { Web = "web", Stored = "stored" }
 );
 
+wire_enum!(
+    /// Whether an Apple sign-in window is open in the helper, whoever asked for it.
+    SignInWindow { Open = "open", Closed = "closed" }
+);
+
 impl Playback {
     /// Nothing is being played or prepared: safe moment to restart the helper.
     pub fn is_idle(self) -> bool {
@@ -827,6 +832,7 @@ pub enum Event {
     Ready(Ready),
     AuthStatus(AuthStatus),
     Token(TokenInUse),
+    SignInWindow(SignInWindow),
     State(PlayerState),
     NowPlaying(NowPlaying),
     Time(Time),
@@ -877,6 +883,12 @@ struct AuthWire {
 struct TokenWire {
     source: TokenOrigin,
     expires_in_s: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowWire {
+    state: SignInWindow,
 }
 
 #[derive(Deserialize)]
@@ -1030,6 +1042,10 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                 }),
             )?
         }
+        "signInWindow" => {
+            let w: WindowWire = parse(env.payload)?;
+            Event::SignInWindow(w.state)
+        }
         "state" => {
             let w: StateWire = parse(env.payload)?;
             schema(
@@ -1047,10 +1063,8 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                 Event::NowPlaying(NowPlaying::Cleared)
             } else {
                 let w: ItemWire = parse(env.payload)?;
-                let artwork = match w.artwork_url.as_deref() {
-                    None => None,
-                    Some(u) => Some(ArtworkUrl::parse(u).ok_or(ProtocolError::Schema)?),
-                };
+                // A refused address costs the picture, never the song: without the event it counts as never started.
+                let artwork = w.artwork_url.as_deref().and_then(ArtworkUrl::parse);
                 schema(
                     valid_id(&w.id) && w.duration_ms <= 86_400_000,
                     Event::NowPlaying(NowPlaying::Item(TrackInfo {

@@ -77,6 +77,12 @@ pub enum PlayerReport {
         entry: EntryId,
         reason: UnavailableReason,
     },
+    /// `entry` fades in over the end of the song before it, for this long from its start. Comes just before its `Started`,
+    /// and once more with zero when the mix is over or was cut short. Only the native engine produces it.
+    Crossfade {
+        entry: EntryId,
+        duration_ms: u32,
+    },
     Started {
         entry: EntryId,
     },

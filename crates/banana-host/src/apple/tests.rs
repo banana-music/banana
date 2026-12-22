@@ -98,9 +98,11 @@ fn library() -> LocalLibrary {
             id: local_id(n).as_str().into(),
             title: PlainText::sanitize(&format!("Local {n}")),
             artist_id: ARTIST.into(),
+            performer: None,
             album_id: ALBUM.into(),
             duration_ms: 60_000,
             identity: TrackIdentity::Local(local_id(n)),
+            unplayable: None,
         })
         .collect();
     let ids: Vec<String> = songs.iter().map(|song| song.id.clone()).collect();
@@ -426,12 +428,14 @@ fn browse_song_row(
     availability: AppleRowAvailability,
 ) -> AppleBrowseItem {
     AppleBrowseItem::Song(AppleBrowseSongRow {
+        popular: false,
         genre_names: Vec::new(),
         occurrence_key: key.into(),
         position: 0,
         track,
         availability,
         art_key: None,
+        year: None,
     })
 }
 

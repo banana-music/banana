@@ -192,8 +192,8 @@ impl<P: HelperPort> Worker<P> {
                                 error,
                                 CatalogError::Forbidden
                                     | CatalogError::InvalidRequest
-                                    | CatalogError::Refused
                                     | CatalogError::Failed
+                                    | CatalogError::Status(_)
                             )
                             && Instant::now() < deadline
                         {
