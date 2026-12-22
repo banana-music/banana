@@ -44,6 +44,8 @@ pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
 /// How long after a refused pause the engine sends it again, and how often at most.
 pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
+/// How long after a refused song load the engine sends it again. The commands ahead of it have mostly settled by then.
+pub(crate) const LOAD_RETRY: Duration = Duration::from_millis(250);
 /// How long a first or restored play may stay pending before the engine gives up and reports it paused. Long enough for a
 /// cold MusicKit start, short enough that the page never shows Starting for ever.
 pub(crate) const START_DEADLINE: Duration = Duration::from_secs(30);
@@ -63,6 +65,14 @@ enum Lookup {
     Failed { tries: u8, retry_at: Duration },
     /// Answered, or out of tries.
     Done,
+}
+
+/// When a song the helper never got is sent again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reload {
+    At(Duration),
+    /// The helper is starting or restarting: once it is ready.
+    WhenReady,
 }
 
 /// Transport commands remembered for matching a refusal to its command.
@@ -157,6 +167,9 @@ pub(crate) struct AppleEngine {
     restarted_reported: bool,
     /// Transport commands sent, newest last, to tell which one a refusal is about.
     sent: std::collections::VecDeque<(u32, Sent)>,
+    /// The ids of the commands that loaded the current item, and when it is loaded again after one of them was refused.
+    load_ids: Vec<u32>,
+    reload: Option<Reload>,
     /// A refused pause is sent again at this time; and how many times it was sent again since the user paused.
     pause_retry_at: Option<Duration>,
     pause_retries: u8,
@@ -331,6 +344,9 @@ impl AppleEngine {
             self.send_seek(now, position_ms, helper, &mut out);
         }
         self.send_lookups(now, &mut out);
+        if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
+            self.send_load(now, helper, &mut out);
+        }
         if self.pause_retry_at.is_some_and(|at| now >= at) {
             self.pause_retry_at = None;
             if !self.want_playing
@@ -358,6 +374,7 @@ impl AppleEngine {
         {
             self.want_playing = false;
             self.pending_since = None;
+            self.reload = None;
             if let Some(current) = &mut self.current {
                 current.started = false;
             }
@@ -559,7 +576,7 @@ impl AppleEngine {
     ) -> Vec<EngineOut> {
         let mut out = Vec::new();
         match notice {
-            Notice::Status(status) => self.on_status(now, status, &mut out),
+            Notice::Status(status) => self.on_status(now, status, helper, &mut out),
             // The authorize never reached the helper: the attempt ends here.
             Notice::Dropped { id, .. } if self.signing_in_id() == Some(id) => {
                 self.signing_in = None;
@@ -584,8 +601,9 @@ impl AppleEngine {
         out
     }
 
-    /// A transport command the helper never got. The page hears about it calmly; a refused play shows the item paused,
-    /// since nothing plays; a refused pause is sent again a few times while the helper runs, so the music does stop.
+    /// A transport command the helper never got. A song that was never loaded is loaded again, since the helper still has the
+    /// one before it. Of anything else the page hears calmly; a refused play shows the item paused, since nothing plays; a
+    /// refused pause is sent again a few times while the helper runs, so the music does stop.
     fn on_dropped(
         &mut self,
         now: Duration,
@@ -603,6 +621,14 @@ impl AppleEngine {
             return;
         };
         let (_, kind) = self.sent.remove(index).unwrap_or((id, Sent::Other));
+        if self.load_ids.contains(&id) && self.current.as_ref().is_some_and(|c| !c.accepted) {
+            self.reload = Some(if reason == DropReason::NotReady {
+                Reload::WhenReady
+            } else {
+                Reload::At(now + LOAD_RETRY)
+            });
+            return;
+        }
         out.push(EngineOut::Event(AppleEvent::CommandFailed {
             busy: reason == DropReason::Busy,
         }));
@@ -634,13 +660,13 @@ impl AppleEngine {
         }
     }
 
-    /// Sends a command to the helper and remembers transport commands by id.
+    /// Sends a command to the helper and remembers transport commands by id, which it returns.
     fn send_command(
         &mut self,
         command: &HelperCommand,
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
-    ) {
+    ) -> Option<u32> {
         match helper.send(command) {
             Ok(id) => {
                 let kind = match command {
@@ -652,8 +678,12 @@ impl AppleEngine {
                     self.sent.pop_front();
                 }
                 self.sent.push_back((id, kind));
+                Some(id)
             }
-            Err(_) => out.push(EngineOut::Log("apple command not sent: supervisor stopped")),
+            Err(_) => {
+                out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
+                None
+            }
         }
     }
 
@@ -704,7 +734,7 @@ impl AppleEngine {
             (window.position_ms > 0).then_some((window.position_ms, now + SEEK_SETTLE));
         self.current = Some(Current {
             entry: slot.entry,
-            id: id.clone(),
+            id,
             rev: window.rev,
             accepted: false,
             started: false,
@@ -713,22 +743,35 @@ impl AppleEngine {
             position_ms: window.position_ms,
         });
         self.pending_since = window.playing.then_some(now);
-        // The target first: a restart from here on restores this item, never the supervisor's mirror.
-        self.feed_target(helper);
+        self.send_load(now, helper, out);
+    }
+
+    /// Sends the current item to the helper, at its position and with the play state the core wants now.
+    fn send_load(&mut self, now: Duration, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
+        self.reload = None;
+        // A refusal of the load before this one says nothing any more.
+        let old = std::mem::take(&mut self.load_ids);
+        self.sent.retain(|(id, _)| !old.contains(id));
+        let Some(current) = &self.current else {
+            return;
+        };
         let mut commands = vec![HelperCommand::SetQueue {
-            ids: vec![id],
+            ids: vec![current.id.clone()],
             start_index: None,
         }];
-        if window.position_ms > 0 {
+        if current.position_ms > 0 {
             commands.push(HelperCommand::Seek {
-                seconds: seconds(window.position_ms),
+                seconds: seconds(current.position_ms),
             });
         }
-        if window.playing {
+        if self.want_playing {
             commands.push(HelperCommand::Play);
         }
+        // The target first: a restart from here on restores this item, never the supervisor's mirror.
+        self.feed_target(helper);
         for command in &commands {
-            self.send_command(command, helper, out);
+            let id = self.send_command(command, helper, out);
+            self.load_ids.extend(id);
         }
         self.last_transport = Some(now);
         self.reported = None;
@@ -747,6 +790,7 @@ impl AppleEngine {
         }
         self.feed_target(helper);
         self.current = None;
+        self.reload = None;
     }
 
     fn transport(
@@ -799,7 +843,13 @@ impl AppleEngine {
         let _ = helper.set_restore_target(Some(target));
     }
 
-    fn on_status(&mut self, now: Duration, status: Status, out: &mut Vec<EngineOut>) {
+    fn on_status(
+        &mut self,
+        now: Duration,
+        status: Status,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
         let previous = self.status.replace(status);
         if previous != Some(status) {
             // Any helper page or process starts at MusicKit's own volume and needs a fresh start confirmation; never let
@@ -844,6 +894,10 @@ impl AppleEngine {
                     {
                         self.pending_since = Some(now);
                     }
+                }
+                // The supervisor's restore brings the song back, but plays only what played before the loss.
+                if self.reload.is_some() {
+                    self.send_load(now, helper, out);
                 }
             }
             Status::Unavailable(_) => self.report_restarted(out),
