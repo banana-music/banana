@@ -6,7 +6,7 @@ use banana_core::{
     soundcloud::Permalink,
     track::PlainText,
 };
-use banana_host::{Access, ListRequest, Listing, Member};
+use banana_host::{Access, FULL_GAIN, ListRequest, Listing, Member};
 use std::time::{Duration, Instant};
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -94,7 +94,9 @@ pub struct WidgetTransport<V = WidgetView> {
     last_id: u32,
     current: Option<Load>,
     failed_entry: Option<EntryId>,
+    /// The listener's volume in percent, zero when muted, and how much of it the player gets, in thousandths.
     volume: u8,
+    gain: u16,
     /// The playlist being read, and the answer waiting to be taken ([`Self::take_listing`]).
     listing: Option<ListLoad>,
     listed: Option<Listing>,
@@ -113,6 +115,7 @@ impl<V: Player> WidgetTransport<V> {
             current: None,
             failed_entry: None,
             volume: if muted { 0 } else { volume.min(100) },
+            gain: FULL_GAIN,
             listing: None,
             listed: None,
         }
@@ -189,7 +192,7 @@ impl<V: Player> WidgetTransport<V> {
             PlayerCommand::SetVolume { percent, muted } => {
                 self.volume = if muted { 0 } else { percent.min(100) };
                 WidgetCommand::Volume {
-                    percent: self.volume,
+                    permille: self.permille(),
                 }
             }
             PlayerCommand::Play => {
@@ -215,6 +218,24 @@ impl<V: Player> WidgetTransport<V> {
             return self.start_again(open);
         }
         None
+    }
+
+    /// The player gets this much of the listener's volume, in thousandths. A player that does not take it is noticed by
+    /// the next command or [`Self::tick`]; one that is not there yet gets it with its song.
+    pub fn set_gain(&mut self, gain: u16) {
+        self.gain = gain.min(FULL_GAIN);
+        if self.current.as_ref().is_some_and(|load| load.sent) {
+            let _ = self.send(&WidgetCommand::Volume {
+                permille: self.permille(),
+            });
+        }
+    }
+
+    /// The volume the player plays at. With the whole gain it is the listener's percent exactly.
+    fn permille(&self) -> u16 {
+        let whole = u32::from(self.volume) * u32::from(self.gain);
+        u16::try_from((whole * 10 + u32::from(FULL_GAIN) / 2) / u32::from(FULL_GAIN))
+            .unwrap_or(1_000)
     }
 
     /// Starts reading a playlist's songs. The answer comes from [`Self::take_listing`], exactly once for each request.
@@ -455,7 +476,7 @@ impl<V: Player> WidgetTransport<V> {
         let loaded = self.send(&WidgetCommand::Load {
             load_id: load.id,
             permalink: load.permalink.clone(),
-            volume: self.volume,
+            volume: self.permille(),
         }) && (load.position_ms == 0
             || self.send(&WidgetCommand::Seek {
                 position_ms: load.position_ms,
@@ -671,7 +692,7 @@ mod tests {
                 WidgetCommand::Load {
                     load_id: 1,
                     permalink: link(),
-                    volume: 40
+                    volume: 400
                 },
                 WidgetCommand::Seek {
                     position_ms: 60_000
@@ -815,6 +836,58 @@ mod tests {
         ));
         t.event(2, WidgetEvent::ListFailed { list_id: 8 });
         assert!(matches!(t.take_listing(), Some(Listing::Failed { id: 8 })));
+    }
+
+    #[test]
+    fn a_fade_takes_its_share_of_the_listeners_volume_and_gives_it_back_exactly() {
+        let (mut t, views) = playing();
+        let last = |views: &Views| match views.last().last() {
+            Some(WidgetCommand::Volume { permille }) => *permille,
+            other => panic!("{other:?}"),
+        };
+        t.set_gain(500);
+        assert_eq!(last(&views), 200);
+        t.set_gain(3);
+        assert_eq!(last(&views), 1, "fine enough for the quiet end");
+        // The listener turns it up, mutes and unmutes while the song fades.
+        let set = |t: &mut Transport, percent, muted| {
+            t.command(PlayerCommand::SetVolume { percent, muted }, |id| {
+                views.open(id)
+            });
+        };
+        t.set_gain(250);
+        set(&mut t, 80, false);
+        assert_eq!(last(&views), 200);
+        set(&mut t, 80, true);
+        assert_eq!(last(&views), 0);
+        t.set_gain(1_000);
+        assert_eq!(last(&views), 0);
+        for percent in 0..=100 {
+            set(&mut t, percent, false);
+            assert_eq!(last(&views), u16::from(percent) * 10);
+        }
+        // The next song is loaded silent, and so is a player that had to be started again.
+        t.set_gain(0);
+        t.command(window(2, true), |id| views.open(id));
+        assert!(matches!(
+            views.last()[..],
+            [
+                ..,
+                WidgetCommand::Load { volume: 0, .. },
+                WidgetCommand::Play
+            ]
+        ));
+        assert_eq!(t.lost(1, |id| views.open(id)), None);
+        t.event(2, WidgetEvent::BridgeReady {});
+        assert!(matches!(
+            views.last()[0],
+            WidgetCommand::Load { volume: 0, .. }
+        ));
+        // Without a song there is nothing to send, only something to remember.
+        t.command(PlayerCommand::ResetSession, |id| views.open(id));
+        let sent = views.last().len();
+        t.set_gain(1_000);
+        assert_eq!(views.last().len(), sent);
     }
 
     #[test]

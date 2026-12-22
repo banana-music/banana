@@ -89,6 +89,16 @@ test("SoundCloud load delegates only to the official widget with autoplay off", 
   assert.equal(widget.frame.allow, "autoplay; encrypted-media");
 });
 
+test("SoundCloud gets a fade in steps finer than one percent", () => {
+  const host = page();
+  host.send({ type: "load", loadId: 1, permalink, volume: 5 });
+  const [widget] = host.widgets;
+  widget.emit("READY");
+  host.send({ type: "volume", permille: 123 });
+  host.send({ type: "volume", permille: 350 });
+  assert.deepEqual(widget.calls, [["volume", 0.5], ["volume", 12.3], ["volume", 35]]);
+});
+
 test("SoundCloud applies muted volume before queued seek and latest transport", () => {
   const host = page();
   host.ready();
@@ -97,7 +107,7 @@ test("SoundCloud applies muted volume before queued seek and latest transport", 
   host.send({ type: "seek", positionMs: 10 });
   host.send({ type: "seek", positionMs: 20 });
   host.send({ type: "pause" });
-  host.send({ type: "volume", percent: 0 });
+  host.send({ type: "volume", permille: 0 });
   const [widget] = host.widgets;
   assert.deepEqual(widget.calls, []);
   widget.emit("READY");

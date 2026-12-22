@@ -31,6 +31,7 @@ mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
+mod stream_fade;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
@@ -42,6 +43,7 @@ pub use soundcloud::{
     Member, PlaylistRequest, ResolvedLink, ResolvedPlaylist, resolve_link, resolve_playlist,
 };
 pub use startup::StartupRegistration;
+pub use stream_fade::{FADE_STEP_MS, FULL_GAIN};
 
 /// Maximum number of results for a Demo search.
 pub const DEMO_SEARCH_LIMIT: u8 = 25;
@@ -116,6 +118,8 @@ pub struct Router {
     /// True when the build supplies a public Discord application ID for local RPC.
     discord_available: bool,
     addons: addons::Addons,
+    /// Crossfade for the songs that Apple Music and SoundCloud play.
+    stream_fade: stream_fade::StreamFade,
     lyrics_request: Option<LyricsRequest>,
     lookups: lyrics::Lookups,
 }
@@ -227,6 +231,7 @@ impl Router {
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
+            stream_fade: stream_fade::StreamFade::default(),
             lyrics_request: None,
             lookups: lyrics::Lookups::default(),
         };
@@ -1182,6 +1187,30 @@ impl Router {
         outbound
     }
 
+    /// Moves the fade of a streaming song on to `now_ms`. The shell calls it after every message and tick, before it takes
+    /// the commands for the players, so a new gain follows the command that caused it.
+    pub fn advance_stream_fade(&mut self, now_ms: u64) {
+        let length = if self.engine_shapes_sound() {
+            self.prefs.sound.crossfade_ms()
+        } else {
+            0
+        };
+        let gains = self
+            .stream_fade
+            .advance(now_ms, length, self.session.continues());
+        if let Some(gain) = gains.apple.filter(|_| self.apple.enabled) {
+            self.apple.requests.push(AppleRequest::Gain(gain));
+        }
+        if let Some(gain) = gains.soundcloud.filter(|_| self.soundcloud.enabled) {
+            self.soundcloud.gain = Some(gain);
+        }
+    }
+
+    /// True while a streaming song fades, so [`Router::advance_stream_fade`] is due every [`FADE_STEP_MS`].
+    pub fn stream_fading(&self) -> bool {
+        self.stream_fade.moving()
+    }
+
     /// Pauses once when the sleep timer's time has come. Music that is already paused stays paused.
     fn pause_for_sleep(&mut self, outbound: &mut Vec<Outbound>) {
         let Some(at) = self.sleep_at else { return };
@@ -1481,6 +1510,11 @@ impl Router {
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         self.soundcloud.note_input(&input);
+        if let Input::Player(report) = &input {
+            let current = matches!(report, PlayerReport::Ended { entry } if self.session.is_visible_current(*entry));
+            self.stream_fade
+                .report(report, current, self.session.continues());
+        }
         // Clearing the queue also clears what was saved, and what was still waiting to come back.
         if self.mode == HostMode::Local
             && let Input::Command(command @ Command::ClearQueue) = &input
@@ -1540,6 +1574,7 @@ impl Router {
     }
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
+        self.stream_fade.command(command);
         if !self.soundcloud.enabled && !self.addons.enabled {
             return self.apply_apple_then_base(command, None);
         }
