@@ -854,6 +854,8 @@ test('resume needs a local host that sends the saved choice', () => {
   assert.equal(isLocked('resume'), false);
   assert.equal(valueOf('resume'), true);
   assert.match(sectionHtml('playback'), /data-set="resume" aria-checked="true"/);
+  // Coming back from demo mode asks for the library, at once or a moment later depending on timing.
+  env.take();
   press();
   assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: false }]]);
   assert.equal(valueOf('resume'), true, 'the page shows what the host says');
