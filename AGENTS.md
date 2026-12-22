@@ -9,7 +9,7 @@ Read this file first. Use the map to go straight to the file you need instead of
 Run these before you ask for a merge. CI runs the same set on `windows-latest`.
 
 ```
-npm test                                   # UI and Apple helper tests (Node 22.23.4, no packages to install)
+npm test                                   # UI, Apple helper and token server tests (Node 22.23.4, no packages to install)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
@@ -29,6 +29,7 @@ crates/        Rust workspace (14 crates, listed below)
 ui/            The page: index.html, js/, styles/, fonts/, img/. Served as is, no bundler
 tests/ui/      Node tests for ui/js (node:test, a fake DOM in env.mjs)
 apps/apple-player/   Hidden castLabs Electron helper that runs MusicKit JS, NDJSON over stdio (PROTOCOL.md)
+apps/apple-token-server/  Cloudflare Worker that signs backup Apple tokens with the owner's key. Not part of the app
 tools/windows/       package.ps1 builds the Windows installer (docs/windows-installer.md). It publishes nothing
 tools/fixtures/      make-fixtures.mjs writes the audio fixtures for banana-library tests
 assets/brand/  Logo sources
@@ -45,7 +46,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `banana-host` | `Router`: decodes page messages, owns the session, returns outbound messages. No I/O. `local.rs` library queries, `apple.rs` + `apple/` the Apple route, `queue_art.rs` queue covers |
 | `banana-ipc` | The message format with the page. `bridge.js` is the script injected into the page, `lib.rs` inbound and outbound types and size limits |
 | `banana-core` | Session, queue, history, shuffle, undo, player commands and reports, sound settings. `ids.rs`, `track.rs`, `account.rs`, `secret.rs` are frozen contracts |
-| `banana-audio` | Native playback: Symphonia decode, cpal output, equalizer and limiter (`dsp.rs`), loudness, crossfade curve (`fade.rs`) |
+| `banana-audio` | Native playback: Symphonia decode, Opus through libopus (`opus.rs`), cpal output, equalizer and limiter (`dsp.rs`), loudness, crossfade curve (`fade.rs`) |
 | `banana-playback` | The `PlaybackEngine` trait the router drives, and a virtual-time fake engine for Demo mode and tests |
 | `banana-library` | Bounded folder scanning, tags and covers (lofty), the library cache |
 | `banana-api` | Apple catalog client traits and JSON parsing (`apple_json.rs` + `apple_json/`), SoundCloud oEmbed |
