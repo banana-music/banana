@@ -97,6 +97,8 @@ fn browse_page_is_bounded_before_it_reaches_the_page() {
         catalog_id: None,
         art_key: None,
         year: None,
+        can_add: false,
+        can_delete: false,
         mix_line: None,
     }));
     items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
@@ -172,6 +174,8 @@ fn a_trimmed_browse_page_clears_its_cursor_so_load_more_cannot_skip_rows_or_loop
                 catalog_id: None,
                 art_key: None,
                 year: None,
+                can_add: false,
+                can_delete: false,
                 mix_line: None,
             }));
         }
@@ -284,6 +288,8 @@ fn nested_recommendation_shelves_with_quote_heavy_text_stay_inside_one_encoded_f
                 catalog_id: None,
                 art_key: None,
                 year: None,
+                can_add: false,
+                can_delete: false,
                 mix_line: None,
             }));
         }

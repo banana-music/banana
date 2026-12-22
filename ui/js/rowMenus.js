@@ -2,6 +2,7 @@ import {A} from './host.js';
 import {canProviderBrowse, providerCollectionState} from './addons.js';
 import {appleContextTarget, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu} from './appleBrowse.js';
 import {openSongContextMenu} from './actions.js';
+import {regOf} from './browse/collections.js';
 import {keyOk} from './logic/availability.js';
 import {sortStateOf} from './logic/listTools.js';
 import {cleanCredits, isSpotifyId, spotifyLink, spotifyRef} from './logic/spotify.js';
@@ -287,7 +288,9 @@ export function openContextMenuFor(el, at, opts = {}) {
   const index = tr && tr.dataset ? Number(tr.dataset.playlistIndex !== undefined ? tr.dataset.playlistIndex : tr.dataset.i) : NaN;
   const playlistEdit = playlist && playlist.local && tr && Number.isInteger(index) && index >= 0
    ? {id: playlist.id, title: playlist.title, index, count: Array.isArray(playlist.songIds) ? playlist.songIds.length : 0, canReorder: !sortStateOf(store.listSort, 'playlist:' + playlist.id).key} : null;
-  const songOpts = {playable: !unavailable, btn, returnTo: wantedReturn || btn || songEl};
+  // A row of an Apple list names itself, so its menu can offer to take it out of that playlist.
+  const x = tr ? regOf(tr) : null, appleRow = x && x.entry && x.item ? {entry: x.entry, item: x.item} : null;
+  const songOpts = {appleRow, playable: !unavailable && (!appleRow || appleRow.item.availability === 'playable'), btn, returnTo: wantedReturn || btn || songEl};
   return openSongContextMenu(id, at, playlistEdit ? {...songOpts, playlistEdit} : songOpts);
  }
  const list = localPlaylistTarget(el);

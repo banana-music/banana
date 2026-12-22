@@ -28,9 +28,13 @@ impl<P: HelperPort> Worker<P> {
             .unwrap_or(1);
         let next_offset = outcome_next_offset(&outcome);
         let total = outcome_total(&outcome);
+        let hidden = outcome_hidden(&outcome);
         let mut art = BrowseArtCollector::new(job.scope);
         let items = self.browse_items(&job, outcome, &mut art);
         let art_refs = art.refs;
+        // After a full page the next link may only be one that could not be read.
+        let surely_last =
+            items.len() + hidden < usize::from(job.limit) && self.additions_settled(&job.key);
         let mut items = items;
         items.truncate(MAX_APPLE_BROWSE_ROWS);
         // A refreshed library playlist card gets the real count already learned for that stable library id; its
@@ -102,6 +106,19 @@ impl<P: HelperPort> Worker<P> {
             });
             collection.bytes += bytes;
             collection.last_loaded_at = Some(now);
+            if matches!(
+                job.key,
+                BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(_))
+            ) {
+                collection.order = ListOrder::with_page(
+                    collection.order.take(),
+                    job.offset,
+                    &items,
+                    hidden,
+                    next_offset,
+                    surely_last,
+                );
+            }
         }
         self.browse.total_bytes += bytes;
         self.browse.touch(&job.key);
@@ -384,8 +401,47 @@ impl<P: HelperPort> Worker<P> {
                 .map(str::to_owned),
             art_key,
             year: None,
+            can_add: false,
+            can_delete: false,
             mix_line: None,
         })
+    }
+
+    /// The card of a library playlist. A missing `canEdit` or `canDelete` counts as no.
+    fn library_playlist_card(
+        &mut self,
+        job: &BrowseJob,
+        art: &mut BrowseArtCollector,
+        playlist: &LibraryPlaylist,
+    ) -> AppleBrowseItem {
+        let id = playlist.library_id.as_str();
+        let editable = playlist.can_edit == Some(true);
+        if editable {
+            self.browse.editable.insert(id.to_owned());
+        } else {
+            self.browse.editable.remove(id);
+        }
+        let deletable = playlist.can_delete == Some(true);
+        if deletable {
+            self.browse.deletable.insert(id.to_owned());
+        } else {
+            self.browse.deletable.remove(id);
+        }
+        let mut item = self.browse_card(
+            job,
+            art,
+            DetailTarget::LibraryPlaylist(id.to_owned()),
+            playlist.title.as_str(),
+            playlist.curator.as_ref().map(|curator| curator.as_str()),
+            playlist.track_count,
+            None,
+            playlist.artwork.as_ref(),
+        );
+        if let AppleBrowseItem::Card(card) = &mut item {
+            card.can_add = editable;
+            card.can_delete = deletable;
+        }
+        item
     }
 
     pub(super) fn library_song_availability(song: &LibrarySong) -> AppleRowAvailability {
@@ -458,16 +514,9 @@ impl<P: HelperPort> Worker<P> {
                 }
                 card
             }
-            BrowseItem::LibraryPlaylist(playlist) => self.browse_card(
-                job,
-                art,
-                DetailTarget::LibraryPlaylist(playlist.library_id.as_str().to_owned()),
-                playlist.title.as_str(),
-                playlist.curator.as_ref().map(|curator| curator.as_str()),
-                playlist.track_count,
-                None,
-                playlist.artwork.as_ref(),
-            ),
+            BrowseItem::LibraryPlaylist(playlist) => {
+                self.library_playlist_card(job, art, &playlist)
+            }
         })
     }
 
@@ -558,16 +607,7 @@ impl<P: HelperPort> Worker<P> {
             }
             BrowseOutcome::LibraryPlaylists(page) => {
                 for playlist in page.playlists.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
-                    items.push(self.browse_card(
-                        job,
-                        art,
-                        DetailTarget::LibraryPlaylist(playlist.library_id.as_str().to_owned()),
-                        playlist.title.as_str(),
-                        playlist.curator.as_ref().map(|curator| curator.as_str()),
-                        playlist.track_count,
-                        None,
-                        playlist.artwork.as_ref(),
-                    ));
+                    items.push(self.library_playlist_card(job, art, &playlist));
                 }
             }
             BrowseOutcome::Genres(page) => {
@@ -741,6 +781,19 @@ pub(super) fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
         BrowseOutcome::Genres(page) => page.next_offset,
         // A search is one page: no continuation.
         BrowseOutcome::Search(_) => None,
+    }
+}
+
+/// The entries of a track page that the page does not show.
+fn outcome_hidden(outcome: &BrowseOutcome) -> usize {
+    match outcome {
+        BrowseOutcome::Tracks(page) => {
+            page.unplayable
+                + page.unsupported
+                + page.malformed
+                + page.tracks.len().saturating_sub(MAX_APPLE_BROWSE_ROWS)
+        }
+        _ => 0,
     }
 }
 
