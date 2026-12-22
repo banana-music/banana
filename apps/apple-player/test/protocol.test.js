@@ -309,7 +309,9 @@ test('one item the credential filter refuses does not take the rest of its list 
   assert.deepEqual(sent.data.map((a) => a.id), ['l.one', 'l.two']);
   assert.deepEqual([sent.next, sent.meta.total], [data.next, 40]);
   // Nothing left, or something outside the items, still refuses the whole answer.
-  for (const whole of [{ data: [bad] }, { data: [album('l.one')], note: 'A'.repeat(250) }]) {
+  const song = (id, extra = {}) => ({ id, type: 'library-songs', attributes: { name: id, ...extra } });
+  const badSong = song('i.bad', { url: 'https://example.com/' + 'A'.repeat(250) });
+  for (const whole of [{ data: [bad] }, { data: [album('l.one')], note: 'A'.repeat(250) }, { data: [song('i.one'), badSong] }]) {
     assert.equal(P.encodeEvent('apiResult', { ok: true, data: whole }, 4).code, 'response-filtered');
   }
 });

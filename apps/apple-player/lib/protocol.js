@@ -109,6 +109,10 @@ function scrub(text) {
 // Apple's picture addresses can run past the blob limit (some artists' banners do), so their paths are left out of it.
 const ARTWORK_PATH_RE = /https:\/\/[a-z0-9-]+\.mzstatic\.com\/[A-Za-z0-9+/=_.{}-]*/g;
 
+// Lists of cards, where a missing item only hides a card. Never songs: a playlist read with one left out could later be
+// written back without it.
+const CARD_ROW_TYPES = ['library-albums', 'library-artists', 'library-playlists'];
+
 function looksSecret(text) {
   return JWT_LIKE_RE.test(text) || LONG_BLOB_RE.test(String(text).replace(ARTWORK_PATH_RE, ''));
 }
@@ -446,7 +450,7 @@ function encodeEvent(op, payload, replyTo) {
   // One refused item of a list is left out, so it does not take the rest of the page with it. What is sent is checked again.
   const rows = clean.data && clean.data.data;
   if (Array.isArray(rows)) {
-    const kept = rows.filter((row) => !looksSecret(JSON.stringify(row) || ''));
+    const kept = rows.filter((row) => !CARD_ROW_TYPES.includes(row && row.type) || !looksSecret(JSON.stringify(row)));
     if (kept.length > 0 && kept.length < rows.length) {
       line = JSON.stringify({ ...env, payload: { ...clean, data: { ...clean.data, data: kept } } });
       if (!looksSecret(line)) return { ok: true, line, withheld: rows.length - kept.length };
