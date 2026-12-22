@@ -803,6 +803,8 @@ impl Router {
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
+                // A page that has just loaded missed every status sent before, and a refused helper sends no second one.
+                outbound.extend(self.apple_status());
                 outbound.extend(self.queue_art_messages());
                 return outbound;
             }
