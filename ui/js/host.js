@@ -42,9 +42,13 @@ export const live = typeof window.banana === 'object' && window.banana !== null 
    link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
    commands that start a song count, the same ones the host counts. */
 const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
-export const songStarts = {n: 0};
+// `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
+const NEW_CHOICES = new Set(['playNow', 'startCollection']);
+export const songStarts = {n: 0, chosen: 0};
 export function send(op, payload) {
- if (SONG_STARTS.has(op) || (op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead')) songStarts.n++;
+ const instead = op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead';
+ if (SONG_STARTS.has(op) || instead) songStarts.n++;
+ if (NEW_CHOICES.has(op) || instead) songStarts.chosen++;
  try { const f = window.banana[op]; if (typeof f !== 'function') return null; return payload === undefined ? f.call(window.banana) : f.call(window.banana, payload); }
  catch { console.warn('banana bridge: ' + op + ' failed'); return null; }
 }
