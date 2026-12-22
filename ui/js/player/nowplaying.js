@@ -141,6 +141,8 @@ export function updateSleepButton() {
 }
 /* The row after the last song the page knows of, once `count` rows are drawn. */
 export const upMoreHtml = count => (S.upMore && count >= S.up.length ? '<div class="upmore" role="listitem">and ' + plural(S.upMore, 'more song', 'more songs') + '</div>' : '');
+/* The linked names of a queued song. The host can name them after its row is drawn, and the lists then redraw. */
+export const queuedCreditKey = u => u ? appleCreditKey(u) + ';' + spotifyCreditKey(u) : '';
 export function upRowHtml(e, i, list) {
  const u = song(e.song); if (!u) return '';
  const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled';
@@ -159,7 +161,7 @@ export function upRowHtml(e, i, list) {
  const hide = linked ? ' aria-hidden="true"' : '';
  const artist = e.unavailable && !u.sc ? '' : auto ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + '</span>' : '<span class="ar ellipsis db">' + who + '</span>';
  const warn = !e.unavailable ? '' : auto && !u.sc ? '<span class="marked">' + upWarn(e.unavailable) + mark + '</span>' : upWarn(e.unavailable);
- const jump = '<button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : '') + '>';
+ const jump = '<button class="upbtn" data-act="jump"' + dk + (linked && e.unavailable ? ' title="' + esc(reasonText(e.unavailable)) + '"' : '') + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : '') + '>';
  const face = grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db"' + hide + '>' + title + '</span>' + artist + warn + '</span>';
  const main = linked ? '<span class="upmain">' + jump.replace('"upbtn"', '"upbtn uphit"') + '</button><span class="upface">' + face + '</span></span>' : jump + face + '</button>';
  return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '">' + main + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
@@ -334,7 +336,7 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.upMore, S.locked, side, autoplayNotice(), npLyricsOn()]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : queuedCreditKey(u); }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.upMore, S.locked, side, autoplayNotice(), npLyricsOn()]);
  // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
  const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
  if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }

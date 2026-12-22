@@ -17,7 +17,7 @@ const artistData = await import('../../ui/js/appleArtist.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
 const words = await import('../../ui/js/logic/appleText.js');
 const { viewSearch } = await import('../../ui/js/views/search.js');
-const { renderNP } = await import('../../ui/js/player/nowplaying.js');
+const { renderNP, onPlayerChange } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const router = await import('../../ui/js/router.js');
 const { setRoute, go, routeValid } = router;
@@ -1259,4 +1259,31 @@ test('artists named before the page holds the song, or before it knows Apple is 
   snapshot(entry(1, '8801'));
   assert.equal(firstArtist('8801'), '5765');
   assert.match(artistLinkHtml(songOf('8801')), /data-act="go"[^>]*>The Band</);
+});
+
+test('a queued song gets its artist link when the names arrive after its row is drawn', () => {
+  status('connected');
+  snapshot(entry(4, 'late1'), [entry(5, 'late2')]);
+  onPlayerChange();
+  const link = /<div class="uprow[^]*data-route="appleArtist" data-id="6001">/;
+  assert.doesNotMatch(env.el('#np').innerHTML, link);
+  trackArtists([{ id: 'late2', artist: '6001', artists: [{ id: '6001', name: 'The Band' }] }]);
+  assert.match(env.el('#np').innerHTML, link);
+});
+
+test('the full screen queue redraws too when a queued song gets its artist after its row is drawn', async () => {
+  const fs = await import('../../ui/js/player/fullscreen.js');
+  status('connected');
+  snapshot(entry(4, 'late3'), [entry(5, 'late4')]);
+  // The page stub has no full screen parts, so hand the view a queue part to draw into.
+  const list = { innerHTML: '', hidden: true, scrollTop: 0, querySelector: () => null, querySelectorAll: () => [], contains: () => false, getAnimations: () => [] };
+  env.el('#fs').querySelector = sel => sel === '[data-fs="queue"]' ? list : null;
+  assert.equal(fs.openFullscreen(), true);
+  fs.toggleFsQueue(true);
+  const queue = () => list.innerHTML;
+  const link = /data-route="appleArtist" data-id="6002"/;
+  assert.doesNotMatch(queue(), link);
+  trackArtists([{ id: 'late4', artist: '6002', artists: [{ id: '6002', name: 'The Band' }] }]);
+  assert.match(queue(), link);
+  fs.closeFullscreen();
 });
