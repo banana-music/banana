@@ -72,6 +72,8 @@ Every Apple Music request needs a developer token. The helper uses the one that 
 
 MusicKit files the listener's sign in under the issuer of the developer token. Renewing the web token keeps the issuer, so the listener stays signed in. A stored token from another issuer has its own sign in: the card shows Sign in, and the listener signs in once for it. The first sign in stays where it is and works again as soon as the web token does. Settings and local music are not affected. Sign out ends both.
 
+Signing out also takes the Apple Music songs out of the queue, the history and Undo. Songs of other sources stay in their order. If an Apple Music song was current, the next one left takes its place, paused. When the sign in expires, the Apple Music songs are set aside in the same way and come back only when the same account is confirmed. If another account signs in, or one that Banana cannot confirm as the same, the whole queue is cleared. `crates/banana-core/src/session/apple.rs` does this.
+
 ### Logos, banners and motion videos
 
 `api.music.apple.com` answers HTTP 400 to a read with `extend=editorialArtwork`, also with the web player's token. `amp-api.music.apple.com`, the host the web player itself uses, answers it. The player page sends catalog reads that ask for an `editorial` extension there and leaves every other read on MusicKit's host. When such a read fails, the worker asks again without the extension, so the page keeps its latest release and similar artists and shows the typed artist name.

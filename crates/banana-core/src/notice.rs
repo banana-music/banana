@@ -59,6 +59,13 @@ pub enum NoticeKind {
     AccountCleared {
         reason: WipeReason,
     },
+    /// The Apple Music sign-in expired: its songs left the queue until the same account is back.
+    AppleSetAside,
+    /// The Apple Music songs left the queue for good. `removed` counts the ones it showed.
+    AppleCleared {
+        reason: WipeReason,
+        removed: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +147,17 @@ impl NoticeKind {
                     "A different account signed in. The previous queue was cleared.",
                 WipeReason::AccountUnmatched =>
                     "We could not confirm this is the same account, so the previous queue was cleared.",
+            }.into(),
+            Self::AppleSetAside =>
+                "Sign in to Apple Music again to get its songs back. Your other songs stay.".into(),
+            Self::AppleCleared { reason, removed } => match (reason, removed) {
+                (WipeReason::SignOut, 0) => "Signed out of Apple Music.",
+                (WipeReason::SignOut, _) =>
+                    "Signed out of Apple Music. Its songs were removed from your queue.",
+                (WipeReason::AccountChanged, _) =>
+                    "A different Apple Music account signed in. The earlier account's songs were removed from your queue.",
+                (WipeReason::AccountUnmatched, _) =>
+                    "Banana could not confirm this is the same Apple Music account, so the earlier Apple songs were removed from your queue.",
             }.into(),
         }
     }

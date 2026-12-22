@@ -1,6 +1,7 @@
 //! Apple account changes: sign in, a different account, sign out and expiry.
 
 use super::*;
+use banana_core::account::WipeReason;
 
 impl Router {
     pub(super) fn apple_account(&mut self, account: AppleAccount) -> Vec<Outbound> {
@@ -24,10 +25,13 @@ impl Router {
                     Vec::new()
                 };
                 self.apple.evidence = evidence;
-                outbound.extend(
-                    self.apply(Input::Account(AccountEvent::Reauthorized { result }))
-                        .0,
-                );
+                // Another account, or one that cannot be confirmed, still clears the whole session.
+                let event = if result == AccountMatch::Confirmed {
+                    AccountEvent::AppleConfirmed
+                } else {
+                    AccountEvent::Reauthorized { result }
+                };
+                outbound.extend(self.apply(Input::Account(event)).0);
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
@@ -41,7 +45,7 @@ impl Router {
                 if !self.apple.signed_in {
                     return Vec::new();
                 }
-                let mut outbound = self.apply(Input::Account(AccountEvent::Suspended)).0;
+                let mut outbound = self.apply(Input::Account(AccountEvent::AppleExpired)).0;
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
@@ -119,15 +123,14 @@ impl Router {
             .collect()
     }
 
-    /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
+    /// A sign-out: the route forgets the account, then its songs leave the queue. The songs of other sources stay.
     pub(super) fn apple_wipe(&mut self) -> Vec<Outbound> {
         let mut outbound = self.forget_apple_account();
         self.apple.signed_in = false;
         self.apple.evidence = None;
-        outbound.extend(self.apply(Input::Account(AccountEvent::SignedOut)).0);
         outbound.extend(
-            self.apply(Input::Account(AccountEvent::Reauthorized {
-                result: AccountMatch::Confirmed,
+            self.apply(Input::Account(AccountEvent::AppleRemoved {
+                reason: WipeReason::SignOut,
             }))
             .0,
         );
