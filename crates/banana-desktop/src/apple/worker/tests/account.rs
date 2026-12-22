@@ -718,3 +718,78 @@ fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_brow
     assert!(!rig.worker.browse.connected);
     assert!(rig.worker.storefront.is_none());
 }
+
+/// The router clears the whole queue, local songs too, when it cannot tell that the account is the same. One read that
+/// fails in passing, as right after a helper restart, must not come to that.
+#[test]
+fn an_evidence_read_that_fails_in_passing_is_asked_again() {
+    for library in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.library = vec!["i.one"];
+            if library {
+                a.library_status = Some(500);
+            } else {
+                a.storefront_limited = 1;
+            }
+        }
+        rig.send(auth(AuthState::SignedIn));
+        wait_for_request(
+            &mut rig,
+            if library {
+                "/library/songs"
+            } else {
+                "/storefront"
+            },
+        );
+        rig.link.0.lock().unwrap().library_status = None;
+        let out = rig.until(|seen| evidence_events(seen) > 0);
+        assert!(
+            events(&out).iter().any(|e| matches!(
+                e,
+                AppleEvent::Account(AppleAccount::SignedIn(Some(AccountEvidence {
+                    library_fingerprint: Some(_),
+                    ..
+                })))
+            )),
+            "library {library}: {out:?}"
+        );
+    }
+}
+
+/// Reads sent to a helper that is gone are never answered. They must not hold the slots the next sign-in check needs.
+#[test]
+fn reads_of_a_lost_helper_free_their_slots_at_once() {
+    let mut rig = signed_in_rig(&[]);
+    rig.link.0.lock().unwrap().hold_search = true;
+    for id in 0..MAX_IN_FLIGHT as u32 {
+        rig.send(search(id));
+    }
+    assert_eq!(rig.worker.catalog.in_flight(), MAX_IN_FLIGHT);
+    rig.link
+        .0
+        .lock()
+        .unwrap()
+        .inbox
+        .push_back(Notice::Status(Status::Recovering));
+    let end = Instant::now() + Duration::from_secs(2);
+    while rig.worker.catalog.in_flight() > 0 {
+        assert!(Instant::now() < end, "the slots are still taken");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// An account nobody could check keeps the old queue only for a short while, however slowly the reads fail.
+#[test]
+fn the_evidence_is_not_asked_for_again_long_after_the_sign_in() {
+    let mut rig = new_rig(&[]);
+    rig.worker.evidence_since = rig.worker.now();
+    assert!(!rig.worker.ask_evidence_again(&CatalogError::Forbidden));
+    assert!(rig.worker.ask_evidence_again(&CatalogError::Timeout));
+    rig.worker.clock = Instant::now()
+        .checked_sub(EVIDENCE_WINDOW + Duration::from_secs(1))
+        .expect("the computer has been on for a while");
+    rig.worker.evidence_since = Duration::ZERO;
+    assert!(!rig.worker.ask_evidence_again(&CatalogError::Timeout));
+}

@@ -6,7 +6,7 @@ This policy explains what the Banana app does with information. It describes the
 
 ## Coming changes
 
-Banana plans the changes below. They are not in effect yet, and none of them takes effect before January 21, 2027.
+Banana has no public release yet. It plans the changes below. They are not in effect yet, and each one takes effect when its code lands in this repository.
 
 - **Lyrics online:** a new **Find lyrics online** setting, off by default. When you turn it on and lyrics are on screen, Banana will send the song's title, artist, album and length over HTTPS to LRCLIB (`lrclib.net`). LRCLIB will see your IP address, and the request names Banana and its version. No file paths or names are sent, and lyrics stay in memory until Banana closes.
 - **Lyrics on Discord:** a new option to show lyric lines on your Discord profile, off by default. With it and Discord sharing on, the lyric lines will go to Discord as part of the card. With **Find lyrics online** also on, Banana will look up lyrics from LRCLIB for the card even while the lyrics view is closed.
@@ -183,7 +183,7 @@ These links open the privacy policies of the services named in this policy. They
 
 ## Changes to this policy
 
-Banana is early software, so its data practices can change as features change. Material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
+Banana is early software, so its data practices can change as features change. Until Banana's first public release, a change to this policy is posted in this file together with the version of the code that makes it, and takes effect then. From the first public release on, material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
 
 ## Contact
 
