@@ -102,7 +102,6 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
-        SoundCloudGain(u16),
         /// From the SoundCloud player view with this number.
         SoundCloudSignal(u32, WidgetSignal),
         SoundCloudList(banana_host::ListRequest),
@@ -876,7 +875,6 @@ mod desktop {
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
-                        CoreEvent::SoundCloudGain(gain) => UserEvent::SoundCloudGain(gain),
                         CoreEvent::SoundCloudList(request) => UserEvent::SoundCloudList(request),
                         CoreEvent::Settings {
                             keep_in_tray,
@@ -1112,7 +1110,6 @@ mod desktop {
                         let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
                     }
                 }
-                Event::UserEvent(UserEvent::SoundCloudGain(gain)) => soundcloud.set_gain(gain),
                 Event::UserEvent(UserEvent::SoundCloudList(request)) => {
                     soundcloud.list(request, |id| {
                         open_soundcloud(id, target, &app_dir, &view.proxy)

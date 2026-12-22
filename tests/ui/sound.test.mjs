@@ -438,9 +438,8 @@ test('crossfade stays locked off for a host that does not send it and for the de
   for (const [id, extra] of [['a.9', { apple: { id: '9' } }], ['sc.9', { sc: { link: 'https://soundcloud.com/a/b' } }]]) {
     asSong(id, extra);
     try {
-      for (const key of ['gapless', 'normalization']) assert.ok(said(key).endsWith(esc(sound.NEXT_SONG_NOTE)), key + ' says which songs it is for');
-      assert.equal(said('crossfade'), sound.crossfadeText(false), 'the same words for every song');
-      assert.equal(said('crossfadeSec'), '');
+      for (const key of rows) assert.ok(said(key).endsWith(esc(sound.NEXT_SONG_NOTE)), key + ' says which songs it is for');
+      assert.equal(said('crossfade').split('songs from your folders').length, 2, 'said once');
       assert.equal(lockOf('crossfade'), null);
       assert.ok(lockOf('eq') && lockOf('eqBands'), 'the equalizer stays locked');
       env.take();
@@ -450,16 +449,10 @@ test('crossfade stays locked off for a host that does not send it and for the de
       assert.deepEqual(sent(), [{ crossfade: false }, { crossfadeSecs: 3 }, { normalization: 'album' }]);
     } finally { clearSong(); }
   }
-  // An add-on with a player of its own does not fade.
-  send({ lock: 'addon' });
-  assert.ok(said('crossfade').endsWith(sound.CROSSFADE_ADDON_NOTE));
-  assert.equal(lockOf('crossfade'), null);
   send({ available: false });
   assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.demo);
   send({});
-  assert.match(sound.crossfadeText(true), /Apple Music and SoundCloud songs fade out/);
-  assert.doesNotMatch(sound.crossfadeText(false), /Apple/);
-  for (const text of [...Object.values(sound.CROSSFADE_NOTES), sound.crossfadeText(true), sound.CROSSFADE_ADDON_NOTE]) assert.doesNotMatch(text, /[\u2013\u2014]/);
+  for (const text of Object.values(sound.CROSSFADE_NOTES)) assert.doesNotMatch(text, /[\u2013\u2014]/);
 });
 
 test('the host sound state needs a whole crossfade choice or none', () => {

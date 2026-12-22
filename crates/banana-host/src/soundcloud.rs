@@ -107,8 +107,6 @@ pub(super) struct SoundCloud {
     pub(super) enabled: bool,
     pub(super) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,
-    /// How much of the listener's volume the player gets, when that changed.
-    pub(super) gain: Option<u16>,
     /// The link waiting for the shell's lookup, where it goes, and the play count when it was asked for.
     request: Option<(Permalink, SoundCloudPlacement, u64)>,
     /// A playlist link waiting for the shell to list it (see [`playlist`]), with the same two.
@@ -192,12 +190,6 @@ impl Router {
 
     pub fn take_soundcloud_commands(&mut self) -> Vec<PlayerCommand> {
         std::mem::take(&mut self.soundcloud.commands)
-    }
-
-    /// How much of the listener's volume the player gets from now on, in thousandths, when that changed. Less than all of it
-    /// only during a fade. It is for after the commands of [`Self::take_soundcloud_commands`].
-    pub fn take_soundcloud_gain(&mut self) -> Option<u16> {
-        self.soundcloud.gain.take()
     }
 
     pub fn report_soundcloud(&mut self, report: PlayerReport) -> Vec<Outbound> {

@@ -82,8 +82,6 @@ pub enum AppleRequest {
     /// For the Apple engine. A `LoadWindow` carries only Apple slots: `current` when it is an Apple item, and the Apple
     /// items among `next` (other slots are `None`).
     Player(PlayerCommand),
-    /// How much of the listener's volume the Apple player gets, in thousandths. Less than all of it only during a fade.
-    Gain(u16),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
     Equalizer(Steps),
     /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.

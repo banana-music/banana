@@ -94,7 +94,6 @@
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
-- Fade each song out and the next one in with Crossfade in Settings under Playback. The songs don't overlap.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Read Apple's own description under each of your personal mixes on Home.
@@ -107,7 +106,6 @@
 - Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
-- Fade each song out and the next one in with Crossfade in Settings under Playback. The songs don't overlap.
 - Open the original track on SoundCloud.
 - Paste a public playlist link into Add from SoundCloud to queue its songs.
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
