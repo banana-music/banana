@@ -1239,6 +1239,18 @@ fn start_core_with_apple_prefs(
 }
 
 #[test]
+fn the_desktop_builds_the_apple_side_when_the_gates_are_on() {
+    let side = crate::core_thread::apple_side(
+        &std::env::temp_dir(),
+        Arc::new(crate::art::MemoryArt::default()),
+    );
+    assert!(
+        side.is_some(),
+        "the route gate is on, so startup hands the core thread the Apple side"
+    );
+}
+
+#[test]
 fn startup_seeds_the_apple_worker_with_the_saved_volume_and_mute() {
     use banana_core::player::PlayerCommand;
     let scratch = Scratch::new("apple-volume");
@@ -1345,14 +1357,21 @@ fn with_the_apple_helper_starting_the_app_is_local_without_folders_and_requests_
 }
 
 #[test]
-fn without_the_apple_helper_and_without_folders_the_app_stays_in_demo_with_no_apple_route() {
+fn without_the_apple_helper_and_without_folders_the_app_stays_in_demo_and_shows_only_the_apple_status()
+ {
     let scratch = Scratch::new("apple-demo");
     let (core, worker, events, requests) = start_core_with_apple(&scratch, false);
     let messages = delivered(&events, Duration::from_millis(500));
+    // The card shows its status in Demo too, so someone with no music folders still sees it; the route stays off.
     assert!(
-        !messages
-            .iter()
-            .any(|m| matches!(m, Outbound::AppleStatus { .. })),
+        messages.iter().any(|m| matches!(
+            m,
+            Outbound::AppleStatus {
+                state: banana_ipc::AppleState::Connected,
+                click: None,
+                ..
+            }
+        )),
         "{messages:?}"
     );
     core.send(ui_frame("appleRetry", json!({}))).unwrap();

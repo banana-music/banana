@@ -260,6 +260,7 @@ pub enum AppleEvent {
     /// the worker evicts or replaces that record; `collection` is the provider-qualified collection key and revision.
     BrowsePage {
         id: u32,
+        playlist_genre_key: Option<Box<str>>,
         generation: u64,
         scope: u64,
         collection: CollectionScope,
@@ -304,6 +305,8 @@ pub enum AppleAccount {
 #[derive(Default)]
 pub(super) struct Apple {
     pub(super) enabled: bool,
+    /// Demo with Apple Music present: the card shows its status, and nothing else of the route is on.
+    status_only: bool,
     /// The Apple entry that is `current`, when there is one.
     pub(super) active: Option<EntryId>,
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
@@ -441,9 +444,11 @@ fn one_shot() -> u32 {
 
 impl Router {
     /// Turns the Apple route on. Only in Local mode, so Apple items never mix with Demo's mock catalog; returns whether it
-    /// is on. The mode does not change afterwards while the route is on.
+    /// is on. The mode does not change afterwards while the route is on. In Demo the card still shows its status and setup
+    /// line (status only: no sign in, search or Apple items), so someone with no music folders is not left without it.
     pub fn enable_apple(&mut self) -> bool {
         self.apple.enabled = self.mode == super::HostMode::Local;
+        self.apple.status_only = !self.apple.enabled;
         self.apple.enabled
     }
 
@@ -476,13 +481,16 @@ impl Router {
         std::mem::take(&mut self.apple.requests)
     }
 
-    /// The Apple card's status message, when the route is on and the worker has reported one.
+    /// The Apple card's status message, when the route is on (or shows status only) and the worker has reported one.
     pub fn apple_status(&self) -> Option<Outbound> {
-        let (state, reason) = self.apple.state.filter(|_| self.apple.enabled)?;
+        let (state, reason) = self
+            .apple
+            .state
+            .filter(|_| self.apple.enabled || self.apple.status_only)?;
         Some(Outbound::AppleStatus {
             state,
             reason,
-            click: self.apple.click,
+            click: self.apple.click.filter(|_| self.apple.enabled),
         })
     }
 
