@@ -41,6 +41,7 @@ pub enum OpName {
     AddToEnd,
     InsertBefore,
     AppendArtistTrack,
+    AppendAutoplay,
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
@@ -1480,6 +1481,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddToEnd
                 | InsertBefore
                 | AppendArtistTrack
+                | AppendAutoplay
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection

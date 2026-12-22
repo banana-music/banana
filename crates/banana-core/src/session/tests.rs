@@ -2089,6 +2089,7 @@ fn restore(s: &mut Session, current: Option<u8>, position_ms: u32, up_next: &[u8
         current: current.map(local_track),
         position_ms,
         up_next: up_next.iter().copied().map(local_track).collect(),
+        auto: Vec::new(),
         shuffle: true,
         repeat: RepeatMode::All,
     })
@@ -2159,6 +2160,7 @@ fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
         current: Some(local_track(1)),
         position_ms: 4_000,
         up_next: vec![local_track(2), local_track(3)],
+        auto: Vec::new(),
         shuffle: false,
         repeat: RepeatMode::All,
     });
@@ -2199,6 +2201,7 @@ fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
         current: Some(local_track(1)),
         position_ms: 0,
         up_next: vec![local_track(2)],
+        auto: Vec::new(),
         shuffle: false,
         repeat: RepeatMode::Off,
     });
@@ -2286,4 +2289,152 @@ fn the_resume_revision_moves_with_every_change_and_not_without_one() {
     assert_ne!(s.resume_revision(), restored);
     assert!(s.has_queue());
     assert!(!session().has_queue());
+}
+
+// ---------- songs Banana added itself ----------
+
+fn auto(session: &mut Session, name: &str) -> Vec<Effect> {
+    command(session, Command::AppendAutoplay { track: track(name) })
+}
+
+fn play(session: &mut Session, name: &str) -> Vec<Effect> {
+    let track = track(name);
+    command(
+        session,
+        Command::PlayNow {
+            track,
+            origin: Origin::Pick,
+        },
+    )
+}
+
+fn up(session: &Session) -> Vec<&str> {
+    session
+        .queue
+        .upcoming()
+        .map(|e| e.track.title.as_str())
+        .collect()
+}
+
+fn now(session: &Session) -> &str {
+    session.queue.current.as_ref().unwrap().track.title.as_str()
+}
+
+/// A pop song playing with one more in Up next, Autoplay adds pop, then the listener plays a metal song from search.
+#[test]
+fn a_new_song_takes_banana_s_picks_out_of_up_next_and_one_undo_brings_everything_back() {
+    let mut s = session();
+    play(&mut s, "Pop1");
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("Pop2"),
+        },
+    );
+    command(&mut s, Command::Next);
+    let added = auto(&mut s, "Pop3");
+    assert!(!added.iter().any(|e| matches!(e, Effect::Notice(_))));
+    auto(&mut s, "Pop4");
+    s.position_ms = 4_000;
+
+    let effects = play(&mut s, "Sandman");
+    assert_eq!(now(&s), "Sandman");
+    assert!(up(&s).is_empty());
+    let loaded = window(&effects);
+    assert!(
+        loaded.next.iter().all(Option::is_none),
+        "no old pick is loaded"
+    );
+    let said = notice(&effects);
+    assert_eq!(said.kind, NoticeKind::AutoplayCleared { count: 2 });
+
+    // A related song for the new one arrives, and Undo still goes back in one step.
+    auto(&mut s, "Metal1");
+    let token = said.undo.unwrap();
+    let effects = undo(&mut s, UndoScope::Notice(token));
+    assert_eq!(now(&s), "Pop2");
+    assert_eq!(s.position_ms, 4_000);
+    assert_eq!(window(&effects).position_ms, 4_000);
+    assert_eq!(up(&s), ["Pop3", "Pop4"]);
+    assert!(s.queue.tail.iter().all(|e| e.origin == Origin::Auto));
+}
+
+#[test]
+fn the_listener_s_own_songs_stay_in_order_and_a_moved_pick_is_theirs() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    auto(&mut s, "B2");
+    auto(&mut s, "B3");
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("Mine"),
+        },
+    );
+    pick(&mut s, "Next");
+    let b3 = s.queue.tail[2].id;
+    let b1 = s.queue.tail[0].id;
+    command(
+        &mut s,
+        Command::MoveTo {
+            entry: b3,
+            before: Some(b1),
+        },
+    );
+
+    play(&mut s, "New");
+    assert_eq!(up(&s), ["Next", "B3", "Mine"]);
+}
+
+#[test]
+fn jump_next_and_previous_keep_banana_s_picks() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    auto(&mut s, "B2");
+    auto(&mut s, "B3");
+    let b2 = s.queue.tail[1].id;
+    command(&mut s, Command::Jump { entry: b2 });
+    assert_eq!(up(&s), ["B3"]);
+    command(&mut s, Command::Previous);
+    command(&mut s, Command::Next);
+    assert_eq!(up(&s), ["B3"]);
+}
+
+#[test]
+fn a_playlist_starts_without_asking_when_only_banana_s_picks_wait_and_one_undo_goes_back() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    let effects = start(&mut s, "list", &["P1", "P2"], 0);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Prompt(_))));
+    assert_eq!((now(&s), up(&s)), ("P1", vec!["P2"]));
+    let token = notice(&effects).undo.unwrap();
+    undo(&mut s, UndoScope::Notice(token));
+    assert_eq!((now(&s), up(&s)), ("A", vec!["B1"]));
+}
+
+#[test]
+fn keep_your_queue_counts_only_the_listener_s_songs_and_start_instead_takes_the_picks_out() {
+    let mut s = session();
+    play(&mut s, "A");
+    auto(&mut s, "B1");
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("Mine"),
+        },
+    );
+    let effects = start(&mut s, "list", &["P1", "P2"], 0);
+    let asked = prompt(&effects).clone();
+    assert_eq!(asked.surviving_picks, 1);
+    command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: asked.id,
+            choice: KeepQueueChoice::StartInstead,
+        },
+    );
+    assert_eq!(up(&s), ["P2", "Mine"]);
 }

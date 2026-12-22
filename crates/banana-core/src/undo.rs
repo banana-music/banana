@@ -57,6 +57,9 @@ pub enum UndoLabel {
     Clear {
         cleared: u32,
     },
+    AutoplayCleared {
+        count: u32,
+    },
 }
 
 /// Each removed row follows the closest surviving entry in its original group.
@@ -95,7 +98,11 @@ impl RemovedRows {
         Self(removed)
     }
 
-    fn restore(self, items: &mut Vec<Entry>) {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn restore(self, items: &mut Vec<Entry>) {
         if self.0.is_empty() {
             return;
         }
@@ -158,6 +165,16 @@ pub enum UndoAction {
         previous_lane: Vec<Entry>,
         previous_source: Option<SourceRef>,
     },
+    /// Undo a new start that took Banana's songs out of Up next: the song before it plays again from where it was, with
+    /// those songs behind it. `source` also puts back a replaced collection. The session applies it.
+    RestoreStart {
+        started: EntryId,
+        previous: Option<Entry>,
+        playing: bool,
+        position_ms: u32,
+        autos: RemovedRows,
+        source: Option<Box<UndoAction>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +215,11 @@ impl UndoAction {
     pub fn would_change(&self, state: &QueueState) -> Option<UndoUnavailable> {
         use UndoUnavailable::{AlreadyPlayed, NoEffect, SourceChanged};
         match self {
+            Self::RestoreStart { started, .. } => state
+                .current
+                .as_ref()
+                .is_none_or(|current| current.id != *started)
+                .then_some(AlreadyPlayed),
             Self::RemoveInserted { entries } => {
                 if entries.iter().any(|id| state.find(*id).is_some()) {
                     None
@@ -397,6 +419,8 @@ impl UndoAction {
                 state.lane = previous_lane;
                 state.lane_source = previous_source;
             }
+            // It changes the current song, which only the session can do.
+            Self::RestoreStart { .. } => {}
         }
         None
     }
@@ -414,7 +438,10 @@ impl UndoLabel {
             Self::PlaylistChange {
                 new_source_title, ..
             } => new_source_title,
-            Self::Clear { .. } | Self::Insertion { .. } | Self::Selection { .. } => {
+            Self::Clear { .. }
+            | Self::Insertion { .. }
+            | Self::Selection { .. }
+            | Self::AutoplayCleared { .. } => {
                 return PlainText::sanitize("Up next");
             }
         };

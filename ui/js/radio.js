@@ -245,7 +245,7 @@ function appendAutoplay(ids, related = false) {
   RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
   if (related) RADIO.expectRelated.add(id);
  }
- A.addToQueue(list);
+ A.appendAutoplay(list);
  if (!live) {
   markExpected(S.up, before);
   repaint();
@@ -304,6 +304,8 @@ export function onQueueSnapshot(prev = {}) {
  for (const key of [...RADIO.marks]) if (!upKeys.has(key)) { RADIO.marks.delete(key); RADIO.relatedMarks.delete(key); }
  const prevKeys = new Set(Array.isArray(prev.upKeys) ? prev.upKeys : []);
  markExpected(S.up, prevKeys);
+ // The host knows which songs are Banana's, also after a restart and after the listener moves one.
+ if (live) for (const e of S.up) if (e.auto) RADIO.marks.add(e.key); else RADIO.marks.delete(e.key);
 
  if (RADIO.pending) {
   const p = RADIO.pending;

@@ -16,6 +16,8 @@ The page and the Rust side talk only through JSON messages. The types live in `c
 - `op` must be one of the `OpName` variants, and `allowed(sender, op)` must accept it for that sender.
 - `payload` is always an object. Operations in the `emptyOps` list in `bridge.js` send `{}` no matter what the caller passes.
 
+`appendAutoplay` takes a `track` Banana chose itself (Autoplay or related songs). It joins the end of the queue with the `auto` origin, without a notice or an Undo step. The next `playNow` or `startCollection` takes those songs out of Up next, and one Undo brings back the song and queue before it. Moving one with `move` or `moveTo` makes it `queued`.
+
 For a drop in Up next, `insertBefore` takes `tracks` in display order and `before`, the ID of the queue entry after the drop line. A missing or null ID appends. A stale ID, an empty list or a track the host cannot prepare rejects the whole edit. Each track goes through the same checks as `addToEnd`. The host assigns new entry IDs. Inside a collection, the `inserted` origin keeps its source and group for reordering without inventing an album position. The `inserted` notice includes a count, a one-based position and one Undo token. The page asks for a smaller selection if the payload exceeds 65,000 bytes.
 
 For a selection in Up next, `removeMany` takes `{"entries":[7,9]}`. Each ID names one queue occurrence. The host rejects the entire edit if any ID repeats or is no longer upcoming. A successful edit sends one `removedMany` notice with the count and one Undo token for the whole selection. Single rows still use `remove`.
