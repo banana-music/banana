@@ -24,7 +24,7 @@ function dismiss() {
  callback?.();
 }
 
-export function toast(text, undo, dismissed) {
+export function toast(text, undo, dismissed, ms = undo ? 7000 : 4000) {
  clearTimeout(toastTimer);
  dismiss();
  node = node || $('#toast');
@@ -45,5 +45,5 @@ export function toast(text, undo, dismissed) {
   t.hidden = true;
   t._undo = undefined;
   dismiss();
- }, undo ? 7000 : 4000);
+ }, ms);
 }

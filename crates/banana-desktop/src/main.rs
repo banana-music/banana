@@ -41,6 +41,7 @@ mod desktop {
         core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
+        listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
         roots::validate_new_root,
         shell::{
@@ -58,7 +59,7 @@ mod desktop {
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, UI_ORIGIN, to_ui_script};
     use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
-    use banana_store::{FileBackend, load_prefs, load_roots, roots_backend};
+    use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
     use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
@@ -279,6 +280,8 @@ mod desktop {
         proxy: EventLoopProxy<UserEvent>,
         /// Reads artwork files off the window thread; shared by every rebuild.
         art: Arc<ArtReader>,
+        /// The listener's saved document, as every page load reads it.
+        saved: SavedPage,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
         /// Owns the separate mini window and remembers its position and size.
@@ -325,6 +328,7 @@ mod desktop {
             let proxy = self.proxy.clone();
             let local_proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
+            let saved = self.saved.clone();
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.light).background;
             let window = self.modes.active_window(&self.window);
@@ -342,6 +346,10 @@ mod desktop {
                     move |_, request, responder| {
                         let uri = request.uri().to_string();
                         let method = request.method().as_str().to_owned();
+                        if let Some(module) = saved.serve(&method, &uri) {
+                            responder.respond(ui_response(module));
+                            return;
+                        }
                         if let Some(key) = art::match_media_request(&method, &uri) {
                             let range = request
                                 .headers()
@@ -689,7 +697,13 @@ mod desktop {
 
         // Bound first, so it drops last and holds the instance mutex for the whole run.
         let mut guard = Win32InstanceGuard::new();
-        match guard.acquire(INSTANCE_APP_ID) {
+        let test_dir = std::env::var_os("BANANA_DATA_DIR");
+        let instance = config::instance_id(
+            INSTANCE_APP_ID,
+            test_dir.as_deref(),
+            cfg!(feature = "cdp-test"),
+        );
+        match guard.acquire(&instance) {
             Ok(InstanceOutcome::Primary) => {}
             Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
             Err(_) => return Err(StartupError::Setup("single instance check")),
@@ -709,7 +723,7 @@ mod desktop {
         // first media key already follow them. A bad file loads the defaults.
         let app_dir = config::app_data_directory(
             Path::new(&local_app_data),
-            std::env::var_os("BANANA_DATA_DIR").as_deref(),
+            test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
         let diag = DiagLog::new(&app_dir);
@@ -826,6 +840,14 @@ mod desktop {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
         }
 
+        // Sent before the page exists, so its first document finds the file ready.
+        let (listener, listener_start) = ListenerData::open(&app_dir);
+        if !matches!(listener_start, ListenerStart::Fresh | ListenerStart::Loaded) {
+            log(&format!("listener data start={listener_start:?}"));
+        }
+        let saved = listener.page();
+        let _ = core.send(CoreMsg::Listener(Box::new(listener)));
+
         // Media controls attach once, before the first snapshot. A failure only
         // disables media keys.
         let media_proxy = proxy.clone();
@@ -885,6 +907,7 @@ mod desktop {
             core,
             proxy,
             art: Arc::new(art),
+            saved,
             light: false,
             modes: WindowModes::new(&app_dir),
         };

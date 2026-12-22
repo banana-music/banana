@@ -12,9 +12,9 @@ use banana_core::sound::{
 };
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
-    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, LockedSetting,
-    MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped,
-    SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
+    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, ListenerSave, LocalLibrary,
+    LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot,
+    Skipped, SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
@@ -25,12 +25,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod addons;
 mod apple;
 mod demo_library;
+mod listener;
 mod local;
 mod queue_art;
 mod soundcloud;
 mod startup;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use listener::ListenerText;
 pub use local::ShellRequest;
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
@@ -82,6 +84,8 @@ pub struct Router {
     /// loaded and takes the changes back to save.
     prefs: Preferences,
     prefs_dirty: bool,
+    /// The page's own document on its way to the shell, which keeps it.
+    listener: listener::Inbox,
     /// The saved queue, held until the library can name its songs. Dropped when the user starts anything first.
     pending_resume: Option<banana_core::session::ResumeState>,
     /// The session revision right after the saved queue came back. Until it moves, the user has done nothing, so there
@@ -199,6 +203,7 @@ impl Router {
             log: Vec::new(),
             prefs: Preferences::default(),
             prefs_dirty: false,
+            listener: listener::Inbox::default(),
             pending_resume: None,
             resume_baseline: None,
             clear_resume: false,
@@ -474,6 +479,11 @@ impl Router {
     /// changed since the last call.
     pub fn take_prefs_to_save(&mut self) -> Option<Preferences> {
         std::mem::take(&mut self.prefs_dirty).then(|| self.prefs.clone())
+    }
+
+    /// The newest whole document the page sent with `saveListenerData`, once. The shell keeps it and answers.
+    pub fn take_listener_text(&mut self) -> Option<ListenerText> {
+        self.listener.take()
     }
 
     /// The authoritative settings the page renders. Both modes persist the two
@@ -828,6 +838,15 @@ impl Router {
                         code: IpcError::NotAllowed,
                     },
                 }];
+            }
+            Inbound::SaveListenerData(part) => {
+                let save = part.save;
+                let state = match self.listener.add(part) {
+                    Ok(()) => return Vec::new(),
+                    Err(listener::PartError::Gap) => ListenerSave::Resend,
+                    Err(listener::PartError::TooLarge) => ListenerSave::TooLarge,
+                };
+                return vec![Outbound::ListenerSaved { save, state }];
             }
             Inbound::RequestPlaylistGenre(key) => return vec![self.playlist_genre_reply(key)],
             Inbound::SetPlaylistGenre { key, genre } => {
