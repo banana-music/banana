@@ -11,6 +11,9 @@ import {LYRICS_MOTION as M, dotFrames, letterFrames, lineStyle} from './lyricsMo
 export const FOCUS = 190 / 572;
 /* The last line has no next one: it lasts until the song ends, and no longer than this. */
 export const LAST_LINE_MS = 8000;
+/* The letters are redrawn at most about 60 times a second, the design's rate: a faster screen would pay for it in CPU alone.
+   The lines' slides are the browser's own and run at the screen's rate. */
+const FRAME_MS = 1000 / 60 - 2;
 
 export const isGap = text => /^[\s♪♫♬…·•.]*$/u.test(text);
 
@@ -60,7 +63,7 @@ const set = (el, name, value) => {
 
 export function createPanelMotion({element, visible}) {
  /* One entry per line button: its text wrapper, its letters while it is sung, its dots. */
- let rows = [], lines = [], first = -1, last = -1, request = 0, placed = false;
+ let rows = [], lines = [], first = -1, last = -1, request = 0, placed = false, painted = 0;
 
  function prepare(nodes, synced) {
   stop();
@@ -154,9 +157,11 @@ export function createPanelMotion({element, visible}) {
 
  const stop = () => { if (request) cancelAnimationFrame(request); request = 0; };
  const moving = () => first >= 0 && S.playing && !motionReduced() && visible();
- function frame() {
+ function frame(now) {
   request = 0;
   if (first < 0 || !S.playing || motionReduced()) return;
+  if (now - painted < FRAME_MS) { request = requestAnimationFrame(frame); return; }
+  painted = now;
   // Past the end of its time the line holds still.
   if (draw() < 1) request = requestAnimationFrame(frame);
  }
