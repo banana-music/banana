@@ -1,5 +1,5 @@
 import {dropFavorites} from './appleFavorites.js';
-import {dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
+import {applyAppleCredits, dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
 import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
 import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
@@ -176,6 +176,7 @@ export function ensureAppleSearch(q, navigated) {
 export function appleTrackId(meta) {
  const id = songFromMeta(meta), s = Lib.songs.get(id);
  if (s && s.transient) s.apple = true;
+ if (s && s.apple) applyAppleCredits(s);
  return id;
 }
 /* The entry a message names, or null: only a search still waiting has one. */

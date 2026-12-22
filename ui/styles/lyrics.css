@@ -42,12 +42,16 @@
 .lyrics-np.is-moving .lyr-line.lyr-past,.lyrics-np.is-moving .lyr-line.is-now{color:var(--lyr-sung)}
 .lyrics-np.is-moving .lyr-text{display:block}
 .lyrics-np.is-moving .lyr-word{display:inline-block;max-width:100%}
-.lyrics-np.is-moving .lyr-l{display:inline-block;white-space:pre;color:transparent;background-clip:text;will-change:transform;backface-visibility:hidden}
-.lyrics-np.is-moving .lyr-emoji{color:var(--lyr-sung);background:none!important}
+.lyrics-np.is-moving .lyr-l{display:inline-block;white-space:pre}
+/* The letters as lyricsLetters.js draws them. The spans under them only keep the line's shape. */
+.lyrics-np.is-moving .lyr-drawn{position:relative}
+.lyrics-np.is-moving .lyr-drawn .lyr-l{visibility:hidden}
+.lyr-canvas{position:absolute;top:0;left:0;max-width:none;transform-origin:0 0;pointer-events:none}
 .lyrics-np.is-moving .lyr-whole{color:transparent;background-clip:text}
 .lyrics-np.is-moving .lyr-dots{display:flex;align-items:center;gap:7px;height:26px}
 .lyr-dot{width:8px;height:8px;border-radius:50%;background:var(--lyr-sung)}
-.lyrics-np.is-moving.is-browsing .lyr-line:not(.is-now){opacity:.55!important;filter:none!important}
+.lyrics-np.is-moving.is-browsing .lyr-line:not(.is-now){opacity:.55!important}
+.lyrics-np.is-moving.is-browsing .lyr-line:not(.is-now)>*{filter:none!important}
 
 /* The full-screen view is dark in both themes. Lyrics take the column beside the cover and the controls, or, in a narrow
    window, the room above the controls. The cards under the controls wait until lyrics are closed. */
