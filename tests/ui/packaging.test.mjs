@@ -52,6 +52,14 @@ test('an EVS signature goes in before the hash list, and never next to a code si
   assert.match(script, /if \(\$VmpSignature\) \{[^}]*if \(\$SignCommand -or \$EvsSign\) \{ throw/);
 });
 
+test('the installer build uses a private Cargo folder, a known commit and only its own banana.exe', () => {
+  const script = read('tools/windows/package.ps1').replaceAll('\r\n', '\n');
+  assert.match(script, /SetAccessRuleProtection\(\$true, \$false\)[\s\S]*CreateDirectory\(\$path, \$acl\)/);
+  assert.ok(!/New-Item[^\n]*CargoHome/.test(script), 'New-Item would take over the rights of the drive');
+  for (const call of ['git status --porcelain', 'git rev-parse HEAD']) assert.match(script, new RegExp(`= ${call}\\n\\s*if \\(\\$LASTEXITCODE\\) \\{ throw`));
+  assert.match(script, /Remove-Item -Force target\\release\\banana\.exe \}\n[^\n]*cargo build --release --locked --target-dir target /);
+});
+
 test('the installer stays out of the data folder and knows the names Banana uses', () => {
   const script = read('tools/windows/banana.iss');
   assert.match(script, /^DefaultDirName=\{localappdata\}\\Programs\\\{#AppName\}$/m);

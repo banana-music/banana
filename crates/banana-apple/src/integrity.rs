@@ -54,7 +54,7 @@ impl HelperFiles {
     }
 
     /// Checks `folder` against the list and returns the open files. Every file is opened first, without sharing write or delete
-    /// access, so nothing can swap it between the check and the start.
+    /// access, so nothing can swap it between the check and the start. A file added after the check is found at the next start.
     pub fn verify(&self, folder: &Path) -> Result<HeldFiles, IntegrityError> {
         let mut held = Vec::with_capacity(self.0.len());
         for (path, expected) in &self.0 {

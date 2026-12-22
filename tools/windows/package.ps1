@@ -1,6 +1,7 @@
 # Builds Banana for Windows and packs it into one installer file. It publishes nothing. See docs/windows-installer.md.
 #   powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1
 # Needs Git, Rust with the MSVC tools, Node.js 22 and internet access. Everything else is fetched into target\ and checked.
+#Requires -Version 5.1 -PSEdition Desktop
 param(
     # Signs one file; $f stands for its path, for example: signtool sign /fd sha256 /tr <timestamp address> /td sha256 $f
     [string]$SignCommand = '',
@@ -12,7 +13,8 @@ param(
     [string]$AppName = 'Banana',
     [string]$Output = (Join-Path $PSScriptRoot '..\..\target\installer'),
     # Libraries write their source path into the program, so they are fetched outside the user profile. Removed afterwards.
-    [string]$CargoHome = ($env:SystemDrive + '\BananaBuild-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    # A folder of your own is kept. Only you may have write access to it: Cargo runs what it finds there.
+    [string]$CargoHome = ($env:SystemDrive + '\BananaBuild-' + [guid]::NewGuid().ToString('N'))
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -29,8 +31,17 @@ function Set-Signature([string]$file) {
     if (!$SignCommand) { return }
     Invoke-Checked "Signing $file" { cmd.exe /d /s /c ('"' + $SignCommand.Replace('$f', '"' + $file + '"') + '"') }
 }
+# Every Windows account may write to a plain new folder on C:, so this one is made for the current user only, in one step.
+function New-PrivateFolder([string]$path) {
+    if (Test-Path -LiteralPath $path) { throw "$path already exists." }
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    [IO.Directory]::CreateDirectory($path, $acl).FullName
+}
 
-$ownCargoHome = !$PSBoundParameters.ContainsKey('CargoHome')
+$removeCargoHome = $false
 $savedEnvironment = @{}
 foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES') {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -42,8 +53,11 @@ if ($VmpSignature) {
 }
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
-    if (git status --porcelain) { throw 'The checkout has uncommitted changes. An installer must match a commit.' }
+    $changes = git status --porcelain
+    if ($LASTEXITCODE) { throw "git status failed ($LASTEXITCODE)." }
+    if ($changes) { throw 'The checkout has uncommitted changes. An installer must match a commit.' }
     $commit = git rev-parse HEAD
+    if ($LASTEXITCODE) { throw "git rev-parse failed ($LASTEXITCODE)." }
     if ((Get-Content -Raw Cargo.toml) -notmatch '(?ms)^\[workspace\.package\]\s+version = "(\d+\.\d+\.\d+)"') { throw 'No version in Cargo.toml.' }
     $version = $Matches[1]
     if ([IO.Path]::GetFullPath($CargoHome).StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) { throw 'CargoHome must be outside the user profile.' }
@@ -92,10 +106,23 @@ try {
 
     Step "Building Banana $version"
     Remove-Item Env:RUSTFLAGS, Env:CARGO_TARGET_DIR, Env:CARGO_BUILD_TARGET -ErrorAction Ignore
-    $env:CARGO_HOME = (New-Item -ItemType Directory -Force $CargoHome).FullName
+    $CargoHome = [IO.Path]::GetFullPath($CargoHome)
+    if (!$PSBoundParameters.ContainsKey('CargoHome') -or !(Test-Path -LiteralPath $CargoHome)) { $CargoHome = New-PrivateFolder $CargoHome }
+    $removeCargoHome = !$PSBoundParameters.ContainsKey('CargoHome')
+    $env:CARGO_HOME = $CargoHome
     $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:CARGO_HOME=/cargo", "--remap-path-prefix=$PWD=/banana", '-Clink-arg=/PDBALTPATH:banana.pdb') -join [char]31
     $env:BANANA_APPLE_HELPER_FILES = $list
-    Invoke-Checked 'The build' { cargo build --release --locked -p banana-desktop --bin banana }
+    # Cargo also reads .cargo\config in every folder above the checkout, and any Windows account can make one at the top of C:.
+    for ($folder = Split-Path $PWD.Path; $folder; $folder = Split-Path $folder) {
+        if ("$folder\".StartsWith("$env:USERPROFILE\", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        foreach ($name in 'config', 'config.toml') {
+            $config = Join-Path $folder ".cargo\$name"
+            if (Test-Path -LiteralPath $config) { throw "$config would change the build. Check who made it, then remove it." }
+        }
+    }
+    # Without the old file and with a fixed folder, a Cargo setting elsewhere on this PC can't make an earlier build pass for this one.
+    if (Test-Path target\release\banana.exe) { Remove-Item -Force target\release\banana.exe }
+    Invoke-Checked 'The build' { cargo build --release --locked --target-dir target -p banana-desktop --bin banana }
     $exe = Join-Path $stage 'banana.exe'
     Copy-Item target\release\banana.exe $exe
 
@@ -134,6 +161,6 @@ try {
     if (!$EvsSign -and !$VmpSignature) { Write-Warning 'The Apple helper is not EVS signed: Apple Music opens but Apple refuses to play full songs.' }
 } finally {
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
-    if ($ownCargoHome -and (Test-Path $CargoHome)) { Remove-Item $CargoHome -Recurse -Force -ErrorAction Continue }
+    if ($removeCargoHome -and (Test-Path $CargoHome)) { Remove-Item $CargoHome -Recurse -Force -ErrorAction Continue }
     Pop-Location
 }
