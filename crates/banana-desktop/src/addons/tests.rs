@@ -2774,7 +2774,7 @@ fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
 
 #[test]
 fn an_add_on_whose_process_ends_is_started_again_twice_and_then_left_for_the_user() {
-    let mut harness = Harness::new("restart", &[("crasher", "soundcloud", hello_only)]);
+    let mut harness = Harness::new("restart-tries", &[("crasher", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
     harness.switch("crasher", true);
     harness.until(has_state("crasher", AddonState::On));
