@@ -1047,6 +1047,9 @@ mod desktop {
                             let _ = view.core.send(CoreMsg::SoundCloudSignInToken { id, token });
                         }
                     }
+                    if let Some(opened) = &sign_in_window {
+                        opened.tidy_popup();
+                    }
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
                     match probe.deadline(now_ms) {
@@ -1352,6 +1355,19 @@ mod desktop {
                         let _ = view
                             .core
                             .send(CoreMsg::SoundCloudSignInClosed { id, failed: false });
+                    }
+                }
+                // The Spotify sign-in popup takes its own events, before the main window's arms below.
+                Event::WindowEvent {
+                    window_id,
+                    ref event,
+                    ..
+                } if sign_in_window
+                    .as_ref()
+                    .is_some_and(|opened| opened.owns_popup(window_id)) =>
+                {
+                    if let Some(opened) = &mut sign_in_window {
+                        opened.popup_event(target, event);
                     }
                 }
                 Event::UserEvent(UserEvent::SignInWindow(window)) => {
