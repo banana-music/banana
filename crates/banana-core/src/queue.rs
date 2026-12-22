@@ -17,6 +17,9 @@ pub enum Origin {
     Pick,
     /// Added with Add to queue: plays after every pick and the collection lane.
     Queued,
+    /// Added by Banana itself: Autoplay, or related songs after a search pick. Waits with the Add to queue entries and
+    /// leaves when the listener starts something else. Moving it by hand makes it `Queued`.
+    Auto,
     /// A public link picked from SoundCloud.
     SoundCloud {
         #[serde(
@@ -108,12 +111,14 @@ pub struct QueueState {
     pub(crate) tail: Vec<Entry>,
     pub(crate) lane_source: Option<SourceRef>,
     pub(crate) played: std::collections::BTreeSet<EntryId>,
+    /// Entries that could not play at their turn. They keep their row and their mark in Up next, and the music goes past them.
+    pub(crate) passed: std::collections::BTreeSet<EntryId>,
 }
 
 impl Entry {
     pub(crate) fn group(&self) -> Group {
         match self.origin {
-            Origin::SoundCloud { queued: true, .. } | Origin::Queued => Group::Tail,
+            Origin::SoundCloud { queued: true, .. } | Origin::Queued | Origin::Auto => Group::Tail,
             Origin::Pick | Origin::SoundCloud { .. } => Group::Picks,
             Origin::Source { .. } => Group::Lane,
             Origin::Inserted { group, .. } => group,
@@ -122,14 +127,14 @@ impl Entry {
 
     pub(crate) fn source(&self) -> Option<&SourceRef> {
         match &self.origin {
-            Origin::Pick | Origin::Queued | Origin::SoundCloud { .. } => None,
+            Origin::Pick | Origin::Queued | Origin::Auto | Origin::SoundCloud { .. } => None,
             Origin::Source { source, .. } | Origin::Inserted { source, .. } => Some(source),
         }
     }
 
     pub(crate) fn lane_seq(&self) -> u64 {
         match self.origin {
-            Origin::Pick | Origin::Queued | Origin::SoundCloud { .. } => 0,
+            Origin::Pick | Origin::Queued | Origin::Auto | Origin::SoundCloud { .. } => 0,
             Origin::Source { lane_seq, .. } | Origin::Inserted { lane_seq, .. } => lane_seq,
         }
     }
@@ -138,6 +143,30 @@ impl Entry {
 impl QueueState {
     pub(crate) fn upcoming(&self) -> impl Iterator<Item = &Entry> {
         self.picks.iter().chain(&self.lane).chain(&self.tail)
+    }
+
+    /// The upcoming entries that get a turn.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &Entry> {
+        self.upcoming()
+            .filter(|entry| !self.passed.contains(&entry.id))
+    }
+
+    /// Puts an entry that could not play back at the front of its group, behind the ones that failed before it.
+    pub(crate) fn pass_over(&mut self, entry: Entry) {
+        self.played.remove(&entry.id);
+        self.passed.insert(entry.id);
+        let group = entry.group();
+        let at = self
+            .group(group)
+            .iter()
+            .take_while(|item| self.passed.contains(&item.id))
+            .count();
+        self.group_mut(group).insert(at, entry);
+    }
+
+    /// The upcoming entries the listener chose, without the ones Banana added.
+    pub(crate) fn chosen(&self) -> impl Iterator<Item = &Entry> {
+        self.upcoming().filter(|entry| entry.origin != Origin::Auto)
     }
 
     pub(crate) fn find(&self, id: EntryId) -> Option<(Group, usize)> {

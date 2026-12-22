@@ -967,24 +967,24 @@ test('search reads the real play count for tied local results', () => {
   setRoute({ name: 'home' });
 });
 
-test('Opus songs stay in the list greyed with a plain reason and cannot be played', () => {
+test('Surround Opus songs stay in the list greyed with a plain reason and cannot be played', () => {
  const raw = localLibrary([{ id: 'al.opus', size: 3, title: 'Opus Album' }]);
- raw.songs[0].unplayable = 'opus';
- raw.songs[1].unplayable = 'somethingElse';
+ raw.songs[0].unplayable = 'opusSurround';
+ raw.songs[1].unplayable = 'opus';
  onBridge({ op: 'library', payload: raw });
  const opus = raw.songs[0].id, bogus = raw.songs[1].id, good = raw.songs[2].id;
- assert.equal(Lib.songs.get(opus).unplayable, 'opus');
+ assert.equal(Lib.songs.get(opus).unplayable, 'opusSurround');
  assert.equal(Lib.songs.get(bogus).unplayable, undefined, 'only known reasons are kept');
  const table = viewLibrary();
  const row = id => (table.match(new RegExp('<tr[^>]*data-song="' + id + '"[^>]*>[\\s\\S]*?</tr>')) || [''])[0];
  assert.match(row(opus), /data-unavailable="true"/);
  assert.match(row(opus), /class="(?:playing )?off"/);
  assert.match(row(opus), /<button class="rowplay"[^>]* disabled/);
- assert.ok(table.includes('<div class="ar note">Opus files can&#39;t play yet</div>'));
+ assert.ok(table.includes('<div class="ar note">Surround Opus files can&#39;t play yet</div>'));
  assert.doesNotMatch(row(bogus), /data-unavailable|\boff\b|disabled/);
  assert.doesNotMatch(row(good), /data-unavailable|\boff\b|disabled/);
  const albumHtml = viewAlbum('al.opus');
- assert.equal((albumHtml.match(/Opus files can&#39;t play yet/g) || []).length, 1, 'the album table carries the same note');
+ assert.equal((albumHtml.match(/Surround Opus files can&#39;t play yet/g) || []).length, 1, 'the album table carries the same note');
  assert.match(albumHtml, new RegExp('<tr[^>]*data-song="' + opus + '"[^>]*data-unavailable="true"'));
  const artistHtml = viewArtist('ar.one');
  assert.equal(artistHtml.includes('data-song="' + opus + '"'), false, 'Top songs leaves out a song that cannot play');
@@ -994,16 +994,17 @@ test('album cards without a year end at the artist name, with no loose dot', () 
   onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} } } });
   onBridge({ op: 'library', payload: localLibrary([{ id: 'al.undated', size: 1, title: 'The Test Kettles' }, { id: 'al.dated', size: 1, title: 'Dated Album' }]) });
   Lib.albums.get('al.undated').released = '';
+  const name = '<button class="textlink" data-act="go" data-route="artist" data-id="ar.one">Artist One</button>';
   const home = viewHome();
   const artist = viewArtist('ar.one');
-  for (const [name, html] of [['home', home], ['artist', artist]]) {
-    assert.ok(html.includes('<span class="s">Artist One</span>'), name + ': a yearless album card shows the artist alone');
-    assert.ok(!html.includes('Artist One ·</span>'), name + ': no dot trails the artist name');
-    assert.ok(html.includes('<span class="s">Artist One · 2020</span>'), name + ': a card with a year still shows the dot before it');
+  for (const [page, html, shown] of [['home', home, name], ['artist', artist, 'Artist One']]) {
+    assert.ok(html.includes('<span class="s">' + shown + '</span>'), page + ': a yearless album card shows the artist alone');
+    assert.ok(!html.includes(shown + ' ·</span>'), page + ': no dot trails the artist name');
+    assert.ok(html.includes('<span class="s">' + shown + ' · 2020</span>'), page + ': a card with a year still shows the dot before it');
   }
   Lib.albums.get('al.undated').released = null;
   Lib.albums.get('al.dated').released = '2021-05-02';
-  assert.ok(viewHome().includes('<span class="s">Artist One · 2021</span>'));
+  assert.ok(viewHome().includes('<span class="s">' + name + ' · 2021</span>'));
 });
 
 test('an artist on this PC shows Albums, then Singles and EPs, and only the files\' own tag makes a single', () => {

@@ -3,6 +3,7 @@ import {S, artistName, curSong, save, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover} from '../ui/artRegistry.js';
 import {$, esc} from '../ui/dom.js';
+import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
@@ -29,7 +30,7 @@ export function shellHtml() {
 }
 export function headHtml(s) {
  if (!s) return '<div class="mini-ti"><div class="mini-title">Nothing playing</div><div class="mini-by">Pick a song to start listening.</div></div>';
- return '<div class="mini-ti"><div class="mini-title ellipsis">' + esc(s.title) + '</div><div class="mini-by ellipsis">' + esc(artistName(s)) + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'miniheart') : '');
+ return '<div class="mini-ti"><div class="mini-title ellipsis">' + esc(s.title) + '</div><div class="mini-by ellipsis">' + artistLinkHtml(s) + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'miniheart') : '');
 }
 export function winHtml() {
  const can = miniCanPin(), on = miniPinned() && can;
@@ -46,7 +47,7 @@ export function renderMini() {
 }
 function drawMini(r) {
  const s = curSong();
- const key = JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', S.cur && S.cur.key]), cover = s ? artKey(songCover(s.id).art) : '';
+ const key = JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? [s.artistId, appleCreditKey(s), spotifyCreditKey(s)] : '', S.cur && S.cur.key]), cover = s ? artKey(songCover(s.id).art) : '';
  if (cache.song === key && cache.cover !== cover) {
   const art = part('art');
   if (art && !patchCover(art.querySelector('.art:not(.song-ghost)'), artHtml(songCover(s.id)))) art.innerHTML = artHtml(songCover(s.id));

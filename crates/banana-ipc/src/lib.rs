@@ -47,6 +47,7 @@ pub enum OpName {
     AddToEnd,
     InsertBefore,
     AppendArtistTrack,
+    AppendAutoplay,
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
@@ -1957,6 +1958,9 @@ pub struct AppleTrackArtist {
     pub artist: banana_core::ids::CatalogId,
     /// Every credited artist in Apple's order, at most [`MAX_APPLE_SONG_ARTISTS`], each id once.
     pub artists: Vec<AppleArtistCredit>,
+    /// Opens the song's album page, when Apple named the album.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<ResourceRef>,
 }
 
 impl fmt::Debug for RawEnvelope {
@@ -1981,6 +1985,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddToEnd
                 | InsertBefore
                 | AppendArtistTrack
+                | AppendAutoplay
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
@@ -2127,6 +2132,8 @@ struct TrayPayload {
 struct CollectionPayload {
     source: StrictSource,
     start_at: u32,
+    #[serde(default)]
+    picked: bool,
 }
 
 #[derive(Deserialize)]
@@ -2553,12 +2560,17 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         }
         PlayerReport => Inbound::PlayerReport(parse_report(payload)?),
         StartCollection => {
-            let CollectionPayload { source, start_at } = parse(payload)?;
+            let CollectionPayload {
+                source,
+                start_at,
+                picked,
+            } = parse(payload)?;
             // The relay hands this request to the catalog client to populate tracks.
             Inbound::Command(Command::StartCollection {
                 source: source.into(),
                 tracks: Vec::new(),
                 start_at,
+                picked,
             })
         }
         TrayAction => {

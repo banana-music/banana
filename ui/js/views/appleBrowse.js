@@ -1,7 +1,7 @@
 import {appleOrderHint, appleReorderable} from '../appleReorder.js';
 import {AP} from '../apple.js';
 import {bigArtHtml} from '../appleHiRes.js';
-import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
+import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, regOf, viewOn} from '../appleBrowse.js';
 import {playlistGenreChip} from '../ui/playlistGenre.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError, browseWhy} from '../logic/appleText.js';
@@ -11,10 +11,11 @@ import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
 import {S, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
-import {esc} from '../ui/dom.js';
+import {$, esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
-import {appleCredits, artistLinkHtml} from '../ui/links.js';
-import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
+import {creditSegments} from '../logic/artistCredits.js';
+import {appleCredits, appleLink, artistLinkHtml} from '../ui/links.js';
+import {arrangeListFor, listCountText, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 import {appleGenreRowHtml, appleGenreSkeletonHtml} from './genreTiles.js';
 import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
@@ -57,7 +58,7 @@ function mixLineHtml(text) {
    card, with Play turned off and the reason next to it. */
 const artOf = it => artHtml(coverOf(it));
 /* An Apple browse song gets the shared heart when it can be liked in Banana: Apple catalog songs, never uploads. */
-const songHeart = (it, extra = '') => it && it.kind === 'song' && it.sid && likeableSong(song(it.sid)) ? heartBtn(it.sid, extra) : '';
+const songHeart = (it, extra = '', library = false) => it && it.kind === 'song' && it.sid && likeableSong(song(it.sid)) ? heartBtn(it.sid, extra, library) : '';
 /* A Top picks card is one tall picture with the words on it: the square cover at the top, and under it the same cover
    mirrored and blurred. The two copies name their cover as `data-art-copy`: a picture that arrives later is laid on them
    too, and only the cover itself counts as something on screen. */
@@ -68,7 +69,7 @@ const pickArt = it => {
 /* `pick` is set for a Top picks card: {line} is Apple's group title, or empty. */
 export function appleCard(it, entry, fk, pick = null) {
  if (it.kind === 'card' && (it.ref.kind === 'artist' || it.ref.kind === 'genre')) return '';
- const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
+ const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = it.kind === 'song' ? rowArtist(it, it.availability === 'playable') : esc(subOf(it));
  const x = reg({item: it, entry});
  const more = '<button class="cardmore" data-act="appleMore" data-ai="' + x + '" data-fk="' + fk + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>';
  const heart = it.kind === 'song' ? songHeart(it, 'cardheart') : '';
@@ -331,18 +332,33 @@ function rowArtist(it, playable) {
  const s = playable && it.sid ? song(it.sid) : null;
  return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
 }
+/* The album cell links the same way, once the host has named the album. */
+function rowAlbum(it, playable) {
+ const s = playable && it.sid ? song(it.sid) : null, name = it.track.album || '';
+ return name && s && s.apple && s.appleAlbum ? '<button class="textlink" data-act="appleAlbum" data-id="' + esc(it.sid) + '">' + esc(name) + '</button>' : esc(name);
+}
+/* The host names the artists and albums of songs after their page. Their rows on Library and Liked songs get the links in
+   place. */
+export function linkRowArtists(ids) {
+ for (const row of $('#view').querySelectorAll?.('.atable tr[data-ai]') || []) {
+  const item = ids.has(row.dataset.song) ? regOf(row)?.item : null, line = item && row.querySelector('.ar');
+  if (line && !line.contains(document.activeElement)) line.innerHTML = rowArtist(item, item.availability === 'playable');
+  const cell = item && song(row.dataset.song)?.appleAlbum && row.querySelector('.al .ellipsis');
+  if (cell && !cell.contains(document.activeElement)) cell.innerHTML = rowAlbum(item, item.availability === 'playable');
+ }
+}
 export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) {
  const t = esc(it.track.title), playable = it.availability === 'playable';
  const playing = playable && S.cur && S.cur.song === it.sid;
  const x = reg({item: it, entry, title});
  const id = 'arn' + i;
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
- const heart = hearts ? songHeart(it) : '';
+ const heart = hearts ? songHeart(it, '', entry.view === 'librarySongs') : '';
  const more = playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '';
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (moves ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
-  '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
+  '<td class="al"><div class="ellipsis">' + rowAlbum(it, playable) + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
   '<td class="lk">' + (heart || more ? '<span class="appleacts">' + heart + more + '</span>' : '') + '</td></tr>';
 }
@@ -350,19 +366,48 @@ export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) 
    per-list filter, sort and saved order from listControls. Source order is kept, including repeated rows; an upload or
    unavailable row stays visible with its Play disabled and the reason beside it. The read-only Apple Favorites feed
    passes hearts: false so its provider rows never look like local like controls. */
+const isPartial = entry => !!entry.cursor || entry.total > entry.items.length;
 export function appleTableHtml(entry, title, label, opts = {}) {
  const hearts = opts.hearts !== false;
  const key = entry.key;
  const songs = entry.items.filter(it => it.kind === 'song' && !(opts.skip && opts.skip(it)));
  const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
- const toolbar = listToolbarHtml(key, label || title, info), moves = appleReorderable(entry);
+ const toolbar = listToolbarHtml(key, label || title, info, isPartial(entry)), moves = appleReorderable(entry);
  const body = info.items.length
   ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts, moves)).join('') + '</tbody></table>'
   : listEmptyHtml(key, info.query, label || title);
  return toolbar + body;
 }
+/* Adds the rows from `from` on to the table on screen, which is much less work than drawing a list of many hundreds again. False
+   when the table does not show the list in its own order, or not up to there: the caller then draws the page. */
+export function appendAppleRows(entry, from, title) {
+ const v = $('#view'), body = v.querySelector?.('.atable tbody'), more = v.querySelector?.('.amore');
+ const info = arrangeListFor(entry.key, entry.items, {textOf: appleItemText, fieldsOf: appleItemFields});
+ if (!body?.insertAdjacentHTML || !more || body.rows.length !== from || info.filtered || info.sort.key || entry.items.some(it => it.kind !== 'song')) return false;
+ body.insertAdjacentHTML('beforeend', entry.items.slice(from).map((it, i) => appleRowHtml(it, from + i, entry, title)).join(''));
+ v.querySelector('.listcount').textContent = listCountText(info, isPartial(entry));
+ const focused = more.contains(document.activeElement);
+ more.outerHTML = appleMoreHtml(entry, title);
+ if (focused) (v.querySelector('[data-fk="lm"]') || body.rows[from]).focus({preventScroll: true});
+ return true;
+}
 export function appleGridHtml(entry, keyPrefix = 'i') {
  return '<div class="shelf agrid" data-cols="' + shelfCols + '">' + entry.items.map((it, i) => appleCard(it, entry, keyPrefix + i)).join('') + '</div>';
+}
+
+/* An album's byline links the artists the host credited on its own songs, only where the byline writes that exact name. A
+   playlist's byline is its curator, which has no page. */
+function bylineHtml(r, entry, byline) {
+ if (!(r.ref && r.ref.kind === 'album') || entry.state !== 'done') return esc(byline);
+ const line = byline.toLowerCase(), named = new Map();
+ for (const it of entry.items) {
+  for (const c of it.kind === 'song' && it.sid ? appleCredits(song(it.sid)) : []) {
+   const name = c && c.id && c.name ? c.name.toLowerCase() : '';
+   // One name under two ids cannot say which artist it is.
+   if (name && line.includes(name)) named.set(name, named.has(name) && named.get(name)?.id !== c.id ? null : c);
+  }
+ }
+ return creditSegments(byline, [...named.values()].filter(Boolean)).map(p => p.id && named.get(p.text.toLowerCase())?.id === p.id ? appleLink(p.id, p.text) : esc(p.text)).join('');
 }
 
 /* The header of an Apple album or playlist detail, from values that are really known: the supplied subtitle, the loaded
@@ -383,7 +428,7 @@ function detailHead(r, entry, tracks) {
   ? playlistGenreChip('apple:' + entry.genreKey, () => entry.items.filter(it => it.kind === 'song').map(it => it.genreNames)) : '';
  const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('') + genreChip;
  return '<div class="colhead">' + bigArtHtml(cover, 'cover') + '<div class="info"><div class="kind">' + esc(meta.kind) + '</div><h1>' + esc(meta.title) + '</h1>' +
-  (meta.byline ? '<div class="madeby">' + esc(meta.byline) + '</div>' : '') +
+  (meta.byline ? '<div class="madeby">' + bylineHtml(r, entry, meta.byline) + '</div>' : '') +
   '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + (hint ? '<p class="plnote plhint">' + esc(hint) + '</p>' : '') + '</div></div>';
 }
 

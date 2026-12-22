@@ -24,6 +24,10 @@ Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. Fr
 
 `selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only. Liked songs reads them when you open it, at most once a minute, and lists a favorite that is also a Banana like only once under All.
 
+With Apple Music picked, Liked songs has a switch between Favorites and Library. Library is the same list as Library > Songs > Apple Music (`appleLibraryBody`), and the two lists are never mixed. `likedAppleList` in the listener's data keeps the last choice. The library reads 100 songs, then 25 more each time the listener comes within 1,500 px of the end, up to 2,000. `drawMoreSongs` adds only the new rows, because drawing a long table again takes most of a second. Sort, filter, Play and Shuffle cover the loaded songs. While a filter or a sort is on, only Load more reads further.
+
+A heart in the library list is also filled for a song that is only a favorite at Apple. `AB.favorites` holds the catalog ids of the favorites list, which the library page reads once if nothing has read it yet. While it is not known, the heart shows the like in Banana alone. A click on a heart that is filled only by Apple sends `unfavoriteSong`, never a library change, and any answer but `removed` fills it again. `drawLibraryHearts` changes the hearts in place.
+
 ## Dragging songs
 
 Drag a song, selection, album or playlist card onto a local playlist, the New playlist button or the line in Up next. Drag a queue or local playlist row vertically to reorder it. Drag it sideways out of the list to copy songs elsewhere. Sorted playlists need Original order for reordering.

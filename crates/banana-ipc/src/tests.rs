@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -304,6 +304,7 @@ fn collection_requests_carry_only_a_source_and_start_position() {
         source,
         tracks,
         start_at,
+        picked: false,
     }) = message
     else {
         panic!("expected collection request");
@@ -311,6 +312,14 @@ fn collection_requests_carry_only_a_source_and_start_position() {
     assert_eq!(start_at, 3);
     assert_eq!(source.title.as_str(), "<literal>");
     assert!(tracks.is_empty());
+    let mut clicked = payload.clone();
+    clicked["picked"] = json!(true);
+    assert!(matches!(
+        run(clicked.clone()).unwrap().1,
+        Inbound::Command(Command::StartCollection { picked: true, .. })
+    ));
+    clicked["picked"] = json!(1);
+    assert_eq!(run(clicked).unwrap_err(), IpcError::Schema);
     let snake_case = json!({"source": payload["source"].clone(), "start_at": 3});
     assert_eq!(run(snake_case).unwrap_err(), IpcError::Schema);
     payload["tracks"] = json!([]);
@@ -329,8 +338,14 @@ fn a_page_list_carries_its_number_source_and_tracks_and_nothing_else() {
     let (_, message) = run("startList", start.clone()).unwrap();
     assert!(matches!(
         message,
-        Inbound::Command(Command::StartList { list: 4, source, tracks })
+        Inbound::Command(Command::StartList { list: 4, source, tracks, picked: false })
             if source.title.as_str() == "Mine" && tracks.len() == 2
+    ));
+    let mut clicked = start.clone();
+    clicked["picked"] = json!(true);
+    assert!(matches!(
+        run("startList", clicked).unwrap().1,
+        Inbound::Command(Command::StartList { picked: true, .. })
     ));
     let more = json!({"list": 4, "tracks": [track]});
     let (_, message) = run("extendList", more.clone()).unwrap();
@@ -723,6 +738,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AddToEnd,
         OpName::InsertBefore,
         OpName::AppendArtistTrack,
+        OpName::AppendAutoplay,
         OpName::PlayNow,
         OpName::StartCollection,
         OpName::StartList,
@@ -2347,6 +2363,7 @@ fn apple_outbound_messages_have_exact_json() {
         tracks: vec![AppleTrackArtist {
             id: cid("100"),
             artist: cid("5765"),
+            album: None,
             artists: vec![
                 crate::AppleArtistCredit {
                     id: cid("5765"),

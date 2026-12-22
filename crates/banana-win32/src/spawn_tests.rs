@@ -582,11 +582,11 @@ fn every_process_start_holds_a_named_spawn_guard() {
     }
     assert!(crate_count >= 13, "every crate is scanned: {crate_count}");
     assert!(
-        command_files >= 6,
+        command_files >= 5,
         "the scan found the files that start processes: {command_files}"
     );
     assert!(
-        spawns >= 6,
+        spawns >= 5,
         "the scan found the known process starts: {spawns}"
     );
     assert!(

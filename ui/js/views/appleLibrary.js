@@ -1,5 +1,5 @@
 import {appleConnected, appleOn} from '../apple.js';
-import {AB, announceLoading, browseSupported, colOf, ensureLiked, ensureLibrary, reg, viewOn} from '../appleBrowse.js';
+import {AB, announceLoading, browseSupported, colOf, ensureCol, ensureLiked, ensureLibrary, reg, viewOn} from '../appleBrowse.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, favoritesState, sectionsFor, sectionLabel, sectionMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
@@ -28,6 +28,12 @@ export function sectionTabsHtml(section, sections, label = L.sectionLabel) {
 export function likedFilterHtml(filter, shown = ['pc', 'apple']) {
  return '<div class="pilltabs" role="group" aria-label="' + esc(L.filterLabel) + '">' + ['all', ...shown].map(f =>
   '<button class="pilltab" data-act="likedFilter" data-filter="' + f + '" data-fk="liked:f:' + f + '" aria-pressed="' + (filter === f) + '">' + esc(L.filters[f]) + '</button>').join('') + '</div>';
+}
+
+/* What Apple Music shows on Liked songs: the favorites or the songs of the library. */
+export function likedListHtml(list) {
+ return '<div class="pilltabs" role="group" aria-label="' + esc(L.listLabel) + '">' + ['favorites', 'library'].map(l =>
+  '<button class="pilltab" data-act="likedList" data-show="' + l + '" data-fk="liked:l:' + l + '" aria-pressed="' + (list === l) + '">' + esc(L.lists[l]) + '</button>').join('') + '</div>';
 }
 
 /* The sections the host advertises for this account; empty until an appleBrowseState has arrived. */
@@ -94,6 +100,8 @@ export function appleLibraryBody(route) {
  if (!e.items.length) return '<div class="empty"><p>' + esc(EMPTY[sec]) + '</p></div>';
  if (sec === 'artists') { const circles = artistCirclesHtml(e); return circles ? circles + appleMoreHtml(e, sectionLabel(sec)) : '<div class="empty"><p>' + esc(EMPTY.artists) + '</p></div>'; }
  let out;
+ // The hearts of the rows also show Apple's favorites, so that list is read once, behind the first songs.
+ if (sec === 'songs') ensureCol('favorites');
  if (sec === 'songs') out = appleTableHtml(e, sectionLabel(sec), L.provider + ' ' + sectionLabel(sec));
  else if (sec === 'playlists') out = '<div class="plcards">' + e.items.map((it, i) => applePlaylistCard(it, e, 'i' + i)).join('') + '</div>';
  else out = appleGridHtml(e);
@@ -110,10 +118,10 @@ export function appleFavoritesMeta() {
  if (state !== 'done' || !entry) return '';
  return sectionMeta('songs', entry);
 }
-/* Play and Shuffle for the Apple Music Favorites group or filter page, through the same Apple queue path as Home. */
-export function appleFavoritesActionButtons(entry, group = false) {
+/* Play and Shuffle for the Apple Music list on Liked songs or its group under All, through the same Apple queue path as Home. */
+export function appleListActionButtons(entry, group = false, title = L.favorites) {
  if (!entry || entry.state !== 'done' || !entry.items.some(it => it.kind === 'song' && it.availability === 'playable')) return '';
- const x = reg({entry, title: L.favorites});
+ const x = reg({entry, title});
  if (group) return '<button class="linkbtn" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:g:apple:play">' + esc(L.playLoaded) + '</button><button class="linkbtn" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:g:apple:shuffle">' + esc(L.shuffleLoaded) + '</button>';
  return '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:top:play">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:top:shuffle">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>';
 }

@@ -111,7 +111,8 @@ export function cleanTrackArtists(p) {
  for (const t of p.tracks.slice(0, MAX_RESULTS)) {
   if (!record(t) || !isAppleId(t.id) || !isAppleId(t.artist)) continue;
   const artists = cleanCredits(t);
-  if (artists) out.push({id: t.id, artist: t.artist, artists});
+  const album = albumRef(t.album);
+  if (artists) out.push({id: t.id, artist: t.artist, artists, ...(album && {album})});
  }
  return out;
 }

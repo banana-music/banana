@@ -2,11 +2,20 @@
 
 use super::*;
 
+/// The collections the page can show in full.
+fn is_long_list(key: &BrowseCollectionKey) -> bool {
+    matches!(
+        key,
+        BrowseCollectionKey::Favorites | BrowseCollectionKey::LibrarySongs
+    )
+}
+
 /// How many page records one collection keeps.
-fn page_limit(key: &BrowseCollectionKey) -> usize {
-    match key {
-        BrowseCollectionKey::Favorites => MAX_FAVORITES_PAGES,
-        _ => MAX_BROWSE_PAGES_PER_COLLECTION,
+pub(super) fn page_limit(key: &BrowseCollectionKey) -> usize {
+    if is_long_list(key) {
+        MAX_LONG_LIST_PAGES
+    } else {
+        MAX_BROWSE_PAGES_PER_COLLECTION
     }
 }
 
@@ -360,21 +369,21 @@ impl<P: HelperPort> Worker<P> {
         out: &mut Vec<WorkerOut>,
     ) {
         loop {
-            let favorites = self
+            let long_lists: usize = self
                 .browse
                 .collections
-                .get(&BrowseCollectionKey::Favorites)
-                .map_or(0, |collection| collection.bytes);
-            if self.browse.total_bytes.saturating_sub(favorites) <= BROWSE_CACHE_BYTES {
+                .iter()
+                .filter(|(key, _)| is_long_list(key))
+                .map(|(_, collection)| collection.bytes)
+                .sum();
+            if self.browse.total_bytes.saturating_sub(long_lists) <= BROWSE_CACHE_BYTES {
                 break;
             }
             let Some(victim) = self
                 .browse
                 .collections
                 .iter()
-                .filter(|(key, collection)| {
-                    **key != BrowseCollectionKey::Favorites && !collection.pages.is_empty()
-                })
+                .filter(|(key, collection)| !is_long_list(key) && !collection.pages.is_empty())
                 .min_by_key(|(_, collection)| collection.last_used)
                 .map(|(key, _)| key.clone())
             else {

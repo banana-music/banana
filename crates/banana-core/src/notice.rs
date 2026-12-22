@@ -1,4 +1,5 @@
 use crate::account::WipeReason;
+use crate::player::UnavailableReason;
 use crate::track::PlainText;
 use crate::undo::{UndoLabel, UndoToken, UndoUnavailable};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,10 @@ pub enum NoticeKind {
         count: u32,
     },
     NothingNew,
+    /// A new start took the songs Banana had added out of Up next.
+    AutoplayCleared {
+        count: u32,
+    },
     Removed {
         title: PlainText,
     },
@@ -51,6 +56,11 @@ pub enum NoticeKind {
     },
     NothingToUndo,
     EndOfQueue,
+    /// The song could not play at its turn, and the next one started.
+    PassedOver {
+        title: PlainText,
+        reason: UnavailableReason,
+    },
     PlaybackCorrected {
         now_title: PlainText,
     },
@@ -87,6 +97,8 @@ impl NoticeKind {
             Self::Cleared { count: 1 } => "Cleared 1 song from Up next.".into(),
             Self::Cleared { count } => format!("Cleared {count} songs from Up next."),
             Self::NothingNew => "All songs already queued".into(),
+            Self::AutoplayCleared { count: 1 } => "Removed 1 autoplay song from Up next.".into(),
+            Self::AutoplayCleared { count } => format!("Removed {count} autoplay songs from Up next."),
             Self::Removed { title } => format!("{title} removed"),
             Self::RemovedMany { count } => format!("{count} songs removed from Up next"),
             Self::Moved { title, position } => format!("{title} moved to {position}"),
@@ -116,6 +128,10 @@ impl NoticeKind {
                     }
                     text
                 }
+                UndoLabel::AutoplayCleared { .. } => match current_title {
+                    Some(current) => format!("Back to {current}."),
+                    None => "Autoplay songs are back in Up next.".into(),
+                },
                 UndoLabel::Clear { cleared: 1 } => "The cleared song is back in Up next.".into(),
                 UndoLabel::Clear { cleared } =>
                     format!("{cleared} cleared songs are back in Up next."),
@@ -135,6 +151,7 @@ impl NoticeKind {
             }
             Self::NothingToUndo => "No upcoming edits left to undo.".into(),
             Self::EndOfQueue => "End of queue".into(),
+            Self::PassedOver { title, .. } => format!("Skipped {title}, because it can't play."),
             Self::PlaybackCorrected { now_title } =>
                 format!("Now playing {now_title}. The queue was updated to match."),
             Self::PlayerRestarted =>

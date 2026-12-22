@@ -1,4 +1,5 @@
 import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries, localLibraryIds} from '../logic/libraryOrder.js';
+import {reasonShort} from '../logic/availability.js';
 import {clamp, field} from '../logic/util.js';
 import {nudgeSkip, renderVolume} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
@@ -10,7 +11,7 @@ import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
 import {isSongPlayable} from '../providers.js';
-import {cancelAutoplay, wantRelated, cancelRelated} from '../radio.js';
+import {cancelAutoplay, wantRelated} from '../radio.js';
 import {WIRE, cleanMix} from '../logic/appleWire.js';
 import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
@@ -84,12 +85,12 @@ function listSource(src) {
  const id = String(src?.id ?? '');
  return {kind: LIST_KINDS[src?.kind] || 'search', id: /^[\x21-\x7e]{1,128}$/.test(id) ? id : 'list', title: src?.title || ''};
 }
-function startList(tracks, src, earlier = []) {
+function startList(tracks, src, earlier = [], picked = false) {
  const list = listNumber = listNumber % 0xffffffff + 1;
  const [first, ...rest] = listParts(tracks);
  // A mix or a selection has no name to put in "Started ...".
  if (!src?.title) quiet(1, 'started', '');
- send('startList', {list, source: listSource(src), tracks: first});
+ send('startList', {list, source: listSource(src), tracks: first, ...(picked && {picked})});
  queueListParts(list, rest);
  queueListParts(list, listParts(earlier), true);
  return list;
@@ -183,7 +184,8 @@ export const A = {
   if (!playable.length || (pick && pickedAt < 0)) return;
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
-  cancelRelated();
+  // A batch still on its way for the old song must not land in the new queue.
+  cancelAutoplay();
   // The host only accepts a position in its full playlist. A subset goes as a list of its own.
   const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
    playable.every((id, index) => id === contextPlaylist.songIds[index]);
@@ -194,12 +196,14 @@ export const A = {
   if (!live) { if (shuffle !== S.shuffle && shuffle) Sim.setShuffle(true); Sim.start(ids, at, src); return; }
   cancelQueueJobs();
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
-  if (wholePlaylist && !contextPlaylist.local) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
+  // A song the listener clicked stays with its error when it can't play. After Play or Shuffle the host goes on to the next.
+  const start = (source, startAt) => send('startCollection', {source, startAt, ...(pick && {picked: true})});
+  if (wholePlaylist && !contextPlaylist.local) { start({kind: 'playlist', id: src.id, title: src.title}, at); return; }
   // Albums the host library marks as collections start on the host, which fills the tracks itself. A filtered or
   // reordered table keeps the explicit track path so the queue matches what is on screen.
   const al = src && src.kind === 'album' ? album(src.id) : null;
   const wholeAlbum = al && al.collection === true && ids.length === al.songIds.length && ids.every((id, index) => id === al.songIds[index]);
-  if (wholeAlbum) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
+  if (wholeAlbum) { start({kind: 'album', id: src.id, title: src.title}, at); return; }
   // A local library host fills an artist from its albums in library order, each album in track order.
   // Play starts at the top of that order; a picked song starts at its own place in it. An artist with
   // an unplayable file plays the playable ones explicitly, so the host collection never queues it.
@@ -209,7 +213,7 @@ export const A = {
    if (!playableOrder.length) return;
    if (playableOrder.length === order.length) {
     const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0;
-    send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt});
+    start({kind: 'artist', id: ar.id, title: ar.name}, startAt);
     return;
    }
    at = shuffle ? Math.floor(Math.random() * playableOrder.length) : pick ? Math.max(0, playableOrder.indexOf(ids[at])) : 0;
@@ -224,7 +228,7 @@ export const A = {
    if (wholeLibrary) {
     const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP && isSongPlayable(null, song(e.id)));
     const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
-    if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
+    if (e) { start({kind: 'library', id: 'library', title: 'Library'}, e.at); return; }
    }
   }
   // Every other list goes to the host from its start to its end. With Shuffle on, the host mixes what follows the first
@@ -233,7 +237,7 @@ export const A = {
   const metas = list => list.map(metaOf).filter(Boolean);
   const before = metas(ids.slice(0, at)), tracks = metas(ids.slice(at)).concat(mixed ? before : []);
   if (!tracks.length) return;
-  const list = startList(tracks, src, mixed ? [] : before);
+  const list = startList(tracks, src, mixed ? [] : before, pick);
   if (src?.kind === 'appleArtist' && !shuffle && !pick) {
    const request = send(WIRE.in.artistPlay, {artist: src.id});
    if (Number.isSafeInteger(request)) {
@@ -249,7 +253,7 @@ export const A = {
  startTracks(tracks, src, shuffle = false) {
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
-  cancelRelated();
+  cancelAutoplay();
   cancelQueueJobs();
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
   return startList(tracks, src);
@@ -274,7 +278,7 @@ export const A = {
   }
   noteSongDirection('next');
   PLAY.bounded = false;
-  cancelRelated();
+  cancelAutoplay();
   if (!live) return Sim.now(id);
   cancelQueueJobs();
   const link = scTrackLink(song(id));
@@ -311,6 +315,12 @@ export const A = {
   if (!tracks.length) return;
   const group = tracks.length > 1 ? quiet(tracks.length, 'addedAtEnd', tracks.length + ' songs added to the end of the queue') : null;
   queueTracks('addToEnd', tracks, group);
+ },
+ /* Songs Banana chose itself (radio.js). The host marks them, and takes them out again when the listener starts something
+    else; they come without a toast and without Undo steps of their own. */
+ appendAutoplay(ids) {
+  if (!live) return A.addToQueue(ids);
+  for (const track of ids.map(metaOf).filter(Boolean)) send('appendAutoplay', {track});
  },
  toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
@@ -410,10 +420,11 @@ export const NOTICE = {
  cleared: k => 'Cleared ' + k.count + (k.count === 1 ? ' song' : ' songs') + ' from Up next',
  removedMany: k => k.count + ' songs removed from Up next',
  nothingNew: () => 'All songs already queued',
+ autoplayCleared: k => 'Removed ' + k.count + (k.count === 1 ? ' autoplay song' : ' autoplay songs') + ' from Up next',
  removed: k => k.title + ' removed', moved: k => k.title + ' moved to ' + k.position, jumped: k => 'Jumped to ' + k.title,
  started: k => 'Started ' + field(k, 'sourceTitle', 'source_title'),
  undoApplied: () => 'Undone', undoUnavailable: () => 'That change can no longer be undone', nothingToUndo: () => 'Nothing to undo',
- endOfQueue: () => 'End of queue', playbackCorrected: k => 'Now playing ' + field(k, 'nowTitle', 'now_title') + '. The queue was updated to match.',
+ endOfQueue: () => 'End of queue', passedOver: k => 'Skipped ' + k.title + ': ' + reasonShort(k.reason), playbackCorrected: k => 'Now playing ' + field(k, 'nowTitle', 'now_title') + '. The queue was updated to match.',
  playerRestarted: () => 'The player restarted. Your queue is intact. Press play to continue.',
  accountSuspended: () => 'Sign in again to keep listening. Your queue is paused.',
  accountCleared: () => 'Signed out. This session was cleared.',

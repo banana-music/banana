@@ -29,6 +29,7 @@ fn collection(s: &mut Session, name: &str, songs: &[&str]) -> Vec<Effect> {
             source: source(name),
             tracks: songs.iter().map(|name| song(name)).collect(),
             start_at: 0,
+            picked: false,
         },
     )
 }
@@ -245,6 +246,7 @@ fn repeating(songs: &[&str], start_at: u32) -> Session {
             source: source("list"),
             tracks: songs.iter().map(|name| song(name)).collect(),
             start_at,
+            picked: false,
         },
     );
     s
@@ -332,6 +334,7 @@ fn a_list_that_arrives_in_parts_brings_in_no_apple_song_while_they_are_aside() {
             list: 1,
             source: source("list"),
             tracks: vec![song("l0"), song("a1")],
+            picked: false,
         },
         Command::ExtendList {
             list: 1,
@@ -494,6 +497,7 @@ fn everywhere(current: &str) -> Session {
         source: source("other"),
         tracks: vec![song("amarker")],
         start_at: 0,
+        picked: false,
     });
     s
 }
@@ -600,6 +604,7 @@ fn start_list(s: &mut Session, name: &str, songs: &[&str]) {
             list: 1,
             source: source(name),
             tracks: songs.iter().map(|name| song(name)).collect(),
+            picked: false,
         },
     );
 }
@@ -692,5 +697,65 @@ fn a_mixed_list_keeps_its_name() {
         start_list(&mut s, "mine", &["a1", "l1", "a2"]);
         event(&mut s, ended);
         assert_eq!(s.queue.lane_source, Some(source("mine")));
+    }
+}
+
+/// The Undo step of a new start holds the song before it, Banana's own songs and the queued song that was started. None of
+/// them comes back once their account is gone.
+#[test]
+fn undo_of_a_new_start_brings_no_apple_song_back() {
+    for ended in ends() {
+        for name in ["a2", "l2"] {
+            let mut s = session();
+            play(&mut s, "a1");
+            command(&mut s, Command::AddToEnd { track: song(name) });
+            command(&mut s, Command::AppendAutoplay { track: song("a3") });
+            command(
+                &mut s,
+                Command::PlayNow {
+                    track: song(name),
+                    origin: Origin::Pick,
+                },
+            );
+            assert_eq!(shown(&s), format!("{name}* | "));
+            event(&mut s, ended.clone());
+            let left = shown(&s);
+            undo(&mut s, UndoScope::Global);
+            assert_eq!(shown(&s), left, "{ended:?}");
+            assert!(!left.contains('a'), "{left}");
+        }
+    }
+}
+
+/// Autoplay's Apple songs are out of reach while the sign-in is gone, and a new start clears them like the others.
+#[test]
+fn autoplay_songs_set_aside_do_not_come_back_after_a_new_start() {
+    for start in [false, true] {
+        let mut s = session();
+        command(
+            &mut s,
+            Command::PlayNow {
+                track: song("l1"),
+                origin: Origin::Pick,
+            },
+        );
+        add(&mut s, "a1");
+        command(&mut s, Command::AppendAutoplay { track: song("a2") });
+        event(&mut s, AccountEvent::AppleExpired);
+        let refused = s.handle(Input::Command(Command::AppendAutoplay {
+            track: song("a3"),
+        }));
+        assert_eq!(shown(&s), "l1* | ", "{refused:?}");
+        if start {
+            command(
+                &mut s,
+                Command::PlayNow {
+                    track: song("l2"),
+                    origin: Origin::Pick,
+                },
+            );
+        }
+        event(&mut s, AccountEvent::AppleConfirmed);
+        assert_eq!(shown(&s), if start { "l2* | a1" } else { "l1* | a1 a2" });
     }
 }
