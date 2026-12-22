@@ -24,6 +24,10 @@ fn only_the_current_apple_entry_shows_its_art() {
     }
     let shown = router.apple_event(art(entry, ART));
     assert_eq!(art_in(&shown), Some(Some(ART.into())));
+    assert!(matches!(
+        router.current_with_art(),
+        QueueSnapshot::Open { current: Some(view), .. } if view.art_url.as_deref() == Some(ART)
+    ));
     // Later snapshots keep it while the entry is current.
     let paused = command(&mut router, Command::TogglePlay);
     assert_eq!(art_in(&paused), Some(Some(ART.into())));
@@ -42,6 +46,70 @@ fn a_refused_apple_command_reaches_the_page_as_a_calm_error() {
         let out = router.apple_event(AppleEvent::CommandFailed { busy });
         assert!(refused(&out, code), "{out:?}");
     }
+}
+
+/// Someone with no music folders runs in Demo: the Apple card still shows its status and setup line, while the route
+/// (sign in, search, Apple items) stays off and nothing reaches the worker.
+#[test]
+fn demo_shows_the_apple_status_but_keeps_the_route_off() {
+    let mut demo = Router::new(HostMode::Demo);
+    assert!(!demo.enable_apple(), "the route stays off in Demo");
+    let out = demo.apple_event(AppleEvent::Status {
+        state: AppleState::NotSetUp,
+        reason: None,
+    });
+    assert!(
+        matches!(
+            out.as_slice(),
+            [Outbound::AppleStatus {
+                state: AppleState::NotSetUp,
+                reason: None,
+                click: None,
+                ..
+            }]
+        ),
+        "{out:?}"
+    );
+    assert!(matches!(
+        demo.relay(Inbound::RequestSettings).as_slice(),
+        [
+            Outbound::Settings(_),
+            Outbound::AppleStatus {
+                state: AppleState::NotSetUp,
+                ..
+            }
+        ]
+    ));
+    // Never a Sign in button in Demo, even for a signed out status.
+    let out = demo.apple_event(AppleEvent::Status {
+        state: AppleState::SignedOut,
+        reason: None,
+    });
+    assert!(
+        matches!(out.as_slice(), [Outbound::AppleStatus { click: None, .. }]),
+        "{out:?}"
+    );
+    for message in [
+        Inbound::AppleSignIn { click: 1 },
+        Inbound::AppleSignOut,
+        Inbound::AppleRetry,
+        Inbound::AppleSearch { query: "x".into() },
+    ] {
+        assert!(refused(&demo.relay(message), IpcError::NotAllowed));
+    }
+    assert!(
+        demo.apple_event(AppleEvent::SearchResults {
+            query_id: 1,
+            tracks: vec![apple("1", "One")],
+        })
+        .is_empty()
+    );
+    assert!(
+        demo.apple_event(AppleEvent::CommandFailed { busy: true })
+            .is_empty()
+    );
+    assert!(demo.take_apple_requests().is_empty());
+    assert_eq!(demo.mode(), HostMode::Demo);
 }
 
 #[test]

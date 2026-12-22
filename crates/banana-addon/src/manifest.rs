@@ -7,6 +7,9 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "addon.json";
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+/// 600 characters of three bytes, the most a letter of any script in everyday use takes. The list of 16 add-ons still
+/// fits one page message.
+pub const MAX_DISCLAIMER_BYTES: usize = 1800;
 /// The manifest schema this Banana reads. A higher one needs a newer Banana.
 pub const SCHEMA: u32 = 1;
 
@@ -32,6 +35,12 @@ pub enum Capability {
     Play,
     /// Has a sign-in state Settings can show and change.
     Account,
+    /// Lists all of an artist's tracks, a page at a time (`artistTracks`). Only with `browse`.
+    BrowseTracks,
+    /// Finds artists and albums/playlists for a query too, asked for with a request of its own so that they never hold
+    /// up the tracks. Needs `search`. A Banana that does not know it refuses the manifest, and its update check never
+    /// offers such an add-on.
+    CatalogSearch,
 }
 
 #[derive(Deserialize)]
@@ -68,7 +77,7 @@ pub struct Manifest {
     pub version: String,
     pub kind: Kind,
     pub description: Option<PlainText>,
-    pub disclaimer: PlainText,
+    pub disclaimer: String,
     pub homepage: Option<String>,
     pub provider: Provider,
 }
@@ -118,6 +127,17 @@ fn text(value: &str, max_chars: usize) -> Option<PlainText> {
     }
     let clean = PlainText::sanitize(value);
     (!clean.as_str().is_empty()).then_some(clean)
+}
+
+/// The disclaimer, cleaned like [`text`] but never cut: up to 600 characters in at most [`MAX_DISCLAIMER_BYTES`].
+fn disclaimer(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.chars().count() > 600 || value.len() > MAX_DISCLAIMER_BYTES {
+        return None;
+    }
+    let clean: String = value.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_owned())
 }
 
 /// 1 to 20 characters of letters, digits, `.`, `+` and `-`.
@@ -170,13 +190,19 @@ pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, Manif
         Some(value) => Some(text(value, 300).ok_or(bad)?),
         None => None,
     };
-    let disclaimer = text(raw.disclaimer.as_deref().ok_or(bad)?, 600).ok_or(bad)?;
+    let disclaimer = disclaimer(raw.disclaimer.as_deref().ok_or(bad)?).ok_or(bad)?;
     let homepage = match raw.homepage.as_deref() {
         Some(value) => Some(homepage(value).ok_or(bad)?),
         None => None,
     };
     let provider = raw.provider.ok_or(bad)?;
     if !is_source(&provider.source) || provider.capabilities.is_empty() {
+        return Err(bad);
+    }
+    // Artists and albums only ever add to the tracks of a search.
+    if provider.capabilities.contains(&Capability::CatalogSearch)
+        && !provider.capabilities.contains(&Capability::Search)
+    {
         return Err(bad);
     }
     let mut capabilities = provider.capabilities;

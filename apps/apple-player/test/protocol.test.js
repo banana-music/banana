@@ -16,6 +16,15 @@ test('every START-HERE command parses with a valid payload', () => {
     volume: { level: 0.4 },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
+    favoriteAdd: { type: 'songs', id: '1440857781' },
+    favoriteRemove: { type: 'songs', id: '1440857781' },
+    playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
+    playlistCreate: { name: 'Road trip', songs: [] },
+    playlistRemoveSong: { id: 'p.abc123', song: 'i.AbC123' },
+    playlistRename: { id: 'p.abc123', name: 'Road trip', description: 'Two\nlines', isPublic: false },
+    playlistDelete: { id: 'p.abc123' },
+    playlistReorder: { id: 'p.abc123', entries: ['i.AbC123', 'i.v'], videos: [1] },
+    libraryAdd: { type: 'albums', ids: ['1440857780'] },
   };
   assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
   for (const [op, payload] of Object.entries(valid)) {
@@ -29,6 +38,8 @@ test('every START-HERE command parses with a valid payload', () => {
 test('configure applies defaults and keeps only known fields', () => {
   const r = P.parseCommand(cmd('configure', { developerToken: TOKEN }));
   assert.deepEqual(r.payload, { developerToken: TOKEN, appName: 'Banana', appBuild: '0' });
+  // The host may have no token of its own: the web player's is used then.
+  assert.deepEqual(P.parseCommand(cmd('configure', {})).payload, { appName: 'Banana', appBuild: '0' });
 });
 
 test('envelope is strict: unknown keys, wrong version, bad id, unknown op', () => {
@@ -94,6 +105,69 @@ test('apiRequest is GET-style catalog and library reads only', () => {
   assert.equal(ok('/v1/me/x', { a: 'x\u0000y' }), false);
   assert.equal(ok('/v1/me/x', { a: 'x'.repeat(257) }), false);
   assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
+});
+
+test('the playlist edits take only their own checked fields', () => {
+  const ok = (op, payload) => P.parseCommand(cmd(op, payload)).ok;
+  assert.equal(ok('playlistRename', { id: 'p.a', name: 'A' }), true);
+  for (const id of ['', '.', '..', 'p.a/tracks', 'p.a?x=1', 'a'.repeat(129), 7, null]) {
+    assert.equal(ok('playlistDelete', { id }), false, String(id));
+    assert.equal(ok('playlistRename', { id, name: 'A' }), false, String(id));
+    assert.equal(ok('playlistRemoveSong', { id, song: 'i.1' }), false, String(id));
+    assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: id }), false, String(id));
+  }
+  for (const more of [{ name: ' A' }, { name: '' }, { name: 'a\nb' }, { description: 5 }, { description: 'a\u0000' }, { description: 'a'.repeat(4001) }, { isPublic: 'true' }, { method: 'DELETE' }]) {
+    assert.equal(ok('playlistRename', { id: 'p.a', name: 'A', ...more }), false, JSON.stringify(more).slice(0, 60));
+  }
+  assert.equal(ok('playlistDelete', { id: 'p.a', name: 'A' }), false);
+  assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1,i.2' }), false);
+  assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1', mode: 'first' }), false);
+});
+
+test('a new playlist order is a whole, bounded list', () => {
+  const ok = (more) => P.parseCommand(cmd('playlistReorder', { id: 'p.a', entries: ['i.1', 'i.2', 'i.3'], videos: [], ...more })).ok;
+  assert.equal(ok({}), true);
+  assert.equal(ok({ videos: [0, 2] }), true);
+  assert.equal(ok({ entries: Array(500).fill('i.123456789012345678') }), true);
+  for (const bad of [
+    { id: '..' }, { id: 'p.a/tracks' }, { entries: [] }, { entries: ['i.1'] }, { entries: 'i.1' }, { entries: ['i.1', '../x'] }, { entries: ['i.1', 7] },
+    { entries: Array(501).fill('i.1') }, { videos: [3] }, { videos: [-1] }, { videos: [1, 1] }, { videos: [2, 0] }, { videos: ['1'] }, { videos: [0.5] }, { videos: null }, { mode: 'all' },
+  ]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
+});
+
+for (const op of ['favoriteAdd', 'favoriteRemove']) test(op + ' takes one catalog id of a listed type and nothing else', () => {
+  const ok = (payload) => P.parseCommand(cmd(op, payload)).ok;
+  assert.equal(ok({ type: 'songs', id: '1440857781' }), true);
+  assert.deepEqual(P.FAVORITE_TYPES, ['songs', 'albums', 'playlists', 'artists']);
+  for (const type of P.FAVORITE_TYPES) assert.equal(ok({ type, id: 'pl.u-1' }), true, type);
+  for (const payload of [
+    {}, { type: 'songs' }, { id: '1' }, { type: 'stations', id: '1' }, { type: 'library-songs', id: '1' }, { type: 'toString', id: '1' },
+    { type: ['songs'], id: '1' }, { type: 'songs', id: 1 }, { type: 'songs', id: ['1'] }, { type: 'songs', id: '' },
+    { type: 'songs', id: '1,2' }, { type: 'songs', id: '..' }, { type: 'songs', id: '../1' }, { type: 'songs', id: '1&ids[albums]=2' },
+    { type: 'songs', id: 'a'.repeat(65) }, { type: 'songs', id: '1', method: 'DELETE' }, { type: 'songs', id: '1', path: '/v1/me/library' },
+    { type: 'songs', id: '1', body: {} }, null, [],
+  ]) assert.equal(ok(payload), false, JSON.stringify(payload));
+});
+
+test('the library writes take checked ids, a bounded list and a plain name', () => {
+  const ok = (op, payload) => P.parseCommand(cmd(op, payload)).ok;
+  const ids = (n) => Array.from({ length: n }, (_, i) => String(1440857000 + i));
+  assert.equal(ok('playlistAdd', { id: 'p.a', songs: ids(P.MAX_WRITE_ITEMS) }), true);
+  assert.equal(ok('playlistAdd', { id: 'p.a', songs: ids(P.MAX_WRITE_ITEMS).map((id) => id.padEnd(64, '0')) }), true, 'the longest list fits one line');
+  assert.equal(ok('playlistCreate', { name: 'é'.repeat(P.MAX_PLAYLIST_NAME), songs: ids(P.MAX_WRITE_ITEMS) }), true);
+  for (const id of ['', '..', 'p/a', 'p.a/tracks', 'p.a?x=1', 'a'.repeat(129), 1, null]) assert.equal(ok('playlistAdd', { id, songs: ['1'] }), false, String(id));
+  for (const songs of [[], ids(P.MAX_WRITE_ITEMS + 1), ['1,2'], ['../1'], [1], ['1'.repeat(65)], '1', { 0: '1' }]) assert.equal(ok('playlistAdd', { id: 'p.a', songs }), false, JSON.stringify(songs).slice(0, 40));
+  for (const name of ['', ' ', ' a', 'a ', 'a\nb', 'a\u0000', 'a\u0085', 'a'.repeat(P.MAX_PLAYLIST_NAME + 1), 5, null]) assert.equal(ok('playlistCreate', { name, songs: [] }), false, JSON.stringify(name));
+  assert.deepEqual(P.LIBRARY_TYPES, ['songs', 'albums']);
+  for (const type of ['playlists', 'artists', 'toString', ['songs']]) assert.equal(ok('libraryAdd', { type, ids: ['1'] }), false);
+  for (const list of [[], ids(P.MAX_WRITE_ITEMS + 1), ['1&ids[albums]=2']]) assert.equal(ok('libraryAdd', { type: 'songs', ids: list }), false);
+});
+
+test('no read command takes a method, a body or fetch options', () => {
+  for (const extra of [{ method: 'POST' }, { body: '{}' }, { fetchOptions: { method: 'POST' } }, { options: {} }]) {
+    assert.equal(P.parseCommand(cmd('apiRequest', { path: '/v1/me/favorites', ...extra })).ok, false);
+    assert.equal(P.parseCommand(cmd('browseRequest', { shape: 'librarySongs', ...extra })).ok, false);
+  }
 });
 
 test('browseRequest accepts exactly the closed Home and Library shapes with endpoint limits and defaults', () => {
@@ -226,6 +300,8 @@ test('every START-HERE event encodes, and unknown ops do not', () => {
   const samples = {
     ready: { cdm: 'ready', helperVersion: '0.1.0', electron: '45.5.0', musickit: 'loaded', cdmVersion: '4.10.3112.0', musickitVersion: '3.2646.0' },
     authStatus: { configured: true, state: 'signedIn' },
+    token: { source: 'web', expiresInS: 4567000 },
+    signInWindow: { state: 'open' },
     state: { playback: 'playing', volume: 0.5, index: 2 },
     nowPlaying: { id: '1', title: 'T', artist: 'A', album: 'B', durationMs: 1000, artworkUrl: 'https://is1-ssl.mzstatic.com/image/x/300x300.jpg' },
     time: { s: 1.5, durationS: 200 },
@@ -257,7 +333,7 @@ test('events reject extra fields, so a token field cannot ride along', () => {
   assert.equal(P.encodeEvent('error', { code: 'made-up', message: 'x' }).ok, false);
 });
 
-test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
+test('nowPlaying cleans text and only passes on https mzstatic artwork, dropping just the picture', () => {
   const base = { id: 'x1', title: 'a\u0000b\nc', artist: 'A', album: 'B', durationMs: 5, artworkUrl: null };
   const r = JSON.parse(P.encodeEvent('nowPlaying', base).line);
   assert.equal(r.payload.title, 'a b c');
@@ -266,8 +342,11 @@ test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
   for (const url of [
     'http://a.mzstatic.com/x.jpg', 'https://evil.example/x.jpg', 'https://mzstatic.com.evil.example/x.jpg',
     'https://user:pw@a.mzstatic.com/x.jpg', 'https://a.mzstatic.com:444/x.jpg', 'javascript:alert(1)', 'data:image/png;base64,AAAA',
+    `https://a.mzstatic.com/${'x/'.repeat(260)}a.jpg`, `https://evil.example/${'A'.repeat(250)}.jpg`, 'not an address', 5,
   ]) {
-    assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: url }).ok, false, url);
+    const sent = P.encodeEvent('nowPlaying', { ...base, artworkUrl: url });
+    assert.equal(sent.ok, true, String(url));
+    assert.equal(JSON.parse(sent.line).payload.artworkUrl, null, String(url));
   }
   assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: 'https://is1-ssl.mzstatic.com/a/b.jpg' }).ok, true);
 });
@@ -287,6 +366,30 @@ test('credential-shaped content never leaves the helper', () => {
   assert.match(e.payload.message, /\[redacted\]/);
   assert.equal(P.scrub('x'.repeat(130)), '[redacted]');
   assert.equal(P.looksSecret('plain text'), false);
+  // A long picture address on Apple's image host is not a secret; the same run anywhere else, or a token in it, still is.
+  const path = 'image/thumb/' + 'a1b2/'.repeat(50) + 'cropped.png/{w}x{h}bb.jpg';
+  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { url: 'https://is1-ssl.mzstatic.com/' + path } }, 4).ok, true);
+  assert.equal(P.looksSecret('https://example.com/' + path), true);
+  assert.equal(P.looksSecret('https://is1-ssl.mzstatic.com/eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ4In0.sig'), true);
+});
+
+test('one item the credential filter refuses does not take the rest of its list with it', () => {
+  const album = (id, extra = {}) => ({ id, type: 'library-albums', attributes: { name: id, ...extra } });
+  const bad = album('l.bad', { artwork: { url: 'https://example.com/' + 'A'.repeat(250) } });
+  const data = { data: [album('l.one'), bad, album('l.two')], next: '/v1/me/library/albums?offset=25', meta: { total: 40 } };
+  const out = P.encodeEvent('apiResult', { ok: true, data }, 4);
+  assert.equal(out.ok, true);
+  assert.equal(out.withheld, 1);
+  assert.equal(P.looksSecret(out.line), false);
+  const sent = JSON.parse(out.line).payload.data;
+  assert.deepEqual(sent.data.map((a) => a.id), ['l.one', 'l.two']);
+  assert.deepEqual([sent.next, sent.meta.total], [data.next, 40]);
+  // Nothing left, or something outside the items, still refuses the whole answer.
+  const song = (id, extra = {}) => ({ id, type: 'library-songs', attributes: { name: id, ...extra } });
+  const badSong = song('i.bad', { url: 'https://example.com/' + 'A'.repeat(250) });
+  for (const whole of [{ data: [bad] }, { data: [album('l.one')], note: 'A'.repeat(250) }, { data: [song('i.one'), badSong] }]) {
+    assert.equal(P.encodeEvent('apiResult', { ok: true, data: whole }, 4).code, 'response-filtered');
+  }
 });
 
 test('apiResult is size capped and rejects non-JSON values', () => {
@@ -312,6 +415,7 @@ test('page events: allowed ops only, strict envelope, ready is main-only', () =>
   const ev = (o) => JSON.stringify(o);
   assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {} })).ok, true);
   assert.equal(P.parsePageEvent(ev({ op: 'ready', payload: {} })).ok, false);
+  assert.equal(P.parsePageEvent(ev({ op: 'token', payload: { source: 'web' } })).ok, false);
   assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {}, v: 1 })).ok, false);
   assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {}, replyTo: 'x' })).ok, false);
   assert.equal(P.parsePageEvent('{').code, 'bad-json');
@@ -349,4 +453,10 @@ test('rate limiter: burst, then refill', () => {
   assert.equal(rl.take(0), false);
   assert.equal(rl.take(400), false);
   assert.equal(rl.take(600), true);
+});
+
+test('signInWindow carries one of two words, and the page cannot send it', () => {
+  for (const state of ['open', 'closed']) assert.equal(P.encodeEvent('signInWindow', { state }).ok, true);
+  for (const bad of [{}, { state: 'other' }, { state: 'open', url: 'https://idmsa.apple.com/' }]) assert.equal(P.encodeEvent('signInWindow', bad).ok, false);
+  assert.equal(P.parsePageEvent(JSON.stringify({ op: 'signInWindow', payload: { state: 'closed' } })).ok, false);
 });

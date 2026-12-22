@@ -765,6 +765,26 @@ fn a_shown_cover_remembers_the_address_it_came_from() {
     assert_eq!(memory.origin_of(&thumb), None);
 }
 
+/// An Apple image answers with the address it came from and never with its store key; a SoundCloud one is kept under its
+/// address.
+#[test]
+fn an_image_knows_its_web_address_only_while_it_is_held() {
+    let memory = MemoryArt::default();
+    let address = "https://i1.sndcdn.com/artworks-a-t500x500.jpg";
+    let soundcloud = memory.insert(address, ArtKind::Jpeg, b"s".to_vec());
+    assert_eq!(memory.address_of(&soundcloud).as_deref(), Some(address));
+    let apple = memory
+        .insert_at(memory.epoch(), "store-key", ArtKind::Jpeg, b"a".to_vec())
+        .expect("held");
+    assert_eq!(memory.address_of(&apple), None);
+    let origin = "https://is1-ssl.mzstatic.com/image/thumb/a/b/300x300bb.jpg";
+    memory.set_origin(&apple, origin);
+    assert_eq!(memory.address_of(&apple).as_deref(), Some(origin));
+    memory.clear_thumbs();
+    assert_eq!(memory.address_of(&apple), None);
+    assert_eq!(memory.address_of("C:\\Music\\cover.jpg"), None);
+}
+
 /// High-resolution covers live in a list of their own: bounded by count and bytes, served on the same route, never pushing
 /// out a thumbnail or the playing art, cleared with the account, and refused for an epoch that has passed.
 #[test]
@@ -949,4 +969,87 @@ fn an_account_reset_purges_apple_images_from_the_main_list_and_keeps_soundcloud_
         memory.insert_thumb(&format!("next-{n}"), ArtKind::Jpeg, vec![1]);
     }
     assert!(memory.find_source("playing").is_none());
+}
+
+#[test]
+fn the_motion_header_holds_one_still_and_one_clip_until_it_is_dropped() {
+    let memory = Arc::new(MemoryArt::default());
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let first = memory.begin_motion();
+    let still = memory
+        .put_motion_still(first, ArtKind::Jpeg, vec![1; 4])
+        .expect("held");
+    let video = memory.put_motion_clip(first, vec![2; 8]).expect("held");
+    let (still_key, kind) = parse_path(&still).expect("an art path");
+    assert_eq!(
+        sources.bytes(&still_key, kind).as_deref(),
+        Some(&[1; 4][..])
+    );
+    let uri = format!("banana://localhost{video}");
+    let key = match_media_request("GET", &uri).expect("a media address");
+    assert_eq!(sources.clip(&key).as_deref(), Some(&[2; 8][..]));
+    for bad in [
+        format!("{uri}?x"),
+        format!("{uri}/.."),
+        uri.replace(".mp4", ".jpg"),
+        uri.replace("/media/", "/art/"),
+    ] {
+        assert_eq!(match_media_request("GET", &bad), None, "{bad}");
+    }
+    assert_eq!(match_media_request("HEAD", &uri), None);
+
+    // The next header drops this one, and a late download of it stores nothing.
+    let second = memory.begin_motion();
+    assert!(!memory.motion_wanted(first) && memory.motion_wanted(second));
+    assert_eq!(sources.clip(&key), None);
+    assert_eq!(sources.bytes(&still_key, kind), None);
+    assert_eq!(memory.put_motion_clip(first, vec![3]), None);
+    assert_eq!(memory.put_motion_still(first, ArtKind::Jpeg, vec![3]), None);
+
+    // An account reset drops it too.
+    memory.put_motion_clip(second, vec![4]).expect("held");
+    memory.clear_thumbs();
+    assert!(!memory.motion_wanted(second));
+}
+
+#[test]
+fn a_clip_is_served_whole_or_one_range_at_a_time() {
+    let clip: Vec<u8> = (0..10).collect();
+    let whole = serve_clip(&clip, None);
+    assert_eq!(
+        (whole.status, whole.range, whole.bytes),
+        (200, None, clip.clone())
+    );
+    for (asked, range, bytes) in [
+        ("bytes=0-", "bytes 0-9/10", &clip[..]),
+        ("bytes=2-4", "bytes 2-4/10", &clip[2..=4]),
+        ("bytes=8-99", "bytes 8-9/10", &clip[8..]),
+        ("bytes=-3", "bytes 7-9/10", &clip[7..]),
+    ] {
+        let part = serve_clip(&clip, Some(asked));
+        assert_eq!(part.status, 206, "{asked}");
+        assert_eq!(part.range.as_deref(), Some(range), "{asked}");
+        assert_eq!(part.bytes, bytes, "{asked}");
+    }
+    for asked in [
+        "bytes=10-",
+        "bytes=5-2",
+        "bytes=-0",
+        "bytes=0-1,4-5",
+        "items=0-1",
+        "bytes=a-",
+    ] {
+        let refused = serve_clip(&clip, Some(asked));
+        assert_eq!(
+            (refused.status, refused.range.as_deref()),
+            (416, Some("bytes */10")),
+            "{asked}"
+        );
+        assert!(refused.bytes.is_empty());
+    }
+    let long = vec![7; MAX_RANGE_BYTES + 5];
+    assert_eq!(
+        serve_clip(&long, Some("bytes=0-")).bytes.len(),
+        MAX_RANGE_BYTES
+    );
 }

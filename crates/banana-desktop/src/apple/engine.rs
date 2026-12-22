@@ -22,7 +22,7 @@ use super::token::EXPIRY_WARNING;
 use banana_apple::machine::{RESUME_MAX_AGE, Status};
 use banana_apple::protocol::{
     AuthReason, AuthState, AuthStatus, Command as HelperCommand, ErrorCode, Event, NowPlaying,
-    Playback, Received, RestoreTarget,
+    Playback, Received, RestoreTarget, TokenOrigin,
 };
 use banana_apple::supervisor::{CommandError, Commander, DropReason, Notice};
 use banana_core::ids::{EntryId, TrackIdentity};
@@ -44,6 +44,8 @@ pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
 /// How long after a refused pause the engine sends it again, and how often at most.
 pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
+/// How long after a refused song load the engine sends it again. The commands ahead of it have mostly settled by then.
+pub(crate) const LOAD_RETRY: Duration = Duration::from_millis(250);
 /// How long a first or restored play may stay pending before the engine gives up and reports it paused. Long enough for a
 /// cold MusicKit start, short enough that the page never shows Starting for ever.
 pub(crate) const START_DEADLINE: Duration = Duration::from_secs(30);
@@ -53,6 +55,9 @@ pub(crate) const LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
 /// A sign-in that MusicKit has not settled by now ends with a fresh card status, so the button never waits for ever. Long
 /// enough for an Apple ID sign-in with a second factor.
 pub(crate) const AUTHORIZE_DEADLINE: Duration = Duration::from_secs(5 * 60);
+/// How long a Sign in waits for the helper it started. Long enough for one slow start (45 s until it is ready, 20 s to
+/// configure), short enough that Apple's window never opens long after the click.
+pub(crate) const START_SIGN_IN_DEADLINE: Duration = Duration::from_secs(90);
 
 /// Where the catalog check of an upcoming item stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +68,14 @@ enum Lookup {
     Failed { tries: u8, retry_at: Duration },
     /// Answered, or out of tries.
     Done,
+}
+
+/// When a song the helper never got is sent again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reload {
+    At(Duration),
+    /// The helper is starting or restarting: once it is ready.
+    WhenReady,
 }
 
 /// Transport commands remembered for matching a refusal to its command.
@@ -119,6 +132,8 @@ struct Current {
     /// `Started` was reported: playback actually reached Playing for this occurrence.
     started: bool,
     ended: bool,
+    /// Started again after its end, and not reported Playing since: an end reported now is still the old one.
+    replaying: bool,
     position_ms: u32,
 }
 
@@ -155,6 +170,9 @@ pub(crate) struct AppleEngine {
     restarted_reported: bool,
     /// Transport commands sent, newest last, to tell which one a refusal is about.
     sent: std::collections::VecDeque<(u32, Sent)>,
+    /// The ids of the commands that loaded the current item, and when it is loaded again after one of them was refused.
+    load_ids: Vec<u32>,
+    reload: Option<Reload>,
     /// A refused pause is sent again at this time; and how many times it was sent again since the user paused.
     pause_retry_at: Option<Duration>,
     pause_retries: u8,
@@ -163,6 +181,11 @@ pub(crate) struct AppleEngine {
     token_expiring: bool,
     /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
     signing_in: Option<(u32, Duration)>,
+    /// A sign out the helper has not answered yet.
+    signing_out: sign_out::SignOut,
+    /// The helper was started for a Sign in, which goes out once the helper says that nobody is signed in, but not after
+    /// this deadline.
+    sign_in_waits: Option<Duration>,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -270,8 +293,13 @@ impl AppleEngine {
             PlayerCommand::Seek { position_ms } => {
                 if let Some(current) = &mut self.current {
                     current.position_ms = position_ms;
-                    current.ended = false;
+                    let again = std::mem::take(&mut current.ended);
+                    current.replaying |= again;
                     self.seek_settle = Some((position_ms, now + SEEK_SETTLE));
+                    if again {
+                        // The end moved the restore target on to the next item, but it is this one that plays.
+                        self.feed_target(helper);
+                    }
                     if self
                         .last_seek
                         .is_some_and(|at| now.saturating_sub(at) < SEEK_SPACING)
@@ -324,6 +352,10 @@ impl AppleEngine {
             self.send_seek(now, position_ms, helper, &mut out);
         }
         self.send_lookups(now, &mut out);
+        self.retry_sign_out(now, helper, &mut out);
+        if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
+            self.send_load(now, helper, &mut out);
+        }
         if self.pause_retry_at.is_some_and(|at| now >= at) {
             self.pause_retry_at = None;
             if !self.want_playing
@@ -351,6 +383,7 @@ impl AppleEngine {
         {
             self.want_playing = false;
             self.pending_since = None;
+            self.reload = None;
             if let Some(current) = &mut self.current {
                 current.started = false;
             }
@@ -362,8 +395,10 @@ impl AppleEngine {
             })));
         }
         self.check_token(now, &mut out);
+        self.end_late_sign_in(now, &mut out);
         // A sign-in that MusicKit never settled ends here; a late answer to it is only a state report.
-        if self.signing_in.is_some_and(|(_, deadline)| now >= deadline) {
+        let held_expired = self.held_sign_in_expired(now);
+        if held_expired || self.signing_in.is_some_and(|(_, deadline)| now >= deadline) {
             self.signing_in = None;
             out.push(EngineOut::Log("apple sign in timed out"));
             out.push(self.sign_in_ended(Some(AppleReason::SignInFailed)));
@@ -381,11 +416,69 @@ impl AppleEngine {
         let mut out = Vec::new();
         // One attempt at a time: a second Sign in while one is under way opens no second sign-in window, and still gets a
         // fresh status. One past its deadline is over, even before the tick has ended it.
-        if self.signing_in.is_some_and(|(_, deadline)| now < deadline) {
+        if self.signing_in.is_some_and(|(_, deadline)| now < deadline) || self.holds_sign_in(now) {
             out.push(EngineOut::Log("apple sign in already under way"));
             out.push(EngineOut::Event(self.status_event()));
             return out;
         }
+        if !self.hold_sign_in(now, helper, &mut out) {
+            self.send_authorize(now, helper, &mut out);
+        }
+        out
+    }
+
+    /// The helper starts because the listener pressed Sign in.
+    pub(crate) fn sign_in_when_ready(&mut self, now: Duration) {
+        self.sign_in_waits = Some(now + START_SIGN_IN_DEADLINE);
+    }
+
+    /// Drops a Sign in that waited too long for the helper. The card then offers Sign in again once the helper is ready.
+    fn end_late_sign_in(&mut self, now: Duration, out: &mut Vec<EngineOut>) {
+        if self.sign_in_waits.is_some_and(|deadline| now >= deadline) {
+            self.sign_in_waits = None;
+            out.push(EngineOut::Log(
+                "apple sign in waited too long for the player",
+            ));
+            out.push(EngineOut::Event(self.status_event()));
+        }
+    }
+
+    /// The helper's word on the account, once it gave one.
+    pub(crate) fn signed_in(&self) -> Option<bool> {
+        self.signed_in
+    }
+
+    fn send_waiting_sign_in(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        if self.sign_in_waits.is_none()
+            || self.owes_sign_out()
+            || self.status != Some(Status::Ready)
+        {
+            return;
+        }
+        let Some(signed_in) = self.signed_in else {
+            return;
+        };
+        self.sign_in_waits = None;
+        // A sign-in kept from an earlier run needs no window.
+        if !signed_in {
+            self.send_authorize(now, helper, out);
+            if self.signing_in.is_some() {
+                out.push(EngineOut::Event(AppleEvent::SigningIn));
+            }
+        }
+    }
+
+    fn send_authorize(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
         match helper.send(&HelperCommand::Authorize) {
             Ok(id) => self.signing_in = Some((id, now + AUTHORIZE_DEADLINE)),
             Err(_) => {
@@ -394,7 +487,6 @@ impl AppleEngine {
                 out.push(EngineOut::Event(self.status_event()));
             }
         }
-        out
     }
 
     fn signing_in_id(&self) -> Option<u32> {
@@ -426,6 +518,14 @@ impl AppleEngine {
             self.push_card_status(&mut out);
         }
         out
+    }
+
+    /// The helper uses the web player's token, which it renews by itself: no expiry to warn about.
+    fn web_token(&mut self, out: &mut Vec<EngineOut>) {
+        self.token_warn_at = None;
+        if std::mem::replace(&mut self.token_expiring, false) {
+            self.push_card_status(out);
+        }
     }
 
     /// Turns the token warning on once its time came, with a fresh card status when it shows one.
@@ -483,13 +583,19 @@ impl AppleEngine {
     }
 
     /// A lookup could not be answered (the storefront or the song read failed). Each item may be asked again later, up to
-    /// [`LOOKUP_TRIES`] times in all.
+    /// [`LOOKUP_TRIES`] times in all. A try that met a restarting helper does not count: Apple was never asked.
     pub(crate) fn lookup_failed(&mut self, now: Duration, entries: &[EntryId]) {
+        let restarting = self.status == Some(Status::Recovering);
         for (entry, state) in &mut self.lookups {
             if let Lookup::Pending { tries } = *state
                 && entries.contains(entry)
             {
-                *state = if tries >= LOOKUP_TRIES {
+                *state = if restarting {
+                    Lookup::Failed {
+                        tries: tries.saturating_sub(1),
+                        retry_at: now + LOOKUP_BACKOFF,
+                    }
+                } else if tries >= LOOKUP_TRIES {
                     Lookup::Done
                 } else {
                     Lookup::Failed {
@@ -537,14 +643,25 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
     ) -> Vec<EngineOut> {
         let mut out = Vec::new();
+        // Before the notice: the one that makes the helper ready may arrive ahead of the next tick.
+        self.end_late_sign_in(now, &mut out);
         match notice {
-            Notice::Status(status) => self.on_status(now, status, &mut out),
+            Notice::Status(status) => {
+                if status == Status::Ready && self.owes_sign_out() {
+                    // The card must not offer the account that is about to be signed out, and nothing is loaded for it first.
+                    self.signed_in = Some(false);
+                    self.send_sign_out(helper, &mut out);
+                }
+                self.on_status(now, status, helper, &mut out);
+                self.send_waiting_sign_in(now, helper, &mut out);
+            }
             // The authorize never reached the helper: the attempt ends here.
             Notice::Dropped { id, .. } if self.signing_in_id() == Some(id) => {
                 self.signing_in = None;
                 out.push(EngineOut::Log("apple sign in dropped"));
                 out.push(self.sign_in_ended(None));
             }
+            Notice::Dropped { id, reason } if self.sign_out_dropped(now, id, reason) => {}
             Notice::Dropped { id, reason } => self.on_dropped(now, id, reason, helper, &mut out),
             // The helper answered the authorize with an error.
             Notice::Event(Received {
@@ -557,14 +674,20 @@ impl AppleEngine {
             Notice::Event(Received {
                 event: Event::AuthStatus(auth),
                 reply_to,
-            }) => self.on_auth(&auth, reply_to, &mut out),
+            }) => {
+                self.on_auth(&auth, reply_to, &mut out);
+                self.send_held_sign_in(now, helper, &mut out);
+                self.send_waiting_sign_in(now, helper, &mut out);
+            }
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
+            Notice::RestartSoon => {}
         }
         out
     }
 
-    /// A transport command the helper never got. The page hears about it calmly; a refused play shows the item paused,
-    /// since nothing plays; a refused pause is sent again a few times while the helper runs, so the music does stop.
+    /// A transport command the helper never got. A song that was never loaded is loaded again, since the helper still has the
+    /// one before it. Of anything else the page hears calmly; a refused play shows the item paused, since nothing plays; a
+    /// refused pause is sent again a few times while the helper runs, so the music does stop.
     fn on_dropped(
         &mut self,
         now: Duration,
@@ -582,6 +705,14 @@ impl AppleEngine {
             return;
         };
         let (_, kind) = self.sent.remove(index).unwrap_or((id, Sent::Other));
+        if self.load_ids.contains(&id) && self.current.as_ref().is_some_and(|c| !c.accepted) {
+            self.reload = Some(if reason == DropReason::NotReady {
+                Reload::WhenReady
+            } else {
+                Reload::At(now + LOAD_RETRY)
+            });
+            return;
+        }
         out.push(EngineOut::Event(AppleEvent::CommandFailed {
             busy: reason == DropReason::Busy,
         }));
@@ -613,13 +744,13 @@ impl AppleEngine {
         }
     }
 
-    /// Sends a command to the helper and remembers transport commands by id.
+    /// Sends a command to the helper and remembers transport commands by id, which it returns.
     fn send_command(
         &mut self,
         command: &HelperCommand,
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
-    ) {
+    ) -> Option<u32> {
         match helper.send(command) {
             Ok(id) => {
                 let kind = match command {
@@ -631,8 +762,12 @@ impl AppleEngine {
                     self.sent.pop_front();
                 }
                 self.sent.push_back((id, kind));
+                Some(id)
             }
-            Err(_) => out.push(EngineOut::Log("apple command not sent: supervisor stopped")),
+            Err(_) => {
+                out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
+                None
+            }
         }
     }
 
@@ -683,30 +818,44 @@ impl AppleEngine {
             (window.position_ms > 0).then_some((window.position_ms, now + SEEK_SETTLE));
         self.current = Some(Current {
             entry: slot.entry,
-            id: id.clone(),
+            id,
             rev: window.rev,
             accepted: false,
             started: false,
             ended: false,
+            replaying: false,
             position_ms: window.position_ms,
         });
         self.pending_since = window.playing.then_some(now);
-        // The target first: a restart from here on restores this item, never the supervisor's mirror.
-        self.feed_target(helper);
+        self.send_load(now, helper, out);
+    }
+
+    /// Sends the current item to the helper, at its position and with the play state the core wants now.
+    fn send_load(&mut self, now: Duration, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
+        self.reload = None;
+        // A refusal of the load before this one says nothing any more.
+        let old = std::mem::take(&mut self.load_ids);
+        self.sent.retain(|(id, _)| !old.contains(id));
+        let Some(current) = &self.current else {
+            return;
+        };
         let mut commands = vec![HelperCommand::SetQueue {
-            ids: vec![id],
+            ids: vec![current.id.clone()],
             start_index: None,
         }];
-        if window.position_ms > 0 {
+        if current.position_ms > 0 {
             commands.push(HelperCommand::Seek {
-                seconds: seconds(window.position_ms),
+                seconds: seconds(current.position_ms),
             });
         }
-        if window.playing {
+        if self.want_playing {
             commands.push(HelperCommand::Play);
         }
+        // The target first: a restart from here on restores this item, never the supervisor's mirror.
+        self.feed_target(helper);
         for command in &commands {
-            self.send_command(command, helper, out);
+            let id = self.send_command(command, helper, out);
+            self.load_ids.extend(id);
         }
         self.last_transport = Some(now);
         self.reported = None;
@@ -725,6 +874,7 @@ impl AppleEngine {
         }
         self.feed_target(helper);
         self.current = None;
+        self.reload = None;
     }
 
     fn transport(
@@ -777,7 +927,13 @@ impl AppleEngine {
         let _ = helper.set_restore_target(Some(target));
     }
 
-    fn on_status(&mut self, now: Duration, status: Status, out: &mut Vec<EngineOut>) {
+    fn on_status(
+        &mut self,
+        now: Duration,
+        status: Status,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
         let previous = self.status.replace(status);
         if previous != Some(status) {
             // Any helper page or process starts at MusicKit's own volume and needs a fresh start confirmation; never let
@@ -792,6 +948,7 @@ impl AppleEngine {
         // A sign-in attempt does not outlive the helper; the status below is its fresh end.
         if status != Status::Ready {
             self.signing_in = None;
+            self.end_held_sign_in();
         }
         match status {
             Status::Recovering => {
@@ -823,8 +980,17 @@ impl AppleEngine {
                         self.pending_since = Some(now);
                     }
                 }
+                // The supervisor's restore brings the song back, but plays only what played before the loss.
+                if self.reload.is_some() {
+                    self.send_load(now, helper, out);
+                }
             }
-            Status::Unavailable(_) => self.report_restarted(out),
+            Status::Unavailable(_) => {
+                self.sign_in_waits = None;
+                self.report_restarted(out);
+            }
+            // The card offers Retry. A sign-in window must not open by itself long after the click.
+            Status::CdmUnavailable(_) => self.sign_in_waits = None,
             _ => {}
         }
         out.push(EngineOut::Event(self.status_event()));
@@ -885,6 +1051,9 @@ impl AppleEngine {
 
     /// The helper's sign-in state. `reply_to` names the authorize a final state answers, when it answers one.
     fn on_auth(&mut self, auth: &AuthStatus, reply_to: Option<u32>, out: &mut Vec<EngineOut>) {
+        if self.auth_during_sign_out(auth, reply_to, out) {
+            return;
+        }
         // MusicKit's authorization state. `Failed` is the outcome of one authorize, not a state: a late one, after a newer
         // sign-in worked, must never sign the account out and wipe the queue (Sol 55a294c).
         let signed_in = match auth.state {
@@ -923,7 +1092,8 @@ impl AppleEngine {
                 (_, None) => None,
             };
             out.push(self.sign_in_ended(failure));
-        } else if changed {
+        } else if changed && !(self.sign_in_waits.is_some() && signed_in == Some(false)) {
+            // A Sign in that waited for this answer goes out now, so the card does not offer another.
             out.push(EngineOut::Event(self.status_event()));
         }
     }
@@ -961,6 +1131,11 @@ impl AppleEngine {
             }
             Event::NowPlaying(NowPlaying::Cleared) => {}
             Event::State(state) => {
+                if state.playback == Playback::Playing
+                    && let Some(current) = &mut self.current
+                {
+                    current.replaying = false;
+                }
                 let before = self.reported.replace(state.playback);
                 self.reported_volume = Some(state.volume);
                 self.on_playback(now, before, state.playback, helper, out);
@@ -994,7 +1169,16 @@ impl AppleEngine {
                 self.reported_volume = None;
                 self.requested_volume = None;
             }
-            Event::Queue(_) | Event::ApiResult(_) => {}
+            Event::Token(token) => match token.origin {
+                TokenOrigin::Web => {
+                    self.web_token(out);
+                    out.push(EngineOut::Log("apple token: web player"));
+                }
+                TokenOrigin::Stored => {
+                    out.push(EngineOut::Log("apple token: stored, no web player token"));
+                }
+            },
+            Event::Queue(_) | Event::ApiResult(_) | Event::SignInWindow(_) => {}
         }
     }
 
@@ -1037,7 +1221,7 @@ impl AppleEngine {
                 (
                     current.entry,
                     current.position_ms,
-                    current.ended,
+                    current.ended || current.replaying,
                     current.started,
                 )
             })
@@ -1168,10 +1352,19 @@ impl AppleEngine {
             ErrorCode::QueueNotLoaded => {
                 out.push(EngineOut::Log("apple play refused: queue not loaded"));
             }
+            ErrorCode::NoToken => {
+                out.push(EngineOut::Log(
+                    "apple token: none from the web player, none stored",
+                ));
+            }
+            ErrorCode::TokenRejected => {
+                out.push(EngineOut::Log("apple token: refused by Apple, renewing"));
+            }
             _ => out.push(EngineOut::Log("apple helper error")),
         }
     }
 }
 
+mod sign_out;
 #[cfg(test)]
 mod tests;

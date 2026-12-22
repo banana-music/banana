@@ -144,7 +144,7 @@ test('Apple search hearts use Banana-owned local likes, update duplicate rows an
   const row = fakeRow(id);
   const inRow = { closest(sel) { return sel === 'button' ? inRow : sel === '.tt tbody tr' ? row : null; } };
   fire('dblclick', { target: inRow });
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'heart clicks never play or open rows');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'heart clicks never play or open rows');
  } finally { document.querySelectorAll = realQ; }
  assert.ok(selectors.some(x => x.includes('.heart[data-like-key="apple:8001"]')));
  assert.equal(hearts[0].attrs['aria-pressed'], 'true');
@@ -375,6 +375,16 @@ function searchFixture(appleId) {
  };
 }
 
+test('the top result links the artist outside the play button and keeps the year separate', () => {
+ resetDemo();
+ const data = searchFixture('apple:9101');
+ data.songs[0].year = '2019';
+ const card = resultsHtml('harbor', data, 4).split('class="findCard findTop song"')[1].split('</section>')[0];
+ assert.ok(card.includes('<span class="artistYear"> · 2019</span>'));
+ assert.match(card, /class="findOpen">[\s\S]*?Harbor<\/strong>\s*<\/button><span class="findMeta">/);
+ assert.ok(card.includes('<button class="textlink" data-act="go" data-route="artist" data-id="ar.north-hall" aria-label="North Hall, This PC artist page">North Hall</button>'));
+});
+
 test('redesigned search song rows and top song card show hearts and open working menus', () => {
  resetDemo();
  for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
@@ -413,7 +423,7 @@ test('redesigned search song rows and top song card show hearts and open working
   env.take();
   fire('click', { target: appleHeart });
   assert.equal(store.appleLikes['9101'].title, 'Harbor Nights');
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'the search heart click never starts playback');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'the search heart click never starts playback');
   assert.ok(twoHearts.every(h => h.attrs['aria-pressed'] === 'true'));
   assert.ok(twoHearts.every(h => h.cls.has('pop')));
  } finally { document.querySelectorAll = realQ; }
@@ -470,7 +480,7 @@ test('redesigned search playlist, album and artist cards open working menus with
   items = menu.innerHTML;
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(items.includes('>' + label + '<'), label);
   assert.doesNotMatch(items, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
-  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(assertMenuIcons(items, 'search Apple album card'), ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   menu._onPick('open');
   assert.equal(router.route.name, 'appleList');
   assert.equal(router.route.view, 'albumTracks');
@@ -716,7 +726,7 @@ test('visible More buttons render on song rows, Up next rows and cards, then ope
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'overflow song menu'), songMenuItems('d101', { playable: true }).filter(x => x !== '-' && !x.heading).map(x => x.id));
-  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'opening the overflow menu does not play the row');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList'), [], 'opening the overflow menu does not play the row');
   // Clicking the same button again dismisses and focuses the button.
   fire('click', { target: btn });
   assert.equal(menu.hidden, true);
@@ -803,7 +813,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
    assert.equal(menu.hidden, false);
    assert.equal(expanded, 'true');
    assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove']);
-   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
+   assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
    fire('keydown', { target: upBtn, key: 'Escape' });
    assert.equal(menu.hidden, true);
    assert.equal(expanded, 'false');
@@ -832,7 +842,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   };
   assert.equal(browseAct('appleMore', songMore), true);
   assert.equal(menu.hidden, false);
-  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'applePl', 'appleSave', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
   closeMenu();
   // Apple album card: right-click and the visible More button both offer Play, Shuffle, Add to queue and Open.
   const item = { kind: 'card', ref: ref('album', 'alctx'), title: 'Context Album', subtitle: 'Context Artist', genre: 'Rock', trackCount: 8, catalogId: 'ctxalbum' };
@@ -853,7 +863,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(target.from, 'card');
   assert.equal(openContextMenuFor(card, { x: 100, y: 140 }), true);
   let ids = assertMenuIcons(menu.innerHTML, 'Apple album card');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
   assert.doesNotMatch(menu.innerHTML, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
   menu._onPick('open');
@@ -869,7 +879,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(menu.hidden, false);
   assert.equal(expanded, 'true');
   ids = assertMenuIcons(menu.innerHTML, 'Apple album card More');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'open', 'appleSave', 'appleFav']);
   closeMenu();
   // Apple album detail header shares Play, Shuffle and Add to queue and omits Open because the album is on screen.
   const headerMore = { dataset: { ai: appleReg({ collection: ref('album', 'alctx'), title: 'Context Album', sub: 'Context Artist', genre: 'Rock', trackCount: null }) } };
@@ -883,7 +893,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(headTarget.from, 'collection');
   assert.equal(openAppleAlbumContextMenu(headTarget, { x: 80, y: 90 }), true);
   ids = assertMenuIcons(menu.innerHTML, 'Apple album header');
-  assert.deepEqual(ids, ['play', 'shuffle', 'queue']);
+  assert.deepEqual(ids, ['play', 'shuffle', 'queue', 'appleSave', 'appleFav']);
   // Apple artist card has a real Open action and no dead play/queue/save items.
   const artistBtn = { dataset: { act: 'go', route: 'appleArtist', id: 'ctxartist' } };
   const artistCard = {
@@ -986,4 +996,65 @@ test('artist top songs, Apple artist circles and Home playlist cards show More a
   onBridge({ op: 'appleStatus', payload: { state: 'signedOut' } });
   closeMenu();
  }
+});
+
+test('mouse Back and Forward leave the page alone behind a dialog', () => {
+ resetDemo();
+ router.go({ name: 'library' }, { focus: false });
+ const query = document.querySelector;
+ let open = true;
+ // The stand-in page finds an element for any selector, so whether a dialog is open is answered here.
+ document.querySelector = s => s === 'dialog[open]' ? (open ? {} : null) : query(s);
+ try {
+  assert.equal(fire('mouseup', { button: 3 }).prevented, true);
+  assert.equal(router.route.name, 'library', 'Back is held while a dialog is open');
+  open = false;
+  fire('mouseup', { button: 3 });
+  assert.equal(router.route.name, 'home', 'Back works again once it is closed');
+  fire('mouseup', { button: 4 });
+  assert.equal(router.route.name, 'library');
+ } finally { document.querySelector = query; }
+});
+
+test('pages made from the library say it is loading until it arrives', async () => {
+ const { renderView } = await import('../../ui/js/views/index.js');
+ resetDemo();
+ loadLibrary({ loading: true, local: true, artists: [], albums: [], songs: [], playlists: [] });
+ try {
+  for (const name of ['home', 'library', 'liked']) {
+   setRoute({ name }); renderView();
+   assert.match(env.el('#view').innerHTML, /Loading your library/, name);
+  }
+  // The host refusing the first request ends the wait with a plain message.
+  const { requestLibrary, onBridge, LIB } = await import('../../ui/js/host.js');
+  Object.assign(LIB, { got: false, left: 1, at: -Infinity });
+  requestLibrary();
+  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
+  assert.match(env.el('#view').innerHTML, /could not load your library/);
+ } finally { resetDemo(); }
+ renderView();
+ assert.doesNotMatch(env.el('#view').innerHTML, /Loading your library/);
+});
+
+test('right click on the playing song in the play bar, Now playing or full screen opens its song menu', () => {
+ resetDemo();
+ const before = S.cur;
+ S.cur = { key: 'k', song: 'd101' };
+ for (const part of ['#barNow .barcover', '#barNow .tl', '#sideCover', '#np .nptitle', '#fs .fs-art']) {
+  const el = { closest: sel => sel.split(', ').includes(part) ? el : null, getBoundingClientRect: () => ({ left: 10, top: 10, right: 50, bottom: 50, width: 40, height: 40 }), focus() {} };
+  closeMenu();
+  assert.equal(openContextMenuFor(el, { x: 20, y: 20 }), true, part);
+  assert.match(menu.innerHTML, /data-mi="queue"/, part);
+ }
+ closeMenu();
+ S.cur = before;
+});
+
+test('going to a page closes full screen, so the page is not left hidden behind it', async () => {
+ resetDemo();
+ const fs = await import('../../ui/js/player/fullscreen.js');
+ fs.openFullscreen();
+ assert.equal(fs.fsOpen(), true);
+ router.go({ name: 'album', id: 'al.shoreline' });
+ assert.equal(fs.fsOpen(), false);
 });

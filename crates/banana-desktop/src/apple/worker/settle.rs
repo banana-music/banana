@@ -16,6 +16,10 @@ pub(super) enum Waiting {
     ArtistExtras(u32, Instant, Box<AppleArtist>, Pending<AppleArtist>, bool),
     /// One read of the active Similar artists mix: extras first, then the seed artist's songs, then each similar artist's.
     Mix(MixPhase, Pending<AppleArtist>),
+    /// A change sent to Apple, for the request with this id.
+    Write(u32, Write, Pending<()>),
+    /// The look at whether Apple made a change whose answer never came.
+    WriteCheck(u32, WriteCheck),
     /// Songs asked for with their artists, to name the artist of search results and browse rows. Holds the ids asked,
     /// so a failed lookup can be asked again later.
     Artists(Vec<CatalogId>, Pending<SongList>),
@@ -83,7 +87,7 @@ impl<P: HelperPort> Worker<P> {
                         })
                         .collect();
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                     self.request_artist_refs(&list.songs);
                 }
@@ -138,6 +142,10 @@ impl<P: HelperPort> Worker<P> {
                 }
             }
             Waiting::Mix(phase, pending) => self.settle_mix(phase, pending, out),
+            Waiting::Write(request, write, pending) => {
+                self.settle_write(request, write, pending, out);
+            }
+            Waiting::WriteCheck(request, check) => self.settle_write_check(request, check, out),
             Waiting::ArtistExtras(request, deadline, core, pending, plain) => {
                 match pending.try_result() {
                     // Out of time: the core page goes now, and a late answer of the optional read has no one waiting for it.
@@ -161,13 +169,17 @@ impl<P: HelperPort> Worker<P> {
                         if extras.logo.is_some() {
                             page.logo = extras.logo;
                         }
+                        if extras.motion.is_some() {
+                            page.motion = extras.motion;
+                        }
                         page.similar = extras.similar;
                         page.settle_latest_art();
                         self.emit_artist_page(request, page, out);
                     }
                     // The optional views are only extras: the page opens without them. If Apple refused the editorial
                     // artwork extension, retry the same extras once without it so only the banner and wordmark are lost,
-                    // never the latest release or the similar artists.
+                    // never the latest release or the similar artists. MusicKit reports Apple's HTTP 400 for that extension
+                    // as a bare failed read with no status, so a plain `Failed` counts as a refusal too.
                     Some(Err(error)) => {
                         out.push(WorkerOut::Log(format!(
                             "apple artist extras failed: {}",
@@ -176,7 +188,10 @@ impl<P: HelperPort> Worker<P> {
                         if !plain
                             && matches!(
                                 error,
-                                CatalogError::Forbidden | CatalogError::InvalidRequest
+                                CatalogError::Forbidden
+                                    | CatalogError::InvalidRequest
+                                    | CatalogError::Failed
+                                    | CatalogError::Status(_)
                             )
                             && Instant::now() < deadline
                         {
@@ -194,7 +209,7 @@ impl<P: HelperPort> Worker<P> {
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                 }
                 Some(Err(error)) => {
@@ -244,7 +259,7 @@ impl<P: HelperPort> Worker<P> {
                         list.songs.into_iter().map(|song| song.track).collect(),
                     )));
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                     self.artist_links_for(unnamed, out);
                     for (entry, id) in items {

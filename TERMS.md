@@ -1,0 +1,59 @@
+# Banana Terms of Service
+
+Last updated: December 22, 2026
+
+Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover the Banana app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
+
+## What Banana is
+
+Banana is early software under active development. Some features are unfinished, may change, may stop working or may be switched off. Banana is provided free of charge. Banana itself has no paid tier.
+
+Banana's code is licensed under the Apache License, Version 2.0, in the [LICENSE](LICENSE) file. That license governs your rights to use, copy, modify and share the code. These terms cover your use of the app and do not limit any rights the license gives you. If these terms conflict with the Apache-2.0 license about the code, the license wins.
+
+## Your accounts and other services
+
+Some features connect to music services or other tools. You need your own accounts and subscriptions where a service requires them. Your use of those services is governed by their own terms and privacy policies, not these terms. You are responsible for any fees, account limits or restrictions they set.
+
+Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
+
+## Your files and content
+
+You are responsible for the music files and other content you use with Banana, and for having the right to use them. Banana only reads your music files. It does not give you any rights to music, cover art or other content you did not already have.
+
+You agree not to use Banana to break the law or to interfere with a service or another person's use of a service.
+
+## Add-ons
+
+Add-ons are optional. Banana can list and install two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Their listings say SoundCloud is used at your own risk and Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
+
+You can also copy other add-ons into Banana's add-ons folder. Banana does not install or vouch for those add-ons. Only use add-ons you trust. Add-ons may stop working if a service changes its rules or technology, and your use of an add-on and its service must follow that service's terms.
+
+## No affiliation
+
+Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud or Discord. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
+
+## No warranty
+
+Banana is provided "as is" and "as available", without warranties of any kind, whether express or implied. This includes implied warranties of merchantability, fitness for a particular purpose and non-infringement. The Apache-2.0 license also disclaims warranties. To the extent the law allows, the people who make Banana do not promise that it will be error free, uninterrupted, secure or suitable for your needs.
+
+## Limitation of liability
+
+To the extent permitted by law, the contributors and maintainers of Banana are not liable for any damages, including direct, indirect, special, incidental or consequential damages, arising from your use of or inability to use Banana or any add-on.
+
+Nothing in these terms limits liability that cannot be limited by applicable law, or limits your rights under that law.
+
+## Governing law
+
+These terms are governed by the laws of Brazil. If you live elsewhere, you also keep any consumer rights that the law where you live gives you and that cannot be waived.
+
+## Changes to Banana and these terms
+
+Banana is early software, so the app and these terms may change. Until Banana's first public release, a change to these terms is posted in this file together with the version of the code that makes it, and takes effect then. From the first public release on, material changes to these terms will be posted in this repository at least 30 days before they take effect. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
+
+## Contact
+
+Send bug reports and other public questions to the Banana GitHub Issues page: [https://github.com/banana-music/banana/issues](https://github.com/banana-music/banana/issues)
+
+Issues are public. Do not post private information, account details or sensitive personal data there.
+
+For privacy requests, email nate@insxnsive.works or insxnsive@proton.me.

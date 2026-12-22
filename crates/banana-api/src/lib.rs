@@ -1,7 +1,9 @@
 //! banana-api: Apple catalog and library client traits, MockAppleCatalog, library loader.
 
+pub mod covers;
 mod editorial;
 mod loader;
+pub mod lrclib;
 mod mock;
 mod storefront;
 

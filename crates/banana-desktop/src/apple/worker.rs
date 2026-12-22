@@ -22,7 +22,7 @@
 //!
 //! This file keeps the messages, the limits and policies, the [`Worker`] state and its request and poll loop. The rest
 //! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
-//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), browse (`browse`, `browse_jobs`, `browse_pages`,
+//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), browse (`browse`, `browse_jobs`, `browse_pages`,
 //! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
 //! (`settle`).
 
@@ -38,8 +38,8 @@ use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, MemoryArt, SMALL_COVER_SUFFIX};
 use banana_api::apple_json::{
     self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack, GenresPage,
-    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
-    RecommendationsPage, SearchPage, SongList, TrackPage,
+    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylist, LibraryPlaylistsPage, LibrarySong,
+    LibrarySongsPage, RecommendationsPage, SearchPage, SongList, TrackPage,
 };
 
 use banana_apple::art::{
@@ -56,12 +56,12 @@ use banana_host::{AppleAccount, AppleEvent, AppleRequest, QueueArtPlace, QueueAr
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard,
     AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
-    AppleBrowseSongRow, AppleBrowseView, AppleMixFailure, AppleRowAvailability, AppleSimilarArtist,
-    AppleSongYear, ArtPage, ArtRecord, ArtSlot, ArtStatus, ArtTokenText, ArtVisibility,
-    ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
-    MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS, MAX_APPLE_SEARCH_SHELF_ITEMS,
-    MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding, ResourceKind, ResourceNamespace,
-    ResourceProvider, ResourceRef,
+    AppleBrowseSongRow, AppleBrowseView, AppleFavoriteResult, AppleMixFailure,
+    AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtPage, ArtRecord, ArtSlot,
+    ArtStatus, ArtTokenText, ArtVisibility, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
+    MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS,
+    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding,
+    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -78,16 +78,20 @@ mod browse_state;
 mod helper;
 mod hires;
 mod mix;
+mod motion;
 mod page_art;
 mod playlist_counts;
+mod playlist_order;
 mod queue_art;
+mod refresh;
 mod settle;
 mod storefront;
+mod writes;
 
 pub(crate) use self::art::ArtPipe;
 use self::{
     art::*, artist::*, artist_play::*, browse_state::*, mix::*, page_art::*, playlist_counts::*,
-    queue_art::*, settle::*, storefront::*,
+    playlist_order::*, queue_art::*, settle::*, storefront::*, writes::*,
 };
 
 /// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
@@ -102,10 +106,10 @@ pub(crate) const MAX_BACKGROUND_ART_QUEUE: usize = 320;
 const ART_FAIR_TURN: u32 = 4;
 /// The side of a cover, in pixels. The same as the player's now playing art, so one download serves both.
 const THUMB_EDGE: u16 = 300;
-/// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a wide JPEG banner for the
-/// header band and a transparent PNG wordmark whose width fits the heading. Templates that cannot supply those
+/// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a JPEG banner that fills
+/// the artist header and a transparent PNG wordmark whose width fits the heading. Templates that cannot supply those
 /// renditions safely are left to the plain avatar and visible name fallback.
-const EDITORIAL_BANNER_BOX: (u16, u16) = (1200, 420);
+const EDITORIAL_BANNER_BOX: (u16, u16) = (2400, 1350);
 const EDITORIAL_LOGO_BOX: (u16, u16) = (800, 240);
 /// The largest cover kept for search rows, artist pages and browse pages. Playback art has its own larger limit.
 pub(crate) const COVER_MAX_BYTES: u64 = 256 * 1024;
@@ -114,6 +118,8 @@ pub(crate) const COVER_MAX_BYTES: u64 = 256 * 1024;
 #[derive(Debug)]
 pub(crate) enum WorkerMsg {
     Requests(Vec<AppleRequest>),
+    /// The first message of a worker that was started by a Sign in.
+    SignInWhenReady,
     /// A notice the catalog did not take (everything but its own answers).
     Notice(Notice),
     /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
@@ -132,6 +138,18 @@ pub(crate) enum WorkerMsg {
     },
     /// A high-resolution cover download finished.
     HiRes(HiResDone),
+    /// A part of a motion header arrived, or it cannot be had.
+    Motion {
+        request: u32,
+        ticket: u64,
+        still: Option<String>,
+        video: Option<String>,
+    },
+    /// An artist picture for the Discord preview was downloaded, or could not be.
+    PreviewPicture {
+        address: String,
+        path: Option<String>,
+    },
     /// The supervisor minted a developer token for a helper (at start, on renewal, or a rotated one): its time left.
     TokenLifetime(Duration),
     Stop,
@@ -144,8 +162,8 @@ pub(crate) struct HiResDone {
     pub(crate) epoch: u64,
     /// The derived high-resolution address, which is also its key in the store.
     pub(crate) source: String,
-    /// The image type and bytes, or `None` when the download could not be used.
-    pub(crate) image: Option<(ArtKind, Vec<u8>)>,
+    /// The image type and bytes, or why the download could not be used.
+    pub(crate) image: Result<(ArtKind, Vec<u8>), ArtError>,
 }
 
 /// What the worker hands to the core thread.
@@ -154,6 +172,10 @@ pub(crate) enum WorkerOut {
     Event(AppleEvent),
     /// A line for the local log only (stderr), never for the page.
     Log(String),
+    /// Whether a sign out is still waiting for the player, for the mark kept across a restart.
+    SignOutOwed(bool),
+    /// The player's word on whether somebody is signed in, for the mark that decides whether it starts with Banana.
+    SignedIn(bool),
 }
 
 // ---------- Apple Music Home and Library browse (slice 2) ----------
@@ -207,6 +229,14 @@ pub(crate) struct ArtistPolicy {
     /// The most the optional views get once the core has arrived.
     pub(crate) extras_wait: Duration,
 }
+
+/// How often the account evidence of a sign-in is asked for again after a read that failed in passing, and the wait before
+/// the first of these, twice as long each time.
+pub(crate) const EVIDENCE_RETRIES: u8 = 4;
+pub(crate) const EVIDENCE_RETRY: Duration = Duration::from_millis(500);
+/// No try starts later than this after the sign-in. The queue is still the one from before and nobody knows whose account it
+/// is, so reads that each run into their timeout must not go on for all tries. The last try takes at most two timeouts more.
+pub(crate) const EVIDENCE_WINDOW: Duration = Duration::from_secs(15);
 
 impl Default for ArtistPolicy {
     fn default() -> Self {
@@ -266,6 +296,8 @@ pub(crate) struct Worker<P: HelperPort> {
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// The one Similar artists mix being built, cleared with the account.
     mix: Option<MixJob>,
+    /// Likes and library changes waiting for their turn, oldest first; cleared with the account.
+    writes: VecDeque<QueuedWrite>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
     deferred_lookups: VecDeque<DeferredLookup>,
     /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
@@ -273,6 +305,19 @@ pub(crate) struct Worker<P: HelperPort> {
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
     account_gen: u32,
     signed_in: bool,
+    /// How often the evidence of this sign-in was asked for again, and when the next try goes out.
+    evidence_retries: u8,
+    evidence_retry_at: Option<Duration>,
+    /// When this sign-in was reported.
+    evidence_since: Duration,
+    /// Whether the evidence of this sign-in may be read again and remembered, and that read.
+    refresh: refresh::Refresh,
+    /// [`EVIDENCE_RETRY`]; tests shorten it.
+    evidence_retry: Duration,
+    /// What the core thread was last told about an owed sign out.
+    sign_out_owed: bool,
+    /// What it was last told about the sign-in. `None` while a sign out is owed, so the answer to that is told again.
+    signed_in_told: Option<bool>,
     clock: Instant,
     browse: Browse,
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
@@ -280,10 +325,16 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_of: HashMap<CatalogId, Vec<AppleArtistCredit>>,
     /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
     artist_asked: HashSet<CatalogId>,
+    /// The playing song while its artists still have to be asked for, because the catalog had no free request.
+    playing_artists: Option<CatalogId>,
+    /// The pictures of the artists the answers so far named, for the Discord card. Cleared with the account.
+    artist_pictures: HashMap<CatalogId, ArtworkUrl>,
     artist_play: Option<ArtistPlayJob>,
     artist_play_read: Option<(u32, ArtistPlayRead)>,
     artist_play_ready: Duration,
     artist_play_seeds: VecDeque<(CatalogId, ArtistRecordings, usize)>,
+    /// The motion headers of the last artist pages that went out, by artist.
+    artist_motion: VecDeque<(CatalogId, apple_json::AppleArtistMotion)>,
     pub(crate) artist_policy: ArtistPolicy,
     /// High-resolution covers: one downloads at a time, and at most one more waits (the newest asked); a waiting one that
     /// is pushed out ends its requests at once. Each source maps to the page requests that wait for it, with the path the
@@ -321,6 +372,7 @@ fn error_name(error: &CatalogError) -> &'static str {
         CatalogError::Forbidden => "forbidden",
         CatalogError::NotFound => "not found",
         CatalogError::Server => "server",
+        CatalogError::Status(_) => "status",
         CatalogError::Failed => "failed",
         CatalogError::Helper(_) => "helper error",
         CatalogError::Decode => "decode",
@@ -371,17 +423,28 @@ impl<P: HelperPort> Worker<P> {
             waiting: Vec::new(),
             queued_artist_extras: VecDeque::new(),
             mix: None,
+            writes: VecDeque::new(),
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
+            evidence_retries: 0,
+            evidence_retry_at: None,
+            evidence_since: Duration::ZERO,
+            refresh: refresh::Refresh::default(),
+            evidence_retry: EVIDENCE_RETRY,
+            sign_out_owed: false,
+            signed_in_told: None,
             clock: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
             artist_asked: HashSet::new(),
+            playing_artists: None,
+            artist_pictures: HashMap::new(),
             artist_play: None,
             artist_play_read: None,
             artist_play_ready: Duration::ZERO,
             artist_play_seeds: VecDeque::new(),
+            artist_motion: VecDeque::new(),
             artist_policy: ArtistPolicy::default(),
             hires_running: None,
             hires_queued: None,
@@ -411,6 +474,20 @@ impl<P: HelperPort> Worker<P> {
     }
 
     pub(crate) fn handle(&mut self, message: WorkerMsg, out: &mut Vec<WorkerOut>) {
+        self.take(message, out);
+        let owed = self.engine.owes_sign_out();
+        if owed != self.sign_out_owed {
+            self.sign_out_owed = owed;
+            out.push(WorkerOut::SignOutOwed(owed));
+        }
+        let signed_in = self.engine.signed_in().filter(|_| !owed);
+        if signed_in != self.signed_in_told {
+            self.signed_in_told = signed_in;
+            out.extend(signed_in.map(WorkerOut::SignedIn));
+        }
+    }
+
+    fn take(&mut self, message: WorkerMsg, out: &mut Vec<WorkerOut>) {
         match message {
             WorkerMsg::TokenLifetime(remaining) => {
                 let engine_out = self.engine.token_lifetime(self.now(), remaining);
@@ -421,6 +498,7 @@ impl<P: HelperPort> Worker<P> {
                     self.request(request, out);
                 }
             }
+            WorkerMsg::SignInWhenReady => self.engine.sign_in_when_ready(self.now()),
             WorkerMsg::Notice(notice) => self.notice(notice, out),
             WorkerMsg::Art {
                 entry,
@@ -467,6 +545,27 @@ impl<P: HelperPort> Worker<P> {
                 self.start_background_art(out);
             }
             WorkerMsg::HiRes(done) => self.hires_done(done, out),
+            WorkerMsg::Motion {
+                request,
+                ticket,
+                still,
+                video,
+            } => {
+                // A header dropped while it downloaded is not told.
+                if self.art.store.motion_wanted(ticket) {
+                    out.push(WorkerOut::Event(AppleEvent::ArtistMotion {
+                        request,
+                        still,
+                        video,
+                    }));
+                }
+            }
+            WorkerMsg::PreviewPicture { address, path } => {
+                out.push(WorkerOut::Event(AppleEvent::PreviewPicture {
+                    address,
+                    path,
+                }));
+            }
             WorkerMsg::Stop => {}
         }
     }
@@ -479,6 +578,9 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
+        self.drive_writes(out);
+        self.drive_evidence(out);
+        self.drive_refresh(out);
         self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);
@@ -488,6 +590,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_art_lookup(out);
         self.drive_art_demand(None, out);
         self.tell_art_states(out);
+        self.drive_playing_artists();
     }
 
     /// Retries playback lookups that met a full catalog once room is free. They keep their engine retry budget and are
@@ -520,7 +623,8 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::SignOut => {
                 self.forget_account_work();
                 self.signed_in = false;
-                self.send(&HelperCommand::SignOut, out);
+                let engine_out = self.engine.sign_out(&mut self.port);
+                self.engine_out(engine_out, out);
                 self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
             }
             AppleRequest::Retry => {
@@ -547,6 +651,15 @@ impl<P: HelperPort> Worker<P> {
                 self.start_artist_play(request, artist, out);
             }
             AppleRequest::CancelArtistPlay => self.artist_play = None,
+            AppleRequest::ArtistMotion {
+                request,
+                artist,
+                wide,
+                still_only,
+            } => self.start_artist_motion(request, artist, wide, still_only, out),
+            AppleRequest::CancelArtistMotion => {
+                self.art.store.begin_motion();
+            }
             AppleRequest::Mix { request, artist } => {
                 if self.mix.is_some() {
                     out.push(WorkerOut::Log("apple mix not started: busy".into()));
@@ -573,6 +686,12 @@ impl<P: HelperPort> Worker<P> {
                     );
                 }
             }
+            AppleRequest::Favorite { request, song } => {
+                self.queue_write(request, Write::Favorite(song), out);
+            }
+            AppleRequest::LibraryWrite { request, write } => {
+                self.library_write(request, write, out);
+            }
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();
@@ -587,6 +706,7 @@ impl<P: HelperPort> Worker<P> {
             }
             AppleRequest::ArtDemand(demand) => self.art_demand(demand, out),
             AppleRequest::ArtMiss(miss) => self.art_miss(miss, out),
+            AppleRequest::PreviewPicture { address } => self.preview_picture(address, out),
         }
     }
 

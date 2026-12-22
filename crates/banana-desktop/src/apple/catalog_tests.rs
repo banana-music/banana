@@ -366,7 +366,7 @@ fn the_smaller_and_optional_artist_reads_ask_for_their_own_views_and_nothing_els
         (
             1,
             "latest-release,similar-artists",
-            Some("editorialArtwork"),
+            Some("editorialArtwork,editorialVideo"),
         ),
         (2, "latest-release,similar-artists", None),
     ] {
@@ -1059,7 +1059,7 @@ fn failed_api_results_become_typed_errors() {
         (429, CatalogError::RateLimited),
         (500, CatalogError::Server),
         (503, CatalogError::Server),
-        (400, CatalogError::Failed),
+        (400, CatalogError::Status(400)),
     ] {
         assert_eq!(
             error_for(|id| answer_status(id, status)),

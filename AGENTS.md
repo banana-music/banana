@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Banana is a Windows music player. A Rust desktop shell (tao and wry on WebView2) serves a build-free ES module UI from memory and plays local files natively. SoundCloud links play in an isolated widget window. Apple Music code is written and tested but switched off (see Traps).
+Banana is a Windows music player. A Rust desktop shell (tao and wry on WebView2) serves a build-free ES module UI from memory and plays local files natively. SoundCloud links play in an isolated widget window. Apple Music is on in every build and starts its helper when the helper is installed (see Traps).
 
 Read this file first. Use the map to go straight to the file you need instead of searching the tree.
 
@@ -39,7 +39,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 
 | Crate | What lives there |
 |---|---|
-| `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `addons.rs` + `addons/` the add-on supervisor, its sandboxed launcher and the official add-on installer, `apple/` the Apple side (off) |
+| `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `addons.rs` + `addons/` the add-on supervisor, its sandboxed launcher and the official add-on installer, `apple/` the Apple side |
 | `banana-addon` | Optional add-ons (docs/addons.md): `manifest.rs` checks, `discover.rs` finding them, `store.rs` which are on and their pinned hashes, `protocol.rs` the stdio frames, `track.rs` checking their tracks, `catalog.rs` the official add-ons and their signed release lists. No I/O beyond reading add-on folders |
 | `banana-host` | `Router`: decodes page messages, owns the session, returns outbound messages. No I/O. `local.rs` library queries, `apple.rs` + `apple/` the Apple route, `queue_art.rs` queue covers |
 | `banana-ipc` | The message format with the page. `bridge.js` is the script injected into the page, `lib.rs` inbound and outbound types and size limits |
@@ -48,7 +48,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `banana-playback` | The `PlaybackEngine` trait the router drives, and a virtual-time fake engine for Demo mode and tests |
 | `banana-library` | Bounded folder scanning, tags and covers (lofty), the library cache |
 | `banana-api` | Apple catalog client traits and JSON parsing (`apple_json.rs` + `apple_json/`), SoundCloud oEmbed |
-| `banana-apple` | Spawns and supervises the Apple helper, its protocol, cover downloads. Gated off by `APPLE_HOST_ENABLED` |
+| `banana-apple` | Spawns and supervises the Apple helper, its protocol, cover downloads. Enabled by `APPLE_HOST_ENABLED` |
 | `banana-auth` | Developer and user token separation, credential store |
 | `banana-store` | Preferences, resume state, in-memory search index |
 | `banana-os` | Media control, single instance and tray contracts, redacted diagnostics |
@@ -64,7 +64,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `views/` | One file per screen: home, library, album, artist, playlist, search, settings, sidebar, Apple pages |
 | `player/` | Player bar, Now playing, mini and fullscreen players, sliders |
 | `logic/` | Pure functions with no DOM: cleaning host data, search ranking, playlists, colors. Easiest place to test |
-| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers |
+| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, `art.js` and `artRegistry.js` for covers, `titleAlign.js` lines big titles up with the text around them |
 | `browse/` | Apple browse requests, responses and page updates |
 
 Styles live in `ui/styles/`: `tokens.css` holds the design tokens, then one stylesheet per area. `ui/index.html` links each one and preloads every module.
@@ -83,6 +83,7 @@ Rust tests sit next to the code: `#[cfg(test)] mod tests` in the file, a `<name>
 ## Rules
 
 Always:
+- If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. When an add-on release changes what listeners can do, update that add-on's subsection too. Skip this for fixes, refactors and tests that leave features unchanged.
 - Keep moves and splits in commits of their own, apart from logic changes.
 - Keep test counts from falling. A removed test needs a reason in the PR, such as its code being deleted.
 - Before removing anything, show that nothing uses it: by name, through `UI_ASSETS`, behind a feature flag or in tests.
@@ -92,7 +93,7 @@ Ask first:
 - Any change to the message format between `banana-ipc` and `ui/js/host.js`. Both sides must change in one PR.
 - Any change to a file marked `FROZEN SHARED CONTRACT`.
 - New dependencies, a new framework or a build step.
-- Turning on the Apple gates.
+- Turning off the Apple gates.
 
 Never:
 - Commit secrets, tokens or local machine paths. The repository is public.
@@ -104,7 +105,7 @@ Never:
 ## Traps
 
 - **Two modes.** With no music folders the router runs in Demo mode: fixed demo data (`demo_library.rs`, mirrored from the page's fixture) and the fake engine. Local mode uses the scanned library and the native engine. Check which one a bug report is about.
-- **Apple Music is off.** `APPLE_ROUTE_READY` in `crates/banana-desktop/src/core_thread.rs` and `APPLE_HOST_ENABLED` in `crates/banana-apple/src/lib.rs` are both `false` and must flip together in one commit. `banana-apple`'s `dormant` test fails if anything outside `banana-desktop/src/apple` names the crate. `#[allow(dead_code)]` on the desktop `apple` module hides unused Apple code from the compiler, so check for callers by hand.
+- **Apple Music is on.** `APPLE_ROUTE_READY` in `crates/banana-desktop/src/core_thread.rs` and `APPLE_HOST_ENABLED` in `crates/banana-apple/src/lib.rs` are both `true` and must stay in sync. `banana-apple`'s `apple_host_is_on_and_references_stay_confined` test fails if anything outside `banana-desktop/src/apple` names the crate (besides the desktop Cargo dependency), or if anything besides the token importer and `core_thread.rs`'s single `apple::wiring::starter(` call reaches the Apple module. `#[allow(dead_code)]` on the desktop `apple` module hides code used only by tests or later work from the compiler, so check for callers by hand.
 - **Every file in `ui/` is embedded.** `crates/banana-desktop/build.rs` builds `UI_ASSETS` from the folder. A file with an unknown extension fails the build.
 - **Source checks read file text.** UI tests read `crates/banana-desktop/src/apple/worker.rs` for browse limits (`page_budget`, `extras_wait`, `load_more_cooldown`, page counts). `worker/tests/diagnostics.rs` lists every worker module for the Debug formatting scan, and a new file under `worker/` must be added there.
 - **New bridge ops go in three places:** the `ops` list in `bridge.js`, `OpName` in `banana-ipc`, and the router.

@@ -29,6 +29,25 @@ export function cleanQuality(q) {
  if (!q || typeof q !== 'object' || typeof q.exclusive !== 'boolean' || !SAMPLE_RATES.includes(q.sampleRate) || !BIT_DEPTHS.includes(q.bitDepth) || !RESAMPLERS.includes(q.resampler)) return null;
  return {exclusive: q.exclusive, sampleRate: q.sampleRate, bitDepth: q.bitDepth, resampler: q.resampler};
 }
+/* The choices about the Discord card: each control's key on the page, its name at the host and the values it takes, the
+   default first. A host that does not send every one of them (an older one) leaves the controls locked. */
+export const DISCORD_CHOICES = {
+ discordCover: ['cover', [true, false]],
+ discordSmallImage: ['smallImage', ['logo', 'artist', 'none']],
+ discordTime: ['time', ['bar', 'passed', 'off']],
+ discordOrder: ['order', ['songArtistAlbum', 'songAlbumArtist', 'artistSongAlbum', 'artistAlbumSong', 'albumSongArtist', 'albumArtistSong']],
+ discordName: ['memberName', ['song', 'artist', 'banana']],
+ discordPaused: ['whenPaused', ['show', 'hide']],
+ discordBananaButton: ['bananaButton', [true, false]],
+ discordSongButton: ['songButton', [true, false]],
+ discordLiveLyrics: ['liveLyrics', [false, true]],
+ discordOpenIn: ['openSongIn', ['match', 'apple', 'soundcloud', 'spotify']]
+};
+export function cleanDiscordCard(card) {
+ if (!card || typeof card !== 'object') return null;
+ const choices = Object.values(DISCORD_CHOICES);
+ return choices.every(([name, values]) => values.includes(card[name])) ? Object.fromEntries(choices.map(([name]) => [name, card[name]])) : null;
+}
 const bitsOf = b => Number.isInteger(b) && b >= 8 && b <= 32 ? b : null;
 const channelsOf = c => Number.isInteger(c) && c >= 1 && c <= 32 ? c : null;
 function cleanPath(p) {
@@ -49,7 +68,7 @@ export function cleanSettings(p) {
  const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
  const volume = clamp(Math.round(p.volume), 0, 100);
  // openAtStartup is kept only when the host sends it as a boolean, so an older host leaves the switch locked.
- return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, ...(typeof p.openAtStartup === 'boolean' ? {openAtStartup: p.openAtStartup} : {}), volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan, sound: cleanSound(p.sound), ...(p.audioOutput ? {audioOutput: cleanAudioOutput(p.audioOutput)} : {}), ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {}), ...(typeof p.watchFolders === 'boolean' ? {watchFolders: p.watchFolders} : {}), ...(typeof p.discord === 'boolean' ? {discord: p.discord} : {}), ...(typeof p.resume === 'boolean' ? {resume: p.resume} : {})};
+ return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, ...(typeof p.openAtStartup === 'boolean' ? {openAtStartup: p.openAtStartup} : {}), volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan, sound: cleanSound(p.sound), ...(p.audioOutput ? {audioOutput: cleanAudioOutput(p.audioOutput)} : {}), ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {}), ...(typeof p.watchFolders === 'boolean' ? {watchFolders: p.watchFolders} : {}), ...(typeof p.discord === 'boolean' ? {discord: p.discord, discordCard: cleanDiscordCard(p.discordCard)} : {}), ...(typeof p.resume === 'boolean' ? {resume: p.resume} : {}), ...(typeof p.onlineLyrics === 'boolean' ? {onlineLyrics: p.onlineLyrics} : {}), ...(Number.isInteger(p.libraryRev) ? {libraryRev: p.libraryRev} : {})};
 }
 /* Plain-text status lines; the caller escapes them. */
 export function scanLines(sc) {

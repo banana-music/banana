@@ -15,7 +15,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 
 | op | payload | notes |
 |---|---|---|
-| `configure` | `{developerToken, appName?, appBuild?}` | Once per helper run. The token is a JWT (max 4096 bytes), kept in memory only. To change it, restart the helper. |
+| `configure` | `{developerToken?, appName?, appBuild?}` | Once per helper run. The helper uses the developer token of Apple's web player and falls back to this one, so it may be missing. A JWT (max 4096 bytes), kept in memory only. Answered with `token` and then `authStatus`, or with `error{code:"no-token"}` when there is no token at all. To change the token, restart the helper. |
 | `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. |
 | `signOut` | `{}` | |
 | `setQueue` | `{ids:[1..300], startIndex?}` | Song ids, `[A-Za-z0-9._-]{1,64}`. Does not start playback. |
@@ -24,6 +24,15 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `volume` | `{level}` | 0 to 1. |
 | `apiRequest` | `{path, params?}` | Legacy catalog reads: storefront, song search, songs lookup and the library fingerprint. Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
 | `browseRequest` | `{shape, id?, storefront?, genre?, limit?, offset?, language?}` | Closed Home/Library GET list. The helper builds the only path and query the shape allows, then calls `music.api.music(path, params)`. Reply is `apiResult` with `replyTo` set to the command id. See below. |
+| `favoriteAdd` | `{type, id}` | Adds one song, album, playlist or artist to the listener's Apple Music favorites. A write, sent only for a click. See below. |
+| `favoriteRemove` | `{type, id}` | Takes one song, album, playlist or artist out of those favorites. A write, sent only for a click on Unlike, Unfollow or the like. See below. |
+| `playlistAdd` | `{id, songs}` | Adds songs to the end of one library playlist. A write. See below. |
+| `playlistCreate` | `{name, songs}` | Makes a library playlist. A write. See below. |
+| `playlistRemoveSong` | `{id, song}` | Takes every copy of one song out of a library playlist. A write. See below. |
+| `playlistRename` | `{id, name, description?, isPublic?}` | Renames a library playlist. A write. See below. |
+| `playlistDelete` | `{id}` | Deletes a library playlist for good. A write, sent only after a question that names it. See below. |
+| `playlistReorder` | `{id, entries, videos}` | Replaces what a library playlist holds with the same entries in another order. A write. See below. |
+| `libraryAdd` | `{type, ids}` | Saves songs or albums to the listener's library. A write. See below. |
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
 
 ### `browseRequest` shapes
@@ -51,33 +60,79 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
 
+`catalogAlbumTracks` also sends `meta[albums:tracks]=popularity`, an undocumented parameter Apple's web player uses on
+album pages. Each track then carries `meta.popularity` (0 to 1), and the host marks a song popular above 0.7. A missing
+value means not popular. If Apple answers 400 or 403, the helper reads the album again without the parameter and stops
+sending it for the rest of the run.
+
 The host parses the returned Apple body (never a raw `next` link) into bounded typed pages. `apiRequest` stays only for the
-existing storefront, search and lookup paths.
+existing storefront, search, lookup and artist paths.
+
+A catalog `apiRequest` whose `extend` names an `editorial` extension (artist logos, banners, motion videos) is read from
+`amp-api.music.apple.com`, because `api.music.apple.com` answers it with HTTP 400. The command and its answer look the same.
 
 Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship and no
 locale-independent Favorites enumeration route are documented, so neither has a shape here.
+
+### Writes
+
+Everything above only reads. A write is a command of its own with checked fields; there is no command that takes a method, a body or a
+path for one, and `apiRequest` stays a GET.
+
+| command | fields | Apple request |
+|---|---|---|
+| `favoriteAdd` | `type` is `songs`, `albums`, `playlists` or `artists`; `id` is one catalog id of 1 to 64 characters in the form above | `POST /v1/me/favorites?ids[<type>]=<id>` |
+| `favoriteRemove` | the same fields as `favoriteAdd` | `DELETE /v1/me/favorites?ids[<type>]=<id>` |
+| `playlistAdd` | `id` is one library playlist id in the form above; `songs` is 1 to 100 catalog ids of at most 64 characters | `POST /v1/me/library/playlists/<id>/tracks` with `{"data":[{"id","type":"songs"},...]}` |
+| `playlistCreate` | `name` is 1 to 100 characters without control characters or outer spaces; `songs` is 0 to 100 catalog ids | `POST /v1/me/library/playlists` with `{"attributes":{"name"},"relationships":{"tracks":{"data":[...]}}}`, without `relationships` when there are no songs |
+| `playlistRemoveSong` | `id` as above; `song` is one library song id in the same form | `DELETE /v1/me/library/playlists/<id>/tracks?ids[library-songs]=<song>&mode=all` |
+| `playlistRename` | `name` as in `playlistCreate`; `description` is at most 4000 characters and may have line breaks; `isPublic` is a boolean | `PATCH /v1/me/library/playlists/<id>` with `{"attributes":{"name","description","isPublic"}}`, and `?with=shared` when public |
+| `playlistDelete` | `id` as above | `DELETE /v1/me/library/playlists/<id>` |
+| `playlistReorder` | `entries` is everything the playlist holds in its new order, 2 to 500 library ids; `videos` are the places of the music videos in it, rising | `PUT /v1/me/library/playlists/<id>/tracks` with `{"data":[{"id","type"},...]}`, where `type` is `library-songs` or `library-music-videos` |
+| `libraryAdd` | `type` is `songs` or `albums`; `ids` is 1 to 100 catalog ids | `POST /v1/me/library?ids[<type>]=<id>,<id>` |
+
+Apple does not document the requests behind `favoriteRemove`, `playlistRemoveSong`, `playlistRename`, `playlistDelete` and `playlistReorder`. Its web player sends
+them, so they can change without notice. Each is a command of its own, so nothing that adds can turn into one that removes. The host reads a
+playlist's description and visibility right before a rename and sends them back unchanged, because Apple may drop what is left out. One that
+Apple did not name is left out, not guessed. An entry that is missing from `playlistReorder` would leave the playlist, so the host reads the
+whole playlist right before it and only moves an entry in what it read.
+
+The helper sends a write once and never repeats it. It answers with an `apiResult` that carries the command's `replyTo`:
+
+- `{ok:true, data:{}}`: Apple took the request. Apple's body is not passed on. Apple answers 202 and leaves out ids it cannot add without
+  saying so.
+- `{ok:false, code:"api-failed", status}`: Apple refused it. Status 401 also stands for "nobody is signed in", and then nothing was sent.
+- `{ok:false, code:"api-failed"}` with no `status`: the request failed on the way, so Apple may have taken it or not. The host treats an
+  answer that never comes the same way. It does not send the write again. After a `favoriteAdd` or `favoriteRemove` for a song it reads
+  the song's `inFavorites` once, and after a `playlistAdd` it reads the playlist and looks for the songs at its end.
 
 Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
 one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that
 has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
 or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
 after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
-`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
+`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, the writes, `getState`, `configure` and `retryCdm` are not queued behind them.
 
 ## Events
 
 | op | payload |
 |---|---|
 | `ready` | `{cdm:"ready"\|"unavailable", reason?, cdmVersion?, helperVersion, electron, musickit:"loading"\|"loaded"\|"unavailable", musickitVersion?}`. Sent again whenever it changes. `reason` is `no-components-api`, `timeout` or `rejected`. The CDM wait has a 30 s limit, so the helper never hangs. |
-| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. |
+| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` or a `signOut` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. So does the answer to a `getState`, which is no news about the account. `signedIn` in answer to a `signOut` means Apple's script refused it. |
+| `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
+| `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
-| `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null. |
+| `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null; an address that is not, or is over 512 characters, is sent as null and the rest of the event is kept. |
 | `time` | `{s, durationS?}`, at most 4 per second |
 | `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
 
-Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded`.
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded no-token token-rejected`.
+
+`token-rejected` means that Apple refuses the developer token the player is using. The helper sends it at most once per
+`configure`, after a 401 or 403 from Apple's API and only when Apple's own token test says the same about the token alone. The
+host then restarts the helper at a quiet moment, and the new run reads the web player's token again.
 
 `player-load-failed` means the player page itself failed to load: the host treats it as a lost page and loads the page
 again. A `play` refused because the last `setQueue` failed or has not confirmed yet is answered with
@@ -100,7 +155,7 @@ Refusals that answer a command carry its id, so a host that waits for one reques
 - **Too large:** an `apiRequest` or `browseRequest` answer over 250 KiB (UTF-8 bytes of the event as the page sends it, below the 256 KiB event limit) is not sent. The page sends `error{code:"response-too-large"}` with the command's `replyTo` instead. The size is measured where the command id is known, in the player controller, and the id is never read out of the oversized text. An event that still arrives over 256 KiB from the page is refused as `error{code:"too-large"}` with no `replyTo`, which can only happen for events that answer no command.
 - **Rate limited:** a command refused by the 240 burst, 120 per second limit is answered with `error{code:"rate-limited"}`. It is not parsed, but its id is read from the fixed start of the line the host writes, `{"v":1,"id":<n>,"op":"` (the first 40 characters, no other layout), so the refusal carries `replyTo` whenever the line starts that way.
 
-No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`.
+No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`. When only some library album, artist or playlist items of an `apiResult`'s `data.data` list look like that, those items are left out and the rest is sent. Songs are never left out.
 
 ## Network policy
 
@@ -109,18 +164,30 @@ Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/
 | Host | Use | Status |
 |---|---|---|
 | `js-cdn.music.apple.com` (`/musickit/`) | MusicKit JS | recorded in P0 |
+| `js-cdn.music.apple.com` (`/hls.js/`, scripts only) | the HLS player and stream reporter MusicKit loads at play time | confirm in P1 |
+| `activate.apple.com` | sign-in hand-off page | confirm in P1 |
+| `www.apple.com` (stylesheets and fonts only) | sign-in page assets | confirm in P1 |
+| `buy.itunes.apple.com`, `p<number>-buy.itunes.apple.com` | sign-in commerce and MusicKit token check; `p` plus one to three digits and a dash | confirm in P1 |
 | `authorize.music.apple.com`, `idmsa.apple.com`, `appleid.apple.com`, `appleid.cdn-apple.com` | sign-in popup | confirm in P1 |
-| `amp-api.music.apple.com`, `api.music.apple.com` | catalog and library API | confirm in P1 |
+| `api.music.apple.com` | catalog and library API | confirm in P1 |
+| `amp-api.music.apple.com` | catalog reads with an `editorial` extension | confirm in P1 |
 | `*.itunes.apple.com` | licence and media | confirm in P1, narrow to the recorded hosts |
 | `*.mzstatic.com` | artwork (images) | confirm in P1 |
 | `update.googleapis.com`, `clients2.google.com`, `*.gvt1.com`, `dl.google.com` | Widevine component updater, browser process only | confirm in P1 |
 
-The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, no inline script or style, no frames.
+The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, `media-src 'self' blob:` plus the table's media hosts (a preview or plain asset plays from an https `src`), no inline script or style, no frames.
+
+The hidden player's requests to `api.music.apple.com`, `amp-api.music.apple.com` and `*.itunes.apple.com` are sent with the web player's
+`Origin` and `Referer` (`https://music.apple.com`), which Apple requires for its token, and the answers are made readable for the
+player page. Frame navigations and the sign in popup are never changed.
+
+The web player's token is read in a second session, `apple-token`. It is in memory only, no window uses it, and it reaches only
+`https://music.apple.com/<cc>/new` or `/browse`, that site's `/assets/*.js`, and `https://api.music.apple.com/v1/test`.
 
 ## Windows
 
 - Player: hidden, sandboxed, context isolated, no Node, no devtools, preload exposes `send(event)` and `onCommand(cb)` only. IPC senders are checked against the player frame.
-- `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed with no preload and shares the player session. It may only navigate to auth hosts.
+- `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed, shares the player session, and uses `popup-preload.js` only (it sets the `ac` sessionStorage key on Apple's authorize page and exposes nothing). It may only navigate to auth hosts.
 - The player may only navigate to its own pages. Permissions: only `mediaKeySystem` for the player page.
 - Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
 - The sign-in popup is brought to the front and flashes the taskbar until it has focus.

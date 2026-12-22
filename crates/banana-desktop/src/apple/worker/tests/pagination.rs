@@ -365,7 +365,7 @@ fn a_terminal_retryable_load_more_failure_keeps_the_cursor_for_the_same_cursor_r
         failure_for(&out, 741)
             .expect("terminal retryable failure")
             .4,
-        AppleBrowseFailure::Offline
+        AppleBrowseFailure::Busy
     );
     assert_eq!(
         rig.browse_sent(),
@@ -408,5 +408,22 @@ fn a_terminal_retryable_load_more_failure_keeps_the_cursor_for_the_same_cursor_r
     assert!(
         !rig.worker.browse.cursors.contains_key(&cursor),
         "the cursor is consumed once the retried read stores its page"
+    );
+}
+
+#[test]
+fn a_refusal_from_apple_is_not_reported_as_being_offline() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.script_browse([
+        BrowseReply::Status(400),
+        BrowseReply::Status(400),
+        BrowseReply::Status(400),
+    ]);
+    let out = rig.browse(750, req(AppleBrowseView::LibraryAlbums));
+    assert_eq!(
+        failure_for(&out, 750).expect("terminal failure").4,
+        AppleBrowseFailure::Unavailable
     );
 }

@@ -4,7 +4,7 @@ import { componentStyles } from './componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, eachSong } from './env.mjs';
 
 const env = installEnv();
 const { P, PROVIDER_ACCOUNTS_LIMITS, SYNC_RETRY_MS, applyProviderAccounts, applyProviderAction, applyProviderFixture, beginProviderAction, cleanProviderAccounts, connectedServices, failedServices, multiService, pauseSyncRetries, playlistRows, providerActionsAvailable, providerLikedIds, resetProviderState, resumeSyncRetries, scheduleSyncRetries, servicePlaylistCount } = await import('../../ui/js/providers.js');
@@ -649,7 +649,7 @@ test('single-service and mixed playlist pages show the right chips, songs, foote
  assert.doesNotMatch(html, /data-act="addSongs"/);
 
  html = viewPlaylist('pl.everything-i-love');
- assert.match(html, /<div class="chips"><span class="chip">Mixed<\/span><span class="chip">8 songs<\/span><span class="chip">37 min<\/span><\/div>/);
+ assert.match(html, /<div class="chips"><span class="chip">Mixed<\/span><span class="chip">8 songs<\/span><span class="chip">37 min<\/span><button[^>]*class="chip plgenrechip"[^>]*>[\s\S]*?What's the Genre\?<\/button><\/div>/);
  assert.ok(html.endsWith('<div class="albfoot plfoot">Made in Banana ' + DOT + ' songs from Apple Music, Spotify and SoundCloud</div>'));
  assert.match(html, /<p class="plnote">Adding songs to mixed playlists is coming in a later update\.<\/p>/);
  assert.doesNotMatch(html, /data-act="addSongs"|addSongsNote/);
@@ -990,21 +990,22 @@ test('rendered playlist controls play only connected songs at their displayed po
  env.take();
  for (const [type, target, key] of [['click', picked], ['keydown', heaven, 'Enter'], ['dblclick', heaven]]) {
   const calls = fire(type, target, key);
-  assert.deepEqual(calls.map(([op, p]) => [op, p.track?.identity]), [
-   ['playNow', metaOf('fx.a.heaven').identity], ['playNext', metaOf('fx.p.15-step').identity]
+  assert.deepEqual(eachSong(calls).map(([op, p]) => [op, p.track?.identity]), [
+   ['startList', metaOf('fx.a.heaven').identity], ['startList', metaOf('fx.p.15-step').identity]
   ], type);
  }
  assert.deepEqual(fire('keydown', off, 'Enter'), []);
  assert.deepEqual(fire('dblclick', off), []);
- const identities = calls => calls.filter(([op]) => op === 'playNow' || op === 'playNext').map(([, p]) => p.track.identity);
+ const identities = calls => eachSong(calls.filter(([op]) => op === 'startList')).map(([, p]) => p.track.identity);
  const expected = playable.map(id => metaOf(id).identity);
  const play = fire('click', control(page, 'playCtx'));
- assert.deepEqual(play.map(([op]) => op), ['playNow', ...Array(5).fill('playNext')]);
- assert.deepEqual(identities(play), [expected[0], ...expected.slice(1).reverse()]);
+ assert.deepEqual(play.map(([op]) => op), ['startList']);
+ assert.deepEqual(identities(play), expected);
  const shuffle = fire('click', control(page, 'shuffleCtx'));
  assert.equal(shuffle[0][0], 'setShuffle');
- assert.equal(shuffle[1][0], 'playNow');
- assert.equal(shuffle.length, 7);
+ assert.equal(shuffle[1][0], 'startList');
+ assert.equal(shuffle.length, 2);
+ assert.equal(identities(shuffle).length, expected.length);
  assert.deepEqual(new Set(identities(shuffle).map(identKey)), new Set(expected.map(identKey)));
  const playNext = page => {
   fire('click', control(page, 'more'));

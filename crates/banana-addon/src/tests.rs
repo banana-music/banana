@@ -57,6 +57,59 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn catalog_search_needs_search_and_its_answer_holds_a_bounded_number_of_artists_and_collections() {
+    let mut rich = manifest_json();
+    rich["provider"]["capabilities"] = json!(["search", "catalogSearch"]);
+    assert_eq!(
+        parse(&rich).unwrap().provider.capabilities,
+        [Capability::Search, Capability::CatalogSearch]
+    );
+    rich["provider"]["capabilities"] = json!(["resolve", "catalogSearch"]);
+    assert_eq!(parse(&rich), Err(ManifestError::Invalid));
+
+    let frame = encode_frame(&HostMessage::CatalogSearch {
+        id: 8,
+        query: "inoqx".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&frame[4..]).unwrap(),
+        json!({"type": "catalogSearch", "id": 8, "query": "inoqx"})
+    );
+
+    let decode =
+        |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
+    let artist = |n: usize| {
+        json!({"id": format!("soundcloud:users:{n}"), "name": format!("a{n}"),
+            "permalink": format!("https://soundcloud.com/a{n}")})
+    };
+    let set = |n: usize| {
+        json!({"id": format!("soundcloud:playlists:{n}"), "title": "t", "kind": "playlist", "artist": "a",
+            "permalink": format!("https://soundcloud.com/a/sets/s{n}")})
+    };
+    let answer = |artists: usize, sets: usize| {
+        decode(json!({"type": "catalog", "id": 8,
+            "artists": (0..artists).map(artist).collect::<Vec<_>>(),
+            "collections": (0..sets).map(set).collect::<Vec<_>>()}))
+    };
+    assert_eq!(answer(0, 0).unwrap().answers(), Some(8));
+    assert!(answer(MAX_SEARCH_ARTISTS, MAX_SEARCH_COLLECTIONS).is_ok());
+    let mut odd = artist(1);
+    odd["email"] = json!("x@example.com");
+    for bad in [
+        answer(MAX_SEARCH_ARTISTS + 1, 0),
+        answer(0, MAX_SEARCH_COLLECTIONS + 1),
+        // Both lists are required, and an unknown field inside an artist is refused.
+        decode(json!({"type": "catalog", "id": 8, "artists": []})),
+        decode(json!({"type": "catalog", "id": 8, "artists": [odd], "collections": []})),
+        // The tracks' answer stays as it was: it carries nothing else.
+        decode(json!({"type": "results", "id": 8, "tracks": [], "artists": []})),
+    ] {
+        assert_eq!(bad.unwrap_err(), FrameError::Malformed);
+    }
+}
+
+#[test]
 fn a_good_manifest_is_read_with_its_text_cleaned_and_capabilities_sorted() {
     let manifest = parse(&manifest_json()).unwrap();
     assert_eq!(manifest.id, "soundcloud-web");
@@ -70,6 +123,20 @@ fn a_good_manifest_is_read_with_its_text_cleaned_and_capabilities_sorted() {
     let mut noisy = manifest_json();
     noisy["name"] = json!("  Sound\u{0}Cloud  ");
     assert_eq!(parse(&noisy).unwrap().name.as_str(), "SoundCloud");
+}
+
+/// A cut disclaimer would hide its end from the user, and most scripts take two or three bytes for a letter.
+#[test]
+fn a_disclaimer_of_600_characters_is_shown_whole_in_every_script() {
+    for letter in ["a", "\u{e9}", "\u{416}", "\u{639}", "\u{905}", "\u{65e5}"] {
+        let full = letter.repeat(600);
+        let mut value = manifest_json();
+        value["disclaimer"] = json!(full);
+        assert_eq!(parse(&value).unwrap().disclaimer, full, "{letter}");
+    }
+    let mut value = manifest_json();
+    value["disclaimer"] = json!("  Use at\u{7} your own risk. ");
+    assert_eq!(parse(&value).unwrap().disclaimer, "Use at your own risk.");
 }
 
 #[test]
@@ -88,6 +155,9 @@ fn every_manifest_field_is_checked() {
         ("/kind", json!("plugin")),
         ("/disclaimer", json!("")),
         ("/disclaimer", json!("x".repeat(601))),
+        ("/disclaimer", json!("\u{65e5}".repeat(601))),
+        // 600 characters, but more bytes than every script in everyday use needs for them.
+        ("/disclaimer", json!("\u{1f34c}".repeat(600))),
         ("/description", json!("x".repeat(301))),
         ("/homepage", json!("http://example.test")),
         ("/homepage", json!("https://exa mple.test")),
@@ -214,6 +284,12 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
     assert!(removed.changed);
     assert_eq!(removed.sandboxes, ["gone", "off-then-gone"]);
     assert_eq!(enabled.pinned("gone"), None);
+    // A sandbox that could not be removed is named again, until it is gone. That alone is nothing to save.
+    enabled.sandbox_removed("off-then-gone");
+    let again = enabled.remove_deleted(|id| id != "soundcloud-web");
+    assert_eq!(again.sandboxes, ["gone"]);
+    assert!(!again.changed);
+    enabled.sandbox_removed("gone");
     assert_eq!(
         enabled.remove_deleted(|id| id != "soundcloud-web"),
         Removed::default()
@@ -222,6 +298,126 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
         Enabled::parse(br#"{"enabled":{},"sandboxed":["Not An Id"]}"#),
         Enabled::default()
     );
+}
+
+/// What an install records for the add-on in `folder`.
+fn release_of(folder: &Path) -> Release {
+    Release {
+        executable: hash_file(&folder.join("bin").join("addon.exe")).unwrap(),
+        package: folder_digest(folder).unwrap(),
+    }
+}
+
+#[test]
+fn only_the_release_record_makes_a_pinned_add_on_verified() {
+    const ID: &str = "soundcloud-web";
+    let scratch = Scratch::new("verified");
+    let folder = scratch.addon(ID, &manifest_json(), Some(b"the program"));
+    let release = release_of(&folder);
+    let signed = release.executable.clone();
+    let mut enabled = Enabled::default();
+    // On, but never installed from a release: a hand-copied folder with an official id.
+    enabled.turn_on(ID, signed.clone());
+    assert!(!enabled.is_verified(ID, &folder));
+    // Recorded by an install, and pinned to that same program.
+    enabled.mark_verified(ID, release.clone());
+    assert!(enabled.is_verified(ID, &folder));
+    // The record survives a round trip, and an old file without one reads as nothing verified.
+    assert_eq!(Enabled::parse(&enabled.to_bytes()), enabled);
+    assert!(Enabled::parse(&enabled.to_bytes()).is_verified(ID, &folder));
+    let old = Enabled::parse(format!(r#"{{"enabled":{{"{ID}":"{signed}"}}}}"#).as_bytes());
+    assert_eq!(old.pinned(ID), Some(signed.as_str()));
+    assert!(!old.is_verified(ID, &folder));
+    // Turned on over a different program, or waiting for the user after an update, or off: not verified.
+    enabled.turn_on(ID, "b".repeat(64));
+    assert!(!enabled.is_verified(ID, &folder));
+    enabled.turn_on(ID, signed.clone());
+    assert!(enabled.is_verified(ID, &folder));
+    assert!(enabled.require_agreement(ID));
+    assert!(!enabled.is_verified(ID, &folder));
+    enabled.turn_on(ID, signed.clone());
+    assert!(enabled.turn_off(ID));
+    assert!(!enabled.is_verified(ID, &folder));
+    // A record is not a pin: it does not turn anything on.
+    assert_eq!(enabled.pinned(ID), None);
+    // A damaged record turns everything off, like a damaged pin.
+    for bad in [
+        format!(r#"{{"enabled":{{}},"verified":{{"{ID}":"{signed}"}}}}"#),
+        format!(
+            r#"{{"enabled":{{}},"verified":{{"{ID}":{{"executable":"{signed}","package":"no"}}}}}}"#
+        ),
+        format!(
+            r#"{{"enabled":{{}},"verified":{{"Not An Id":{{"executable":"{signed}","package":"{signed}"}}}}}}"#
+        ),
+    ] {
+        assert_eq!(Enabled::parse(bad.as_bytes()), Enabled::default(), "{bad}");
+    }
+    // Uninstalling forgets it, and a deleted folder's record goes with its pin.
+    assert!(enabled.forget_verified(ID));
+    assert!(!enabled.forget_verified(ID));
+    enabled.mark_verified("gone", release);
+    let removed = enabled.remove_deleted(|id| id == "gone");
+    assert!(removed.changed);
+    assert!(
+        !String::from_utf8(enabled.to_bytes())
+            .unwrap()
+            .contains("verified")
+    );
+}
+
+#[test]
+fn a_deeply_nested_release_the_list_allows_still_has_a_digest() {
+    let scratch = Scratch::new("digest-deep");
+    let folder = scratch.0.join("soundcloud-web");
+    // As many files as a list may name, each in folders of its own: several hundred folders in all.
+    let paths: Vec<PathBuf> = (0..MAX_PACKAGE_FILES)
+        .map(|number| PathBuf::from(format!("{number}/{}file", "a/".repeat(20))))
+        .collect();
+    for path in &paths {
+        std::fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
+        std::fs::write(folder.join(path), b"x").unwrap();
+    }
+    let hash = hash_file(&folder.join(&paths[0])).unwrap();
+    assert_eq!(
+        folder_digest(&folder),
+        package_digest(paths.iter().map(|path| (path.as_path(), hash.as_str())))
+    );
+}
+
+#[test]
+fn a_folder_digest_changes_with_any_file_and_matches_the_signed_list() {
+    let scratch = Scratch::new("digest");
+    let folder = scratch.addon("soundcloud-web", &manifest_json(), Some(b"the program"));
+    let digest = folder_digest(&folder).unwrap();
+    // The same digest as the list of those files, whatever its order or the case of its paths.
+    let exe = hash_file(&folder.join("bin").join("addon.exe")).unwrap();
+    let manifest = hash_file(&folder.join(MANIFEST_FILE)).unwrap();
+    let listed = [
+        (Path::new("Bin/Addon.exe"), exe.as_str()),
+        (Path::new(MANIFEST_FILE), manifest.as_str()),
+    ];
+    assert_eq!(package_digest(listed), Some(digest.clone()));
+    assert_ne!(package_digest([listed[0]]), Some(digest.clone()));
+    // An empty folder holds no code, so it changes nothing.
+    std::fs::create_dir(folder.join("empty")).unwrap();
+    assert_eq!(folder_digest(&folder), Some(digest.clone()));
+    // A library added beside the program, a changed file and a missing one all change it.
+    let library = folder.join("bin").join("version.dll");
+    std::fs::write(&library, b"planted").unwrap();
+    assert_ne!(folder_digest(&folder), Some(digest.clone()));
+    std::fs::remove_file(&library).unwrap();
+    assert_eq!(folder_digest(&folder), Some(digest.clone()));
+    let mut edited = std::fs::read(folder.join(MANIFEST_FILE)).unwrap();
+    edited.push(b' ');
+    std::fs::write(folder.join(MANIFEST_FILE), edited).unwrap();
+    assert_ne!(folder_digest(&folder), Some(digest.clone()));
+    std::fs::remove_file(folder.join(MANIFEST_FILE)).unwrap();
+    assert_ne!(folder_digest(&folder), Some(digest));
+    // More files than any release has is not a release.
+    for number in 0..MAX_PACKAGE_FILES {
+        std::fs::write(folder.join(format!("extra-{number}")), b"x").unwrap();
+    }
+    assert_eq!(folder_digest(&folder), None);
 }
 
 #[test]
@@ -289,7 +485,8 @@ fn frames_carry_one_known_message_each_within_their_limits() {
     assert_eq!(
         serde_json::to_value(HostMessage::Hello {
             protocol: PROTOCOL,
-            banana: "0.0.0".into()
+            banana: "0.0.0".into(),
+            sign_in_window: false,
         })
         .unwrap(),
         json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
@@ -416,12 +613,30 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
     // No identity yet for sources Banana cannot play.
     assert_eq!(to_track_meta("spotify", &good, false), None);
     // With an add-on that plays it, the track keeps its source and id; the add-on's link is not needed.
-    let played = to_track_meta("spotify", &good, true).unwrap();
+    let of_spotify = |id: &str| track(json!({"id": id, "title": "Song", "artist": "Band"}));
+    let song = of_spotify("spotify:track:2TpxZ7JUBn3uw46aR7qd6V");
+    let played = to_track_meta("spotify", &song, true).unwrap();
     assert_eq!(
         serde_json::to_value(&played.identity).unwrap(),
-        json!({"addon": {"source": "spotify", "id": "soundcloud:tracks:123"}})
+        json!({"addon": {"source": "spotify", "id": "spotify:track:2TpxZ7JUBn3uw46aR7qd6V"}})
     );
+    assert_eq!(to_track_meta("spotify", &song, false), None);
     assert_eq!(to_track_meta("local", &good, true), None);
+    for bad in [
+        "soundcloud:tracks:123",
+        "spotify:track:abc",
+        "spotify:track:2TpxZ7JUBn3uw46aR7qd6",
+        "spotify:track:2TpxZ7JUBn3uw46aR7qd6VV",
+        "spotify:track:2TpxZ7JUBn3uw46aR7qd6-",
+        "spotify:album:2TpxZ7JUBn3uw46aR7qd6V",
+        "2TpxZ7JUBn3uw46aR7qd6V",
+    ] {
+        assert_eq!(
+            to_track_meta("spotify", &of_spotify(bad), true),
+            None,
+            "{bad}"
+        );
+    }
 
     // The album is optional: a blank, control-only or oversized one is left out and the track stays.
     let album = |value: &str| {
@@ -619,6 +834,88 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
             .contains("sndcdn.com")
     );
 
+    // A page of an artist's tracks: the first request has no cursor, a later one has, and the answer's `next` is bounded.
+    assert_eq!(
+        serde_json::to_value(HostMessage::ArtistTracks {
+            id: 9,
+            target: "https://soundcloud.com/uploader".into(),
+            cursor: None
+        })
+        .unwrap(),
+        json!({"type": "artistTracks", "id": 9, "ref": "https://soundcloud.com/uploader"})
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::ArtistTracks {
+            id: 10,
+            target: "https://soundcloud.com/uploader".into(),
+            cursor: Some("o=1&n=2".into())
+        })
+        .unwrap(),
+        json!({"type": "artistTracks", "id": 10, "ref": "https://soundcloud.com/uploader", "cursor": "o=1&n=2"})
+    );
+    let page = AddonMessage::decode(
+        &serde_json::to_vec(
+            &json!({"type": "artistTracks", "id": 9, "tracks": [], "next": "o=1&n=2"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page.answers(), Some(9));
+    assert!(matches!(
+        page,
+        AddonMessage::ArtistTracks { next: Some(ref next), .. } if next == "o=1&n=2"
+    ));
+    let last = AddonMessage::decode(
+        &serde_json::to_vec(&json!({"type": "artistTracks", "id": 10, "tracks": []})).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        last,
+        AddonMessage::ArtistTracks {
+            next: None,
+            incomplete: false,
+            ..
+        }
+    ));
+    let cut = AddonMessage::decode(
+        &serde_json::to_vec(
+            &json!({"type": "artistTracks", "id": 11, "tracks": [], "incomplete": true}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        cut,
+        AddonMessage::ArtistTracks {
+            next: None,
+            incomplete: true,
+            ..
+        }
+    ));
+    for bad in [
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "next": ""}),
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "next": "has space"}),
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "next": "a".repeat(401)}),
+        json!({"type": "artistTracks", "id": 9, "tracks": [], "extra": 1}),
+        json!({"type": "artistTracks", "tracks": []}),
+    ] {
+        assert_eq!(
+            AddonMessage::decode(&serde_json::to_vec(&bad).unwrap()),
+            Err(FrameError::Malformed),
+            "{bad}"
+        );
+    }
+    let too_many: Vec<serde_json::Value> = (0..=MAX_TRACKS)
+        .map(|n| json!({"id": format!("sc-{n}"), "title": "t", "artist": "a", "permalink": "https://soundcloud.com/a/b"}))
+        .collect();
+    assert_eq!(
+        AddonMessage::decode(
+            &serde_json::to_vec(&json!({"type": "artistTracks", "id": 9, "tracks": too_many}))
+                .unwrap()
+        ),
+        Err(FrameError::Malformed)
+    );
+
     assert!(is_browse_ref("https://soundcloud.com/uploader"));
     assert!(!is_browse_ref(""));
     assert!(!is_browse_ref("https://soundcloud.com/<bad>"));
@@ -630,4 +927,150 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
         canonical_soundcloud_set("https://soundcloud.com/uploader/track"),
         None
     );
+}
+
+const ARTIST: &str = "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF";
+const ALBUM: &str = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy";
+
+#[test]
+fn a_spotify_page_is_asked_for_by_its_own_kind_of_id_only() {
+    use BrowseKind::{Artist, Collection};
+    assert_eq!(
+        browse_ref("spotify", Artist, ARTIST).as_deref(),
+        Some(ARTIST)
+    );
+    assert_eq!(
+        browse_ref("spotify", Collection, ALBUM).as_deref(),
+        Some(ALBUM)
+    );
+    assert_eq!(browse_ref("spotify", Artist, ALBUM), None);
+    assert_eq!(browse_ref("spotify", Collection, ARTIST), None);
+    for bad in [
+        "",
+        "0OdUWJ0sBjDrqHygGUXeCF",
+        "spotify:artist:",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXeC",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXeCFF",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXe/F",
+        "spotify:artist:0OdUWJ0sBjDrqHygGUXe\u{e9}",
+        "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF",
+        "https://soundcloud.com/uploader",
+    ] {
+        assert_eq!(browse_ref("spotify", Artist, bad), None, "{bad}");
+    }
+    // SoundCloud keeps the check it had, whatever kind of page is asked for.
+    for same in [
+        "https://soundcloud.com/uploader",
+        "https://soundcloud.com/uploader/sets/night-ep",
+        "soundcloud:users:42",
+        ARTIST,
+    ] {
+        for kind in [Artist, Collection] {
+            assert_eq!(browse_ref("soundcloud", kind, same).as_deref(), Some(same));
+        }
+    }
+    assert_eq!(browse_ref("soundcloud", Artist, "https://a.test/<b>"), None);
+}
+
+#[test]
+fn spotify_views_need_an_id_and_the_public_page_of_that_id() {
+    let artist = |id: &str, permalink: &str| {
+        let raw = json!({"id": id, "name": "Band", "permalink": permalink,
+            "avatarUrl": "https://i.scdn.co/image/ab6761610000e5eb0000000000000000000000aa"});
+        to_artist_view("spotify", &serde_json::from_value(raw).unwrap())
+    };
+    let page = "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF";
+    let view = artist(ARTIST, page).unwrap();
+    assert_eq!((view.id.as_str(), view.permalink.as_str()), (ARTIST, page));
+    assert!(!serde_json::to_string(&view).unwrap().contains("scdn.co"));
+    for (id, permalink) in [
+        (ALBUM, page),
+        ("0OdUWJ0sBjDrqHygGUXeCF", page),
+        (
+            ARTIST,
+            "https://open.spotify.com/artist/1vCWHaC5f2uS3yhpwWbIA6",
+        ),
+        (
+            ARTIST,
+            "https://open.spotify.com/album/0OdUWJ0sBjDrqHygGUXeCF",
+        ),
+        (ARTIST, "https://evil.test/artist/0OdUWJ0sBjDrqHygGUXeCF"),
+        (
+            ARTIST,
+            "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF?si=1",
+        ),
+    ] {
+        assert_eq!(artist(id, permalink), None, "{id} {permalink}");
+    }
+
+    let album = |changes: serde_json::Value| {
+        let mut raw = json!({"id": ALBUM, "title": "First", "kind": "album", "artist": "Band, Guest",
+            "permalink": "https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy",
+            "artistPermalink": page, "releaseYear": "2024", "releaseDate": "2024-02-29",
+            "artists": [{"id": ARTIST, "name": "Band"}]});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        to_collection_view("spotify", &serde_json::from_value(raw).unwrap())
+    };
+    let view = album(json!({})).unwrap();
+    assert_eq!(view.artist_permalink.as_deref(), Some(page));
+    assert_eq!(view.release_date.as_deref(), Some("2024-02-29"));
+    assert_eq!(view.artists.len(), 1);
+    assert_eq!(album(json!({"id": ARTIST})), None);
+    assert_eq!(
+        album(json!({"permalink": "https://open.spotify.com/album/x"})),
+        None
+    );
+    // The artist's link belongs to the first credited artist, so without a credit there is none.
+    assert_eq!(
+        album(json!({"artists": []})).unwrap().artist_permalink,
+        None
+    );
+    for (date, kept) in [
+        ("2024", true),
+        ("2024-12", true),
+        ("2023-02-28", true),
+        ("2023-02-29", false),
+        ("1900-02-29", false),
+        ("2024-13-01", false),
+        ("2024-04-31", false),
+        ("2024-1-1", false),
+        ("2024-01-01-01", false),
+        ("2024-01-01T00:00", false),
+        ("", false),
+    ] {
+        let view = album(json!({"releaseDate": date})).unwrap();
+        assert_eq!(view.release_date.is_some(), kept, "{date}");
+        assert_eq!(view.release_year.as_deref(), Some("2024"));
+    }
+}
+
+#[test]
+fn credits_name_artist_pages_of_their_source_and_are_bounded() {
+    let credit = |id: &str, name: &str| AddonCredit {
+        id: id.into(),
+        name: name.into(),
+    };
+    let listed = [
+        credit(ARTIST, " Band "),
+        credit(ALBUM, "Not an artist"),
+        credit("spotify:artist:1vCWHaC5f2uS3yhpwWbIA6", "  "),
+        credit("spotify:artist:1vCWHaC5f2uS3yhpwWbIA6", "Guest"),
+    ];
+    let names: Vec<_> = to_credits("spotify", &listed)
+        .into_iter()
+        .map(|credit| credit.name.as_str().to_owned())
+        .collect();
+    assert_eq!(names, ["Band", "Guest"]);
+    assert!(to_credits("soundcloud", &listed).is_empty());
+
+    let results = |count: usize| {
+        let artists = vec![json!({"id": ARTIST, "name": "Band"}); count];
+        let body = json!({"type": "results", "id": 1, "tracks": [
+            {"id": "spotify:track:2TpxZ7JUBn3uw46aR7qd6V", "title": "Song", "artist": "Band", "artists": artists}]});
+        AddonMessage::decode(&serde_json::to_vec(&body).unwrap())
+    };
+    assert!(results(MAX_CREDITS).is_ok());
+    assert_eq!(results(MAX_CREDITS + 1), Err(FrameError::Malformed));
 }

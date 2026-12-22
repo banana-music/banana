@@ -5,15 +5,19 @@ import {go, route} from './router.js';
 import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
-import {appleCredits} from './ui/links.js';
+import {appleCredits, spotifyCredits} from './ui/links.js';
+import {appleSteps, stepAppleRow} from './appleReorder.js';
 import {movePlaylistTrack, removePlaylistTrack} from './playlistEditing.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
+import {sendLikes, sendUnlikes} from './appleFavorites.js';
+import {appleRowRemovable, appleWritable, openApplePlaylistMenu, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
+import {streamedLikeLabel} from './views/shared.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
@@ -57,7 +61,7 @@ export function songMenuItems(id, opts = {}) {
     items.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
    }
   }
-  // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
+  // A catalog Apple song can be liked, in Banana and on Apple Music while it is connected (appleFavorites.js); an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
   if (!addon && (!apple || catalog)) {
    items.push(likeItem(id));
@@ -66,6 +70,8 @@ export function songMenuItems(id, opts = {}) {
    const inLib = store.library.has(id);
    items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
   }
+  // Both change the listener's Apple Music account, so they show only while it is connected.
+  if (appleWritable(id)) addBlock(items, [{id: 'applePl', label: 'Add to Apple Music playlist', icon: icon('playlist')}, {id: 'appleSave', label: 'Save to Apple Music library', icon: icon('plus')}]);
   const mine = apple || addon ? [] : localPlaylists();
   if (mine.length) {
    items.push('-');
@@ -73,7 +79,7 @@ export function songMenuItems(id, opts = {}) {
   }
   const nav = [];
   if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
-  if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+  if (s.artistId || (apple && appleCredits(s).length > 0) || spotifyCredits(s).length > 0) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
   if (nav.length) items.push('-', ...nav);
  }
  const edit = opts.playlistEdit;
@@ -85,6 +91,11 @@ export function songMenuItems(id, opts = {}) {
   editItems.push({id: 'plremove', label: 'Remove from ' + edit.title, icon: icon('minus')});
   addBlock(items, editItems);
  }
+ const steps = appleSteps(opts.appleRow), own = [];
+ if (steps.up) own.push({id: 'appleUp', label: 'Move up', icon: icon('up')});
+ if (steps.down) own.push({id: 'appleDown', label: 'Move down', icon: icon('down')});
+ if (appleRowRemovable(opts.appleRow)) own.push({id: 'appleRemove', label: 'Remove from this playlist', icon: icon('minus')});
+ if (own.length) addBlock(items, own);
  const model = songInfo(id, s);
  const extra = [{id: 'info', label: 'Song info and credits', icon: icon('info')}];
  // The info dialog has its own Copy song info button, so a SoundCloud menu keeps to the shorter list.
@@ -122,6 +133,10 @@ export function runSongPick(id, pick, opts = {}) {
   return movePlaylistTrack(e.id, e.index, e.index + (pick === 'plmoveup' ? -1 : 1)).ok;
  }
  if (pick === 'like') { toggleLike(id); return true; }
+ if (pick === 'applePl') return appleWritable(id) && openApplePlaylistMenu([id], opts);
+ if (pick === 'appleSave') return saveToAppleLibrary([id]);
+ if (pick === 'appleUp' || pick === 'appleDown') return stepAppleRow(opts.appleRow, pick === 'appleUp' ? -1 : 1);
+ if (pick === 'appleRemove') return removeFromApplePlaylist(opts.appleRow);
  if (pick === 'lib' && !s.apple && !isLocal()) {
   if (store.library.has(id)) store.library.delete(id); else store.library.add(id);
   save();
@@ -135,7 +150,8 @@ export function runSongPick(id, pick, opts = {}) {
   else if (s.sc && canProviderBrowse('soundcloud')) {
    const ref = scArtistFromTrack(scLink(s.sc.link));
    if (ref) go({name: 'scArtist', id: ref});
-  } else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
+  } else if (addonSong(s)) { const credits = spotifyCredits(s); if (credits.length) go({name: 'spotifyArtist', id: credits[0].id}); }
+  else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
   return true;
  }
  if (pick.startsWith('pl:')) {
@@ -151,7 +167,8 @@ export function runSongPick(id, pick, opts = {}) {
 export function openSongContextMenu(id, at, opts = {}) {
  const items = songMenuItems(id, opts);
  if (!items.length) return false;
- const choose = pick => runSongPick(id, pick, opts);
+ // The playlist list opens where this menu was.
+ const choose = pick => runSongPick(id, pick, {...opts, at});
  if (opts.btn) openMenu(opts.btn, items, {align: 'right', returnTo: opts.returnTo || opts.btn, onPick: choose});
  else openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: choose});
  return true;
@@ -174,9 +191,9 @@ export function likeCurrentShortcut() {
 }
 
 /* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
-   browse songs are keyed by their stable catalog id in store.appleLikes, since the host exposes no rating write and the
-   Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. SoundCloud
-   songs are keyed by their public link in store.scLikes, on the same terms. */
+   browse songs are keyed by their stable catalog id in store.appleLikes, and SoundCloud songs by their public link in
+   store.scLikes. setLiked only changes Banana's own list, whoever calls it. A click that likes or unlikes an Apple song also
+   hands it to sendLikes or sendUnlikes (appleFavorites.js), which ask Apple Music for it; nothing else does. */
 /* A song Banana can keep a like for: a local song, an Apple catalog song or a SoundCloud song (an unresolved Apple row and a
    SoundCloud playlist cannot, nor can a song only an add-on can play). */
 export const likeableSong = id => { const s = song(id); return !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !addonSong(s))); };
@@ -215,14 +232,18 @@ export function toggleLike(id) {
  if (!slot && (s.sc || addonSong(s))) return;
  const on = !isLikedSong(id);
  setLiked(id, on);
- if (slot) toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
+ if (!slot) return;
+ // Apple Music's answer brings its own message.
+ const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: () => { if (route.name === 'liked') renderView({keepFocus: true}); }});
+ toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
+  : 'Removed from Liked songs' + (apple ? '. Asking Apple Music too.' : ''));
 }
 function updateLikeControls(id, on) {
  const s = song(id);
  if (!s) return;
  const slot = likeSlot(s);
  const selector = slot ? '.heart[data-like-key="' + CSS.escape(slot.name) + '"]' : '.heart[data-id="' + CSS.escape(id) + '"]';
- const label = slot ? (on ? 'Unlike ' : 'Like ') + s.title + ' in Banana' : (on ? 'Remove ' : 'Like ') + s.title + (on ? ' from liked songs' : '');
+ const label = slot ? streamedLikeLabel(s, on) : (on ? 'Remove ' : 'Like ') + s.title + (on ? ' from liked songs' : '');
  $$(selector).forEach(b => {
   b.setAttribute('aria-pressed', String(on));
   b.setAttribute('aria-label', label);

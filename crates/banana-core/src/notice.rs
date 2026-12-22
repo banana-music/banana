@@ -10,6 +10,10 @@ pub enum NoticeKind {
         title: PlainText,
         then: Option<PlainText>,
     },
+    Inserted {
+        count: u32,
+        position: u32,
+    },
     AddedToEnd {
         added: u32,
     },
@@ -55,6 +59,13 @@ pub enum NoticeKind {
     AccountCleared {
         reason: WipeReason,
     },
+    /// The Apple Music sign-in expired: its songs left the queue until the same account is back.
+    AppleSetAside,
+    /// The Apple Music songs left the queue for good. `removed` counts the ones it showed.
+    AppleCleared {
+        reason: WipeReason,
+        removed: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +80,8 @@ impl NoticeKind {
         match self {
             Self::Added { title, then: Some(then) } => format!("Added {title} · Then {then}"),
             Self::Added { title, then: None } => format!("Added {title} · Next in queue"),
+            Self::Inserted { count: 1, position } => format!("Added a song at position {position}"),
+            Self::Inserted { count, position } => format!("Added {count} songs at position {position}"),
             Self::AddedToEnd { added } => format!("{added} added to the end"),
             Self::AddedAtEnd { title } => format!("Added {title} · At the end of the queue"),
             Self::Cleared { count: 1 } => "Cleared 1 song from Up next.".into(),
@@ -83,6 +96,7 @@ impl NoticeKind {
                 UndoLabel::PlayNext { title } => format!("{title} is out of Up next."),
                 UndoLabel::Removal { title } | UndoLabel::SkipUnavailable { title } =>
                     format!("{title} is back in Up next."),
+                UndoLabel::Insertion { .. } => "Undid the addition to Up next.".into(),
                 UndoLabel::Selection { count } => format!("{count} songs are back in Up next."),
                 UndoLabel::Move { title } =>
                     format!("{title} is back at position {}.", position.unwrap_or_default()),
@@ -133,6 +147,20 @@ impl NoticeKind {
                     "A different account signed in. The previous queue was cleared.",
                 WipeReason::AccountUnmatched =>
                     "We could not confirm this is the same account, so the previous queue was cleared.",
+            }.into(),
+            Self::AppleSetAside =>
+                "Sign in to Apple Music again to get its songs back. Your other songs stay.".into(),
+            Self::AppleCleared { reason, removed } => match (reason, removed) {
+                (WipeReason::SignOut, 0) => "Signed out of Apple Music.",
+                (WipeReason::SignOut, _) =>
+                    "Signed out of Apple Music. Its songs were removed from your queue.",
+                (WipeReason::AccountChanged, 0) => "A different Apple Music account signed in.",
+                (WipeReason::AccountChanged, _) =>
+                    "A different Apple Music account signed in. The earlier account's songs were removed from your queue.",
+                (WipeReason::AccountUnmatched, 0) =>
+                    "Banana could not confirm this is the same Apple Music account.",
+                (WipeReason::AccountUnmatched, _) =>
+                    "Banana could not confirm this is the same Apple Music account, so the earlier Apple songs were removed from your queue.",
             }.into(),
         }
     }

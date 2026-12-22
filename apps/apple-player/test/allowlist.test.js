@@ -1,6 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const A = require('../lib/allowlist');
 
 const req = (url, resourceType = 'xhr', fromPage = true) => A.decideRequest({ url, resourceType, fromPage });
@@ -22,6 +24,21 @@ test('MusicKit script: only the recorded host and path, only as a script', () =>
   assert.equal(req('http://js-cdn.music.apple.com/musickit/v3/musickit.js', 'script').allow, false);
   assert.equal(req('https://js-cdn.music.apple.com:8443/musickit/v3/musickit.js', 'script').allow, false);
   assert.equal(req('https://user@js-cdn.music.apple.com/musickit/v3/musickit.js', 'script').allow, false);
+});
+
+test('MusicKit playback scripts: hls.js and rtc.js from the CDN, only as scripts', () => {
+  // MusicKit 3 loads both at play time from //js-cdn.music.apple.com/hls.js/<version>/ (getHlsJsCdnConfig in musickit.js).
+  for (const url of [
+    'https://js-cdn.music.apple.com/hls.js/2.910.1/hls.js/hls.js',
+    'https://js-cdn.music.apple.com/hls.js/2.910.1/rtc.js/rtc.min.js',
+  ]) {
+    assert.equal(req(url, 'script').allow, true, url);
+    for (const type of ['xhr', 'mainFrame', 'subFrame', 'media', 'other']) assert.equal(req(url, type).allow, false, `${type} ${url}`);
+  }
+  assert.equal(req('https://js-cdn.music.apple.com/hlsjs/x.js', 'script').allow, false);
+  assert.equal(req('https://js-cdn.music.apple.com/x/hls.js/y.js', 'script').allow, false);
+  assert.equal(req('https://js-cdn.music.apple.com.evil.example/hls.js/2.910.1/hls.js/hls.js', 'script').allow, false);
+  assert.equal(req('https://js-cdn.music.apple.com:8443/hls.js/2.910.1/hls.js/hls.js', 'script').allow, false);
 });
 
 test('everything else is cancelled: other origins, schemes, websockets', () => {
@@ -47,6 +64,108 @@ test('confirm-p1 candidates are enabled but flagged, and wildcard matching is st
   assert.equal(req('https://idmsa.apple.com/appleauth/auth', 'subFrame').allow, true);
 });
 
+test('the commerce hosts of the sign in are auth hosts, and only those: buy.itunes.apple.com and p<1 to 3 digits>-buy.itunes.apple.com', () => {
+  const nav = (url) => A.decideNavigation({ url, role: 'popup' }).allow;
+  const good = [
+    'https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken',
+    'https://p01-buy.itunes.apple.com/commerce/account/validateMusicKitToken',
+    'https://p7-buy.itunes.apple.com/x',
+    'https://p123-buy.itunes.apple.com/x',
+    'https://buy.itunes.apple.com/commerce/account/validateMusicKitToken',
+  ];
+  for (const url of good) {
+    assert.equal(nav(url), true, 'popup navigation: ' + url);
+    assert.equal(req(url, 'mainFrame').allow, true, 'main frame: ' + url);
+    assert.equal(req(url, 'subFrame').allow, true, 'frame: ' + url);
+    assert.equal(req(url, 'script').allow, true, 'script: ' + url);
+    assert.equal(req(url, 'xhr').allow, true, 'fetch: ' + url);
+    assert.equal(A.decideRequest({ url, resourceType: 'mainFrame', fromPage: true }).reason, 'auth', url);
+  }
+  // Not the shard rule: other itunes names, other domains, extra labels, digits out of range, bad shapes.
+  const bad = [
+    'https://play.itunes.apple.com/x', 'https://itunes.apple.com/x', 'https://p50-play.itunes.apple.com/x',
+    'https://p-buy.itunes.apple.com/x', 'https://p1234-buy.itunes.apple.com/x', 'https://pa50-buy.itunes.apple.com/x',
+    'https://p50x-buy.itunes.apple.com/x', 'https://p50-p51-buy.itunes.apple.com/x', 'https://xp50-buy.itunes.apple.com/x',
+    'https://p50-buy.itunes.apple.com.evil.example/x', 'https://evil-p50-buy.itunes.apple.com/x',
+    'https://p50-buy.itunes.apple.org/x', 'https://p50-buy-itunes.apple.com/x', 'https://x.p50-buy.itunes.apple.com/x',
+    'https://p50-buy.evil.example/x', 'https://buy.itunes.apple.com.evil.example/x', 'https://evilbuy.itunes.apple.com/x',
+  ];
+  for (const url of bad) {
+    assert.equal(nav(url), false, 'popup navigation: ' + url);
+    assert.equal(req(url, 'mainFrame').allow, false, 'main frame: ' + url);
+  }
+  // Wrong scheme, userinfo, port: refused even on a good host.
+  for (const url of [
+    'http://p50-buy.itunes.apple.com/x', 'ftp://p50-buy.itunes.apple.com/x', 'https://u:p@p50-buy.itunes.apple.com/x',
+    'https://p50-buy.itunes.apple.com:8443/x', 'http://buy.itunes.apple.com/x', 'https://u@buy.itunes.apple.com/x', 'https://buy.itunes.apple.com:444/x',
+  ]) {
+    assert.equal(nav(url), false, 'popup navigation: ' + url);
+    assert.equal(req(url, 'mainFrame').allow, false, 'main frame: ' + url);
+  }
+  // The page-level navigation lock and the player CSP are unchanged by it.
+  assert.equal(A.decideNavigation({ url: good[0], role: 'player' }).allow, false);
+  assert.ok(!A.buildCsp().includes('buy.itunes'));
+  // The licence and media entry for the other itunes hosts is untouched: not a navigation target, still a media host.
+  assert.equal(nav('https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/x'), false);
+  assert.equal(req('https://play.itunes.apple.com/x', 'media').allow, true);
+  assert.equal(req('https://p50-buy.itunes.apple.com/x', 'media').allow, true, 'media still comes through the existing wildcard entry');
+  // Styles, images and fonts are not part of the validation step.
+  for (const host of ['p50-buy.itunes.apple.com', 'buy.itunes.apple.com']) {
+    for (const type of ['stylesheet', 'image', 'font']) {
+      assert.equal(req(`https://${host}/x`, type).allow, false, host + ' ' + type);
+    }
+  }
+  // A matcher check on its own.
+  assert.equal(A.hostMatches('p50-buy.itunes.apple.com', 'p#-buy.itunes.apple.com'), true);
+  assert.equal(A.hostMatches('p0-buy.itunes.apple.com', 'p#-buy.itunes.apple.com'), true);
+  assert.equal(A.hostMatches('buy.itunes.apple.com', 'p#-buy.itunes.apple.com'), false);
+});
+
+test('the web player origin is only for the player window\'s own requests to Apple API and licence hosts, never a navigation', () => {
+  const want = (url, type, fromPlayer) => A.wantsWebOrigin(url, type, fromPlayer);
+  // Yes: the player page fetching from the API and licence hosts.
+  assert.equal(want('https://api.music.apple.com/v1/catalog/us/search', 'xhr', true), true);
+  assert.equal(want('https://amp-api.music.apple.com/v1/x', 'xhr', true), true);
+  assert.equal(want('https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/x', 'xhr', true), true);
+  assert.equal(want('https://play.itunes.apple.com/x', 'other', true), true);
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/x', 'xhr', true), true, 'a player fetch is still a player fetch');
+  // No: the sign in popup (not the player) on a matching host, as a page or as a fetch.
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken', 'mainFrame', false), false);
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken', 'subFrame', false), false);
+  assert.equal(want('https://p50-buy.itunes.apple.com/x', 'xhr', false), false);
+  assert.equal(want('https://api.music.apple.com/v1/x', 'xhr', false), false);
+  // No: a frame navigation is never rewritten, even when it would come from the player.
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken', 'mainFrame', true), false);
+  assert.equal(want('https://api.music.apple.com/x', 'subFrame', true), false);
+  // No: fail closed when the caller could not say it is the player, or the type is missing.
+  for (const flag of [undefined, null, 0, 1, 'true', {}]) assert.equal(want('https://api.music.apple.com/x', 'xhr', flag), false, String(flag));
+  for (const type of [undefined, null, 5, {}]) assert.equal(want('https://api.music.apple.com/x', type, true), false, String(type));
+  // No: other hosts, schemes, userinfo, ports, and lookalikes.
+  for (const url of [
+    'https://example.com/', 'https://music.apple.com/', 'https://authorize.music.apple.com/x', 'https://idmsa.apple.com/x',
+    'https://api.music.apple.com.evil.example/x', 'https://evilapi.music.apple.com/x', 'https://itunes.apple.com/x',
+    'http://api.music.apple.com/x', 'wss://api.music.apple.com/x', 'banana-apple://player/x', 'https://u:p@api.music.apple.com/x',
+    'https://api.music.apple.com:8443/x', 'not a url', '',
+  ]) {
+    assert.equal(want(url, 'xhr', true), false, url);
+  }
+});
+
+test('both header listeners decide with the one guard, and the guard checks the player window\'s web contents id', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const body = /function installWebOrigin\(s\) \{[^]*?\n\}\n/.exec(src);
+  assert.ok(body, 'installWebOrigin exists');
+  assert.equal((body[0].match(/s\.webRequest\.on(BeforeSendHeaders|HeadersReceived)\(/g) || []).length, 2);
+  assert.equal((body[0].match(/if \(!rewriteWebOrigin\(details\)\) return callback\(/g) || []).length, 2, 'each listener starts with the same guard');
+  assert.doesNotMatch(body[0], /wantsWebOrigin|WEB_ORIGIN_HOSTS|hostMatches/, 'no second, looser check inside the listeners');
+  const guard = /function isPlayerRequest\(details\) \{[^]*?\n\}\n/.exec(src);
+  assert.ok(guard, 'isPlayerRequest exists');
+  assert.match(guard[0], /playerWin\b[^]*isDestroyed\(\)/, 'the player window exists and is alive');
+  assert.match(guard[0], /Number\.isInteger\(details\.webContentsId\)/, 'a missing id fails closed');
+  assert.match(guard[0], /details\.webContentsId === playerWin\.webContents\.id/, 'the id is the player window\'s');
+  assert.match(src, /function rewriteWebOrigin\(details\) \{\s*return policy\.wantsWebOrigin\(details\.url, details\.resourceType, isPlayerRequest\(details\)\);/);
+});
+
 test('component updater hosts are only for browser-process requests, never for the page', () => {
   const fromBrowser = req('https://update.googleapis.com/service/update2/json', 'other', false);
   assert.deepEqual([fromBrowser.allow, fromBrowser.reason], [true, 'component-updater']);
@@ -66,7 +185,7 @@ test('data: and blob: are narrow', () => {
 
 test('every table entry is well formed', () => {
   for (const h of A.HOSTS) {
-    assert.match(h.host, /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/, h.host);
+    assert.match(h.host, /^(\*\.|p#-)?[a-z0-9-]+(\.[a-z0-9-]+)+$/, h.host);
     assert.ok(['recorded-p0', 'confirm-p1'].includes(h.status), h.host);
     assert.ok(h.types.length > 0, h.host);
   }
@@ -128,6 +247,20 @@ test('CSP matches the table and carries no unsafe keywords', () => {
     const host = origin.slice('https://'.length);
     assert.ok(A.HOSTS.some((h) => h.host === host), origin);
   }
+});
+
+test('CSP media-src carries the media hosts the network table allows, and nothing for sign in', () => {
+  // A preview or plain asset is played by setting the audio element's src to an Apple https URL; with only
+  // 'self' blob: the page's CSP refused it before the request reached the network policy.
+  const csp = A.buildCsp();
+  const media = csp.split('; ').find((d) => d.startsWith('media-src ')).split(' ').slice(1);
+  assert.deepEqual(media.slice(0, 2), ["'self'", 'blob:']);
+  assert.ok(media.includes('https://*.itunes.apple.com'), media.join(' '));
+  for (const origin of media.filter((s) => s.startsWith('https://'))) {
+    const host = origin.slice('https://'.length);
+    assert.ok(A.HOSTS.some((h) => h.host === host && h.role !== 'auth' && h.types.includes('media')), origin);
+  }
+  assert.ok(!media.some((s) => /authorize|idmsa|appleid|activate|buy\.itunes/.test(s)), media.join(' '));
 });
 
 test('player files map is explicit and local', () => {

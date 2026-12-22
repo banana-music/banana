@@ -1,3 +1,4 @@
+import {plain, plainWords} from './searchText.js';
 /* Search field tags, local genre browsing and real-data suggestions.
    Everything here is derived from fields Banana already has (local library metadata or Apple browse results).
    There is no lyrics source in Banana, so a `lyrics:` tag is reported as unavailable instead of faking matches. */
@@ -8,9 +9,8 @@ export const FIELD_TAGS = [
  {field: 'genre', example: 'genre:Disco'},
  {field: 'year', example: 'year:2013'}
 ];
-export const fold = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
- .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const words = s => fold(s).split(' ').filter(Boolean);
+export const fold = s => plain(s ?? '');
+const words = s => plainWords(s ?? '');
 const wordHit = (word, query) => word === query || word.startsWith(query);
 const TAGS = 'artist|album|title|genre|year|lyrics';
 const NEXT = '(?:' + TAGS + ')\\s*:';
@@ -96,13 +96,13 @@ export function parseYearFilter(value) {
 
 function textFields(kind, item, field) {
  if (field === 'title') return kind === 'artist' ? [] : [kind === 'playlist' ? item.name : item.title];
- if (field === 'artist') return kind === 'artist' ? [item.name] : kind === 'song' || kind === 'album' ? [item.artist] : [];
+ if (field === 'artist') return kind === 'artist' ? [item.name] : kind === 'song' || kind === 'album' ? [item.artist, item.albumArtist] : [];
  if (field === 'album') return kind === 'song' ? [item.album] : kind === 'album' ? [item.title] : [];
  if (field === 'genre') return [item.genre, ...(Array.isArray(item.genres) ? item.genres : [])];
  return [];
 }
 
-function tagMatches(kind, item, tag) {
+export function tagMatches(kind, item, tag) {
  if (tag.field === 'year') {
   const range = parseYearFilter(tag.value);
   if (!range) return false;
@@ -113,6 +113,52 @@ function tagMatches(kind, item, tag) {
  if (!fields.length) return false;
  const qWords = words(tag.value);
  return qWords.length > 0 && fields.some(text => coversWords(text, qWords));
+}
+
+/* For each value, how many items tagMatches() would accept for {field, value}. The items are walked once, not once per
+   value: a large library offers hundreds of artists over thousands of songs. */
+export function countTagMatches(field, values, items) {
+ if (field === 'year') {
+  const years = new Map();
+  for (const item of items) { const y = Number(item.year); years.set(y, (years.get(y) || 0) + 1); }
+  return values.map(value => {
+   const range = parseYearFilter(value);
+   if (!range) return 0;
+   let n = 0;
+   for (const [y, count] of years) if (Number.isInteger(y) && y >= range.from && y <= range.to) n += count;
+   return n;
+  });
+ }
+ // Items with the same text in the field match the same values, so each distinct text is checked once.
+ const groups = new Map();
+ for (const item of items) {
+  const fields = textFields(item.kind, item, field).map(v => String(v ?? '')).filter(v => fold(v));
+  if (!fields.length) continue;
+  const key = fields.join('\u0000');
+  const group = groups.get(key);
+  if (group) group.n++;
+  else groups.set(key, {fields, n: 1});
+ }
+ // A value can only match a text that has a word starting with the value's first word.
+ const byFirst = new Map();
+ const queries = values.map(value => words(value));
+ queries.forEach((qWords, i) => {
+  if (!qWords.length) return;
+  const list = byFirst.get(qWords[0]);
+  if (list) list.push(i);
+  else byFirst.set(qWords[0], [i]);
+ });
+ const counts = values.map(() => 0);
+ for (const {fields, n} of groups.values()) {
+  const candidates = new Set();
+  for (const text of fields) {
+   for (const word of words(text)) {
+    for (let end = 1; end <= word.length; end++) for (const i of byFirst.get(word.slice(0, end)) || []) candidates.add(i);
+   }
+  }
+  for (const i of candidates) if (fields.some(text => coversWords(text, queries[i]))) counts[i] += n;
+ }
+ return counts;
 }
 
 export function matchesAllFields(kind, item, tags) {
@@ -151,28 +197,40 @@ function suggestionRank(text, q, qWords) {
  return 2;
 }
 
-/* Real title/name suggestions from loaded local and Apple items. Never invents queries or completions; plain queries
-   only, since a field-tag search is already narrowed by its own chips. */
+/* Apple Music is asked for the ordinary text and for the artist:, title: and album: values, which it can find songs by. A
+   year or a genre alone is no search text. The page filters the answer as it filters every other song. */
+export function appleText(raw) {
+ const p = parseSearchQuery(raw);
+ if (p.lyrics) return '';
+ return [p.freeText, ...p.fields.filter(t => NAMED_FIELDS.includes(t.field)).map(t => t.value)].filter(Boolean).join(' ');
+}
+const NAMED_FIELDS = ['artist', 'title', 'album'];
+/* Whether a parsed query can have suggestions at all: not for lyrics:, and not for a year or genre search. */
+export const canSuggest = parsed => !parsed.lyrics && parsed.fields.every(t => NAMED_FIELDS.includes(t.field));
+
+/* Real title/name suggestions from loaded local and Apple items. Never invents queries or completions. With
+   artist:, album: or title: tags only the items that match them are offered; a year or genre search offers none. */
 export function suggestions(data, raw, limit = 5, source = 'all') {
  const parsed = parseSearchQuery(raw);
- if (parsed.lyrics || parsed.fields.length || !parsed.freeText) return [];
+ if (!canSuggest(parsed)) return [];
  const q = fold(parsed.freeText), qWords = q.split(' ').filter(Boolean);
- if (!q) return [];
- const sourceOk = x => source === 'all' || (x.srcs ? x.srcs.includes(source) : x.src === source);
+ if (!q && !parsed.fields.length) return [];
+ // What lands after the songs (`scOnly`) adds no suggestion: that row is above the results and would push them down.
+ const sourceOk = x => !x.scOnly && (source === 'all' || (x.srcs ? x.srcs.includes(source) : x.src === source));
  const candidates = [];
- const add = (kind, label, pop) => {
+ const add = (kind, item, label, pop) => {
   const text = String(label ?? '').trim();
-  if (text) candidates.push({kind, label: text, pop: Number(pop) || 0});
+  if (text && matchesAllFields(kind, item, parsed.fields)) candidates.push({kind, label: text, pop: Number(pop) || 0});
  };
- for (const x of data?.songs || []) if (sourceOk(x)) add('song', x.title, x.pop);
- for (const x of data?.artists || []) if (sourceOk(x)) add('artist', x.name, x.pop);
- for (const x of data?.albums || []) if (sourceOk(x)) add('album', x.title, x.pop);
- for (const x of data?.playlists || []) if (x.src === 'library' || sourceOk(x)) add('playlist', x.name ?? x.title, x.pop);
+ for (const x of data?.songs || []) if (sourceOk(x)) add('song', x, x.title, x.pop);
+ for (const x of data?.artists || []) if (sourceOk(x)) add('artist', x, x.name, x.pop);
+ for (const x of data?.albums || []) if (sourceOk(x)) add('album', x, x.title, x.pop);
+ for (const x of data?.playlists || []) if (x.src === 'library' || sourceOk(x)) add('playlist', x, x.name ?? x.title, x.pop);
  const seen = new Set(), out = [];
  for (const item of candidates) {
   const key = fold(item.label);
   if (!key || seen.has(key)) continue;
-  const rank = suggestionRank(item.label, q, qWords);
+  const rank = q ? suggestionRank(item.label, q, qWords) : 1;
   if (!rank) continue;
   seen.add(key);
   out.push({...item, rank});

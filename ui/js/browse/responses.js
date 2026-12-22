@@ -29,6 +29,14 @@ function adopt(it, entry) {
 }
 const pendingOf = id => AB.pending.has(id) ? AB.pending.get(id) : null;
 
+export function onApplePlaylistGenreKey(p) {
+ const pend = p && pendingOf(p.id);
+ if (!pend || !appleConnected() || pend.gen !== AB.gen || p.generation !== AB.gen) return;
+ const {entry} = pend;
+ if (entry.view !== 'playlistTracks' || entry.detail?.kind !== 'playlist' || entry.detail.namespace !== 'library') return;
+ if (typeof p.key === 'string' && /^[a-f0-9]{64}$/.test(p.key)) pend.genreKey = p.key;
+}
+
 export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
  const pend = page && pendingOf(page.id);
@@ -46,6 +54,7 @@ export function onAppleBrowsePage(p) {
  const fresh = [];
  for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it, entry)); }
  entry.collection = page.collection;
+ if (mode !== 'more' || pend.genreKey) entry.genreKey = pend.genreKey;
  /* The wire cannot distinguish upstream exhaustion from frame trimming, a short page or the UI list cap, since all
     can remove the cursor. The display cursor only decides whether Load more is offered; counts, actions and detail
     totals always stay bounded. rawCursor keeps the host page's cursor separate for recovery scans, which never treat

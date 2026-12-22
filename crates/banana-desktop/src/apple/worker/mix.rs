@@ -228,7 +228,7 @@ impl<P: HelperPort> Worker<P> {
         // After the tracks so the page has made its songs before their credited artists arrive, letting a later
         // autoplay batch start from one of these Apple songs.
         if !pairs.is_empty() {
-            out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+            self.tell_track_artists(pairs, out);
         }
     }
 

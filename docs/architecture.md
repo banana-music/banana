@@ -2,7 +2,7 @@
 
 ## Overview
 
-Banana is one Windows process with a native window. The window shows a web page, the interface, served from memory. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
+Banana is one Windows process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
 
 The page never touches files, the network or the audio device. It sends small JSON commands to the app and redraws from what the app sends back.
 
@@ -15,7 +15,7 @@ flowchart LR
     audio["Audio engine<br/>banana-audio"]
     library["Library scanner<br/>banana-library"]
     sc["SoundCloud widget<br/>isolated window"]
-    apple["Apple Music helper<br/>apps/apple-player (off)"]
+    apple["Apple Music helper<br/>apps/apple-player"]
 
     page <-->|JSON messages| shell
     shell <--> router
@@ -26,7 +26,7 @@ flowchart LR
     shell -.-> apple
 ```
 
-Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. The Apple Music helper is a separate Electron process. Its code is complete and tested, but two switches keep it off in every build (see [apple-music.md](apple-music.md)).
+Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. A playlist link is read in that view first (`crates/banana-host/src/soundcloud/playlist.rs`), then queued as one entry for each song, each credited to its own uploader before it can play. The Apple Music helper is a separate Electron process. Its two gates are on, and it starts when the helper is installed next to Banana (see [apple-music.md](apple-music.md)).
 
 ## Crates
 
@@ -61,7 +61,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 | `banana-core` | The session: queue, history, shuffle, repeat, undo, player commands and reports, sound settings |
 | `banana-playback` | The `PlaybackEngine` trait and a virtual-time fake engine |
 | `banana-audio` | The native engine: decoding, output, equalizer, loudness and crossfade |
-| `banana-library` | Folder scanning, tag and cover reading, the scan cache |
+| `banana-library` | Folder scanning, tag, cover and lyrics reading, the scan cache |
 | `banana-api` | Apple catalog JSON parsing and SoundCloud oEmbed |
 | `banana-apple` | Starts and supervises the Apple helper process and speaks its protocol |
 | `banana-addon` | Optional add-ons: manifest checks, finding them, which are on, their stdio protocol, track checks, the official list and the checks on its signed releases |
@@ -100,7 +100,7 @@ Optional providers that Banana does not ship, such as an unofficial SoundCloud s
 
 `apps/apple-player/` is a hidden castLabs Electron app that runs Apple's MusicKit JS, because Apple Music playback needs Widevine in a browser engine. Banana would start it as a child process and talk to it in newline-delimited JSON over stdin and stdout. `banana-apple` supervises the process, and `crates/banana-desktop/src/apple/` holds the worker that turns router requests into helper commands.
 
-None of this runs today: `APPLE_ROUTE_READY` and `APPLE_HOST_ENABLED` are both `false`. See [apple-music.md](apple-music.md).
+When both gates are on and the helper is found next to `banana.exe`, it starts at startup if somebody may be signed in to Apple Music, and otherwise at the first Sign in. See [apple-music.md](apple-music.md).
 
 ## How a command flows
 

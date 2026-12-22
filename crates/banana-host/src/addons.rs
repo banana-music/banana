@@ -5,27 +5,39 @@
 //! A track that an add-on plays takes the same kind of route as a SoundCloud item: its player commands go to the
 //! supervisor ([`crate::Router::take_addon_commands`]), which reports back with [`crate::Router::report_addon`]. The
 //! page may only queue such a track from the router's own copy of an add-on search result.
+//!
+//! The same holds for a SoundCloud song that an add-on listed: the copy has the credit the song plays with, so it needs no
+//! lookup before it is queued. Its cover arrives after the answer, and the router puts it on the queue entries itself.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
-    session::Input,
+    queue::Origin,
+    session::{EntryView, Input, QueueSnapshot},
     track::TrackMeta,
 };
-use banana_ipc::Outbound;
+use banana_ipc::{Outbound, ProviderCover};
 
-use crate::Router;
+use crate::{Router, apple::is_art_path};
 
-/// The most add-on search results kept for queueing, newest last.
-pub(crate) const MAX_ALLOWED_TRACKS: usize = 1000;
+/// The most add-on tracks kept for queueing. A long SoundCloud catalog alone can bring 2000.
+pub(crate) const MAX_ALLOWED_TRACKS: usize = 5000;
+/// The most answers whose covers may still arrive.
+const MAX_COVER_ANSWERS: usize = 100;
 
 /// One page request for the add-on supervisor, in the order the page sent them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddonRequest {
     /// Search `source` for `query`. The answer is a `providerSearchResults` with `query_id`.
     Search {
+        query_id: u32,
+        source: String,
+        query: String,
+    },
+    /// Find the artists, albums and playlists of `query`. The answer is a `providerSearchCatalog` with `query_id`.
+    SearchCatalog {
         query_id: u32,
         source: String,
         query: String,
@@ -41,6 +53,13 @@ pub enum AddonRequest {
         query_id: u32,
         source: String,
         target: String,
+    },
+    /// Load one page of all an artist's tracks from an add-on with `browseTracks`. Answered by `providerArtistTracks`.
+    ArtistTracks {
+        query_id: u32,
+        source: String,
+        target: String,
+        cursor: Option<String>,
     },
     /// Turn an add-on on or off.
     SetEnabled { id: String, enabled: bool },
@@ -66,7 +85,28 @@ pub(crate) struct Addons {
     /// The entry an add-on plays now.
     pub(crate) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,
-    tracks: VecDeque<TrackMeta>,
+    tracks: HashMap<TrackIdentity, Listed>,
+    /// Counts the tracks an answer named, so the one named longest ago is dropped first.
+    named: u64,
+    answers: VecDeque<Answer>,
+    /// A cover arrived for a SoundCloud song, so the queue may look different.
+    covers_due: bool,
+}
+
+#[derive(Debug)]
+struct Listed {
+    track: TrackMeta,
+    named: u64,
+    /// The local path of the cover, once it is here.
+    art: Option<String>,
+}
+
+/// Which SoundCloud song each cover of an answer belongs to, by the place `providerSearchArt` or `providerBrowseArt` gives.
+#[derive(Debug)]
+struct Answer {
+    query_id: u32,
+    browse: bool,
+    songs: Vec<Option<TrackIdentity>>,
 }
 
 impl Addons {
@@ -78,18 +118,109 @@ impl Addons {
 
     /// The router's copy of an add-on track, or `None` for one no add-on search gave.
     pub(crate) fn allowed_track(&self, identity: &TrackIdentity) -> Option<&TrackMeta> {
-        self.tracks.iter().find(|track| track.identity == *identity)
+        self.tracks.get(identity).map(|listed| &listed.track)
     }
 
     fn allow(&mut self, track: &TrackMeta) {
-        if !matches!(track.identity, TrackIdentity::Addon(_)) {
+        match &track.identity {
+            TrackIdentity::Addon(_) => {}
+            TrackIdentity::SoundCloud(link) if !link.is_playlist() => {}
+            _ => return,
+        }
+        self.named += 1;
+        let art = self.tracks.remove(&track.identity).and_then(|old| old.art);
+        if self.tracks.len() >= MAX_ALLOWED_TRACKS
+            && let Some(oldest) = self
+                .tracks
+                .iter()
+                .min_by_key(|(_, listed)| listed.named)
+                .map(|(identity, _)| identity.clone())
+        {
+            self.tracks.remove(&oldest);
+        }
+        self.tracks.insert(
+            track.identity.clone(),
+            Listed {
+                track: track.clone(),
+                named: self.named,
+                art,
+            },
+        );
+    }
+
+    /// Remembers which songs the covers of an answer will be for.
+    fn expect_covers(&mut self, query_id: u32, browse: bool, tracks: &[TrackMeta]) {
+        // Place 0 of a page is its own picture.
+        let songs: Vec<_> = std::iter::repeat_n(None, usize::from(browse))
+            .chain(tracks.iter().map(|track| {
+                matches!(track.identity, TrackIdentity::SoundCloud(_))
+                    .then(|| track.identity.clone())
+            }))
+            .collect();
+        if songs.iter().all(Option::is_none) {
             return;
         }
-        self.tracks.retain(|kept| kept.identity != track.identity);
-        if self.tracks.len() >= MAX_ALLOWED_TRACKS {
-            self.tracks.pop_front();
+        if self.answers.len() >= MAX_COVER_ANSWERS {
+            self.answers.pop_front();
         }
-        self.tracks.push_back(track.clone());
+        self.answers.push_back(Answer {
+            query_id,
+            browse,
+            songs,
+        });
+    }
+
+    fn take_covers(&mut self, query_id: u32, browse: bool, covers: &[ProviderCover]) {
+        let Some(answer) = self
+            .answers
+            .iter()
+            .rev()
+            .find(|answer| answer.query_id == query_id && answer.browse == browse)
+        else {
+            return;
+        };
+        for cover in covers {
+            let song = answer.songs.get(cover.index as usize);
+            if cover.of.is_none()
+                && is_art_path(&cover.art_url)
+                && let Some(listed) = song
+                    .and_then(Option::as_ref)
+                    .and_then(|song| self.tracks.get_mut(song))
+                && listed.art.as_ref() != Some(&cover.art_url)
+            {
+                listed.art = Some(cover.art_url.clone());
+                self.covers_due = true;
+            }
+        }
+    }
+
+    /// Puts the covers of SoundCloud songs that an add-on listed on their queue entries. A pasted link has its own.
+    pub(crate) fn soundcloud_art(&self, snapshot: &mut QueueSnapshot) {
+        let QueueSnapshot::Open {
+            current,
+            picks,
+            lane,
+            tail,
+            ..
+        } = snapshot
+        else {
+            return;
+        };
+        for view in current.iter_mut().chain(picks).chain(lane).chain(tail) {
+            if let EntryView {
+                entry,
+                art_url: art_url @ None,
+                ..
+            } = view
+                && matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
+                && !matches!(entry.origin, Origin::SoundCloud { .. })
+            {
+                *art_url = self
+                    .tracks
+                    .get(&entry.track.identity)
+                    .and_then(|listed| listed.art.clone());
+            }
+        }
     }
 
     /// The same split as the SoundCloud route: an add-on item goes to the supervisor, and the engine sees only the
@@ -166,16 +297,52 @@ impl Router {
     /// Remembers the add-on tracks of search and browse results on their way to the page.
     pub fn allow_addon_tracks(&mut self, messages: &[Outbound]) {
         for message in messages {
-            let tracks = match message {
-                Outbound::ProviderSearchResults { tracks, .. }
-                | Outbound::ProviderArtist { tracks, .. }
-                | Outbound::ProviderCollection { tracks, .. } => tracks,
+            let (query_id, browse, tracks) = match message {
+                Outbound::ProviderSearchResults {
+                    query_id, tracks, ..
+                } => (*query_id, false, tracks),
+                Outbound::ProviderArtist {
+                    query_id, tracks, ..
+                }
+                | Outbound::ProviderCollection {
+                    query_id, tracks, ..
+                }
+                | Outbound::ProviderArtistTracks {
+                    query_id, tracks, ..
+                } => (*query_id, true, tracks),
+                Outbound::ProviderSearchArt {
+                    query_id, covers, ..
+                } => {
+                    self.addons.take_covers(*query_id, false, covers);
+                    continue;
+                }
+                Outbound::ProviderBrowseArt {
+                    query_id, covers, ..
+                } => {
+                    self.addons.take_covers(*query_id, true, covers);
+                    continue;
+                }
                 _ => continue,
             };
             for track in tracks {
                 self.addons.allow(track);
             }
+            self.addons.expect_covers(query_id, browse, tracks);
         }
+    }
+
+    /// The queue again when covers of its SoundCloud songs arrived since the last call. Asked once per tick, so covers
+    /// that come one by one do not each send the whole queue.
+    pub(crate) fn soundcloud_covers(&mut self) -> Option<Outbound> {
+        if !std::mem::take(&mut self.addons.covers_due) {
+            return None;
+        }
+        let (current, upcoming) = self.session.queue_entries();
+        current
+            .into_iter()
+            .chain(upcoming)
+            .any(|entry| matches!(entry.track.identity, TrackIdentity::SoundCloud(_)))
+            .then(|| self.snapshot_message(self.session.snapshot()))
     }
 
     pub fn take_addon_commands(&mut self) -> Vec<PlayerCommand> {

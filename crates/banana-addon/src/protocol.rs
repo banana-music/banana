@@ -1,25 +1,47 @@
 //! The stdio protocol between Banana and an add-on process.
 //!
 //! Each frame is a 4-byte little-endian length, then that many bytes of UTF-8 JSON: one object with a `type`. Unknown
-//! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`]. Each request carries an `id`
-//! Banana chose and gets exactly one answer with that `id`.
+//! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`] or [`FEATURES`]. Each request
+//! carries an `id` Banana chose and gets exactly one answer with that `id`.
 //!
-//! Signing in is a browser step the sandbox cannot take, so the add-on answers `signIn` at once with a link and
+//! Signing in is a browser step the sandbox cannot take. The older flow has the add-on answer `signIn` with a link and
 //! usually a code, and Banana asks for `status` until the account answer says it is signed in or drops the link.
+//!
+//! A newer add-on can instead answer `signIn` with `signInWindow: true`. Banana then opens its own SoundCloud sign-in
+//! window and hands the resulting web session token to the add-on in an `accountToken` frame over standard input. The
+//! add-on answers that frame with an `account` answer. Older peers never see the new field or frame: the add-on checks
+//! Banana's version in `hello` before it offers the window flow, and Banana uses it only when an add-on asks for it.
 
-use crate::browse::{AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS};
+use crate::browse::{
+    AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS, MAX_CREDITS, is_cursor,
+};
 use crate::manifest::Capability;
 use crate::track::{AddonTrack, MAX_DURATION_MS};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use std::fmt;
 use std::io::{self, Read, Write};
+use zeroize::Zeroizing;
 
 pub const PROTOCOL: u32 = 1;
+/// The environment variable that tells an add-on which optional fields this Banana reads.
+pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
+/// The words in [`FEATURES_ENV`], with a space between them. An add-on sends such a field only when its word is there,
+/// because a Banana that does not know the field stops the add-on. It is not part of `hello`: released add-ons refuse a
+/// `hello` with a field they do not know, and ignore a variable.
+///
+/// - `artists`: `artists` on a track, a collection summary and a collection.
+/// - `releaseDate`: `releaseDate` on a collection summary and a collection.
+pub const FEATURES: &str = "artists releaseDate";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
 pub const MAX_TO_ADDON: usize = 64 * 1024;
 /// The most tracks one answer may hold.
 pub const MAX_TRACKS: usize = 50;
+/// The most artists one `catalog` answer may hold.
+pub const MAX_SEARCH_ARTISTS: usize = 10;
+/// The most albums and playlists together one `catalog` answer may hold.
+pub const MAX_SEARCH_COLLECTIONS: usize = 10;
 /// A search query, trimmed, in bytes.
 pub const MAX_QUERY_BYTES: usize = 120;
 /// Requests out at once for one add-on.
@@ -28,6 +50,66 @@ pub const MAX_IN_FLIGHT: usize = 4;
 pub const MAX_AUTH_URL_BYTES: usize = 500;
 /// A sign-in code, in characters.
 pub const MAX_USER_CODE_CHARS: usize = 32;
+/// A web session token handed to an add-on, in bytes.
+pub const MAX_ACCOUNT_TOKEN_BYTES: usize = 4096;
+
+/// A web session token on its way to an add-on. It zeroizes its bytes when dropped and never shows them in `Debug`.
+/// It serializes as a plain JSON string inside `accountToken`, and that frame goes only to the add-on's standard input.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccountToken(Zeroizing<String>);
+
+impl AccountToken {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(Zeroizing::new(value.into()))
+    }
+
+    pub fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for AccountToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountToken(<redacted>)")
+    }
+}
+
+impl Serialize for AccountToken {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.expose())
+    }
+}
+
+/// Whether `token` may be carried in `accountToken`: 1 to [`MAX_ACCOUNT_TOKEN_BYTES`] printable ASCII bytes with no
+/// spaces or control characters.
+pub fn is_account_token(token: &str) -> bool {
+    (1..=MAX_ACCOUNT_TOKEN_BYTES).contains(&token.len())
+        && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+/// Numeric dotted version comparison. A suffix after `-` or `+` is ignored. Missing parts count as zero.
+pub fn version_at_least(version: &str, minimum: &str) -> bool {
+    fn parts(value: &str) -> Option<Vec<u64>> {
+        let core = value.trim().split(['-', '+']).next()?;
+        if core.is_empty() {
+            return None;
+        }
+        core.split('.')
+            .map(|part| part.parse::<u64>().ok())
+            .collect()
+    }
+    let (Some(mut have), Some(mut need)) = (parts(version), parts(minimum)) else {
+        return false;
+    };
+    let len = have.len().max(need.len());
+    have.resize(len, 0);
+    need.resize(len, 0);
+    have >= need
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// Whether `url` may be shown as a sign-in link and opened in the user's browser: `https`, a host with no user name in
 /// front, and only characters that need no quoting anywhere on the way to the browser.
@@ -64,8 +146,18 @@ pub enum HostMessage {
     Hello {
         protocol: u32,
         banana: String,
+        /// True when Banana will open its sign-in window for this add-on and send `accountToken`. Sent only as `true`
+        /// and left out otherwise, so an add-on that rejects unknown fields reads the same `hello` as before.
+        #[serde(skip_serializing_if = "is_false")]
+        sign_in_window: bool,
     },
     Search {
+        id: u32,
+        query: String,
+    },
+    /// Asks an add-on with `catalogSearch` for the artists, albums and playlists of `query`. It goes out next to the
+    /// `Search` for the tracks and neither waits for the other.
+    CatalogSearch {
         id: u32,
         query: String,
     },
@@ -83,9 +175,25 @@ pub enum HostMessage {
         #[serde(rename = "ref")]
         target: String,
     },
+    /// One page of all an artist's tracks, newest first. Only for an add-on whose `hello` listed `browseTracks`.
+    /// `cursor` is absent for the first page, and otherwise the `next` of the page before.
+    ArtistTracks {
+        id: u32,
+        #[serde(rename = "ref")]
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
     Account {
         id: u32,
         action: AccountAction,
+    },
+    /// Hands the add-on the web session token Banana captured in its own sign-in window. Sent only after the add-on
+    /// answered `signIn` with `signInWindow: true`, so older add-ons and other providers never receive it. The add-on
+    /// answers with an `account` message carrying the same `id`.
+    AccountToken {
+        id: u32,
+        token: AccountToken,
     },
     /// Start a track. `id` names this play: every later playback message and event carries it.
     Play {
@@ -140,6 +248,13 @@ pub enum AddonMessage {
         id: u32,
         tracks: Vec<AddonTrack>,
     },
+    /// The answer to `CatalogSearch`. Both lists are always there, and may be empty.
+    Catalog {
+        id: u32,
+        artists: Vec<AddonArtist>,
+        /// Albums and playlists.
+        collections: Vec<AddonCollectionSummary>,
+    },
     Artist {
         id: u32,
         artist: AddonArtist,
@@ -150,6 +265,16 @@ pub enum AddonMessage {
         id: u32,
         collection: AddonCollection,
         tracks: Vec<AddonTrack>,
+    },
+    /// A page of an artist's tracks. `next` is where the page after it starts, and absent after the last page.
+    ArtistTracks {
+        id: u32,
+        tracks: Vec<AddonTrack>,
+        #[serde(default)]
+        next: Option<String>,
+        /// True when the list goes on past what the add-on could reach, so a missing `next` is not the end.
+        #[serde(default)]
+        incomplete: bool,
     },
     Account {
         id: u32,
@@ -164,6 +289,10 @@ pub enum AddonMessage {
         /// The code to enter there.
         #[serde(default)]
         user_code: Option<String>,
+        /// True when the add-on asks Banana to open its own sign-in window and send the session token in
+        /// `accountToken`. Sent only to a Banana version that supports it. Absent or false is the link flow.
+        #[serde(default)]
+        sign_in_window: bool,
     },
     /// What the play `id` is doing. Not an answer: an add-on sends it whenever this changes, and the position while
     /// the track plays.
@@ -207,6 +336,15 @@ pub enum ErrorCode {
     Failed,
 }
 
+fn credits_fit(tracks: &[AddonTrack], collections: &[AddonCollectionSummary]) -> bool {
+    tracks
+        .iter()
+        .all(|track| track.artists.len() <= MAX_CREDITS)
+        && collections
+            .iter()
+            .all(|item| item.artists.len() <= MAX_CREDITS)
+}
+
 impl AddonMessage {
     /// One frame's body. Anything that is not exactly one known message within its bounds is an error, and the host
     /// stops an add-on that sends one.
@@ -214,18 +352,43 @@ impl AddonMessage {
         let message: Self = serde_json::from_slice(body).map_err(|_| FrameError::Malformed)?;
         let bounded = match &message {
             Self::Hello { name, .. } => name.as_ref().is_none_or(|name| name.chars().count() <= 60),
-            Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS && credits_fit(tracks, &[]),
+            Self::Catalog {
+                artists,
+                collections,
+                ..
+            } => {
+                artists.len() <= MAX_SEARCH_ARTISTS
+                    && collections.len() <= MAX_SEARCH_COLLECTIONS
+                    && credits_fit(&[], collections)
+            }
             Self::Artist {
                 tracks,
                 collections,
                 ..
-            } => tracks.len() <= MAX_TRACKS && collections.len() <= MAX_COLLECTIONS,
-            Self::Collection { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            } => {
+                tracks.len() <= MAX_TRACKS
+                    && collections.len() <= MAX_COLLECTIONS
+                    && credits_fit(tracks, collections)
+            }
+            Self::Collection {
+                collection, tracks, ..
+            } => {
+                tracks.len() <= MAX_TRACKS
+                    && collection.artists.len() <= MAX_CREDITS
+                    && credits_fit(tracks, &[])
+            }
+            Self::ArtistTracks { tracks, next, .. } => {
+                tracks.len() <= MAX_TRACKS
+                    && credits_fit(tracks, &[])
+                    && next.as_deref().is_none_or(is_cursor)
+            }
             Self::Account {
                 signed_in,
                 display,
                 auth_url,
                 user_code,
+                sign_in_window,
                 ..
             } => {
                 display
@@ -235,6 +398,8 @@ impl AddonMessage {
                     && user_code.as_deref().is_none_or(is_user_code)
                     && (user_code.is_none() || auth_url.is_some())
                     && !(*signed_in && auth_url.is_some())
+                    && !(*sign_in_window
+                        && (*signed_in || auth_url.is_some() || user_code.is_some()))
             }
             Self::Playback {
                 position_ms,
@@ -258,8 +423,10 @@ impl AddonMessage {
         match self {
             Self::Hello { .. } | Self::Playback { .. } => None,
             Self::Results { id, .. }
+            | Self::Catalog { id, .. }
             | Self::Artist { id, .. }
             | Self::Collection { id, .. }
+            | Self::ArtistTracks { id, .. }
             | Self::Account { id, .. }
             | Self::Error { id, .. } => Some(*id),
         }
@@ -329,5 +496,163 @@ impl<R: Read> FrameReader<R> {
             .read_exact(&mut body)
             .map_err(|_| FrameError::Broken)?;
         Ok(Some(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn account_token_frame_has_the_documented_shape_and_never_prints_in_debug() {
+        let token = AccountToken::new("oauth-secret-value");
+        assert_eq!(format!("{token:?}"), "AccountToken(<redacted>)");
+        assert!(!format!("{token:?}").contains("secret"));
+        assert_eq!(token.expose(), "oauth-secret-value");
+        let message = HostMessage::AccountToken {
+            id: 7,
+            token: AccountToken::new("oauth-secret-value"),
+        };
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            value,
+            json!({"type": "accountToken", "id": 7, "token": "oauth-secret-value"})
+        );
+        let frame = encode_frame(&message).unwrap();
+        let body = serde_json::to_vec(&message).unwrap();
+        assert_eq!(&frame[..4], &(body.len() as u32).to_le_bytes());
+        assert_eq!(&frame[4..], &body[..]);
+        // The request id of an accountToken frame answers as a request.
+        let decoded: AddonMessage = serde_json::from_value(
+            json!({"type": "account", "id": 7, "signedIn": true, "display": "Nate"}),
+        )
+        .unwrap();
+        assert_eq!(decoded.answers(), Some(7));
+    }
+
+    #[test]
+    fn account_token_values_are_bounded_printable_ascii() {
+        for good in [
+            "a",
+            "oauth-token_value.123~%",
+            &"x".repeat(MAX_ACCOUNT_TOKEN_BYTES),
+        ] {
+            assert!(is_account_token(good), "{good:.20}");
+        }
+        for bad in [
+            String::new(),
+            "with space".into(),
+            "line\nbreak".into(),
+            "tab\there".into(),
+            "n\u{e9}on".into(),
+            "control\u{7f}".into(),
+            "x".repeat(MAX_ACCOUNT_TOKEN_BYTES + 1),
+        ] {
+            assert!(!is_account_token(&bad), "{bad:.20}");
+        }
+    }
+
+    #[test]
+    fn sign_in_window_answer_is_an_optional_flag_on_the_account_message() {
+        let window: AddonMessage = serde_json::from_value(json!({
+            "type": "account", "id": 4, "signedIn": false, "signInWindow": true
+        }))
+        .unwrap();
+        assert_eq!(
+            window,
+            AddonMessage::Account {
+                id: 4,
+                signed_in: false,
+                display: None,
+                needs: None,
+                auth_url: None,
+                user_code: None,
+                sign_in_window: true,
+            }
+        );
+        // An older add-on's answer has no flag and keeps the link flow.
+        let old: AddonMessage = serde_json::from_value(json!({
+            "type": "account", "id": 5, "signedIn": false, "authUrl": "https://example.com/pair", "userCode": "ABCD-EFGH"
+        }))
+        .unwrap();
+        assert!(matches!(
+            old,
+            AddonMessage::Account {
+                sign_in_window: false,
+                ..
+            }
+        ));
+        // A signed-in or link answer cannot also ask for the window.
+        for bad in [
+            json!({"type": "account", "id": 1, "signedIn": true, "signInWindow": true}),
+            json!({"type": "account", "id": 1, "signedIn": false, "signInWindow": true, "authUrl": "https://example.com/pair"}),
+            json!({"type": "account", "id": 1, "signedIn": false, "signInWindow": true, "userCode": "ABCD"}),
+            json!({"type": "account", "id": 1, "signedIn": false, "signInWindow": "yes"}),
+            json!({"type": "account", "id": 1, "signedIn": false, "signInWindow": true, "extra": 1}),
+        ] {
+            assert!(
+                AddonMessage::decode(bad.to_string().as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
+        // The window answer is accepted with no link and no code.
+        assert!(
+            AddonMessage::decode(
+                br#"{"type":"account","id":4,"signedIn":false,"signInWindow":true}"#
+            )
+            .is_ok()
+        );
+        // An old add-on's link answer is still accepted.
+        assert!(
+            AddonMessage::decode(
+                br#"{"type":"account","id":5,"signedIn":false,"authUrl":"https://example.com/pair","userCode":"ABCD-EFGH"}"#
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn version_at_least_compares_numbered_versions() {
+        for good in [
+            ("0.0.1", "0.0.1"),
+            ("0.5.0-beta.1", "0.0.1"),
+            ("0.10.0", "0.0.1"),
+            ("1.0", "0.0.1"),
+            ("1.0.0+build.2", "0.0.1"),
+            (" 2.3.4 ", "0.0.1"),
+        ] {
+            assert!(version_at_least(good.0, good.1), "{good:?}");
+        }
+        for bad in [
+            ("0.0.0", "0.0.1"),
+            ("", "0.0.1"),
+            ("garbage", "0.0.1"),
+            ("0.0.1", "0.5.0.1"),
+            ("0.5.x", "0.0.1"),
+        ] {
+            assert!(!version_at_least(bad.0, bad.1), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hello_says_sign_in_window_only_when_banana_offers_it() {
+        let hello = |sign_in_window| {
+            serde_json::to_value(HostMessage::Hello {
+                protocol: PROTOCOL,
+                banana: "0.0.0".into(),
+                sign_in_window,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            hello(true),
+            serde_json::json!({"type": "hello", "protocol": 1, "banana": "0.0.0", "signInWindow": true})
+        );
+        // Left out, not false: add-ons that reject unknown fields get exactly the hello they always did.
+        assert_eq!(
+            hello(false),
+            serde_json::json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+        );
     }
 }

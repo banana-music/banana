@@ -1,14 +1,16 @@
 import {A} from './host.js';
-import {canProviderBrowse} from './addons.js';
+import {canProviderBrowse, providerCollectionState} from './addons.js';
 import {appleContextTarget, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu} from './appleBrowse.js';
 import {openSongContextMenu} from './actions.js';
+import {regOf} from './browse/collections.js';
 import {keyOk} from './logic/availability.js';
 import {sortStateOf} from './logic/listTools.js';
+import {cleanCredits, isSpotifyId, spotifyLink, spotifyRef} from './logic/spotify.js';
 import {duplicatePlaylist, openPlaylistEditor} from './playlistEditing.js';
 import {playlistRows} from './providers.js';
 import {go, route} from './router.js';
 import {scArtistFromTrack, scSetLink, scUserLink} from './soundcloud.js';
-import {Lib, S, song, store} from './state.js';
+import {Lib, S, song, songFromMeta, store} from './state.js';
 import {copyText} from './songInfo.js';
 import {$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -139,7 +141,8 @@ export function openQueueContextMenu(entry, at, opts = {}) {
    with data-act="go" data-route="appleArtist") gets the same menu as an Apple artist card. A SoundCloud uploader has no
    page in Banana yet, so the menu copies the name or searches for it. A page marks such a name with
    data-artist-name="<name>" (and data-artist-source="soundcloud" when it is not inside a data-song row of a SoundCloud
-   song). An artist name inside a song row opens this menu instead of the song's. */
+   song). A Spotify artist is named by a link to its page (data-route="spotifyArtist") or by the page's own header
+   (data-artist-source="spotify"). An artist name inside a song row opens this menu instead of the song's. */
 const ARTIST_NAME_MAX = 200;
 export function artistMenuTarget(el) {
  if (!el || typeof el.closest !== 'function') return null;
@@ -151,6 +154,8 @@ export function artistMenuTarget(el) {
  if (!named || !named.dataset) return null;
  const name = String(named.dataset.artistName || '').replace(/\s+/g, ' ').trim().slice(0, ARTIST_NAME_MAX);
  if (!name) return null;
+ const d = named.dataset, id = d.route === 'spotifyArtist' ? d.id : d.artistSource === 'spotify' ? d.artistId : null;
+ if (isSpotifyId(id)) return {kind: 'artist', source: 'spotify', name, id, anchor: named};
  const row = typeof named.closest === 'function' ? named.closest('[data-song]') : null;
  const owner = row && row.dataset ? song(row.dataset.song) : null;
  const source = named.dataset.artistSource || (owner && owner.sc ? 'soundcloud' : '');
@@ -166,8 +171,14 @@ function openExternalUrl(url) {
  return true;
 }
 export function artistMenuItems(target) {
- if (!target || target.kind !== 'artist' || target.source !== 'soundcloud' || !target.name) return [];
+ if (!target || target.kind !== 'artist' || !['soundcloud', 'spotify'].includes(target.source) || !target.name) return [];
  const items = [];
+ if (target.source === 'spotify') {
+  if (canProviderBrowse('spotify') && !(route.name === 'spotifyArtist' && route.id === target.id)) items.push({id: 'open', label: 'Go to artist', icon: icon('artist')});
+  items.push({id: 'copyName', label: 'Copy artist name', icon: icon('copy')}, {id: 'search', label: 'Search for artist', icon: icon('search')},
+   {id: 'copyLink', label: 'Copy Spotify link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on Spotify', icon: icon('external')});
+  return items;
+ }
  const samePage = route.name === 'scArtist' && target.ref && route.id === target.ref;
  const browseOn = !!(target.ref && canProviderBrowse('soundcloud'));
  if (browseOn && !samePage) {
@@ -190,17 +201,19 @@ export function searchForArtist(name) {
 }
 export function runArtistPick(target, pick) {
  if (!target || !target.name) return false;
+ const link = target.source === 'spotify' ? spotifyLink('artist', target.id) : target.ref, service = target.source === 'spotify' ? 'Spotify' : 'SoundCloud';
+ if (pick === 'open' && target.source === 'spotify') { go({name: 'spotifyArtist', id: target.id}); return true; }
  if (pick === 'open' && target.ref && canProviderBrowse('soundcloud')) { go({name: 'scArtist', id: target.ref}); return true; }
  if (pick === 'search') return searchForArtist(target.name);
  if (pick === 'copyName') {
   copyText(target.name).then(ok => toast(ok ? 'Copied artist name' : 'Couldn\'t copy to clipboard.'));
   return true;
  }
- if (pick === 'copyLink' && target.ref) {
-  copyText(target.ref).then(ok => toast(ok ? 'Copied SoundCloud link' : 'Couldn\'t copy to clipboard.'));
+ if (pick === 'copyLink' && link) {
+  copyText(link).then(ok => toast(ok ? 'Copied ' + service + ' link' : 'Couldn\'t copy to clipboard.'));
   return true;
  }
- if (pick === 'openExternal' && target.ref) return openExternalUrl(target.ref);
+ if (pick === 'openExternal' && link) return openExternalUrl(link);
  return false;
 }
 export function openScCollectionContextMenu(btn, rawRef, rawArtistRef) {
@@ -215,6 +228,25 @@ export function openScCollectionContextMenu(btn, rawRef, rawArtistRef) {
   else if (pick === 'copyLink') copyText(ref).then(ok => toast(ok ? 'Copied SoundCloud link' : 'Couldn\'t copy to clipboard.'));
   else if (pick === 'openExternal') openExternalUrl(ref);
  }, btn || null);
+ return true;
+}
+/* More on a Spotify album page. */
+export function openSpotifyAlbumMenu(btn, id) {
+ const link = spotifyLink('album', id), entry = link && providerCollectionState('spotify', spotifyRef('album', id));
+ if (!entry || entry.state !== 'done') return false;
+ const artist = cleanCredits(entry.collection.artists)[0], ids = entry.tracks.filter(t => t?.identity?.addon).map(songFromMeta);
+ const items = [];
+ if (ids.length) items.push({id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+ if (artist) items.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+ if (items.length) items.push('-');
+ items.push({id: 'copyLink', label: 'Copy Spotify link', icon: icon('copy')}, {id: 'openExternal', label: 'Open on Spotify', icon: icon('external')});
+ openAt(btn, null, items, pick => {
+  if (pick === 'next') A.queueNext(ids);
+  else if (pick === 'queue') A.addToQueue(ids);
+  else if (pick === 'artist') go({name: 'spotifyArtist', id: artist.id});
+  else if (pick === 'copyLink') copyText(link).then(ok => toast(ok ? 'Copied Spotify link' : 'Couldn\'t copy to clipboard.'));
+  else if (pick === 'openExternal') openExternalUrl(link);
+ }, btn);
  return true;
 }
 export function openArtistContextMenu(target, at, opts = {}) {
@@ -246,6 +278,9 @@ export function openContextMenuFor(el, at, opts = {}) {
  // An artist's name inside a song row or card has its own menu: the click is about the artist, not the song.
  const artist = artistMenuTarget(el);
  if (artist) return openArtistContextMenu(artist, at, {btn, returnTo: wantedReturn || btn || artist.anchor});
+ // The playing song's cover, title and artist line (play bar, big cover, Now playing, full screen) open its song menu.
+ const now = typeof el.closest === 'function' ? el.closest('#barNow .barcover, #barNow .tl, #barNow .ar, #sideCover, #np .nptitle, #np .bigart, #fs .fs-art, #fs .fs-ti') : null;
+ if (now && S.cur && song(S.cur.song)) return openSongContextMenu(S.cur.song, at, {playable: !S.cur.unavailable, btn, returnTo: wantedReturn || btn || el});
  const songEl = typeof el.closest === 'function' ? el.closest('[data-song]') : null;
  if (songEl) {
   const id = songEl.dataset.song;
@@ -256,7 +291,9 @@ export function openContextMenuFor(el, at, opts = {}) {
   const index = tr && tr.dataset ? Number(tr.dataset.playlistIndex !== undefined ? tr.dataset.playlistIndex : tr.dataset.i) : NaN;
   const playlistEdit = playlist && playlist.local && tr && Number.isInteger(index) && index >= 0
    ? {id: playlist.id, title: playlist.title, index, count: Array.isArray(playlist.songIds) ? playlist.songIds.length : 0, canReorder: !sortStateOf(store.listSort, 'playlist:' + playlist.id).key} : null;
-  const songOpts = {playable: !unavailable, btn, returnTo: wantedReturn || btn || songEl};
+  // A row of an Apple list names itself, so its menu can offer to take it out of that playlist.
+  const x = tr ? regOf(tr) : null, appleRow = x && x.entry && x.item ? {entry: x.entry, item: x.item} : null;
+  const songOpts = {appleRow, playable: !unavailable && (!appleRow || appleRow.item.availability === 'playable'), btn, returnTo: wantedReturn || btn || songEl};
   return openSongContextMenu(id, at, playlistEdit ? {...songOpts, playlistEdit} : songOpts);
  }
  const list = localPlaylistTarget(el);

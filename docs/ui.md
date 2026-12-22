@@ -10,7 +10,7 @@ The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`,
 |---|---|
 | top level | `main.js`, `state.js` (shared state), `router.js` (the current view), `host.js` (the only link to the app), feature modules such as `actions.js`, `radio.js`, `shortcuts.js` and `sleepTimer.js` |
 | `host/` | `commands.js` sends commands, `snapshot.js` applies the app's queue snapshots, `preview.js` simulates playback when there is no app |
-| `views/` | One module per screen, such as `home.js`, `library.js`, `album.js`, `artist.js`, `playlist.js`, `search.js`, `settings.js` and `sidebar.js`, plus the Apple pages. `views/index.js` picks the view for the route and draws it |
+| `views/` | One module per screen, such as `home.js`, `library.js`, `album.js`, `artist.js`, `playlist.js`, `search.js`, `settings.js` and `sidebar.js`, plus the Apple, SoundCloud and Spotify pages. `views/index.js` picks the view for the route and draws it |
 | `player/` | The player bar, Now playing, the mini and fullscreen players, sliders and the song change animation |
 | `logic/` | Pure functions with no DOM: cleaning data from the app, search ranking, playlists, colors, settings |
 | `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, and `art.js` and `artRegistry.js` for covers |
@@ -23,6 +23,24 @@ Views draw by building HTML strings and replacing the view's content. Clicks and
 Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. From the keyboard, use Ctrl+Space to toggle a row, Shift+Up or Shift+Down to extend the range, and Tab to reach the actions. Ctrl+A selects the current list, including rows that Up next has yet to draw. Escape clears the selection.
 
 `selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only.
+
+## Dragging songs
+
+Drag a song, selection, album or playlist card onto a local playlist, the New playlist button or the line in Up next. Drag a queue or local playlist row vertically to reorder it. Drag it sideways out of the list to copy songs elsewhere. Sorted playlists need Original order for reordering.
+
+With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to choose a destination. Arrow keys move through the menu, Enter adds the songs and Escape cancels. Alt+Up and Alt+Down reorder rows within their list. Queue moves stay within the same source.
+
+## Lyrics
+
+`player/lyrics.js` draws the lyrics of the song playing, both in the Now playing panel and in full screen. The Lyrics button in each place turns them on. In the panel they replace the cover and Up next, and the choice is saved. A warning about an unavailable song stays above them.
+
+The page asks the app once per queue entry, and only while a view is open. Each view keeps one element, so a redraw of the panel does not lose its scroll position or focus. Synced lyrics follow the playback clock, and clicking a line seeks to it. Scrolling by hand stops the following for a few seconds. With Reduce motion on, the view jumps instead of gliding.
+
+In the panel, synced lines slide up at each change, the current line's letters fill and lift in a wave, it swells gently, and an instrumental gap shows three dots. `player/lyricsMotion.js` holds the design's numbers and math and is kept byte for byte as delivered; `player/lyricsPanel.js` applies it. Only the current line is split into letters and redrawn each frame, and the loop stops when nothing moves. `player/lyricsLetters.js` draws those letters on one canvas, from a sheet where each is drawn once; the spans under it only hold the line's shape. Keep new motion here on `transform`, `translate` and `opacity` without `composite: 'add'`, and still blur on the text inside a line: anything else makes the page redraw on every frame of the screen. Joined and right-to-left scripts stay whole and fill without the wave. With reduced motion nothing moves or fills: the current line turns bright as a whole when it becomes current.
+
+In full screen, synced lyrics get a mode of their own: the player leaves and only the line being sung shows (`player/fullscreenLyrics.js`). `logic/fullscreenLyricsMotion.js` is the design's own code and returns every letter's look for a place in the song, so change the motion there and nowhere else. `logic/fullscreenLyricsLines.js` prepares the lines: it splits them into letters, or into whole words where the letters of a script join. Lyrics without times keep the list beside the cover, and so do SoundCloud songs, whose uploader and logo must stay in sight. Esc closes Up next when focus is in it, then this mode, then full screen.
+
+A local song's lyrics come from the file's tags or a `.lrc` file with the same name beside it. With **Find lyrics online** on (Settings, Playback; off by default) other songs are looked up on LRCLIB. The view says while it is looking and when LRCLIB cannot be reached, and credits LRCLIB under lyrics from there.
 
 ## Talking to the host
 
@@ -42,11 +60,11 @@ The app serves every file with this Content Security Policy, set in `crates/bana
 
 ```
 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self';
-connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none';
+connect-src 'none'; media-src 'self'; object-src 'none'; frame-src 'none'; worker-src 'none';
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 ```
 
-So the page has no inline scripts or styles, no `style` or event handler attributes, no remote files and no network requests. Covers come from the app's own `/art/` route. `tests/ui/static.test.mjs` checks the shipped files for these rules.
+So the page has no inline scripts or styles, no `style` or event handler attributes, no remote files and no network requests. Covers come from the app's own `/art/` route. An artist page's motion header comes from the `/media/` route: the app downloads Apple's clip into memory and drops it when the page is left. `tests/ui/static.test.mjs` checks the shipped files for these rules.
 
 ## Adding a file
 

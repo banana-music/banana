@@ -64,7 +64,9 @@ impl ArtworkTemplate {
 
     /// A concrete URL for editorial artwork at an explicit box and format (`png` for transparent wordmarks, otherwise
     /// jpg). Only templates carrying both `{w}` and `{h}` can be resized safely; a fixed thumbnail is refused instead
-    /// of being stretched. A PNG request also needs `{f}` or a literal `.png` target.
+    /// of being stretched. A PNG request needs `{f}`, a literal `.png` target, or a `.jpg`/`.jpeg` target: Apple serves
+    /// the same rendition as a transparent PNG when the extension is swapped, and that is how its wordmarks arrive
+    /// (`.../{w}x{h}bb.jpg`).
     pub fn resolve_editorial(&self, width: u16, height: u16, png: bool) -> Option<String> {
         if width == 0 || height == 0 || width > MAX_ARTWORK_EDGE || height > MAX_ARTWORK_EDGE {
             return None;
@@ -72,13 +74,21 @@ impl ArtworkTemplate {
         if !self.0.contains("{w}") || !self.0.contains("{h}") {
             return None;
         }
-        if png && !self.0.contains("{f}") && !self.0.ends_with(".png") {
-            return None;
-        }
+        let template = if png && !self.0.contains("{f}") && !self.0.ends_with(".png") {
+            let stem = [".jpg", ".jpeg"].iter().find_map(|ext| {
+                let cut = self.0.len().checked_sub(ext.len())?;
+                self.0
+                    .get(cut..)
+                    .filter(|tail| tail.eq_ignore_ascii_case(ext))
+                    .map(|_| &self.0[..cut])
+            })?;
+            format!("{stem}.png")
+        } else {
+            self.0.clone()
+        };
         let width = width.to_string();
         let height = height.to_string();
-        let url = self
-            .0
+        let url = template
             .replace("{w}", &width)
             .replace("{h}", &height)
             .replace("{c}", "bb")
@@ -115,6 +125,70 @@ pub(super) fn editorial_url(value: &Value) -> Option<ArtworkTemplate> {
         })
         .and_then(Value::as_str)
         .and_then(ArtworkTemplate::parse)
+}
+
+/// The only host Banana reads motion artwork from.
+const MOTION_ORIGIN: &str = "https://mvod.itunes.apple.com/";
+/// Longest motion artwork address accepted, in bytes.
+pub const MAX_MOTION_URL_BYTES: usize = 1024;
+
+/// A checked address of a motion artwork playlist or clip: `https` on `mvod.itunes.apple.com` with a plain path, no
+/// query, no fragment and no `..`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MotionUrl(String);
+
+impl MotionUrl {
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() > MAX_MOTION_URL_BYTES {
+            return None;
+        }
+        let path = text.strip_prefix(MOTION_ORIGIN)?;
+        let plain = path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'));
+        let whole = path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+        (plain && whole).then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// An address named inside the playlist at this one: a whole one, or a name beside it. Either passes [`Self::parse`].
+    pub fn join(&self, reference: &str) -> Option<Self> {
+        if reference.contains(':') {
+            return Self::parse(reference);
+        }
+        let folder = &self.0[..self.0.rfind('/')? + 1];
+        Self::parse(&format!("{folder}{reference}"))
+    }
+}
+
+/// An artist's motion artwork: the HLS playlist of the silent 16:9 loop and the still frame shown with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppleArtistMotion {
+    pub playlist: MotionUrl,
+    pub still: ArtworkTemplate,
+}
+
+/// The wide motion artwork of `editorialVideo`: the cut music.apple.com plays in its artist header, else the other 16:9
+/// one. An entry without a usable playlist and still is skipped.
+pub(super) fn editorial_motion_of(attrs: &Map<String, Value>) -> Option<AppleArtistMotion> {
+    let videos = attrs.get("editorialVideo").and_then(Value::as_object)?;
+    ["motionArtistFullscreen16x9", "motionArtistWide16x9"]
+        .iter()
+        .find_map(|key| {
+            let entry = videos.get(*key).and_then(Value::as_object)?;
+            let playlist = entry
+                .get("video")
+                .and_then(Value::as_str)
+                .filter(|url| url.ends_with(".m3u8"))
+                .and_then(MotionUrl::parse)?;
+            let still = entry.get("previewFrame").and_then(editorial_url)?;
+            Some(AppleArtistMotion { playlist, still })
+        })
 }
 
 pub(super) fn editorial_artwork_of(attrs: &Map<String, Value>) -> EditorialArtwork {

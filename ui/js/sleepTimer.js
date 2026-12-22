@@ -2,8 +2,9 @@ import {S, position, seekMarker, song} from './state.js';
 
 /* ---------- Sleep timer ----------
    A UI-owned timer with three fixed lengths and an end-of-track mode. Minute timers count wall-clock time and persist in
-   localStorage only while active; at zero they clear first, then ask the host to pause only if music is actually playing,
-   so an expired timer can never toggle a paused or finished song back on. End-of-track follows the current queue entry:
+   localStorage only while active. The host is given the deadline and pauses then, because Chromium can run a minimised
+   page's timers a minute late; this page only draws the countdown. Without such a host the page pauses itself, only if
+   music is actually playing, so an expired timer can never toggle a paused or finished song back on. End-of-track follows the current queue entry:
    when that entry changes or ends, or playback stops after it was running, the timer clears and pauses the new track if one
    started. Settings changes come through callbacks bound by main.js, keeping this module free of host or view imports. */
 export const SLEEP_KEY = 'banana.sleepTimer.v1';
@@ -13,6 +14,10 @@ let pausePlayback = () => {};
 let stateListener = () => {};
 let tickListener = () => {};
 let lastTickKey = '';
+/* Hands the deadline to the host, which pauses on time even while this page is hidden. False without a host that can. */
+let holdPause = () => false;
+let held = false;
+const hold = () => { held = !!holdPause(SLEEP.mode === 'minutes' ? SLEEP.endsAt : null) && SLEEP.mode === 'minutes'; };
 
 export function formatSleepRemaining(ms) {
  const total = Math.max(0, Math.ceil(ms / 1000));
@@ -92,11 +97,14 @@ export function initSleepTimer(opts = {}) {
  const change = typeof opts.change === 'function' ? opts.change : () => {};
  const tick = typeof opts.tick === 'function' ? opts.tick : () => {};
  pausePlayback = pause; stateListener = change; tickListener = tick;
+ holdPause = typeof opts.hold === 'function' ? opts.hold : () => false;
  if (!SLEEP.initialized) { SLEEP.initialized = true; restoreSleepTimer(); }
+ // A restored timer is handed over again: the host forgets it when Banana closes.
+ if (SLEEP.mode === 'minutes') hold();
  tickUpdate();
 }
 
-function arm(status) { lastTickKey = tickKey(status); notify('set'); persist(); }
+function arm(status) { lastTickKey = tickKey(status); hold(); notify('set'); persist(); }
 
 export function setSleepMinutes(minutes, now = Date.now()) {
  if (!SLEEP_CHOICES.includes(minutes)) return false;
@@ -126,7 +134,7 @@ export function extendSleep(minutes = 15, now = Date.now()) {
 
 export function cancelSleep(reason = 'cancelled') {
  if (!SLEEP.mode) return false;
- stop(); persist(); notify(reason);
+ stop(); hold(); persist(); notify(reason);
  return true;
 }
 
@@ -151,7 +159,8 @@ export function tickSleep(now = Date.now()) {
  if (!SLEEP.mode) return false;
  if (SLEEP.mode === 'minutes') {
   if (now < SLEEP.endsAt) { tickUpdate(); return false; }
-  finish(true, 'expired');
+  // Never cancel here: the host's own clock may be a moment behind, and it does the pausing.
+  finish(!held, 'expired');
   return true;
  }
  const cur = S.cur;

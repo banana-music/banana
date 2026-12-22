@@ -21,12 +21,12 @@ use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled,
-    AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleMixFailure,
-    AppleReason, AppleRowAvailability, AppleSearchFailure, AppleSimilarArtist, AppleSongYear,
-    AppleState, AppleTrackArtist, ArtistArtKind, CollectionScope, IpcError,
-    MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR, MAX_APPLE_ARTIST_SONGS,
-    MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound,
-    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleFavoriteResult,
+    AppleLibraryWrite, AppleMixFailure, AppleReason, AppleRowAvailability, AppleSearchFailure,
+    AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind,
+    CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
+    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES,
+    MAX_QUERY_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -55,6 +55,10 @@ pub const APPLE_ARTIST_REQUESTS: usize = 16;
 /// Similar-artists mix requests that may wait for an answer at once. The oldest is forgotten first.
 pub const APPLE_MIX_REQUESTS: usize = 4;
 
+/// Likes and library changes that may wait for Apple's answer at once, together. One more is refused as busy, so none is
+/// dropped without an answer.
+pub const APPLE_FAVORITE_REQUESTS: usize = 4;
+
 /// Searches that may wait for an answer at once. The oldest is forgotten first, and its answer is then dropped.
 pub const APPLE_SEARCH_REQUESTS: usize = 16;
 
@@ -63,6 +67,9 @@ pub const ARTIST_ART_PAGES: usize = 8;
 
 /// Songs per `appleTrackArtists` message. Six credits with long names per song keep ten songs well inside one frame.
 pub const TRACK_ARTISTS_PER_MESSAGE: usize = 10;
+
+/// Songs whose artist's picture is remembered. Past this the memory starts over.
+const MAX_ARTIST_PICTURES: usize = 1024;
 
 /// Work for the Apple worker, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,10 +99,30 @@ pub enum AppleRequest {
         artist: CatalogId,
     },
     CancelArtistPlay,
+    /// The motion header of an artist page for the `appleArtistMotion` with this id: the still frame, then the clip
+    /// unless `still_only`. It replaces the header held before.
+    ArtistMotion {
+        request: u32,
+        artist: CatalogId,
+        wide: bool,
+        still_only: bool,
+    },
+    /// No artist page with a motion header is on screen: what is held is dropped.
+    CancelArtistMotion,
     /// Build a Banana Similar artists mix around one artist for the `appleMix` message with this id.
     Mix {
         request: u32,
         artist: CatalogId,
+    },
+    /// Add one song to the listener's Apple Music favorites, for the click behind the `appleFavorite` message with this id.
+    Favorite {
+        request: u32,
+        song: CatalogId,
+    },
+    /// Make one change in the listener's Apple Music library, for the `appleLibraryWrite` message with this id.
+    LibraryWrite {
+        request: u32,
+        write: AppleLibraryWrite,
     },
     /// One read-only Apple Music Home or Library page. `id` is the inbound message id the answer carries.
     Browse {
@@ -117,6 +144,11 @@ pub enum AppleRequest {
     ArtDemand(banana_ipc::AppleArtDemand),
     /// A cover the page could not show.
     ArtMiss(banana_ipc::AppleArtMiss),
+    /// An artist picture for the Discord preview, at a public address Banana already held for Discord. Sent by the
+    /// desktop shell, never by the page.
+    PreviewPicture {
+        address: String,
+    },
 }
 
 /// High-resolution cover requests that may wait for an answer at once. The oldest is forgotten first, and its answer is
@@ -126,12 +158,18 @@ pub const APPLE_HIRES_REQUESTS: usize = 8;
 /// What the Apple worker reports back.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppleEvent {
+    /// The evidence of the sign-in that is still running, read again: the listener's library changed. It is only remembered, for
+    /// the comparison after the next restart of the helper. The worker sends it under strict rules, see its `refresh` module.
+    AccountRefreshed(AccountEvidence),
     /// From the Apple engine, about an item it was given.
     Report(PlayerReport),
     Status {
         state: AppleState,
         reason: Option<AppleReason>,
     },
+    /// A Sign in that had to wait for the player to start is under way: nobody is signed in, and the card offers no second one.
+    /// A `Status` ends it.
+    SigningIn,
     /// Results of an `appleSearch`. They also fill the allowlist.
     SearchResults {
         query_id: u32,
@@ -153,10 +191,23 @@ pub enum AppleEvent {
         similar: Vec<AppleSimilarArtist>,
         years: Vec<AppleSongYear>,
         play_excluded: Vec<CatalogId>,
+        motion: bool,
+        banner: bool,
+    },
+    /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
+    ArtistMotion {
+        request: u32,
+        still: Option<String>,
+        video: Option<String>,
     },
     ArtistFailed {
         request: u32,
         failure: AppleArtistFailure,
+    },
+    /// The answer to a `PreviewPicture`: the art path of the picture, or none. The desktop shell takes it.
+    PreviewPicture {
+        address: String,
+        path: Option<String>,
     },
     /// Another batch of an artist catalog, or the end of the read.
     ArtistPlay {
@@ -172,6 +223,16 @@ pub enum AppleEvent {
     MixFailed {
         request: u32,
         failure: AppleMixFailure,
+    },
+    /// What became of a `Favorite` request.
+    Favorite {
+        request: u32,
+        result: AppleFavoriteResult,
+    },
+    /// What became of a `LibraryWrite` request.
+    LibraryWrite {
+        request: u32,
+        result: AppleFavoriteResult,
     },
     /// The high-resolution cover for a page request: the path the page showed and the large image's path.
     HiResArt {
@@ -205,6 +266,8 @@ pub enum AppleEvent {
     /// The credited artists of some songs, as `(song, artists)` in Apple's order. Only songs the router knows are passed
     /// on, and every artist passed on may be opened.
     TrackArtists(Vec<(CatalogId, Vec<AppleArtistCredit>)>),
+    /// The public address of a picture of the first artist of some songs, as `(song, address)`.
+    ArtistPictures(Vec<(CatalogId, String)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
@@ -227,6 +290,7 @@ pub enum AppleEvent {
     /// the worker evicts or replaces that record; `collection` is the provider-qualified collection key and revision.
     BrowsePage {
         id: u32,
+        playlist_genre_key: Option<Box<str>>,
         generation: u64,
         scope: u64,
         collection: CollectionScope,
@@ -271,6 +335,8 @@ pub enum AppleAccount {
 #[derive(Default)]
 pub(super) struct Apple {
     pub(super) enabled: bool,
+    /// Demo with Apple Music present: the card shows its status, and nothing else of the route is on.
+    status_only: bool,
     /// The Apple entry that is `current`, when there is one.
     pub(super) active: Option<EntryId>,
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
@@ -288,6 +354,8 @@ pub(super) struct Apple {
     /// The artists the page may open, and the order to forget them in.
     artists: HashSet<CatalogId>,
     artist_order: VecDeque<CatalogId>,
+    /// The address of a picture of each song's first artist (see `Router::artist_picture`).
+    pub(super) artist_pictures: HashMap<CatalogId, String>,
     /// Searches the page made that no answer has settled yet, oldest first. Results or a failure are accepted only for a search
     /// in here, once, so a search an earlier account started cannot name songs or artists to the next one.
     search_requests: VecDeque<u32>,
@@ -295,8 +363,14 @@ pub(super) struct Apple {
     /// artist page or failure is accepted only for a request in here, once, and only for the artist that was asked for.
     artist_requests: VecDeque<(u32, CatalogId)>,
     artist_play: Option<u32>,
+    /// The `appleArtistMotion` whose header the page waits for or shows. Only its answers are passed on.
+    artist_motion: Option<u32>,
     /// Similar-artists mix requests waiting for an answer, as (request id, seed song, credited artist), oldest first.
     mix_requests: VecDeque<(u32, CatalogId, CatalogId)>,
+    /// Likes waiting for Apple's answer, by request id, oldest first.
+    favorite_requests: VecDeque<u32>,
+    /// Library changes waiting for Apple's answer, by request id, oldest first.
+    library_requests: VecDeque<u32>,
     /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
     /// first. An answer is passed on only for a request in here, once, and only for the path that was asked for.
     hires_requests: VecDeque<(u32, String)>,
@@ -362,6 +436,17 @@ pub(super) fn is_apple(slot: &WindowSlot) -> bool {
 }
 
 /// An art route path: `/art/` then 32 lowercase hex digits and `.jpg` or `.png`, nothing else.
+pub(super) fn is_media_path(path: &str) -> bool {
+    path.strip_prefix("/media/")
+        .and_then(|rest| rest.strip_suffix(".mp4"))
+        .is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
 pub(super) fn is_art_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/art/") else {
         return false;
@@ -393,9 +478,11 @@ fn one_shot() -> u32 {
 
 impl Router {
     /// Turns the Apple route on. Only in Local mode, so Apple items never mix with Demo's mock catalog; returns whether it
-    /// is on. The mode does not change afterwards while the route is on.
+    /// is on. The mode does not change afterwards while the route is on. In Demo the card still shows its status and setup
+    /// line (status only: no sign in, search or Apple items), so someone with no music folders is not left without it.
     pub fn enable_apple(&mut self) -> bool {
         self.apple.enabled = self.mode == super::HostMode::Local;
+        self.apple.status_only = !self.apple.enabled;
         self.apple.enabled
     }
 
@@ -428,14 +515,36 @@ impl Router {
         std::mem::take(&mut self.apple.requests)
     }
 
-    /// The Apple card's status message, when the route is on and the worker has reported one.
+    /// The Apple card's status message, when the route is on (or shows status only) and the worker has reported one.
     pub fn apple_status(&self) -> Option<Outbound> {
-        let (state, reason) = self.apple.state.filter(|_| self.apple.enabled)?;
+        let (state, reason) = self
+            .apple
+            .state
+            .filter(|_| self.apple.enabled || self.apple.status_only)?;
         Some(Outbound::AppleStatus {
             state,
             reason,
-            click: self.apple.click,
+            click: self.apple.click.filter(|_| self.apple.enabled),
+            storefront: self
+                .apple
+                .evidence
+                .as_ref()
+                .filter(|_| self.apple.enabled && state == AppleState::Connected)
+                .map(|e| e.storefront.as_str().to_owned()),
         })
+    }
+
+    /// What the page may read from the connected account, for a page that missed the message: the desktop drops what it
+    /// sends while a page loads, and a rebuilt page never had it. None when nothing can be read.
+    pub(super) fn apple_browse_state(&self) -> Option<Outbound> {
+        let enabled = self.apple.browse_enabled;
+        (self.apple.enabled && enabled != AppleBrowseEnabled::NONE).then_some(
+            Outbound::AppleBrowseState {
+                provider: ResourceProvider::AppleMusic,
+                generation: self.apple.browse_generation,
+                enabled,
+            },
+        )
     }
 
     fn report_apple(&mut self, report: PlayerReport) -> Vec<Outbound> {
@@ -450,9 +559,10 @@ impl Router {
             | PlayerReport::Failed { entry, .. } => self.apple.active == Some(*entry),
             // Only when the supervisor gave up or a restore was dropped; nothing to restart while no Apple item plays.
             PlayerReport::EngineRestarted => self.apple.active.is_some(),
-            PlayerReport::Ready | PlayerReport::Duration { .. } | PlayerReport::Sound { .. } => {
-                false
-            }
+            PlayerReport::Ready
+            | PlayerReport::Crossfade { .. }
+            | PlayerReport::Duration { .. }
+            | PlayerReport::Sound { .. } => false,
         };
         if !accepted {
             return Vec::new();

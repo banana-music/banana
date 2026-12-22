@@ -1357,6 +1357,91 @@ fn crossfade_overlaps_the_end_of_one_song_with_the_start_of_the_next() {
     );
 }
 
+fn fades(reports: &[PlayerReport]) -> Vec<(u64, u32)> {
+    reports
+        .iter()
+        .filter_map(|report| match report {
+            PlayerReport::Crossfade { entry, duration_ms } => Some((entry.get(), *duration_ms)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The page fades the covers with the sound, so it hears when a mix starts, how long it is and when it is over.
+#[test]
+fn a_crossfade_is_announced_as_it_is_heard_and_once_more_when_it_is_over() {
+    // The second pair: a next song that really has 0.4 s, whatever its stored length says. The mix ends with it.
+    for (next_ms, stored_ms, ended_after_ms) in [(3_000, 3_000, 1_000), (400, 3_000, 400)] {
+        let files = Fixtures::new();
+        let first = files.write("a.wav", &wav(RATE, RATE * 3, |_| 16_384));
+        let second = files.write("b.wav", &wav(RATE, RATE * next_ms / 1000, |_| 8_192));
+        let mut harness = Harness::new([(1, first), (2, second)]);
+        harness.engine.set_sound(&crossfade(1));
+        harness.load(1, timed(1, 3_000), [Some(timed(2, stored_ms)), None], true);
+        harness.primed();
+        harness.advance(1_900);
+        assert_eq!(fades(&harness.reports), [], "queued, but not heard yet");
+        harness.advance(200);
+        harness.until(|reports| {
+            reports.contains(&PlayerReport::Started {
+                entry: slot(2).entry,
+            })
+        });
+        let announced = fades(&harness.reports);
+        assert_eq!(announced.len(), 1);
+        assert_eq!(announced[0].0, 2);
+        // An early end that is already known is said at once; otherwise the length is the one chosen.
+        let ms = announced[0].1;
+        assert!(ms == 1_000 || (next_ms == 400 && (400..=410).contains(&ms)));
+        let at = |wanted: &PlayerReport| harness.reports.iter().position(|r| r == wanted);
+        assert!(
+            at(&PlayerReport::Crossfade {
+                entry: slot(2).entry,
+                duration_ms: ms
+            }) < at(&PlayerReport::Started {
+                entry: slot(2).entry
+            }),
+            "the song that starts is already known to fade in"
+        );
+        harness.advance(ended_after_ms - 200);
+        assert_eq!(fades(&harness.reports).len(), 1, "still fading");
+        harness.advance(200);
+        harness.until(|reports| fades(reports).len() == 2);
+        assert_eq!(fades(&harness.reports), [(2, ms), (2, 0)]);
+    }
+}
+
+#[test]
+fn a_seek_another_song_or_crossfade_off_ends_the_announced_fade() {
+    for end in ["seek", "song", "off", "pause"] {
+        let files = Fixtures::new();
+        let (first, second) = two_levels(&files);
+        let mut harness = Harness::new([(1, first.clone()), (2, second), (3, first)]);
+        harness.engine.set_sound(&crossfade(1));
+        harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+        harness.primed();
+        harness.advance(2_200);
+        harness.until(|reports| fades(reports).len() == 1);
+        match end {
+            "seek" => harness.send(PlayerCommand::Seek { position_ms: 1_500 }),
+            "song" => harness.load(2, timed(3, 3_000), [None, None], true),
+            "off" => harness.engine.set_sound(&SoundSettings::default()),
+            _ => {
+                harness.send(PlayerCommand::Pause);
+                harness.until(|reports| {
+                    reports
+                        .iter()
+                        .any(|r| matches!(r, PlayerReport::Paused { .. }))
+                });
+                assert_eq!(fades(&harness.reports).len(), 1, "a pause holds it");
+                continue;
+            }
+        }
+        harness.until(|reports| fades(reports).len() == 2);
+        assert_eq!(fades(&harness.reports), [(2, 1_000), (2, 0)], "{end}");
+    }
+}
+
 #[test]
 fn with_crossfade_off_or_no_known_length_the_songs_still_follow_each_other_without_a_gap() {
     for (sound, first, second, label) in [
@@ -2140,4 +2225,288 @@ fn a_next_song_that_ends_early_lets_the_first_one_fade_out_instead_of_stopping()
         .fold(0.0, f32::max);
     assert!(step < 0.002, "no click in the fade-out: {step}");
     assert!(before > 0.2);
+}
+
+// ---- Levels for the full screen player ----
+
+#[test]
+fn the_engine_reports_the_levels_of_what_was_heard_and_none_while_paused() {
+    let files = Fixtures::new();
+    let path = files.write("levels.wav", &wav(RATE, RATE * 2, tone(440.0, 0.5)));
+    let mut harness = Harness::new([(1, path)]);
+    assert_eq!(harness.engine.levels(), None, "nothing before a song");
+    harness.load(1, slot(1), [None, None], true);
+    harness.primed();
+    harness.advance(400);
+    wait(|| harness.engine.levels().is_some());
+    let levels = harness.engine.levels().expect("levels while playing");
+    // A 440 Hz sine at half scale: loud, and mostly in the 150 to 500 Hz band.
+    assert!(levels.rms > 180, "{levels:?}");
+    let loudest = (0..5).max_by_key(|&k| levels.bands[k]);
+    assert_eq!(loudest, Some(1), "{levels:?}");
+
+    harness.send(PlayerCommand::Pause);
+    harness.advance(100);
+    wait(|| harness.engine.levels().is_none());
+}
+
+// ---- Queue changes behind the song that plays -----------------------------
+
+/// Two seconds that rise all the way, so every frame in the output names its place in the song.
+fn rising() -> Vec<u8> {
+    wav(RATE, RATE * 2, |n| 1 + (n / 3) as i16)
+}
+
+/// What Play next, Remove, a drag, Undo, Shuffle and Repeat send: the same song with other ones behind it. The position is
+/// the last one the queue heard of.
+fn change_next(harness: &mut Harness, rev: u64, next: [Option<WindowSlot>; 2]) {
+    let position_ms = harness
+        .reports
+        .iter()
+        .rev()
+        .find_map(|report| match report {
+            PlayerReport::Position { position_ms, .. } => Some(*position_ms),
+            _ => None,
+        })
+        .unwrap();
+    harness.send(PlayerCommand::LoadWindow(PlayerWindow {
+        rev: WindowRev(rev),
+        current: Some(slot(1)),
+        next,
+        playing: true,
+        position_ms,
+    }));
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Accepted {
+            rev: WindowRev(rev),
+            entry: slot(1).entry,
+        })
+    });
+    harness.primed();
+}
+
+#[test]
+fn a_queue_change_leaves_the_playing_song_alone_and_plays_the_new_next_one() {
+    let files = Fixtures::new();
+    let mut harness = Harness::new([
+        (1, files.write("rising.wav", &rising())),
+        (2, files.write("old.wav", &wav(RATE, RATE, |_| -16_384))),
+        (3, files.write("new.wav", &wav(RATE, RATE, |_| -8_192))),
+    ]);
+    harness.load(1, slot(1), [Some(slot(2)), None], true);
+    harness.primed();
+    harness.advance(690);
+    change_next(&mut harness, 2, [Some(slot(3)), Some(slot(2))]);
+    harness.advance(300);
+    change_next(&mut harness, 3, [Some(slot(3)), None]);
+    harness.advance(2_500);
+
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let song = (RATE * 2) as usize;
+    let (first, rest) = out.split_at(song);
+    let step = first
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold((0.0_f32, 0.0_f32), |(low, high), step| {
+            (low.min(step), high.max(step))
+        });
+    assert!(
+        step.0 >= 0.0 && step.1 <= 1.5 / 32_768.0,
+        "the song jumped back or ahead: {step:?}"
+    );
+    assert!(
+        rest[..RATE as usize - 500]
+            .iter()
+            .all(|sample| (sample + 0.25).abs() < 1e-4),
+        "the new next song follows without a gap"
+    );
+    let started = PlayerReport::Started {
+        entry: slot(1).entry,
+    };
+    assert_eq!(count(&harness.reports, &started), 1);
+}
+
+#[test]
+fn a_queue_change_in_the_last_moment_of_a_song_never_plays_the_old_next_one() {
+    let files = Fixtures::new();
+    let mut harness = Harness::new([
+        (1, files.write("rising.wav", &rising())),
+        (2, files.write("old.wav", &wav(RATE, RATE, |_| -16_384))),
+        (3, files.write("new.wav", &wav(RATE, RATE, |_| -8_192))),
+    ]);
+    harness.load(1, slot(1), [Some(slot(2)), None], true);
+    harness.primed();
+    // The start of the old next song is in the output by now.
+    harness.advance(1_900);
+    let heard = harness.clock.capture.lock().unwrap().0.len();
+    let last = harness.clock.capture.lock().unwrap().0[heard - 1];
+    change_next(&mut harness, 2, [Some(slot(3)), None]);
+    harness.advance(1_500);
+
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    assert!(
+        out.iter().all(|sample| *sample > -0.3),
+        "the removed song was heard"
+    );
+    assert!(out.iter().any(|sample| (sample + 0.25).abs() < 1e-4));
+    // Within two milliseconds: the ramp rises by a step of 1/32768 every three frames.
+    let resumed = out[heard..].iter().find(|sample| **sample > 0.01).unwrap();
+    assert!(
+        (resumed - last).abs() < 0.001,
+        "the song goes on where it was: {last} then {resumed}"
+    );
+    let started = PlayerReport::Started {
+        entry: slot(1).entry,
+    };
+    assert_eq!(count(&harness.reports, &started), 1);
+}
+
+/// Decodes a whole file: its samples up to the end, and why it stopped before it, if it did.
+fn decode_all(path: &Path) -> (Vec<f32>, Option<UnavailableReason>) {
+    let format = output::Format {
+        rate: 44_100,
+        channels: 2,
+    };
+    let mut decoder = decode::Decoder::open(path).unwrap();
+    let (mut all, mut block) = (Vec::new(), Vec::new());
+    loop {
+        match decoder.read(format, &mut block) {
+            Ok(done) => {
+                all.extend_from_slice(&block);
+                if done {
+                    return (all, None);
+                }
+            }
+            Err(reason) => return (all, Some(reason)),
+        }
+    }
+}
+
+/// The length of the longest run of silent frames.
+fn longest_silence(samples: &[f32]) -> usize {
+    samples
+        .chunks_exact(2)
+        .collect::<Vec<_>>()
+        .split(|frame| frame.iter().any(|sample| *sample != 0.0))
+        .map(<[_]>::len)
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_damaged_spot_in_an_m4a_is_a_short_silence_and_the_song_plays_on() {
+    let files = Fixtures::new();
+    let bytes = fs::read(shared_fixtures().join("good/tone_aac.m4a")).unwrap();
+    let whole = files.write("whole.m4a", &bytes);
+    let (whole, stopped) = decode_all(&whole);
+    assert_eq!(stopped, None);
+
+    let mut hurt = bytes.clone();
+    let middle = hurt.len() / 2;
+    for byte in &mut hurt[middle..middle + 48] {
+        *byte ^= 0xA5;
+    }
+    let (played, stopped) = decode_all(&files.write("hurt.m4a", &hurt));
+    assert_eq!(stopped, None);
+    assert_eq!(played.len(), whole.len(), "the song keeps its length");
+    let silence = longest_silence(&played);
+    assert!((512..=4096).contains(&silence), "{silence} silent frames");
+    // The song before the spot is untouched, and it is heard again after it.
+    assert_eq!(played[..20_000], whole[..20_000]);
+    assert!(
+        played[played.len() - 20_000..]
+            .iter()
+            .any(|s| s.abs() > 0.01)
+    );
+}
+
+/// One second of music as MP3 frames.
+fn mp3_frames() -> Vec<Vec<u8>> {
+    let bytes = fs::read(shared_fixtures().join("good/tone.mp3")).unwrap();
+    let is_header = |at: usize| bytes[at] == 0xFF && bytes[at + 1] & 0xFE == 0xFA;
+    // The tags before the first frame name their own length, seven bits to a byte.
+    assert_eq!(&bytes[..3], b"ID3");
+    let tags = bytes[6..10]
+        .iter()
+        .fold(0, |len, byte| len << 7 | usize::from(*byte));
+    let mut frames = Vec::new();
+    let mut at = 10 + tags;
+    while at + 4 <= bytes.len() && is_header(at) {
+        let kbps = [
+            0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+        ][usize::from(bytes[at + 2] >> 4)];
+        let len = 144_000 * kbps / 44_100 + usize::from(bytes[at + 2] >> 1 & 1);
+        let end = (at + len).min(bytes.len());
+        frames.push(bytes[at..end].to_vec());
+        at = end;
+    }
+    // The first frame holds the encoder's own table with the song's length, which would be wrong here.
+    frames.remove(0);
+    frames
+}
+
+#[test]
+fn a_long_damaged_stretch_still_fails_and_a_file_without_a_good_packet_does_too() {
+    let files = Fixtures::new();
+    let good = mp3_frames();
+    let bad: Vec<Vec<u8>> = good
+        .iter()
+        .map(|frame| {
+            let mut frame = frame.clone();
+            frame[4..].fill(0xFE);
+            frame
+        })
+        .collect();
+    let second = good.len();
+    let song = |parts: &[(&Vec<Vec<u8>>, usize)]| -> Vec<u8> {
+        parts
+            .iter()
+            .flat_map(|(frames, times)| std::iter::repeat_n(*frames, *times))
+            .flatten()
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let seconds = |samples: &[f32]| samples.len() as f64 / 2.0 / (second as f64 * 1152.0);
+
+    let (played, stopped) =
+        decode_all(&files.write("three.mp3", &song(&[(&good, 1), (&bad, 3), (&good, 1)])));
+    assert_eq!(stopped, None);
+    assert!(
+        (4.8..=5.2).contains(&seconds(&played)),
+        "{}",
+        seconds(&played)
+    );
+
+    let (played, stopped) =
+        decode_all(&files.write("eight.mp3", &song(&[(&good, 1), (&bad, 8), (&good, 1)])));
+    assert_eq!(stopped, Some(UnavailableReason::DecodeFailed));
+    assert!(seconds(&played) < 7.0, "{}", seconds(&played));
+
+    let (played, stopped) = decode_all(&files.write("none.mp3", &song(&[(&bad, 1)])));
+    assert_eq!(stopped, Some(UnavailableReason::DecodeFailed));
+    assert!(played.is_empty());
+}
+
+#[test]
+fn a_next_song_whose_start_is_damaged_is_still_faded_in() {
+    let files = Fixtures::new();
+    let frames = mp3_frames();
+    let mut song: Vec<Vec<u8>> = (0..3).flat_map(|_| frames.clone()).collect();
+    for frame in &mut song[..3] {
+        frame[4..].fill(0xFE);
+    }
+    let first = files.write("first.wav", &wav(RATE, RATE * 3, |_| 16_384));
+    let second = files.write("hurt.mp3", &song.concat());
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(1));
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+    harness.primed();
+    // The fade begins at two seconds. Without one the next song would start at three.
+    harness.advance(2_500);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Started {
+            entry: slot(2).entry,
+        })
+    });
 }

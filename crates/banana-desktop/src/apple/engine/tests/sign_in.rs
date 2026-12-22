@@ -210,6 +210,37 @@ fn a_new_token_updates_the_expiry_warning() {
     );
 }
 
+/// The stored token can be close to its end while the helper uses the web player's, which it renews by itself: no warning
+/// then. The warning stands when the stored one is in use.
+#[test]
+fn the_web_players_token_has_no_expiry_warning() {
+    use banana_apple::protocol::{TokenInUse, TokenOrigin};
+    let hour = Duration::from_secs(3600);
+    let in_use = |origin| {
+        event(Event::Token(TokenInUse {
+            origin,
+            expires_in: Some(hour),
+        }))
+    };
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.token_lifetime(ms(0), hour);
+    engine.notice(ms(1), in_use(TokenOrigin::Web), &mut helper);
+    engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper);
+    assert_eq!(
+        status_events(&engine.notice(ms(3), auth_status(AuthState::SignedIn), &mut helper)),
+        [(AppleState::Connected, None)]
+    );
+    // The helper restarts and falls back to the stored token.
+    engine.notice(ms(4), Notice::Status(Status::Recovering), &mut helper);
+    engine.token_lifetime(ms(5), hour);
+    engine.notice(ms(6), in_use(TokenOrigin::Stored), &mut helper);
+    assert_eq!(
+        status_events(&engine.notice(ms(7), Notice::Status(Status::Ready), &mut helper)),
+        [(AppleState::Connected, Some(AppleReason::TokenExpiring))]
+    );
+}
+
 /// Sol (98ec8ea) finding 3: an expired playback authorization suspends the queue and shows the card signed out, so the
 /// user can sign in again; it is not a sign-out, so a later signed out report from the helper does not wipe.
 #[test]
@@ -471,4 +502,105 @@ fn the_card_warns_days_before_the_token_runs_out() {
             reason: None
         }
     ));
+}
+
+/// The helper starts for a Sign in: nothing is sent before it says that nobody is signed in, and the card offers no second
+/// Sign in meanwhile.
+#[test]
+fn a_sign_in_that_starts_the_helper_goes_out_once_nobody_is_signed_in() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.sign_in_when_ready(ms(0));
+    let mut out = engine.notice(ms(0), Notice::Status(Status::Starting), &mut helper);
+    out.extend(engine.notice(ms(1), Notice::Status(Status::Recovering), &mut helper));
+    out.extend(engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper));
+    assert!(helper.take().is_empty(), "the account is not known yet");
+    out.extend(engine.notice(ms(3), auth_status(AuthState::SignedOut), &mut helper));
+    assert_eq!(helper.take(), ["other"], "the authorize");
+    assert!(
+        status_events(&out)
+            .iter()
+            .all(|(state, _)| *state != AppleState::SignedOut)
+    );
+    assert_eq!(out.last(), Some(&EngineOut::Event(AppleEvent::SigningIn)));
+    // It ends like any other attempt, and a later report opens no window.
+    let id = helper.last_id;
+    let out = engine.notice(
+        ms(4),
+        Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state: AuthState::SignedOut,
+                reason: Some(AuthReason::Cancelled),
+            }),
+            reply_to: Some(id),
+        }),
+        &mut helper,
+    );
+    assert_eq!(
+        status_events(&out),
+        [(AppleState::SignedOut, Some(AppleReason::SignInCancelled))]
+    );
+    engine.notice(ms(5), Notice::Status(Status::Recovering), &mut helper);
+    engine.notice(ms(6), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(7), auth_status(AuthState::SignedOut), &mut helper);
+    assert!(helper.take().is_empty());
+}
+
+#[test]
+fn a_waiting_sign_in_is_not_needed_when_signed_in_and_ends_when_the_helper_fails() {
+    use banana_apple::machine::UnavailableReason as Why;
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.sign_in_when_ready(ms(0));
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    let out = engine.notice(ms(1), auth_status(AuthState::SignedIn), &mut helper);
+    assert!(helper.take().is_empty());
+    assert_eq!(status_events(&out), [(AppleState::Connected, None)]);
+    for failed in [
+        Status::Unavailable(Why::HelperFailing),
+        Status::CdmUnavailable(None),
+    ] {
+        let mut engine = AppleEngine::default();
+        engine.sign_in_when_ready(ms(0));
+        engine.notice(ms(0), Notice::Status(failed), &mut helper);
+        engine.notice(ms(1), Notice::Status(Status::Ready), &mut helper);
+        let out = engine.notice(ms(2), auth_status(AuthState::SignedOut), &mut helper);
+        assert!(helper.take().is_empty(), "no window long after the click");
+        assert_eq!(status_events(&out), [(AppleState::SignedOut, None)]);
+    }
+}
+
+/// A helper that needs several tries can be ready minutes after the click. No window opens then, and the card offers Sign in.
+#[test]
+fn a_sign_in_that_waited_too_long_for_the_helper_opens_no_window() {
+    for ticked in [true, false] {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        let clicked = ms(7_000);
+        let deadline = clicked + START_SIGN_IN_DEADLINE;
+        engine.sign_in_when_ready(clicked);
+        engine.notice(clicked, Notice::Status(Status::Recovering), &mut helper);
+        assert!(status_events(&engine.tick(deadline - ms(1), &mut helper)).is_empty());
+        if ticked {
+            let out = engine.tick(deadline, &mut helper);
+            assert_eq!(status_events(&out), [(AppleState::Recovering, None)]);
+            assert!(status_events(&engine.tick(deadline, &mut helper)).is_empty());
+        }
+        engine.notice(deadline, Notice::Status(Status::Ready), &mut helper);
+        let out = engine.notice(deadline, auth_status(AuthState::SignedOut), &mut helper);
+        assert!(helper.take().is_empty(), "no window long after the click");
+        assert_eq!(status_events(&out), [(AppleState::SignedOut, None)]);
+        // The next click works as usual.
+        engine.sign_in(deadline, &mut helper);
+        assert_eq!(helper.take(), ["other"], "the authorize");
+    }
+    // Just in time still goes out.
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.sign_in_when_ready(ms(0));
+    let late = START_SIGN_IN_DEADLINE - ms(1);
+    engine.notice(late, Notice::Status(Status::Ready), &mut helper);
+    engine.notice(late, auth_status(AuthState::SignedOut), &mut helper);
+    assert_eq!(helper.take(), ["other"], "the authorize");
 }

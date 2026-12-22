@@ -34,7 +34,7 @@ test('Home cards and rows draw the local cover the host sends for their key, and
   bart(rec, 'b1-0', 'ca1');
   let html = viewHome();
   assert.deepEqual(imgs(html), [ART1]);
-  assert.match(html, new RegExp('aria-label="Open Covered"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART1) + '"'));
+  assert.match(html, new RegExp('aria-label="Open Covered"><span class="pickart"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART1) + '"'));
   // Stale or mismatched covers change nothing: another generation, collection, revision, resource or key, or a remote path.
   bart(recent, 'b2-0', 'ca3', ART2, { generation: GEN + 1 });
   bart(rec, 'b2-0', 'ca3', ART2);
@@ -59,7 +59,7 @@ test('an album page shows its card cover in the header and its rows get their ow
   const asked0 = hiAsks().length;
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('hd1', 'Header album', { artKey: 'b3-0' }), card('hd2', 'No cover album')])]);
   bart(rec, 'b3-0', 'hd1');
-  const cardSvg = /aria-label="Open No cover album"><span class="art ">(<svg[^]*?<\/svg>)/.exec(viewHome())[1];
+  const cardSvg = /aria-label="Open No cover album"><span class="pickart"><span class="art ">(<svg[^]*?<\/svg>)/.exec(viewHome())[1];
   assert.equal(hiAsks().length, asked0, 'Home cards never ask for a large cover');
   act('appleOpen', 'Open Header album');
   const id = lastId('albumTracks');
@@ -178,6 +178,23 @@ test('a page asks only for the covers on screen, past the sixth of a shelf too, 
   });
   artStates(named(9, 'ready'));
   assert.deepEqual(imgs(viewHome()), [PATH(9)]);
+});
+
+test('covers in view are asked for within a frame of being named, once for all the messages that name them', async t => {
+  // A redraw that an earlier test left behind.
+  await new Promise(r => setTimeout(r, 200));
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', ['nm0', 'nm1'].map((id, i) => card(id, 'Card ' + i, { artKey: 'b1-' + i })))]);
+  env.take();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  laidOut(() => {
+    artPage(rec, [['b1-0', 'nm0', named(51)]]);
+    artPage(rec, [['b1-1', 'nm1', named(52)]]);
+    t.mock.timers.tick(20);
+    assert.deepEqual(sentArt('appleArtDemand').map(m => m.add.map(w => [w.token, w.visibility])), [[[TOK(51), 'visible'], [TOK(52), 'visible']]]);
+    t.mock.timers.tick(500);
+    assert.equal(sentArt('appleArtDemand').length, 1, 'and not again');
+  });
 });
 
 test('an item that gets another picture while it is on screen is asked for again under its new revision', () => {

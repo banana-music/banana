@@ -136,6 +136,10 @@ pub(super) fn bounded_browse_items(
                 card.year = card.year.filter(|year| {
                     search && catalog && kind == ResourceKind::Album && (1000..=2999).contains(year)
                 });
+                card.mix_line = card
+                    .mix_line
+                    .filter(|_| catalog && kind == ResourceKind::Playlist)
+                    .map(|text| clip_text(&text, MAX_APPLE_CARD_TEXT_BYTES));
                 card.art_key = valid_browse_art_key(card.art_key);
                 AppleBrowseItem::Card(card)
             }
@@ -174,6 +178,21 @@ pub(super) fn trim_browse_item_tail(items: &mut Vec<AppleBrowseItem>) -> bool {
     items.pop().is_some()
 }
 
+fn strip_browse_genres(items: &mut [AppleBrowseItem]) -> bool {
+    let mut stripped = false;
+    for item in items {
+        match item {
+            AppleBrowseItem::Song(row) if !row.genre_names.is_empty() => {
+                row.genre_names.clear();
+                stripped = true;
+            }
+            AppleBrowseItem::Shelf(shelf) => stripped |= strip_browse_genres(&mut shelf.items),
+            _ => {}
+        }
+    }
+    stripped
+}
+
 /// Returns the longest prefix of a bounded page that encodes inside one transport frame, with the cursor to forward.
 /// Per-row and per-card text limits alone do not bound the encoded JSON because escaping expands quote-heavy text
 /// and shelves nest rows, so the real IPC encoder is the authority.
@@ -192,6 +211,7 @@ pub(super) fn fit_browse_page(
     total: Option<u32>,
 ) -> Option<(Vec<AppleBrowseItem>, Option<String>)> {
     let mut cursor = next_cursor;
+    let mut checked_genres = false;
     loop {
         let candidate = Outbound::AppleBrowsePage {
             id,
@@ -207,6 +227,13 @@ pub(super) fn fit_browse_page(
         match banana_ipc::encode(&candidate) {
             Ok(_) => return Some((items, cursor)),
             Err(IpcError::TooLarge) => {
+                if !checked_genres {
+                    checked_genres = true;
+                    // Optional suggestions must never cost a song or its continuation.
+                    if strip_browse_genres(&mut items) {
+                        continue;
+                    }
+                }
                 if cursor.is_some() {
                     // Drop the cursor before trimming: sometimes its bytes alone pushed an otherwise whole page over
                     // the frame cap. If rows still do not fit, the cursor is already gone when trimming begins.

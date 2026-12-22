@@ -2,7 +2,7 @@
 //! environment. The container can read its own add-on folder and write only its own AppContainer folder.
 
 use super::{AddonProcess, Launched, Launcher};
-use banana_addon::Discovered;
+use banana_addon::{Discovered, FEATURES, FEATURES_ENV};
 use banana_win32::{
     ChildProcess, KillOnCloseJob, SpawnRequest, sandbox::Sandbox, spawn_sandboxed_in_job,
 };
@@ -22,7 +22,8 @@ pub fn container_name(id: &str) -> String {
 }
 
 /// The add-on's whole environment: the Windows folder, its own container folder as `LOCALAPPDATA` and
-/// `BANANA_ADDON_DATA`, a temp folder inside it, and the protocol version. Nothing of Banana's own environment.
+/// `BANANA_ADDON_DATA`, a temp folder inside it, the protocol version, and the optional fields this Banana reads. Nothing of
+/// Banana's own environment.
 /// Windows refuses to start an AppContainer process whose environment has no `LOCALAPPDATA`, `TEMP` or `TMP`.
 pub fn environment(system_root: OsString, data: &Path) -> Vec<(OsString, OsString)> {
     let temp: PathBuf = data.join("Temp");
@@ -33,6 +34,7 @@ pub fn environment(system_root: OsString, data: &Path) -> Vec<(OsString, OsStrin
         ("TMP".into(), temp.into_os_string()),
         ("BANANA_ADDON_DATA".into(), data.as_os_str().to_owned()),
         ("BANANA_ADDON_PROTOCOL".into(), "1".into()),
+        (FEATURES_ENV.into(), FEATURES.into()),
     ]
 }
 
@@ -70,9 +72,8 @@ impl Launcher for SandboxLauncher {
         })
     }
 
-    fn remove_sandbox(&mut self, id: &str) {
-        // A profile that was never made (the add-on never started) is not an error worth reporting.
-        let _ = banana_win32::sandbox::delete_sandbox(&container_name(id));
+    fn remove_sandbox(&mut self, id: &str) -> io::Result<()> {
+        banana_win32::sandbox::delete_sandbox(&container_name(id))
     }
 }
 

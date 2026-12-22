@@ -1,6 +1,7 @@
 //! Apple account changes: sign in, a different account, sign out and expiry.
 
 use super::*;
+use banana_core::account::WipeReason;
 
 impl Router {
     pub(super) fn apple_account(&mut self, account: AppleAccount) -> Vec<Outbound> {
@@ -12,7 +13,8 @@ impl Router {
                 if first {
                     // The first sign-in of this run has nothing to compare with.
                     self.apple.evidence = evidence;
-                    return Vec::new();
+                    // The status before this had no store country yet.
+                    return self.apple_status().into_iter().collect();
                 }
                 let result = match (&self.apple.evidence, &evidence) {
                     (Some(known), Some(newer)) => known.compare(newer),
@@ -24,11 +26,19 @@ impl Router {
                     Vec::new()
                 };
                 self.apple.evidence = evidence;
-                outbound.extend(
-                    self.apply(Input::Account(AccountEvent::Reauthorized { result }))
-                        .0,
-                );
+                // Another account, or one that cannot be confirmed, takes the Apple songs away as a sign-out does.
+                let event = match result {
+                    AccountMatch::Confirmed => AccountEvent::AppleConfirmed,
+                    AccountMatch::Different => AccountEvent::AppleRemoved {
+                        reason: WipeReason::AccountChanged,
+                    },
+                    AccountMatch::Unknown => AccountEvent::AppleRemoved {
+                        reason: WipeReason::AccountUnmatched,
+                    },
+                };
+                outbound.extend(self.apply(Input::Account(event)).0);
                 outbound.push(self.snapshot_message(self.session.snapshot()));
+                outbound.extend(self.apple_status());
                 outbound
             }
             AppleAccount::SignedOut => {
@@ -41,10 +51,26 @@ impl Router {
                 if !self.apple.signed_in {
                     return Vec::new();
                 }
-                let mut outbound = self.apply(Input::Account(AccountEvent::Suspended)).0;
+                let mut outbound = self.end_writes();
+                outbound.extend(self.apply(Input::Account(AccountEvent::AppleExpired)).0);
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
+        }
+    }
+
+    /// Swaps the remembered evidence and does nothing else: no compare, no resume, no wipe. Without a sign-in, or without
+    /// complete evidence of the same storefront to replace, it is ignored. Also while songs are set aside: they come back only
+    /// for the account they were taken from.
+    pub(super) fn refresh_apple_evidence(&mut self, newer: AccountEvidence) {
+        if self.apple.signed_in
+            && !self.session.apple_set_aside()
+            && newer.library_fingerprint.is_some()
+            && let Some(known) = &mut self.apple.evidence
+            && known.library_fingerprint.is_some()
+            && known.storefront == newer.storefront
+        {
+            *known = newer;
         }
     }
 
@@ -60,12 +86,16 @@ impl Router {
         self.apple.search_art.clear();
         self.apple.artists.clear();
         self.apple.artist_order.clear();
+        self.apple.artist_pictures.clear();
         self.apple.artist_art.clear();
+        // The worker drops the clip itself; a late answer for it is not passed on.
+        self.apple.artist_motion = None;
         self.apple.browse_art.clear();
         // A large cover the old account asked for is never answered: the page keeps the cover it shows.
         self.apple.hires_requests.clear();
         self.apple.browse_enabled = AppleBrowseEnabled::NONE;
         let covers = self.forget_queue_art();
+        let writes = self.end_writes();
         let searches =
             self.apple
                 .search_requests
@@ -95,6 +125,7 @@ impl Router {
             .chain(searches)
             .chain(artists)
             .chain(mixes)
+            .chain(writes)
             .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
                 request,
                 tracks: Vec::new(),
@@ -103,15 +134,47 @@ impl Router {
             .collect()
     }
 
-    /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
+    /// Ends every like and library change still waiting, because the worker drops them with the connection or the account.
+    /// One that is still in the router is taken back and was never sent. The worker had the others, so Apple may have kept
+    /// them.
+    pub(super) fn end_writes(&mut self) -> Vec<Outbound> {
+        let mut unsent = HashSet::new();
+        self.apple.requests.retain(|request| match request {
+            AppleRequest::Favorite { request, .. } | AppleRequest::LibraryWrite { request, .. } => {
+                unsent.insert(*request);
+                false
+            }
+            _ => true,
+        });
+        let result = |request: u32| {
+            if unsent.contains(&request) {
+                AppleFavoriteResult::AppleUnavailable
+            } else {
+                AppleFavoriteResult::Unconfirmed
+            }
+        };
+        let favorites = self.apple.favorite_requests.drain(..);
+        let library = self.apple.library_requests.drain(..);
+        favorites
+            .map(|request| Outbound::AppleFavorite {
+                request,
+                result: result(request),
+            })
+            .chain(library.map(|request| Outbound::AppleLibraryWrite {
+                request,
+                result: result(request),
+            }))
+            .collect()
+    }
+
+    /// A sign-out: the route forgets the account, then its songs leave the queue. The songs of other sources stay.
     pub(super) fn apple_wipe(&mut self) -> Vec<Outbound> {
         let mut outbound = self.forget_apple_account();
         self.apple.signed_in = false;
         self.apple.evidence = None;
-        outbound.extend(self.apply(Input::Account(AccountEvent::SignedOut)).0);
         outbound.extend(
-            self.apply(Input::Account(AccountEvent::Reauthorized {
-                result: AccountMatch::Confirmed,
+            self.apply(Input::Account(AccountEvent::AppleRemoved {
+                reason: WipeReason::SignOut,
             }))
             .0,
         );

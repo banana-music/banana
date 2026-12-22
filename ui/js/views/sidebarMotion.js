@@ -177,10 +177,21 @@ export function bindListDrag(list, userHooks) {
   let started = false;
   const move = ev => {
    const dy = ev.clientY - y0;
+   // Leaving the list sideways turns the same gesture into a copy to another list.
+   if (hooks.transfer && Math.abs(ev.clientX - e.clientX) >= MOTION.dragThreshold && list.contains(row)) {
+    const bounds = hooks.scroller(list).getBoundingClientRect();
+    if (ev.clientX < bounds.left || ev.clientX > bounds.right) {
+     stop();
+     if (started) cancel();
+     hooks.transfer(row, ev);
+     return;
+    }
+   }
    if (!started) {
     if (Math.abs(dy) < MOTION.dragThreshold) return;
     if (drag || !hooks.canDrag() || !list.contains(row)) { stop(); return; }
     started = true;
+    if (hooks.prepare) hooks.prepare();
     begin(list, row, hooks);
    }
    follow(dy, ev.clientY);

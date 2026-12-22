@@ -9,6 +9,7 @@ export const P = {
  plus: '<path d="M12 5v14M5 12h14"/>',
  settings: '<path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.5a2 2 0 0 1 1-1.8l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4.5M12 8h.01"/>',
+ lyrics: '<path d="M12 4c-5 0-9 3.3-9 7.5 0 1.9.8 3.6 2.2 4.9L4 20.5l4.8-1.7c1 .3 2.1.4 3.2.4 5 0 9-3.4 9-7.7S17 4 12 4z"/><g fill="currentColor" stroke="none"><circle cx="8" cy="11.6" r="1.2"/><circle cx="12" cy="11.6" r="1.2"/><circle cx="16" cy="11.6" r="1.2"/></g>',
  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
  help: '<circle cx="12" cy="12" r="9"/><path d="M9.4 9.2a2.7 2.7 0 1 1 4.1 2.3c-.9.5-1.5 1.1-1.5 2.1M12 16.8h.01"/>',
  left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>',
@@ -32,7 +33,11 @@ export const P = {
  radio: '<circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/>',
  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
  external: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
- share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/>'
+ share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/>',
+ mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
+ calendar: '<rect x="4" y="5.5" width="16" height="14" rx="3"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
+ tag: '<path d="M4 4h7l9 9-7 7-9-9z"/><circle cx="8.5" cy="8.5" r="1.2"/>',
+ chevron: '<path d="M7 10l5 5 5-5"/>'
 };
 export const F = {
  play: '<path d="M7.5 4.6v14.8a1 1 0 0 0 1.5.9l12-7.4a1 1 0 0 0 0-1.8L9 3.7a1 1 0 0 0-1.5.9z"/>',
@@ -47,15 +52,16 @@ export const WAVE = '<rect x="16" y="62" width="8" height="18" rx="4"/><rect x="
 export const MARK = '<svg viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
 /* Banana now playing mark, from the supplied now-playing-mark/SPEC.md: the small 5-bar cut replaces the
    track number on the current playing row; the medium 7-bar cut is the brand mark. The generated CSS in
-   now-playing-mark.css bounces the bars only while the svg carries is-playing (and the app is not reducing motion). */
+   now-playing-mark.css bounces the bars only while the mark carries is-playing (and the app is not reducing motion). */
 const NP_CUTS = {
  s: {width: '24', height: '17.5', viewBox: '8 14 104 76', rx: 6, bars: [[14, 54, 12, 22], [34, 40.2, 12, 27.3], [54, 28, 12, 34], [74, 40.2, 12, 27.3], [94, 54, 12, 22]]},
  m: {width: '170', height: '136.0', viewBox: '10 12 100 80', rx: 4, bars: [[16, 62, 8, 18], [29.3, 49.75, 8, 22.1], [42.7, 33.4, 8, 31.05], [56, 28, 8, 34], [69.3, 33.4, 8, 31.05], [82.7, 49.75, 8, 22.1], [96, 62, 8, 18]]}
 };
 function npMark(cut, extra = '') {
  const spec = NP_CUTS[cut];
- return '<svg class="bn-np bn-np--' + cut + (extra ? ' ' + extra : '') + '" width="' + spec.width + '" height="' + spec.height + '" viewBox="' + spec.viewBox + '" aria-hidden="true"><g fill="#FFD23F">' +
-  spec.bars.map(([x, y, w, h], i) => '<rect class="b' + i + '" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + spec.rx + '"/>').join('') + '</g></svg>';
+ return '<span class="bn-np bn-np--' + cut + (extra ? ' ' + extra : '') + '" aria-hidden="true"><svg class="bn-still" width="' + spec.width + '" height="' + spec.height + '" viewBox="' + spec.viewBox + '"><g fill="#FFD23F">' +
+  spec.bars.map(([x, y, w, h], i) => '<rect class="b' + i + '" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + spec.rx + '"/>').join('') + '</g></svg><span class="bn-eq">' +
+  spec.bars.map((_, i) => '<i class="b' + i + '"><b></b></i>').join('') + '</span></span>';
 }
 export const MARK_SMALL = npMark('s');
 export const MARK_MEDIUM = npMark('m', 'brand-mark');

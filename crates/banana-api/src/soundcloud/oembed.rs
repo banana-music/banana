@@ -119,6 +119,13 @@ impl ArtworkFetcher for HttpOEmbed {
         if thumbnail_url(url.as_str()).is_none() {
             return Err(ApiError::Decode);
         }
+        self.download(url)
+    }
+}
+
+impl HttpOEmbed {
+    /// One picture of at most [`MAX_ARTWORK_BYTES`]. The caller has checked the host.
+    pub(crate) fn download(&self, url: &Url) -> Result<Vec<u8>, ApiError> {
         let response = self
             .0
             .get(url.as_str())
@@ -151,7 +158,11 @@ pub fn artwork(fetcher: &impl ArtworkFetcher, thumbnail: &str) -> Result<Artwork
     let url = thumbnail_url(thumbnail)
         .and_then(|valid| Url::parse(&valid).ok())
         .ok_or(ApiError::Decode)?;
-    let bytes = fetcher.fetch_artwork(&url)?;
+    typed_artwork(fetcher.fetch_artwork(&url)?)
+}
+
+/// Downloaded bytes as an image, by their signature.
+pub(crate) fn typed_artwork(bytes: Vec<u8>) -> Result<Artwork, ApiError> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_ARTWORK_BYTES {
         return Err(ApiError::Decode);
     }
@@ -193,6 +204,12 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     })
 }
 
+/// The same artwork check for a picture the official widget names for a playlist song: only a public `i<n>.sndcdn.com`
+/// address passes, so nothing else is ever fetched.
+pub fn public_thumbnail(value: &str) -> Option<String> {
+    thumbnail_url(value)
+}
+
 /// SoundCloud oEmbed often returns `"<title> by <author_name>"` while also returning
 /// `author_name` separately. Strip that exact trailing suffix when something remains.
 fn strip_author_suffix(title: &PlainText, author: &str) -> PlainText {
@@ -230,10 +247,19 @@ fn thumbnail_url(value: &str) -> Option<String> {
 /// The picture to show for a search result, from the artwork address SoundCloud lists on the track: the same host rule as
 /// [`metadata`], and 300 px instead of the 100 px the listed `-large` form holds, which is too small for a result card.
 pub fn cover_url(listed: &str) -> Option<String> {
+    sized_url(listed, "t300x300")
+}
+
+/// [`cover_url`] at 500 px, for the large pictures of an artist or release page.
+pub fn large_cover_url(listed: &str) -> Option<String> {
+    sized_url(listed, "t500x500")
+}
+
+fn sized_url(listed: &str, size: &str) -> Option<String> {
     let url = thumbnail_url(listed)?;
     let larger = ["jpg", "png"].into_iter().find_map(|extension| {
         let name = url.strip_suffix(&format!("-large.{extension}"))?;
-        Some(format!("{name}-t300x300.{extension}"))
+        Some(format!("{name}-{size}.{extension}"))
     });
     Some(larger.unwrap_or(url))
 }
@@ -271,7 +297,12 @@ mod tests {
             "",
         ] {
             assert_eq!(cover_url(refused), None, "{refused}");
+            assert_eq!(large_cover_url(refused), None, "{refused}");
         }
+        assert_eq!(
+            large_cover_url("https://i1.sndcdn.com/avatars-a-large.jpg").as_deref(),
+            Some("https://i1.sndcdn.com/avatars-a-t500x500.jpg")
+        );
     }
 
     struct Response(Vec<u8>);

@@ -14,10 +14,10 @@
 </p>
 
 
-Banana brings your music services and your own files into one fast Windows player. It works with Apple Music and SoundCloud the way each service allows, with Spotify coming soon, and plays your music folders through a Rust audio engine.
+Banana brings your own music files and SoundCloud links into one fast Windows player. It plays your music folders through a Rust audio engine and plays public SoundCloud links through SoundCloud's embedded player. Optional, unofficial add-ons from Settings add SoundCloud and Spotify search.
 
 > [!NOTE]
-> Banana is early. Your own files, Apple Music and public SoundCloud links work today. Spotify is coming soon.
+> Banana is early. Your own files and public SoundCloud links work today. Apple Music is on in current builds and uses its helper when it is installed. Optional unofficial add-ons for SoundCloud and Spotify are listed in Settings; the Spotify add-on needs Premium.
 
 ## Features
 
@@ -27,6 +27,8 @@ Banana brings your music services and your own files into one fast Windows playe
 - **Feels at home on Windows.** Dark and light themes, accent colors from the album art, zoom, keyboard shortcuts, media keys, tray playback and launch at startup.
 - **A library that stays current.** Optionally watches your music folders for changes, and lets you prefer embedded cover art over folder images.
 - **SoundCloud links.** Plays public SoundCloud links through SoundCloud's own embedded player, with credit and a link back to the track.
+
+[See all Banana features](FEATURES.md)
 
 ## Get Banana
 
@@ -66,3 +68,7 @@ npm test
 ## License
 
 [Apache-2.0](LICENSE)
+
+See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md), which describe the main branch at their dates.
+
+See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes).

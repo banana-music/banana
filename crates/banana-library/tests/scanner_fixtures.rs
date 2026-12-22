@@ -94,10 +94,10 @@ fn committed_audio_probes_tags_art_and_skip_counts() {
             &AtomicBool::new(false),
             |_| {},
         );
-        let is_playable = fixture.group == "good" && fixture.codec.as_deref() != Some("opus")
+        let is_listed = fixture.group == "good"
             || fixture.expected_tags.title_length.is_some()
             || fixture.expected_tags.genre.is_some();
-        if is_playable {
+        if is_listed {
             assert_eq!(
                 output.library.songs.len(),
                 1,
@@ -108,6 +108,8 @@ fn committed_audio_probes_tags_art_and_skip_counts() {
             let song = &output.library.songs[0];
             let artist = &output.library.artists[0];
             let album = &output.library.albums[0];
+            let unplayable = (fixture.codec.as_deref() == Some("opus")).then_some("opus");
+            assert_eq!(song.unplayable.as_deref(), unplayable, "{leaf:?}");
             assert!(
                 song.duration_ms.abs_diff(fixture.duration_ms.unwrap()) <= 50,
                 "{leaf:?}: {}",
@@ -150,9 +152,6 @@ fn committed_audio_probes_tags_art_and_skip_counts() {
                 1,
                 "{leaf:?}"
             );
-            if fixture.codec.as_deref() == Some("opus") {
-                assert_eq!(output.skipped.unsupported, 1);
-            }
         }
         fs::remove_file(destination).unwrap();
     }

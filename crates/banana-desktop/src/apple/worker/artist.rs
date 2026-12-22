@@ -266,11 +266,13 @@ impl<P: HelperPort> Worker<P> {
             similar,
             years,
             play_excluded,
+            motion: self.remember_motion(&page),
+            banner: editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false).is_some(),
         }));
         let pairs = artist_pairs(&page.songs);
         self.remember_artists(&pairs);
         if !pairs.is_empty() {
-            out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+            self.tell_track_artists(pairs, out);
         }
         let pictures = self.artist_pictures(&page);
         self.tell_pictures(ArtPage::Artist { request }, pictures, out);
@@ -332,6 +334,39 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Names the artists of songs, and the pictures of their first artists where an answer gave one.
+    pub(super) fn tell_track_artists(
+        &self,
+        pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)>,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let pictures: Vec<(CatalogId, String)> = pairs
+            .iter()
+            .filter_map(|(song, credits)| {
+                let url = self.artist_pictures.get(&credits.first()?.id)?;
+                Some((song.clone(), url.as_str().to_owned()))
+            })
+            .collect();
+        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+        if !pictures.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::ArtistPictures(pictures)));
+        }
+    }
+
+    /// Keeps the picture an answer gave for an artist.
+    pub(super) fn remember_artist_picture(
+        &mut self,
+        id: &CatalogId,
+        artwork: Option<&ArtworkTemplate>,
+    ) {
+        if let Some(url) = thumb_source(artwork) {
+            if self.artist_pictures.len() >= MAX_ARTIST_LINKS {
+                self.artist_pictures.clear();
+            }
+            self.artist_pictures.insert(id.clone(), url);
+        }
+    }
+
     /// Keeps the artist links a lookup, a search or an artist page named.
     pub(super) fn remember_artists(&mut self, pairs: &[(CatalogId, Vec<AppleArtistCredit>)]) {
         if self.artist_of.len() + pairs.len() > MAX_ARTIST_LINKS {
@@ -381,7 +416,7 @@ impl<P: HelperPort> Worker<P> {
             .filter_map(|id| Some((id.clone(), self.artist_of.get(id)?.clone())))
             .collect();
         if !known.is_empty() {
-            out.push(WorkerOut::Event(AppleEvent::TrackArtists(known)));
+            self.tell_track_artists(known, out);
         }
         self.ask_artists(ids);
     }

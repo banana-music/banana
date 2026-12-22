@@ -222,6 +222,15 @@ fn main() {
                 configures += 1;
                 let token_len = payload["developerToken"].as_str().map_or(0, str::len);
                 log(&dir, &format!("configure tokenlen={token_len}"));
+                if mode == "no-token" {
+                    emit(
+                        &mut out,
+                        "error",
+                        json!({"code": "no-token", "message": "no developer token"}),
+                        id,
+                    );
+                    continue;
+                }
                 if mode == "slow-configure" {
                     std::thread::sleep(std::time::Duration::from_millis(u64::from(number.max(1))));
                 }
@@ -326,6 +335,16 @@ fn main() {
                     None,
                 );
                 ready(&mut out, "ready", "loaded");
+            }
+            // Mode `hang-once`: the first run reads its commands but never says a word again.
+            "getState" if mode == "answers-state" || (mode == "hang-once" && runs > 1) => {
+                log(&dir, "getState");
+                emit(
+                    &mut out,
+                    "state",
+                    json!({"playback": "stalled", "volume": 1, "index": 0}),
+                    None,
+                );
             }
             "pause" if mode == "busy-on-pause" => {
                 log(&dir, "pause");

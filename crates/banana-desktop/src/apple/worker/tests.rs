@@ -8,6 +8,7 @@ use crate::apple::art_registry::{
 use crate::apple::catalog::{HelperLink, LinkRecv};
 use crate::art::THUMB_ART_CAP;
 use banana_api::apple_json::ArtworkTemplate;
+use banana_api::apple_json::MotionUrl;
 use banana_apple::art::ArtError;
 use banana_apple::machine::UnavailableReason as Why;
 use banana_apple::protocol::{
@@ -39,7 +40,9 @@ mod browse_art;
 mod cache;
 mod catalog_search;
 mod diagnostics;
+mod evidence_refresh;
 mod fake_catalog;
+mod favorites;
 mod hires;
 mod mix;
 mod page_art;
@@ -51,6 +54,7 @@ mod refresh;
 mod scheduling;
 mod shared_art;
 mod thumbnails;
+mod writes;
 
 #[derive(Clone, Default)]
 struct Port(Arc<Mutex<Vec<String>>>);
@@ -124,6 +128,8 @@ struct Answers {
     artist_editorial: bool,
     /// The status an artist read that carries `extend=editorialArtwork` answers with, when Apple refuses it.
     artist_editorial_status: Option<u16>,
+    /// The optional extras read carries a motion header.
+    artist_motion: bool,
     /// Library artist cards carry catalog relationship artwork when not None.
     browse_artist_art: Art,
     /// The answer to the optional views read waits until a test lets it go.
@@ -168,6 +174,27 @@ struct Answers {
     search_all_replies: VecDeque<BrowseReply>,
     /// A catalog search across all four kinds finds nothing.
     search_all_empty: bool,
+    /// The songs of the likes sent, in order, and the scripted answer for each: a status, or nothing for success.
+    favorites_sent: Vec<String>,
+    favorite_replies: VecDeque<Option<u16>>,
+    /// No like is answered.
+    favorite_silent: bool,
+    /// What a read says about `inFavorites`; nothing leaves the attribute out. Counts those reads.
+    in_favorites: Option<bool>,
+    favorite_checks: usize,
+    /// The library changes sent, as (command, playlist id or name or kind, ids), and the scripted answer for each.
+    writes_sent: Vec<(&'static str, String, Vec<String>)>,
+    write_replies: VecDeque<Option<u16>>,
+    /// No library change is answered.
+    write_silent: bool,
+    /// What a read of one library playlist answers: a status (1 stands for no answer) and its attributes.
+    details: (Option<u16>, Value),
+    /// The catalog ids a read of the `p.mine` playlist returns, in order.
+    mine: Vec<String>,
+    /// The library ids of its entries, in order. Empty: `i.m0`, `i.m1` and so on. An id that starts with `i.v` is a video.
+    mine_ids: Vec<String>,
+    /// How many further reads of `p.mine` still answer with the list it had before the last change.
+    mine_lag: Option<(u32, Vec<String>)>,
 }
 
 /// Artwork of the songs a search returns.
@@ -259,6 +286,28 @@ struct Fetcher {
 }
 
 impl ArtFetcher for Fetcher {
+    fn fetch_motion(
+        &self,
+        url: &MotionUrl,
+        _: u64,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, ArtError> {
+        self.urls.lock().unwrap().push(url.as_str().to_owned());
+        let name = url.as_str().rsplit('/').next().unwrap_or_default();
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(ArtError::Fetch);
+        }
+        Ok(match name {
+            "master.m3u8" => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9,CODECS=\"avc1.1\",RESOLUTION=1920x1080\nwide.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5,CODECS=\"avc1.1\",RESOLUTION=1280x720\nsmall.m3u8\n".to_vec(),
+            "wide.m3u8" | "small.m3u8" => {
+                let file = name.replace("m3u8", "mp4");
+                format!("#EXTM3U\n#EXT-X-MAP:URI=\"{file}\",BYTERANGE=\"8@0\"\n#EXTINF:4,\n{file}\n")
+                    .into_bytes()
+            }
+            _ => b"\0\0\0\x18ftypiso5".to_vec(),
+        })
+    }
+
     fn fetch(&self, url: &ArtworkUrl) -> Result<Vec<u8>, ArtError> {
         self.count.fetch_add(1, Ordering::SeqCst);
         self.urls.lock().unwrap().push(url.as_str().to_owned());
@@ -323,7 +372,7 @@ fn new_rig(playable: &[&'static str]) -> Rig {
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let ring = Arc::clone(&diagnostics);
     let (tx, rx) = mpsc::channel();
-    let worker = Worker::new(
+    let mut worker = Worker::new(
         port.clone(),
         catalog,
         Box::new(move || ring.lock().unwrap().clone()),
@@ -333,6 +382,7 @@ fn new_rig(playable: &[&'static str]) -> Rig {
         },
         tx,
     );
+    worker.evidence_retry = Duration::from_millis(2);
     Rig {
         worker,
         rx,
@@ -553,7 +603,7 @@ fn events(out: &[WorkerOut]) -> Vec<&AppleEvent> {
     out.iter()
         .filter_map(|o| match o {
             WorkerOut::Event(e) => Some(e),
-            WorkerOut::Log(_) => None,
+            WorkerOut::Log(_) | WorkerOut::SignOutOwed(_) | WorkerOut::SignedIn(_) => None,
         })
         .collect()
 }
@@ -562,7 +612,7 @@ fn logs(out: &[WorkerOut]) -> Vec<&str> {
     out.iter()
         .filter_map(|o| match o {
             WorkerOut::Log(line) => Some(line.as_str()),
-            WorkerOut::Event(_) => None,
+            WorkerOut::Event(_) | WorkerOut::SignOutOwed(_) | WorkerOut::SignedIn(_) => None,
         })
         .collect()
 }
@@ -682,7 +732,9 @@ fn covers(out: &[WorkerOut]) -> Vec<(u32, String, String)> {
 fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
     ids.iter()
         .map(|id| AppleSong {
+            popular: false,
             isrc: None,
+            genre_names: Vec::new(),
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
@@ -858,7 +910,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let ring = Arc::clone(&diagnostics);
     let (tx, rx) = mpsc::channel();
-    let worker = Worker::new(
+    let mut worker = Worker::new(
         port.clone(),
         catalog,
         Box::new(move || ring.lock().unwrap().clone()),
@@ -868,6 +920,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
         },
         tx,
     );
+    worker.evidence_retry = Duration::from_millis(2);
     Rig {
         worker,
         rx,
@@ -909,6 +962,7 @@ fn pages(out: &[WorkerOut]) -> Vec<PageEvent> {
                 items,
                 next_cursor,
                 total: _,
+                playlist_genre_key: _,
             } => Some((
                 *id,
                 *generation,

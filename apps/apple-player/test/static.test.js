@@ -40,8 +40,114 @@ test('main window and popup keep the required web preferences', () => {
   assert.ok(!/allowRunningInsecureContent:\s*true/.test(main));
   const popup = main.slice(main.indexOf('function openAuthPopup'), main.indexOf('function createPlayerWindow'));
   assert.ok(popup.includes('sandbox: true') && popup.includes('contextIsolation: true') && popup.includes('nodeIntegration: false'));
-  assert.ok(!/preload/.test(popup.replace(/\/\/.*$/gm, '')), 'popup has no preload');
-  assert.ok(!/partition/.test(popup.replace(/\/\/.*$/gm, '')), 'popup shares the player session');
+  const popupCode = popup.replace(/\/\/.*$/gm, '');
+  assert.deepEqual((popupCode.match(/preload\s*:[^\n]*/g) || []).map((s) => s.replace(/,\s*$/, '')), ["preload: path.join(__dirname, 'popup-preload.js')"], 'the popup has exactly one preload, the fixed popup file');
+  assert.ok(!/partition/.test(popupCode), 'popup shares the player session');
+  const playerSrc = main.slice(main.indexOf('function createPlayerWindow'));
+  assert.ok(playerSrc.includes("preload: path.join(__dirname, 'preload.js')"), 'the player window keeps its own preload');
+});
+
+// ---------- the sign in popup icon ----------
+test('the sign in popup wears the 32 px yellow Banana icon, falls back cleanly, and no other window sets an icon', () => {
+  const main = read('main.js');
+  const code = main.replace(/^\s*\/\/.*$/gm, '');
+  // The 32 px picture has the simple logo, like the small sizes of icon-yellow.ico that Banana's own windows use.
+  const file = /path\.join\(__dirname, '\.\.', '\.\.', ((?:'[^']+',? ?)+)\)/.exec(code.slice(code.indexOf('const POPUP_ICON')));
+  assert.ok(file, 'the icon path is built from the repo layout');
+  const parts = [...file[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(parts, ['assets', 'brand', 'app-icons', 'png', 'yellow', 'icon-yellow-32.png']);
+  const png = fs.readFileSync(path.join(root, '..', '..', ...parts));
+  assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [32, 32], 'the picture is 32 by 32');
+  const rc = fs.readFileSync(path.join(root, '..', '..', 'crates', 'banana-desktop', 'banana.rc'), 'utf8');
+  assert.match(rc, /^1 ICON "\.\.\/\.\.\/assets\/brand\/app-icons\/windows\/icon-yellow\.ico"/m, 'the app icon is the yellow one');
+  // Wiring: the options and the created window both use it, only when it loaded; a missing or empty file means no icon.
+  assert.match(code, /nativeImage\.createFromPath\(file\)/);
+  assert.match(code, /if \(!fs\.existsSync\(file\)\) return undefined;[^]*image\.isEmpty\(\) \? undefined : image/);
+  assert.match(code, /\.\.\.\(POPUP_ICON \? \{ icon: POPUP_ICON \} : \{\}\)/);
+  assert.match(code, /if \(POPUP_ICON\) child\.setIcon\(POPUP_ICON\);/);
+  assert.equal((code.match(/\bicon\s*:/g) || []).length, 1, 'only the popup options carry an icon');
+  assert.equal((code.match(/\.setIcon\(/g) || []).length, 1, 'only the popup is given an icon after creation');
+  const popup = code.slice(code.indexOf('function openAuthPopup'), code.indexOf('function createPlayerWindow'));
+  assert.ok(popup.includes('POPUP_ICON'), 'the icon belongs to the popup options');
+  assert.ok(!code.slice(code.indexOf('function createPlayerWindow')).match(/icon\s*:/), 'the player window has no icon option');
+});
+
+// ---------- the sign in popup preload ----------
+const vm = require('node:vm');
+const POPUP_PRELOAD = read('popup-preload.js');
+const AUTH_ORIGIN = 'https://authorize.music.apple.com';
+function runPopupPreload(origin, initial = {}, { throws = false } = {}) {
+  const store = { ...initial };
+  const calls = [];
+  const listeners = {};
+  const sessionStorage = {
+    getItem(k) { calls.push(['get', k]); if (throws) throw new Error('denied'); return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+    setItem(k, v) { calls.push(['set', k, v]); if (throws) throw new Error('denied'); store[k] = String(v); },
+    removeItem(k) { calls.push(['remove', k]); delete store[k]; },
+    clear() { calls.push(['clear']); for (const k of Object.keys(store)) delete store[k]; },
+  };
+  const ctx = {
+    location: { origin },
+    sessionStorage,
+    document: { addEventListener: (n, f) => { (listeners[`doc:${n}`] = listeners[`doc:${n}`] || []).push(f); } },
+    window: { addEventListener: (n, f) => { (listeners[`win:${n}`] = listeners[`win:${n}`] || []).push(f); } },
+  };
+  vm.runInNewContext(POPUP_PRELOAD, ctx);
+  return { store, calls, listeners, sessionStorage };
+}
+
+test('popup preload: sets the one fixed opener URL on Apple\'s authorize page when it is missing, and nothing else', () => {
+  const playerUrl = A.PLAYER_ORIGIN + '/index.html';
+  assert.equal(playerUrl, 'banana-apple://player/index.html');
+  assert.ok(POPUP_PRELOAD.includes(`'${playerUrl}'`), 'the value is the player page URL');
+  const r = runPopupPreload(AUTH_ORIGIN);
+  assert.deepEqual(r.store, { ac: playerUrl });
+  assert.deepEqual(r.calls, [['get', 'ac'], ['set', 'ac', playerUrl]]);
+  // An existing value is left alone, whoever wrote it.
+  const kept = runPopupPreload(AUTH_ORIGIN, { ac: 'https://example.com/x' });
+  assert.deepEqual(kept.store, { ac: 'https://example.com/x' });
+  assert.deepEqual(kept.calls, [['get', 'ac']]);
+  // Other keys, including the one that holds a user token, are neither read nor written.
+  const withAp = runPopupPreload(AUTH_ORIGIN, { ap: 'SECRET-LOOKING-VALUE', ai: 'x' });
+  assert.deepEqual(withAp.store, { ap: 'SECRET-LOOKING-VALUE', ai: 'x', ac: playerUrl });
+  for (const list of [r.calls, kept.calls, withAp.calls]) {
+    for (const call of list) assert.equal(call[1], 'ac', JSON.stringify(call));
+    assert.ok(list.every((call) => call[0] === 'get' || call[0] === 'set'), 'only get and set');
+  }
+});
+
+test('popup preload: any other origin, scheme or lookalike is left untouched', () => {
+  for (const origin of [
+    'https://idmsa.apple.com', 'https://music.apple.com', 'https://activate.apple.com', 'https://p50-buy.itunes.apple.com',
+    'http://authorize.music.apple.com', 'https://authorize.music.apple.com.evil.example', 'https://x.authorize.music.apple.com',
+    'https://evilauthorize.music.apple.com', 'https://authorize.music.apple.com:8443', 'banana-apple://player', 'null', '', 'https://example.com',
+  ]) {
+    const r = runPopupPreload(origin);
+    assert.deepEqual(r.calls, [], origin);
+    assert.deepEqual(r.store, {}, origin);
+  }
+});
+
+test('popup preload: sets it again after the page cleared storage, and never throws', () => {
+  const r = runPopupPreload(AUTH_ORIGIN);
+  r.sessionStorage.clear();
+  assert.deepEqual(r.store, {});
+  for (const f of [...r.listeners['doc:DOMContentLoaded'], ...r.listeners['win:load']]) f();
+  assert.deepEqual(r.store, { ac: 'banana-apple://player/index.html' });
+  assert.deepEqual(Object.keys(r.listeners).sort(), ['doc:DOMContentLoaded', 'win:load']);
+  const broken = runPopupPreload(AUTH_ORIGIN, {}, { throws: true });
+  for (const f of [...broken.listeners['doc:DOMContentLoaded'], ...broken.listeners['win:load']]) f();
+});
+
+test('popup preload source: sandbox safe, exposes nothing, talks to nobody, touches only the ac key', () => {
+  const code = POPUP_PRELOAD.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[^]*?\*\//g, '');
+  assert.ok(!/\brequire\s*\(|\bimport\b|ipcRenderer|contextBridge|exposeInMainWorld|process\b|globalThis|eval\s*\(|new Function|Function\s*\(/.test(code));
+  assert.ok(!/postMessage|fetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon|localStorage|indexedDB|document\.cookie|console\./.test(code));
+  assert.deepEqual([...code.matchAll(/sessionStorage\.(\w+)\(([^)]*)\)/g)].map((m) => `${m[1]}(${m[2]})`), ["getItem('ac')", "setItem('ac', PLAYER_URL)"]);
+  assert.ok(!/\bap\b|'ap'|"ap"/.test(code), 'the user token key is never named');
+  assert.ok(code.includes("location.origin !== 'https://authorize.music.apple.com'"), 'only Apple\'s authorize origin');
+  assert.ok(fs.existsSync(path.join(root, 'popup-preload.js')));
 });
 
 test('main process wires every guard', () => {
@@ -49,7 +155,7 @@ test('main process wires every guard', () => {
   for (const needle of [
     'setWindowOpenHandler', 'lockNavigation(wc, \'player\')', 'lockNavigation(cwc, \'popup\')', 'setPermissionRequestHandler', 'setPermissionCheckHandler',
     'onBeforeRequest', 'cancel: true', "'disable-breakpad'", 'senderIsPlayer', 'registerSchemesAsPrivileged', 'standard: true', 'secure: true',
-    'requestSingleInstanceLock', 'waitForCdm',
+    'requestSingleInstanceLock', 'waitForCdm', 'installWebOrigin(s)', 'watchTokenRefusals(s)', 'policy.decideTokenRequest(',
   ]) assert.ok(main.includes(needle), needle);
   // Navigation events are registered only through lib/guard.js, which reads details.url (Electron 45.5.0 event shape).
   assert.ok(!/['"]will-(navigate|redirect|frame-navigate)['"]/.test(main), 'navigation events go through lib/guard.js');
@@ -66,6 +172,55 @@ test('a rate limited command is refused with its own id, read without parsing th
   const main = read('main.js').replace(/\/\/.*$/gm, '');
   assert.match(main, /limiter\.take\(Date\.now\(\)\)\)\s*return emitError\('rate-limited', 'too many commands', proto\.peekCommandId\(line\)\)/);
   assert.ok(main.indexOf("emitError('rate-limited'") < main.indexOf('proto.parseCommand(line)'), 'the refusal comes before the parse');
+});
+
+test('a configure only reaches the page through the token keeper, and only a sign out clears Apple cookies and storage', async () => {
+  const source = read('main.js');
+  const main = source.replace(/\/\/.*$/gm, '');
+  assert.match(main, /if \(cmd\.op === 'configure'\) \{\s*configurePlayer\(cmd\)/);
+  assert.ok(main.indexOf("cmd.op === 'configure'") < main.indexOf('payload: cmd.payload }'), 'configure never takes the plain way');
+  const body = /async function configurePlayer\(cmd\) \{[^]*?\n\}\n/.exec(main)[0];
+  assert.ok(body.indexOf('seq !== configureSeq') < body.indexOf('webContents.send'), 'a page that went away gets nothing');
+  assert.ok(body.indexOf("emit('token'") < body.indexOf('webContents.send'), 'the host knows the token source before the answer');
+  assert.equal((main.match(/forgetOtherSignIns\(\)\.catch\(\(\) => forgetOtherSignIns\(\)\)\.then/g) || []).length, 1, 'one sign-out clear, tried twice');
+  assert.equal((main.match(/clearStorageData\(/g) || []).length, 1, 'the sign-out clear is the only storage clear');
+  assert.equal((main.match(/cmd\.op === 'signOut'/g) || []).length, 1, 'the signOut command alone sets the flag');
+  assert.match(main, /if \(cmd\.op === 'signOut'\) \{\s*signingOut = true;\s*signOutId = cmd\.id;\s*\}/);
+  assert.equal((main.match(/signingOut\s*=(?!=)/g) || []).length, 5, 'the flag starts false, is armed by signOut or a failed clear, and is cleared by authStatus, signed out or refused');
+  for (const startup of [main.slice(main.indexOf('function createPlayerWindow'), main.indexOf('function senderIsPlayer')), main.slice(main.indexOf('app.whenReady()'))]) {
+    assert.ok(!/forgetOtherSignIns|clearStorageData/.test(startup), 'startup leaves the saved session alone');
+  }
+  // Run the real authStatus gates: only the signOut's own answer disarms on a refusal, and signed out waits for the clear.
+  const gate = /  if \(signingOut && r\.op === 'authStatus' && r\.payload && r\.payload\.state === 'signedOut'\) \{[^]*?return emit\(r\.op, r\.payload, r\.replyTo\);/.exec(main)[0];
+  const runGate = async (events, clearFails = 0) => {
+    let cleared = 0;
+    const sent = [];
+    const ctx = vm.createContext({
+      signingOut: true, signOutId: 6, clearing: undefined, slog: () => {},
+      emit: (op, payload, replyTo) => { sent.push([payload.state, replyTo]); },
+      forgetOtherSignIns: () => { cleared += 1; return cleared <= clearFails ? Promise.reject(new Error('locked')) : Promise.resolve(); },
+    });
+    const handle = vm.runInContext('(function (r) {' + gate + '})', ctx);
+    for (const [state, replyTo] of events) await handle({ op: 'authStatus', replyTo, payload: { state } });
+    return { cleared, signingOut: ctx.signingOut, sent: sent.map(([state, replyTo]) => replyTo === undefined ? state : state + ' ' + replyTo) };
+  };
+  const done = async (events, fails) => { const { cleared, signingOut } = await runGate(events, fails); return { cleared, signingOut }; };
+  assert.deepEqual(await done([['signedIn'], ['signedOut']]), { cleared: 1, signingOut: false });
+  assert.deepEqual(await done([['signedIn', 7], ['signedOut', 6]]), { cleared: 1, signingOut: false }, 'a sign in answered first');
+  assert.deepEqual(await done([['signedIn', 6], ['signedOut']]), { cleared: 0, signingOut: false }, 'refused');
+  assert.deepEqual(await done([['authorizing'], ['failed', 7], ['signedOut']]), { cleared: 1, signingOut: false });
+  assert.deepEqual(await done([['failed']]), { cleared: 0, signingOut: true });
+  assert.deepEqual((await runGate([['signedOut'], ['signedOut', 6]])).sent, ['signedOut', 'signedOut 6']);
+  assert.deepEqual(await runGate([['signedOut', 6]], 1), { cleared: 2, signingOut: false, sent: ['signedOut 6'] }, 'one failure is retried at once');
+  assert.deepEqual(await runGate([['signedOut', 6]], 2), { cleared: 2, signingOut: true, sent: [] }, 'a failed clear is not a sign out');
+  assert.deepEqual(await runGate([['signedOut'], ['signedOut', 6]], 2), { cleared: 3, signingOut: false, sent: ['signedOut 6'] }, 'and a later report tries again');
+  // Run the real clear function: it wipes cookies and local storage for every origin in the shared session.
+  const fn = /function forgetOtherSignIns\(\) \{[^]*?\n\}/.exec(source)[0];
+  const calls = [];
+  const ctx = { ses: { clearStorageData: (options) => { calls.push({ ...options, storages: [...options.storages] }); return Promise.resolve(); } }, slog: () => {} };
+  vm.runInNewContext(fn + '\nforgetOtherSignIns();', ctx);
+  assert.deepEqual(calls, [{ storages: ['cookies', 'localstorage'] }]);
+  assert.equal(Object.hasOwn(calls[0], 'origin'), false, 'no origin filter leaves no Apple cookie behind');
 });
 
 test('preload exposes exactly send and onCommand', () => {
@@ -182,6 +337,10 @@ test('dist manifest: exact files and bytes pass, anything else is reported', () 
   const bad = distManifest.verifyDist(dir, manifest);
   assert.deepEqual([bad.ok, bad.mismatched, bad.extra, bad.missing], [false, ['locales/en-US.pak'], ['planted.dll'], ['version']]);
 
+  // A file named like something every object inherits is extra too.
+  for (const name of ['constructor', 'toString', '__proto__']) fs.writeFileSync(path.join(dir, name), 'x');
+  assert.deepEqual(distManifest.verifyDist(dir, manifest).extra, ['__proto__', 'constructor', 'planted.dll', 'toString']);
+
   // Packaging may remove default_app: only that listed path may be absent, and only when asked.
   const dir2 = fakeDist(files);
   fs.rmSync(path.join(dir2, 'resources', 'default_app.asar'));
@@ -242,4 +401,12 @@ test('verify-dist is an exposed command', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.scripts['verify-dist'], 'node scripts/verify-dist.mjs');
   assert.ok(fs.existsSync(path.join(root, 'scripts', 'verify-dist.mjs')));
+});
+
+test('every sign-in window is reported before it opens and after it closed', () => {
+  const main = read('main.js').replace(/\/\/.*$/gm, '');
+  assert.match(main, /signInWindows \+= 1;\s*reportSignInWindow\(\);\s*return openAuthPopup\(\);/);
+  assert.equal((main.match(/return openAuthPopup\(\)/g) || []).length, 1, 'no other way to a window');
+  assert.match(main, /child\.on\('closed', \(\) => \{[^}]*signInWindows -= 1;\s*reportSignInWindow\(\);\s*\}\)/);
+  assert.match(main, /emit\('ready', p\);\s*reportSignInWindow\(\);/);
 });

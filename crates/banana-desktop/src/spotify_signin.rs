@@ -11,17 +11,16 @@
 //! stays blank. The add-on's device-code poll decides when the sign-in succeeded: Banana then closes the window
 //! and deletes its profile folder. Closing the window by hand cancels the waiting sign-in.
 
-use crate::shell::APP_ICON_ORDINAL;
+use crate::{app_icon, signin_window};
 use std::cell::Cell;
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
-use tao::dpi::{LogicalSize, PhysicalSize};
+use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
-use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
-use tao::window::{Icon, Window, WindowBuilder, WindowId};
+use tao::window::{Window, WindowBuilder, WindowId};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 /// Folder name under `<app_data>/WebView2/` for the sign-in window's own WebView2 profile.
@@ -57,20 +56,6 @@ pub fn window_title(url: &str, user_code: Option<&str>) -> String {
         Some(code) => format!("Sign in to Spotify - code {code} - Banana"),
         None => WINDOW_TITLE.to_owned(),
     }
-}
-
-/// The inner size for a window at `scale` on a monitor whose work area is `work_height` physical pixels tall. The
-/// title bar and borders take `chrome` physical pixels. It keeps the logical size that fits Spotify's page unless that
-/// would overflow the work area.
-fn fitted_inner_size(scale: f64, work_height: Option<i32>, chrome: u32) -> PhysicalSize<u32> {
-    let physical = |logical: f64| (logical * scale).round().max(1.0) as u32;
-    let width = physical(LOGICAL_WIDTH);
-    let desired = physical(LOGICAL_HEIGHT);
-    let height = work_height
-        .and_then(|height| u32::try_from(height).ok())
-        .map(|height| height.saturating_sub(chrome).max(1))
-        .map_or(desired, |fit| desired.min(fit));
-    PhysicalSize::new(width, height)
 }
 
 /// The profile folder for the sign-in window.
@@ -184,13 +169,9 @@ impl SignInWindow {
         // still runs from the failed open.
         clear_leftover_profile(&profile, remove_profile_dir)?;
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
-        // The same app icon as Banana's main window. A build without the embedded icon keeps the default.
-        let app_icon = Icon::from_resource(APP_ICON_ORDINAL, None).ok();
         let window = match WindowBuilder::new()
             .with_title(window_title(url, user_code))
             .with_inner_size(LogicalSize::new(LOGICAL_WIDTH, LOGICAL_HEIGHT))
-            .with_window_icon(app_icon.clone())
-            .with_taskbar_icon(app_icon)
             .build(target)
         {
             Ok(window) => window,
@@ -199,17 +180,10 @@ impl SignInWindow {
                 return Err(SignInError::Window);
             }
         };
+        app_icon::apply(&window, window.scale_factor());
         // Shrink to the monitor work area when the default size would not fit, so the window never opens under a
         // taskbar. On a 1080p screen at 100% scale the default height fits and no scrollbar shows.
-        let scale = window.scale_factor();
-        let inner = window.inner_size();
-        let chrome = window.outer_size().height.saturating_sub(inner.height);
-        let work_height =
-            banana_win32::work_area::of_window(&window).map(|(_, top, _, bottom)| bottom - top);
-        let fitted = fitted_inner_size(scale, work_height, chrome);
-        if fitted != inner {
-            window.set_inner_size(fitted);
-        }
+        signin_window::fit_to_work_area(&window, (LOGICAL_WIDTH, LOGICAL_HEIGHT));
         let mut context = WebContext::new(Some(profile.clone()));
         // One social sign-in popup per attempt is allowed through WebView2's own default handling (same environment
         // and profile). A second popup request in the same attempt is refused. Email sign-in needs no popup.
@@ -335,24 +309,27 @@ mod tests {
 
     #[test]
     fn the_window_fits_the_work_area_and_keeps_its_default_height_when_it_fits() {
+        use crate::signin_window::fitted_inner_size;
+        use tao::dpi::PhysicalSize;
+        let size = (LOGICAL_WIDTH, LOGICAL_HEIGHT);
         // 1080p at 100% scale: a 1040 px work area under the taskbar leaves room for the 900 px page plus the title.
         assert_eq!(
-            fitted_inner_size(1.0, Some(1040), 39),
+            fitted_inner_size(size, 1.0, Some((1920, 1040)), (16, 39)),
             PhysicalSize::new(560, 900)
         );
         // 1440p at 125% scale.
         assert_eq!(
-            fitted_inner_size(1.25, Some(1380), 48),
+            fitted_inner_size(size, 1.25, Some((2560, 1380)), (20, 48)),
             PhysicalSize::new(700, 1125)
         );
         // A shorter screen shrinks the window to the work area instead of putting it under the taskbar.
         assert_eq!(
-            fitted_inner_size(1.0, Some(728), 39),
+            fitted_inner_size(size, 1.0, Some((1366, 728)), (16, 39)),
             PhysicalSize::new(560, 689)
         );
         // No work area answer keeps the default size.
         assert_eq!(
-            fitted_inner_size(1.0, None, 39),
+            fitted_inner_size(size, 1.0, None, (16, 39)),
             PhysicalSize::new(560, 900)
         );
     }

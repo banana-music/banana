@@ -1,10 +1,13 @@
+import {appleOrderList, dropAppleRow, isAppleOrderRow, stepAppleRow} from './appleReorder.js';
+import {regOf} from './browse/collections.js';
 import {A} from './host.js';
+import {drawAllRows} from './listRows.js';
 import {sortStateOf} from './logic/listTools.js';
 import {moveItems, stepItems} from './logic/selection.js';
 import {fsOpen} from './player/fullscreen.js';
 import {route} from './router.js';
 import {ROW, isSelected, moveSelection} from './selection.js';
-import {Lib, S, loadLibrary, save, song, store} from './state.js';
+import {Lib, S, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {renderView} from './views/index.js';
 import {bindListDrag} from './views/sidebarMotion.js';
@@ -14,10 +17,11 @@ import {bindListDrag} from './views/sidebarMotion.js';
    the rows making way, edge scrolling, the 200 ms settle with its overshoot, Escape to cancel, no click after a drag), only
    bound to other rows; selection.css gives the rows the same lift, shadow and timings.
    - Up next: drag a queued song to a new place, or Alt+Up and Alt+Down on it. The demo player reorders the queue itself; a live
-     host moves an entry one place per command and only among entries of the same source (a move across sources is refused and
+     host moves an entry in one command and only among entries of the same source (a move across sources is refused and
      the next queue snapshot puts the entry back). A row that cannot be addressed (no queue key) does not drag.
    - A local playlist: drag a track, or Alt+Up and Alt+Down. When the dragged track is one of several selected tracks, the
-     whole selection moves with it (the others gather at the drop, keeping their order). Provider playlists are never written.
+     whole selection moves with it (the others gather at the drop, keeping their order).
+   - An Apple Music playlist the listener may edit: the same, one song at a time. appleReorder.js asks Apple.
    Dragging songs somewhere else (onto a playlist, into Up next) is dragdrop.js. */
 const announce = text => { const a = $('#announce'); if (a) a.textContent = text; };
 const noMods = e => !e.ctrlKey && !e.metaKey && !e.shiftKey;
@@ -51,7 +55,7 @@ function stepQueue(button, delta) {
  const before = delta < 0 ? S.up[j].key : (S.up[j + 1] ? S.up[j + 1].key : null);
  if (!A.reorder(key, before)) return false;
  const moved = S.up.find(e => e.key === key), s = moved ? song(moved.song) : null;
- announce((s ? s.title : 'Song') + ' moved to position ' + (j + 1) + ' of ' + S.up.length + ' in Up next');
+ announce((s ? s.title : 'Song') + ' moved to position ' + (j + 1) + ' of ' + upTotal() + ' in Up next');
  refocusEntry(key);
  return true;
 }
@@ -64,8 +68,9 @@ const localPlaylist = () => route.name === 'playlist' ? store.playlists.find(p =
 const listSorted = () => { const p = localPlaylist(); return !!(p && sortStateOf(store.listSort, 'playlist:' + p.id).key); };
 /* A row of the page that a drag in it would reorder (and that dragdrop.js therefore leaves alone). */
 export function isReorderRow(row) {
+ if (isAppleOrderRow(row)) return true;
  const p = localPlaylist();
- return !!(p && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]'));
+ return !!(p && !listSorted() && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]'));
 }
 const rowsOf = box => [...box.children].filter(r => r.dataset && r.dataset.i !== undefined);
 /* dataset.i is the visible row number used by playback and focus; a sorted or filtered playlist also records the
@@ -127,11 +132,12 @@ function unmarkGroup() {
  for (const b of $$('.dgbadge')) b.remove();
 }
 
-export function initReorder() {
+export function initReorder(transfer) {
  const np = $('#np'), view = $('#view');
  bindListDrag(np, {
   row: '.uprow', handle: '.uprow', ignore: queueControls, pitch: 60,
-  canDrag: () => A.canMove() && S.up.length > 1,
+  canDrag: () => A.canMove() && S.up.length > 0,
+  transfer,
   press: noMods,
   skip: r => !keyOf(r),
   idOf: keyOf,
@@ -153,15 +159,18 @@ export function initReorder() {
  bindListDrag(view, {
   row: TRACK, handle: 'tr', pitch: 64,
   ignore: 'button, a, input, select, textarea, [role=slider], [contenteditable]',
-  canDrag: () => !!localPlaylist() && !listSorted(),
+  canDrag: () => (!!localPlaylist() && !listSorted()) || !!appleOrderList(),
   press: e => noMods(e) && !listSorted() && isReorderRow(e.target.closest(TRACK)),
   skip: () => false,
-  idOf: r => r.dataset.i,
+  idOf: r => r.dataset.i ?? r.dataset.ai,
   scroller: () => $('#main'),
   inset: () => ({top: ($('#topbar') ? $('#topbar').getBoundingClientRect().height : 0)}),
-  begin: markGroup,
+  transfer,
+  // The dragged track can be dropped anywhere in the list, so all of it is there first.
+  prepare: drawAllRows,
+  begin: (row, rows) => { if (!isAppleOrderRow(row)) markGroup(row, rows); },
   finish: unmarkGroup,
-  onDrop: (ids, box, info) => { dropTrack(box, info); }
+  onDrop: (ids, box, info) => { if (appleOrderList()) dropAppleRow(ids, info); else dropTrack(box, info); }
  });
  // Alt+Up and Alt+Down: the same moves from the keyboard.
  const alt = e => e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown');
@@ -179,6 +188,7 @@ export function initReorder() {
   const row = e.target.closest ? e.target.closest(ROW) : null;
   if (!row || !isReorderRow(row) || listSorted()) return;
   e.preventDefault(); e.stopPropagation();
-  stepTrack(row, e.key === 'ArrowUp' ? -1 : 1);
+  const delta = e.key === 'ArrowUp' ? -1 : 1;
+  if (isAppleOrderRow(row)) stepAppleRow(regOf(row), delta); else stepTrack(row, delta);
  });
 }

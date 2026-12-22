@@ -42,8 +42,12 @@ const ERROR_CODES = [
   'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
   'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large', 'response-filtered',
   'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
-  'queue-not-loaded',
+  'queue-not-loaded', 'no-token', 'token-rejected',
 ];
+// Which developer token the player was configured with: Apple's web player's own, or the one the host sent.
+const TOKEN_SOURCES = ['web', 'stored'];
+const WINDOW_STATES = ['open', 'closed'];
+const MAX_TOKEN_LIFETIME_S = 366 * 86400;
 
 class Reject extends Error {
   constructor(code) {
@@ -103,8 +107,15 @@ function scrub(text) {
     .replace(/[A-Za-z0-9+/=_-]{120,}/g, '[redacted]');
 }
 
+// Apple's picture addresses can run past the blob limit (some artists' banners do), so their paths are left out of it.
+const ARTWORK_PATH_RE = /https:\/\/[a-z0-9-]+\.mzstatic\.com\/[A-Za-z0-9+/=_.{}-]*/g;
+
+// Lists of cards, where a missing item only hides a card. Never songs: a playlist read with one left out could later be
+// written back without it.
+const CARD_ROW_TYPES = ['library-albums', 'library-artists', 'library-playlists'];
+
 function looksSecret(text) {
-  return JWT_LIKE_RE.test(text) || LONG_BLOB_RE.test(text);
+  return JWT_LIKE_RE.test(text) || LONG_BLOB_RE.test(String(text).replace(ARTWORK_PATH_RE, ''));
 }
 
 function artworkUrl(value) {
@@ -119,6 +130,16 @@ function artworkUrl(value) {
   if (u.protocol !== 'https:' || u.username || u.password || u.port) bad();
   if (!/^(?:[a-z0-9-]+\.)*mzstatic\.com$/.test(u.hostname)) bad();
   return u.href;
+}
+
+// The song playing keeps its event when its picture address is refused: only the picture is dropped. A whole refused
+// nowPlaying would leave a playing song reported as never started.
+function pictureOrNone(value) {
+  try {
+    return artworkUrl(value);
+  } catch (_) {
+    return null;
+  }
 }
 
 // The closed Home/Library browse list. Every shape names one GET endpoint; the helper builds its path and query from
@@ -160,19 +181,58 @@ function browseId(value) {
   return value;
 }
 
+// The closed list of what `favoriteAdd` and `favoriteRemove` can name in the listener's Apple Music favorites. One item per command.
+const FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
+// What `libraryAdd` can save, and the most items any write names.
+const LIBRARY_TYPES = ['songs', 'albums'];
+const MAX_WRITE_ITEMS = 100;
+const MAX_PLAYLIST_NAME = 100;
+const MAX_PLAYLIST_DESCRIPTION = 4000;
+const MAX_PLAYLIST_ORDER = 500;
+
+function favoriteItem(p) {
+  exactKeys(p, ['type', 'id']);
+  const type = oneOf(p.type, FAVORITE_TYPES);
+  const id = browseId(p.id);
+  if (id.length > 64) bad();
+  return { type, id };
+}
+function writeIds(value, min) {
+  if (!Array.isArray(value) || value.length < min || value.length > MAX_WRITE_ITEMS) bad();
+  return value.map((id) => {
+    if (browseId(id).length > 64) bad();
+    return id;
+  });
+}
+function playlistName(value) {
+  if (typeof value !== 'string' || value.trim() !== value || value === '' || /[\u0000-\u001f\u007f-\u009f]/.test(value)) bad();
+  if (Array.from(value).length > MAX_PLAYLIST_NAME) bad();
+  return value;
+}
+
+// The playlist's own text, sent back unchanged with a new name. Line breaks and tabs are part of it.
+function playlistDescription(value) {
+  if (typeof value !== 'string' || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)) bad();
+  if (Array.from(value).length > MAX_PLAYLIST_DESCRIPTION) bad();
+  return value;
+}
+
 // ---------- commands (host -> helper) ----------
 
 const EMPTY_OPS = ['authorize', 'signOut', 'play', 'pause', 'next', 'previous', 'getState', 'retryCdm'];
 
 const COMMAND_VALIDATORS = {
   configure(p) {
-    exactKeys(p, ['developerToken'], ['appName', 'appBuild']);
-    if (typeof p.developerToken !== 'string' || p.developerToken.length > 4096) bad();
-    return {
-      developerToken: matching(p.developerToken, TOKEN_RE),
-      appName: p.appName === undefined ? 'Banana' : matching(p.appName, APP_NAME_RE),
-      appBuild: p.appBuild === undefined ? '0' : matching(p.appBuild, APP_BUILD_RE),
-    };
+    // The host's own token is the fallback for the web player's (lib/webtoken.js), so it may be missing.
+    exactKeys(p, [], ['developerToken', 'appName', 'appBuild']);
+    const out = {};
+    if (p.developerToken !== undefined) {
+      if (typeof p.developerToken !== 'string' || p.developerToken.length > 4096) bad();
+      out.developerToken = matching(p.developerToken, TOKEN_RE);
+    }
+    out.appName = p.appName === undefined ? 'Banana' : matching(p.appName, APP_NAME_RE);
+    out.appBuild = p.appBuild === undefined ? '0' : matching(p.appBuild, APP_BUILD_RE);
+    return out;
   },
   setQueue(p) {
     exactKeys(p, ['ids'], ['startIndex']);
@@ -238,6 +298,43 @@ const COMMAND_VALIDATORS = {
     clean.offset = out.offset;
     if (out.language !== undefined) clean.language = out.language;
     return clean;
+  },
+  favoriteAdd: favoriteItem,
+  favoriteRemove: favoriteItem,
+  playlistAdd(p) {
+    exactKeys(p, ['id', 'songs']);
+    return { id: browseId(p.id), songs: writeIds(p.songs, 1) };
+  },
+  playlistCreate(p) {
+    exactKeys(p, ['name', 'songs']);
+    return { name: playlistName(p.name), songs: writeIds(p.songs, 0) };
+  },
+  playlistRemoveSong(p) {
+    exactKeys(p, ['id', 'song']);
+    return { id: browseId(p.id), song: browseId(p.song) };
+  },
+  playlistRename(p) {
+    exactKeys(p, ['id', 'name'], ['description', 'isPublic']);
+    const out = { id: browseId(p.id), name: playlistName(p.name) };
+    if (p.description !== undefined) out.description = playlistDescription(p.description);
+    if (p.isPublic !== undefined) out.isPublic = boolean(p.isPublic);
+    return out;
+  },
+  playlistDelete(p) {
+    exactKeys(p, ['id']);
+    return { id: browseId(p.id) };
+  },
+  // The whole playlist in its new order. `videos` are the places of the music videos in it, in rising order.
+  playlistReorder(p) {
+    exactKeys(p, ['id', 'entries', 'videos']);
+    if (!Array.isArray(p.entries) || p.entries.length < 2 || p.entries.length > MAX_PLAYLIST_ORDER) bad();
+    if (!Array.isArray(p.videos) || p.videos.length > p.entries.length) bad();
+    const videos = p.videos.map((at, i) => inRangeInt(at, i ? p.videos[i - 1] + 1 : 0, p.entries.length - 1));
+    return { id: browseId(p.id), entries: p.entries.map(browseId), videos };
+  },
+  libraryAdd(p) {
+    exactKeys(p, ['type', 'ids']);
+    return { type: oneOf(p.type, LIBRARY_TYPES), ids: writeIds(p.ids, 1) };
   },
 };
 for (const op of EMPTY_OPS) {
@@ -309,7 +406,7 @@ function itemShape(item, withAlbum) {
   };
   if (withAlbum) {
     out.album = cleanText(item.album, 300);
-    out.artworkUrl = artworkUrl(item.artworkUrl);
+    out.artworkUrl = pictureOrNone(item.artworkUrl);
   }
   return out;
 }
@@ -334,6 +431,16 @@ const EVENT_VALIDATORS = {
     const out = { configured: boolean(p.configured), state: oneOf(p.state, AUTH_STATES) };
     if (p.reason !== undefined) out.reason = oneOf(p.reason, AUTH_REASONS);
     return out;
+  },
+  token(p) {
+    exactKeys(p, ['source'], ['expiresInS']);
+    const out = { source: oneOf(p.source, TOKEN_SOURCES) };
+    if (p.expiresInS !== undefined) out.expiresInS = inRangeInt(p.expiresInS, 0, MAX_TOKEN_LIFETIME_S);
+    return out;
+  },
+  signInWindow(p) {
+    exactKeys(p, ['state']);
+    return { state: oneOf(p.state, WINDOW_STATES) };
   },
   state(p) {
     exactKeys(p, ['playback', 'volume', 'index']);
@@ -378,7 +485,7 @@ const EVENT_VALIDATORS = {
   },
 };
 const EVENT_OPS = Object.keys(EVENT_VALIDATORS);
-// Events the page may send. `ready` is composed by the main process. `musickit` is internal to the helper.
+// Events the page may send. `ready`, `token` and `signInWindow` are composed by the main process. `musickit` is internal to the helper.
 const PAGE_EVENT_OPS = ['authStatus', 'state', 'nowPlaying', 'time', 'queue', 'error', 'apiResult', 'musickit'];
 
 function jsonSafe(value, depth) {
@@ -426,8 +533,18 @@ function encodeEvent(op, payload, replyTo) {
     return { ok: false, code: op === 'apiResult' ? 'response-too-large' : 'too-large' };
   }
   // A filtered apiResult gets its own code, so the host can tell filtering from a malformed event.
-  if (looksSecret(line)) return { ok: false, code: op === 'apiResult' ? 'response-filtered' : 'bad-event' };
-  return { ok: true, line };
+  if (!looksSecret(line)) return { ok: true, line };
+  if (op !== 'apiResult') return { ok: false, code: 'bad-event' };
+  // One refused item of a list is left out, so it does not take the rest of the page with it. What is sent is checked again.
+  const rows = clean.data && clean.data.data;
+  if (Array.isArray(rows)) {
+    const kept = rows.filter((row) => !CARD_ROW_TYPES.includes(row && row.type) || !looksSecret(JSON.stringify(row)));
+    if (kept.length > 0 && kept.length < rows.length) {
+      line = JSON.stringify({ ...env, payload: { ...clean, data: { ...clean.data, data: kept } } });
+      if (!looksSecret(line)) return { ok: true, line, withheld: rows.length - kept.length };
+    }
+  }
+  return { ok: false, code: 'response-filtered' };
 }
 
 /** Validate an event from the page (already JSON.parsed): { op, payload, replyTo? }. */
@@ -465,6 +582,6 @@ function parsePageEvent(raw) {
 
 module.exports = {
   V, MAX_COMMAND_BYTES, MAX_EVENT_BYTES, MAX_IDS, MAX_QUEUE_ITEMS,
-  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES,
+  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES, FAVORITE_TYPES, LIBRARY_TYPES, MAX_WRITE_ITEMS, MAX_PLAYLIST_NAME,
   MAX_BROWSE_OFFSET, parseCommand, peekCommandId, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
 };

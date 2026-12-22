@@ -626,7 +626,7 @@ test('every hover rule of a surface lists its .hv twin, so an early hover looks 
   // A selector that says :hover on a surface must have the same selector with .hv in its list. These do not,
   // on purpose: text links and controls that are not hover surfaces (no early hover), the player and sidebar
   // cover arrows (the cover enlargement), the sidebar rows (the slingshot draws them) and row-level hovers of the table.
-  const noTwin = new Set(['.navitem:hover', '.plrow:hover', '.pllist::-webkit-scrollbar-thumb:hover', '.uplist::-webkit-scrollbar-thumb:hover', '.card button.t:hover', '.card .s button:hover', '.cardmore:hover',
+  const noTwin = new Set(['.navitem:hover', '.plrow:hover', '.pllist::-webkit-scrollbar-thumb:hover', '.uplist::-webkit-scrollbar-thumb:hover', '.uplist:hover::-webkit-scrollbar-thumb', '.uplist:hover', '.plgenreoptions:hover', '.plgenreoptions:hover::-webkit-scrollbar-thumb', '.plgenreoptions::-webkit-scrollbar-thumb:hover', '.card button.t:hover', '.card .s button:hover', '.cardmore:hover',
     '.linkbtn:hover', 'button.byline:hover', '.textlink:hover', '.latest button.t:hover', '.tt tbody tr:hover td', '.sclogo:hover', '.toast button:hover', '.plsyncbtn:hover',
     '.plsyncbtn.primary:hover', '.plconnectbtn:hover', '.plfilterx:hover', '.upbtn:hover .tl', '.menu [role^="menuitem"]:hover',
     '.tt tr:hover .n .num', '.tt tr:hover .n .rowplay', '.tt tr.playing:hover .n .bn-np', '.tt tr:hover .lk .iconbtn', '.tt tbody tr.off:hover .n .rowplay', '.tt tbody tr.off:hover .n .num',

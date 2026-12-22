@@ -1,10 +1,10 @@
 import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
-import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
+import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
-import {ALWAYS_ON_NOTE, BIT_DEPTHS, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
-import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
+import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -14,10 +14,11 @@ import {sources} from '../logic/searchSources.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
+import {integrationsHtml, resetDiscordPreview} from './integrations.js';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
- ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
+ ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['integrations', 'Integrations'], ['system', 'System']
 ];
 export let settingsTab = 'playback';
 let openedOnce = false;
@@ -28,19 +29,20 @@ export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // Banana does not do this yet, so it shows what it really does and cannot be changed.
-export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
+export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {value: false, note: 'Not available yet.'}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
-/* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. They are locked
-   while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
-   which plays no sound. Each lock says why; a locked control still shows the saved choice, and nothing is sent while it is locked. */
+/* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. The equalizer is
+   locked while a streaming song is current, because that audio never passes through Banana. Normalization and crossfade count
+   for the next song from the PC, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
+   a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
 const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
 export function soundLockOf(k) {
- const lock = soundLock(soundOf(), streamingNow(), live);
+ const sound = soundOf(), next = NEXT_SONG_KEYS.includes(k);
+ const lock = next ? soundLock(sound && {...sound, lock: null}, null, live) : soundLock(sound, streamingNow(), live);
  // A host that plays sound but does not send the crossfade choice cannot fade, so those two rows stay locked off.
- const sound = soundOf();
  if (!lock && (k === 'crossfade' || k === 'crossfadeSec') && sound && sound.crossfade === null) return {value: soundValue(sound, k), note: k === 'crossfade' ? LATER_NOTE : ''};
  if (!lock) return null;
  // The preset and the bands sit under the equalizer switch, which already says why.
@@ -48,6 +50,8 @@ export function soundLockOf(k) {
  if (k === 'crossfade' || k === 'crossfadeSec') return crossfadeLock(k, lock);
  return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
 }
+/* The note a row adds while a streaming song plays, for a choice that counts from the next song from the PC. */
+const nextSongNote = k => NEXT_SONG_KEYS.includes(k) && (soundOf()?.lock || streamingNow()) && (k === 'gapless' || !lockOf(k)) ? NEXT_SONG_NOTE : '';
 /* Crossfade says its own reason. The length row is not locked while the switch is off; it is just not needed yet. */
 function crossfadeLock(k, lock) {
  const note = lock.reason === 'older' ? LATER_NOTE : CROSSFADE_NOTES[lock.reason] || '';
@@ -67,7 +71,11 @@ function qualityLock(k, q) {
  if (k === 'bitDepth' && !q.exclusive) return {value: q[k], note: SHARED_DEPTH_NOTE};
  return null;
 }
+/* The choices about the Discord card are the host's. They are locked with the Discord switch, which says why; while it is only
+   off they show the saved choices and cannot be changed. */
+const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
+ if (own(DISCORD_CHOICES, k)) return discordLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
  if (QUALITY_KEYS.includes(k) && qualityOf()) return qualityLock(k, qualityOf());
  // While an Apple Music song is current, the local-only settings are locked for it and say why.
@@ -96,8 +104,8 @@ export const lockOf = k => {
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 // What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
-export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
-const describe = (k, desc) => { const lock = lockOf(k); return lock ? [desc, lock.note].filter(Boolean).join(' ') : desc; };
+export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : own(DISCORD_CHOICES, k) ? H.settings.discordCard[DISCORD_CHOICES[k][0]] : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
+const describe = (k, desc) => [desc, lockOf(k)?.note, nextSongNote(k)].filter(Boolean).join(' ');
 const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
  const d = describe(k, desc);
@@ -115,6 +123,8 @@ export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + 
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => keysHtml([ks]);
 const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
+// A row with nothing to press yet: the line is all there is to say.
+const waitingRow = (id, line) => '<div class="srow acctrow"><div class="l" role="status"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div></div>';
 function accountRowsHtml() {
  if (P.active) {
   return SERVICES.map(id => {
@@ -132,6 +142,8 @@ function accountRowsHtml() {
   if (appleConnected()) {
    const count = servicePlaylistCount('apple');
    rows.push(accountRow('apple', 'Connected' + (count ? ' ' + MIDDLE_DOT + ' ' + plural(count, 'playlist', 'playlists') : ''), 'accountDisconnect', 'Disconnect'));
+  } else if (appleBusyLine()) {
+   rows.push(waitingRow('apple', appleBusyLine()));
   } else {
    rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
   }
@@ -143,8 +155,9 @@ function accountRowsHtml() {
 }
 function crossfadeLengthRow() {
  const locked = isLocked('crossfadeSec'), idle = !locked && !valueOf('crossfade'), v = valueOf('crossfadeSec');
- const attrs = (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
- return row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
+ const d = describe('crossfadeSec', '');
+ const attrs = (d ? ' aria-describedby="dsc-crossfadeSec"' : '') + (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
+ return row('crossfadeSec', 'Crossfade length', d, '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
 }
 export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one.';
 /* One choice of service for songs that search finds on more than one: a radio list with each service's logo and a check on
@@ -172,8 +185,8 @@ function appVersionLabel() {
 
 const NORMALIZATION_NOTE = 'Evens out loudness between songs. Track matches every song; Album keeps each album\'s dynamics.';
 function normalizationRow() {
- // Where the loudness of the song playing comes from is only said while the setting can apply.
- const line = isLocked('normalization') ? '' : loudnessLine(soundOf());
+ // Where the loudness of the song playing comes from is only said while the setting can apply to it.
+ const line = isLocked('normalization') || nextSongNote('normalization') ? '' : loudnessLine(soundOf());
  return seg('normalization', 'Volume normalization', esc(NORMALIZATION_NOTE + (line ? ' ' + line : '')), NORMALIZATION);
 }
 // Ten sliders, one per band, each from -12 to +12 decibels in half-decibel steps. A slider that moves switches to Custom.
@@ -192,11 +205,13 @@ export function sectionHtml(id) {
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks.'),
    sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
-   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next, for songs from your folders.'),
+   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next' + (nextSongNote('crossfade') ? '.' : ', for songs from your folders.')),
    crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
+  ]) + group('Lyrics', [
+   sw('onlineLyrics', 'Find lyrics online', 'Sends the song\'s title, artist, album and length to LRCLIB (lrclib.net). With Discord live lyrics on, also with lyrics closed.')
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files; switches while playing.' : '', outputDevices()),
@@ -245,10 +260,10 @@ export function sectionHtml(id) {
     row('scSheet', 'Keyboard shortcut sheet', 'Press ? to open the shortcut list.', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
    ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Control playback from the background.')]);
   }
+  case 'integrations': return integrationsHtml();
   case 'system': return group('Window', [
    sw('openAtStartup', 'Open Banana when Windows starts', 'Launch when you sign in to Windows.'),
-   sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.'),
-   sw('discord', 'Show what I am playing on Discord', 'Shares the current song when Discord is running.')
+   sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.')
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
    row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),
@@ -333,21 +348,44 @@ export function renderSettings(focusTab) {
 }
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
-export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
+// A reply can arrive even before the first input event. Keep the native range
+// alive until the last pointer or adjustment key is released.
+const rangeHolds = new Set();
+let rangeDirty = false;
+export function holdRange(id) { rangeHolds.add(id); }
+export function releaseRange(id) {
+ if (id === undefined) rangeHolds.clear();
+ else rangeHolds.delete(id);
+ if (rangeHolds.size || !rangeDirty) return;
+ rangeDirty = false;
+ if ($('#settings').open) refreshSettings();
+}
 export function refreshSettings() {
+ if (rangeHolds.size) { rangeDirty = true; return; }
+ if (bandHeld) { holdRefresh(); return; }
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
  const panelFocused = inside && a === inside;
  const tabFocused = !!a && a === $('#tab-' + settingsTab);
+ const closeFocused = a?.dataset?.act === 'closeSettings';
  const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') : null;
  renderSettings();
- const target = tabFocused ? $('#tab-' + settingsTab) : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
+ const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});
+ // A control that is gone hands focus to the panel, so it never drops out to the page.
+ else if (inside) $('#setPanel')?.focus({preventScroll: true});
 }
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {
  if (SOUND_KEYS.includes(k)) { soundSetting(k, v); return store.settings; }
+ // The Discord card is the host's too: one choice goes out, and the answer redraws the window.
+ if (own(DISCORD_CHOICES, k)) {
+  const [name, values] = DISCORD_CHOICES[k];
+  if (values.includes(v) && !isLocked(k)) send('setSetting', {key: 'discordCard', value: {[name]: v}});
+  return store.settings;
+ }
  // The output choices go to the host, which answers with its settings; the page keeps no copy of them.
  if (QUALITY_KEYS.includes(k) && qualityOf()) {
   const ok = k === 'exclusive' ? typeof v === 'boolean' : (k === 'sampleRate' ? SAMPLE_RATES : k === 'bitDepth' ? BIT_DEPTHS : RESAMPLERS).includes(v);
@@ -447,15 +485,26 @@ export function settingControl(b) {
  const k = b.dataset.set;
  if (b.disabled || isLocked(k)) return;
  if (SOUND_KEYS.includes(k)) { soundControl(b); return; }
- if (QUALITY_KEYS.includes(k) && qualityOf()) { setSetting(k, b.getAttribute('role') === 'switch' ? !valueOf(k) : b.dataset.val); return; }
+ if (own(DISCORD_CHOICES, k) || QUALITY_KEYS.includes(k) && qualityOf()) { setSetting(k, b.getAttribute('role') === 'switch' ? !valueOf(k) : b.dataset.val); return; }
  if (hostOwned(k)) { setHostSetting(k); return; }
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
 }
 export function bindSettingsDialog() {
+ const dialog = $('#settings');
+ const slider = e => e.target.matches('input[type=range][data-set]:enabled');
+ dialog.addEventListener('pointerdown', e => {
+  if (e.button === 0 && slider(e)) holdRange(e.pointerId);
+ }, true);
+ for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, e => releaseRange(e.pointerId), true);
+ dialog.addEventListener('keydown', e => {
+  if (slider(e) && /^(Arrow(Up|Down|Left|Right)|PageUp|PageDown|Home|End)$/.test(e.key)) holdRange(e.key);
+ }, true);
+ document.addEventListener('keyup', e => releaseRange(e.key), true);
+ window.addEventListener?.('blur', () => { bandEnd(); releaseRange(); });
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
-$('#settings').addEventListener('close', () => { bandEnd(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
+$('#settings').addEventListener('close', () => { bandEnd(); releaseRange(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
+export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

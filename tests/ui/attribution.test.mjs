@@ -12,7 +12,7 @@ const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { viewSearch } = await import('../../ui/js/views/search.js');
 const sc = await import('../../ui/js/soundcloud.js');
-const { SC, addLink, parseLink, looksLikeSoundCloud, MESSAGES, LOOKUP_TIMEOUT_MS } = sc;
+const { SC, addLink, parseLink, looksLikeSoundCloud, MESSAGES, LOOKUP_TIMEOUT_MS, PLAYLIST_TIMEOUT_MS } = sc;
 const { esc } = await import('../../ui/js/ui/dom.js');
 // Messages appear in markup, so apostrophes arrive escaped.
 const M = Object.fromEntries(Object.entries(MESSAGES).map(([k, v]) => [k, esc(v)]));
@@ -38,10 +38,10 @@ test('pasted links become the canonical public permalink or a named problem', ()
     ['soundcloud.com/artist/track#t=1:00', TRACK],
     ['https://m.soundcloud.com/curator/song', SONG],
     ['http://soundcloud.com/artist/track?in=curator/sets/mix', TRACK],
+    [MIX, MIX],
+    ['https://m.soundcloud.com/curator/sets/mix/?si=1', MIX],
   ]) assert.deepEqual(parseLink(text), { link }, text);
   for (const [text, error] of [
-    [MIX, 'playlist'],
-    ['https://m.soundcloud.com/curator/sets/mix/?si=1', 'playlist'],
     ['https://on.soundcloud.com/AbCd', 'short'],
     ['https://soundcloud.com/artist/track/s-AbC123', 'private'],
     ['https://soundcloud.com/curator/sets/mix/s-AbC123', 'private'],
@@ -85,7 +85,23 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.deepEqual(hrefs(bar), [], 'the bar logo is non-clickable');
   // The logo lives inside the text column, after the title and uploader, never as a sibling that
   // takes the column's width (live testing found the title and uploader rendered at 0px).
-  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis"><span data-artist-name="[^"]*" data-artist-source="soundcloud">[^<]*<\/span><\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
+  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis" tabindex="0">[^<]*<\/div><div class="ar ellipsis"><span data-artist-name="[^"]*" data-artist-source="soundcloud">[^<]*<\/span><\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
+});
+
+test('a SoundCloud Up next row puts the cloud mark and uploader under the title and keeps the duration at the right', () => {
+  const LONG = 'A SoundCloud Title Long Enough To Truncate In The Queue Panel';
+  snapshot(entry(20, SONG, { title: 'Playing Now', artist: 'Curator', durationMs: 100000 }), [entry(21, TRACK, { title: LONG, artist: 'inoqx', durationMs: 200000 })]);
+  renderNP();
+  const np = env.el('#np').innerHTML;
+  const row = /<div class="uprow sc"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
+  const btn = /<button class="upbtn"[^]*?<\/button>/.exec(row)[0];
+  assert.equal((btn.match(/<button\b/g) || []).length, 1, 'the row jump button holds no nested button');
+  assert.ok(btn.includes(esc(LONG)), 'the long title stays inside the jump button');
+  assert.match(btn, /<\/span><span class="ar ellipsis db"><span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud"><svg class="scmark"[^]*?<\/svg><\/span><span data-artist-name="inoqx" data-artist-source="soundcloud">inoqx<\/span>\s*<\/span><\/span><\/button>$/);
+  assert.match(row, /<\/button><button class="iconbtn" data-act="rowMore"/, 'the More button follows the jump button');
+  assert.match(row, /<span class="upend"><span class="upside"><span class="tm">3:20<\/span><button class="upact"/, 'the duration is back in the end column');
+  assert.equal((row.match(/class="sclogo /g) || []).length, 1, 'one cloud mark in the row, on the artist line');
+  assert.ok(!/<span class="upend">[^]*?sclogo/.exec(row), 'the end column holds only the duration and remove control');
 });
 
 // Every class on SoundCloud credit markup is SoundCloud-specific or a shared text class. The first
@@ -110,7 +126,7 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   const reason = esc("SoundCloud couldn't play this");
   // Up next: the uploader stays above the reason, the logo links the work, Retry stays available.
   const row = /<div class="uprow sc"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
-  assert.match(row, /<span class="ar ellipsis db"><span data-artist-name="Uploader B" data-artist-source="soundcloud">Uploader B<\/span><\/span><span class="ar warn ellipsis db">/);
+  assert.match(row, /<span class="ar ellipsis db"><span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud"><svg class="scmark"[^]*?<\/svg><\/span><span data-artist-name="Uploader B" data-artist-source="soundcloud">Uploader B<\/span><\/span><span class="ar warn ellipsis db">/);
   assert.ok(row.includes(reason));
   assert.match(row, /<span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud">/);
   assert.match(row, /data-act="retryU" data-key="15">Retry/);
@@ -128,14 +144,67 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   assert.match(bar, /data-act="retryU" data-key="14">Retry/);
 });
 
-test('a playlist link is refused with a clear message and never reaches the host', () => {
+test('a playlist link goes to the host once, and the answer says what was added and what was left out', () => {
   sc.resetLink(); env.take();
-  const html = viewSearch(MIX);
-  assert.ok(html.includes(M.playlist));
-  assert.match(html, /data-act="scAdd" disabled>/);
+  assert.match(viewSearch(MIX + '?si=abc'), /data-act="scAdd">Add to queue</);
   addLink(MIX + '?si=abc');
-  assert.deepEqual(env.take(), []);
+  assert.deepEqual(env.take(), [['addSoundCloudLink', { permalink: MIX }]]);
+  assert.ok(viewSearch(MIX).includes(M.addingPlaylist));
+  // The songs reaching Up next do not end the wait: only the host's playlist answer does.
+  snapshot(null, [entry(21, SONG)]);
+  assert.equal(SC.state, 'adding');
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 3, total: 130, skipped: [{ position: 2, title: BAD, reason: 'preview' }, { position: 5, reason: 'credit' }], omitted: 1, capped: true } });
+  assert.equal(SC.state, 'added');
+  const html = viewSearch(MIX);
+  assert.ok(html.includes('Added 3 songs to Up next. 3 songs were left out. The playlist has 130 songs, and only the first 6 were taken.'));
+  assert.ok(html.includes('<li>Song 2, ' + ESCAPED + ': SoundCloud only plays a preview of it.</li>'));
+  assert.ok(html.includes('<li>Song 5: its uploader could not be confirmed.</li>'));
+  assert.ok(html.includes('<li>1 more song was left out for the same kinds of reasons.</li>'));
+  assert.ok(!html.includes('<img src=x'), 'a skipped song title is escaped');
+  assert.doesNotMatch(html, /scmsg warn/, 'songs added is not a warning');
+  assert.ok(!viewSearch(SONG).includes('scskips'), 'the list belongs to that link only');
+});
+
+test('a playlist with no usable song says so, and an answer nobody waits for is ignored', () => {
+  sc.resetLink(); env.take();
+  addLink(MIX); env.take();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 0, total: 2, skipped: [{ position: 1, title: 'A', reason: 'unavailable' }, { position: 2, reason: 'not-a-reason' }], omitted: 0, capped: false } });
   assert.equal(SC.state, 'failed');
+  const html = viewSearch(MIX);
+  assert.ok(html.includes(M.none));
+  assert.ok(html.includes('<li>Song 1, A: private, removed, or not available here.</li>'));
+  assert.ok(html.includes('<li>Song 2: private, removed, or not available here.</li>'), 'an unknown reason reads as the plain one');
+  assert.match(html, /scmsg warn/);
+  // Nothing waits: the answer changes nothing.
+  sc.resetLink();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 1, total: 1, skipped: [], omitted: 0, capped: false } });
+  assert.equal(SC.state, 'idle');
+  // A single track's lookup is not ended by a playlist answer.
+  addLink(TRACK); env.take();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 1, total: 1, skipped: [], omitted: 0, capped: false } });
+  assert.equal(SC.state, 'adding');
+  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+  // Junk in the answer reads as zeros and plain text.
+  addLink(MIX); env.take();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 'x', total: -4, skipped: 'no', omitted: null, capped: 'yes' } });
+  assert.equal(SC.state, 'failed');
+  assert.deepEqual(SC.result, { queued: 0, total: 0, skipped: [], omitted: 0, capped: false, placement: 'next' });
+});
+
+test('a playlist is given longer than a track to answer', () => {
+  const timers = [];
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
+  try {
+    sc.resetLink();
+    addLink(MIX);
+    assert.ok(PLAYLIST_TIMEOUT_MS > LOOKUP_TIMEOUT_MS);
+    const [f] = timers.find(([, ms]) => ms === PLAYLIST_TIMEOUT_MS);
+    assert.ok(!timers.some(([, ms]) => ms === LOOKUP_TIMEOUT_MS), 'not the track window');
+    f();
+    assert.equal(SC.state, 'failed');
+    assert.ok(viewSearch(MIX).includes(M.timeout));
+  } finally { globalThis.setTimeout = real; env.take(); }
 });
 
 test('remote artwork and malformed links from a snapshot never reach markup', () => {
@@ -223,4 +292,20 @@ test('a SoundCloud Up next row shows the small cloud, linked, and Skip and Retry
   assert.match(views, /(^|\n)section\.mini\{position:fixed;inset:0;[^}]*display:none/);
   assert.doesNotMatch(views, /(^|\n)\.mini\{position:fixed/);
   assert.match(views, /html\.mini-mode section\.mini:not\(\[hidden\]\)\{display:flex\}/);
+});
+
+test('SoundCloud songs that left the queue leave the page song list, except the last ones', async () => {
+  const { SC_KEPT } = await import('../../ui/js/scQueueSongs.js');
+  const link = n => 'https://soundcloud.com/artist/long-' + n;
+  const held = () => [...Lib.songs.keys()].filter(id => /^sc\.\d+$/.test(id));
+  const all = Array.from({ length: 400 }, (_, i) => entry(1000 + i, link(i)));
+  for (let i = 0; i < 400; i++) snapshot(all[i], all.slice(i + 1, i + 31));
+  assert.ok(held().length <= SC_KEPT + 1, String(held().length));
+  assert.equal(song(S.cur.song).title, 'Title', 'the queue is never touched');
+  assert.ok(song('sc.1398'), 'the one before it is still there');
+  assert.equal(song('sc.1000'), undefined);
+  // Previous far back: the entry brings its song again.
+  snapshot(all[0], all.slice(1, 31));
+  assert.equal(song('sc.1000').title, 'Title');
+  assert.ok(S.up.every(e => song(e.song)));
 });

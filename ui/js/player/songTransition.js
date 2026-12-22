@@ -1,4 +1,5 @@
 import {$} from '../ui/dom.js';
+import {settleBlend} from './crossfadeBlend.js';
 
 /* Song-change transition. Every value lives in SONG_TRANSITION, shared by the reusable
    createSongTransition({slot, cover, title, artist}) helper and the app places painted by
@@ -37,8 +38,8 @@ export function prefersReducedMotion(appSetting) {
 }
 
 const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
-const hasAnimate = el => !!(el && typeof el.animate === 'function');
-const removeNode = el => {
+export const hasAnimate = el => !!(el && typeof el.animate === 'function');
+export const removeNode = el => {
  if (!el) return;
  if (typeof el.remove === 'function') el.remove();
  else if (el.parentNode && typeof el.parentNode.removeChild === 'function') el.parentNode.removeChild(el);
@@ -64,7 +65,7 @@ function isLayoutShown(el) {
 }
 
 /* Freezes the current on-screen state of a cover, including a half-finished animation, as a detached clone. */
-function cloneCover(cover) {
+export function cloneCover(cover) {
  if (!cover || !isLayoutShown(cover) || typeof cover.cloneNode !== 'function' || typeof getComputedStyle !== 'function') return null;
  const cs = getComputedStyle(cover);
  const g = cover.cloneNode(true);
@@ -240,8 +241,9 @@ function clearPlace(key) {
 export function settleSongTransitions() {
  for (const helper of [...activeHelpers]) helper.settle();
  for (const key of [...placeStates.keys()]) clearPlace(key);
+ settleBlend();
 }
-export function settleSongPlace(key) { clearPlace(key); }
+export function settleSongPlace(key) { clearPlace(key); settleBlend(key); }
 
 function startPlaceAnimations(st, nodes, elapsed) {
  cancelAnimations(st.animations);
@@ -282,9 +284,9 @@ function placeRoot(key) {
  if (key === 'fs') return $('#fs');
  return $('#sideCover');
 }
-const placeShown = key => isLayoutShown(placeRoot(key));
+export const placeShown = key => isLayoutShown(placeRoot(key));
 
-function nodesFor(key) {
+export function nodesFor(key) {
  if (key === 'bar') return {
   slot: $('#barNow .barcover'),
   cover: $('#barNow .barcover .art:not(.song-ghost)'),
@@ -301,7 +303,8 @@ function nodesFor(key) {
   slot: $('#fs .fs-art'),
   cover: $('#fs .fs-art .art:not(.song-ghost):not(.blank)'),
   title: $('#fs .fs-title'),
-  artist: $('#fs .fs-by')
+  artist: $('#fs .fs-by'),
+  cards: $('#fs .fs-slots')   // only a crossfade changes them with the text (crossfadeBlend.js)
  };
  return {
   slot: $('#sideCover'),

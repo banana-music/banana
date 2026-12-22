@@ -1,5 +1,5 @@
 //! The equalizer and loudness choices: what the router accepts, remembers, passes to the
-//! engine, and refuses while a streaming source plays.
+//! engine, and refuses while a streaming source plays or the demo is on.
 
 use super::*;
 use banana_core::ids::EntryId;
@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 struct Shared {
     sound: Vec<SoundSettings>,
     loudness: Loudness,
+    levels: Option<AudioLevels>,
 }
 
 /// An engine that shapes its own sound, like the native one, and records what it is told.
@@ -40,6 +41,10 @@ impl PlaybackEngine for ShapingEngine {
 
     fn loudness(&self) -> Loudness {
         self.0.lock().unwrap().loudness
+    }
+
+    fn levels(&self) -> Option<AudioLevels> {
+        self.0.lock().unwrap().levels
     }
 }
 
@@ -310,6 +315,55 @@ fn a_tick_tells_the_page_once_when_the_loudness_source_or_the_lock_changes() {
 }
 
 #[test]
+fn a_tick_sends_the_audio_levels_only_while_the_full_screen_player_is_open_and_only_on_a_change() {
+    let (mut router, shared) = router();
+    let levels_in = |messages: &[Outbound]| {
+        messages
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::AudioLevels(levels) => Some(*levels),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let watch = |router: &mut Router, on| levels_in(&router.relay(Inbound::WatchLevels { on }));
+    let loud = AudioLevels {
+        rms: 200,
+        bands: [180, 160, 120, 90, 40],
+    };
+    shared.lock().unwrap().levels = Some(loud);
+    assert!(
+        levels_in(&router.tick(10)).is_empty(),
+        "nothing while the view is closed"
+    );
+    assert!(watch(&mut router, true).is_empty());
+    assert_eq!(
+        levels_in(&router.tick(20)),
+        vec![Some(loud)],
+        "sent once open"
+    );
+    assert!(levels_in(&router.tick(30)).is_empty(), "sent once");
+    shared.lock().unwrap().levels = None;
+    assert_eq!(levels_in(&router.tick(40)), vec![None]);
+    assert!(levels_in(&router.tick(50)).is_empty());
+    shared.lock().unwrap().levels = Some(loud);
+    assert_eq!(levels_in(&router.tick(60)), vec![Some(loud)]);
+    // Closing tells the page that none follow, and the ticks after it send nothing.
+    assert_eq!(watch(&mut router, false), vec![None]);
+    assert!(levels_in(&router.tick(70)).is_empty());
+    assert!(watch(&mut router, true).is_empty());
+    assert_eq!(
+        levels_in(&router.tick(80)),
+        vec![Some(loud)],
+        "a new opening gets the levels again"
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::AudioLevels(Some(loud))).unwrap(),
+        serde_json::json!({"op": "audioLevels", "payload": {"rms": 200, "bands": [180, 160, 120, 90, 40]}})
+    );
+}
+
+#[test]
 fn crossfade_is_off_until_chosen_and_the_engine_hears_each_change() {
     let (mut router, shared) = router();
     let sound = router.settings_snapshot().sound;
@@ -373,12 +427,38 @@ fn crossfade_is_off_until_chosen_and_the_engine_hears_each_change() {
 }
 
 #[test]
-fn crossfade_is_refused_while_a_streaming_song_plays_and_stores_nothing() {
+fn a_crossfade_chosen_while_a_streaming_song_plays_is_saved_and_waits_for_the_next_local_song() {
+    let (mut router, shared) = router();
+    router.apple.active = Some(EntryId::from_raw(1));
+    let answer = set(
+        &mut router,
+        SoundChange {
+            crossfade: Some(true),
+            crossfade_secs: Some(4),
+            normalization: Some(Normalization::Track),
+            ..SoundChange::default()
+        },
+    );
+    assert!(matches!(answer[0], Outbound::Settings(_)));
+    assert!(sound_of(&answer).crossfade);
+    let saved = router.take_prefs_to_save().expect("saved at once").sound;
+    assert_eq!(saved.crossfade_ms(), 4_000);
+    assert_eq!(saved.normalization, Normalization::Track);
+
+    // The Apple song ends; the engine already holds the choice for the local songs that follow.
+    router.apple.active = None;
+    let heard = shared.lock().unwrap().sound.last().copied();
+    assert_eq!(heard, Some(saved));
+}
+
+#[test]
+fn a_change_that_touches_the_equalizer_is_refused_whole_while_a_streaming_song_plays() {
     let (mut router, shared) = router();
     router.soundcloud.active = Some(EntryId::from_raw(1));
     let answer = set(
         &mut router,
         SoundChange {
+            eq_on: Some(true),
             crossfade: Some(true),
             ..SoundChange::default()
         },

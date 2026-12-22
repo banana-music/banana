@@ -101,7 +101,15 @@ fn twice(message: &Value) -> Vec<Value> {
 struct Spy {
     launches: AtomicUsize,
     live: AtomicUsize,
+    /// The ids of the ones that still run.
+    alive: Mutex<Vec<String>>,
     removed: Mutex<Vec<String>>,
+    /// Every `hello` Banana sent, as the add-on read it.
+    hellos: Mutex<Vec<Value>>,
+    /// Set to have add-ons ignore `shutdown`, so only force ends them.
+    stubborn: AtomicBool,
+    /// Set to have Windows refuse to remove a sandbox.
+    sandbox_in_use: AtomicBool,
 }
 
 struct FakeLauncher {
@@ -112,6 +120,7 @@ struct FakeLauncher {
 struct FakeProcess {
     ended: Arc<AtomicBool>,
     spy: Arc<Spy>,
+    id: String,
     counted: bool,
 }
 
@@ -124,6 +133,10 @@ impl AddonProcess for FakeProcess {
         self.ended.store(true, Ordering::SeqCst);
         if std::mem::take(&mut self.counted) {
             self.spy.live.fetch_sub(1, Ordering::SeqCst);
+            let mut alive = self.spy.alive.lock().unwrap();
+            if let Some(at) = alive.iter().position(|id| *id == self.id) {
+                alive.remove(at);
+            }
         }
     }
 }
@@ -163,11 +176,18 @@ impl Launcher for FakeLauncher {
         let (stderr, mut err_out) = io::pipe()?;
         let ended = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&ended);
+        let spy = Arc::clone(&self.spy);
         thread::spawn(move || {
             let _ = err_out.write_all(b"noise the host throws away\n");
             while let Some(message) = read_frame(&mut from_banana) {
                 if message["type"] == "shutdown" {
+                    if spy.stubborn.load(Ordering::SeqCst) {
+                        return;
+                    }
                     break;
+                }
+                if message["type"] == "hello" {
+                    spy.hellos.lock().unwrap().push(message.clone());
                 }
                 for answer in behavior(&message) {
                     if !write_frame(&mut to_banana, &answer) {
@@ -179,6 +199,7 @@ impl Launcher for FakeLauncher {
         });
         self.spy.launches.fetch_add(1, Ordering::SeqCst);
         self.spy.live.fetch_add(1, Ordering::SeqCst);
+        self.spy.alive.lock().unwrap().push(found.id.clone());
         Ok(Launched {
             stdin: Box::new(to_addon),
             stdout: Box::new(from_addon),
@@ -186,13 +207,22 @@ impl Launcher for FakeLauncher {
             process: Box::new(FakeProcess {
                 ended,
                 spy: Arc::clone(&self.spy),
+                id: found.id.clone(),
                 counted: true,
             }),
         })
     }
 
-    fn remove_sandbox(&mut self, id: &str) {
+    fn remove_sandbox(&mut self, id: &str) -> io::Result<()> {
+        assert!(
+            !self.spy.alive.lock().unwrap().iter().any(|one| one == id),
+            "a process still runs in it"
+        );
+        if self.spy.sandbox_in_use.load(Ordering::SeqCst) {
+            return Err(io::Error::other("in use"));
+        }
         self.spy.removed.lock().unwrap().push(id.to_owned());
+        Ok(())
     }
 }
 
@@ -213,7 +243,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "account", "play"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "browseTracks", "account", "play"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -327,6 +357,22 @@ impl Harness {
         self.addons.request(request, self.now)
     }
 
+    /// Feeds events until every process that was told to end has ended, and what waited for it is done.
+    fn settled(&mut self) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        while !self.addons.stopping.is_empty() {
+            let event = self.events.recv_timeout(Duration::from_secs(5)).unwrap();
+            out.extend(self.addons.event(event, self.now));
+        }
+        out
+    }
+
+    fn uninstall(&mut self, id: &str) -> Vec<Outbound> {
+        let mut out = self.request(AddonRequest::Uninstall { id: id.into() });
+        out.extend(self.settled());
+        out
+    }
+
     fn switch(&mut self, id: &str, enabled: bool) -> Vec<Outbound> {
         self.request(AddonRequest::SetEnabled {
             id: id.into(),
@@ -429,6 +475,7 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         query_id,
         tracks,
         failed,
+        ..
     }) = out.first()
     else {
         panic!("expected results, got {out:?}");
@@ -443,6 +490,206 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         &tracks[0].identity,
         TrackIdentity::SoundCloud(link) if link.as_str() == "https://soundcloud.com/uploader/night-drive"
     ));
+}
+
+/// Lets add-on `id` list `catalogSearch` in its `hello`, as the manifest of a release that finds artists would.
+fn allow_catalog_search(harness: &Harness, id: &str) {
+    let path = harness.folder(id).join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["provider"]["capabilities"] = json!(["search", "catalogSearch"]);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+/// A running add-on `id` with `catalogSearch`.
+fn catalog_harness(id: &'static str, behavior: Behavior) -> Harness {
+    let mut harness = Harness::new(id, &[(id, "soundcloud", behavior)]);
+    allow_catalog_search(&harness, id);
+    harness.addons.start(harness.now);
+    harness.switch(id, true);
+    harness.until(has_state(id, AddonState::On));
+    harness
+}
+
+fn ask_catalog(harness: &mut Harness, query_id: u32, query: &str) -> Vec<Outbound> {
+    harness.request(AddonRequest::SearchCatalog {
+        query_id,
+        source: "soundcloud".into(),
+        query: query.into(),
+    })
+}
+
+/// The answers to catalog requests: query id, failed, and how many artists and collections.
+fn catalogs(out: &[Outbound]) -> Vec<(u32, bool, usize, usize)> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderSearchCatalog {
+                query_id,
+                failed,
+                artists,
+                collections,
+                ..
+            } => Some((*query_id, *failed, artists.len(), collections.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hello_catalog() -> Value {
+    json!({"type": "hello", "protocol": 1, "capabilities": ["search", "catalogSearch"]})
+}
+
+fn one_track(message: &Value) -> Value {
+    json!({"type": "results", "id": message["id"],
+        "tracks": [{"id": "sc-1", "title": "HIT IT", "artist": "inoqx",
+            "permalink": "https://soundcloud.com/inoqx/hit-it", "durationMs": 146000,
+            "artworkUrl": "https://i1.sndcdn.com/artworks-song-large.jpg"}]})
+}
+
+/// Answers searches with a track, and catalog requests with three artists (one with a page address that is not a
+/// SoundCloud profile) and an album.
+fn finds_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => vec![one_track(message)],
+        Some("catalogSearch") if message["query"] == "broken" => {
+            vec![json!({"type": "error", "id": message["id"], "code": "offline"})]
+        }
+        Some("catalogSearch") => vec![json!({"type": "catalog", "id": message["id"],
+        "artists": [
+            {"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
+             "avatarUrl": "https://i1.sndcdn.com/avatars-abc-large.jpg", "description": "Long profile text",
+             "location": "Somewhere", "followersCount": 1200, "trackCount": 40, "verified": false},
+            {"id": "soundcloud:users:8", "name": "Elsewhere", "permalink": "https://evil.example/inoqx"},
+            {"id": "soundcloud:users:9", "name": "inoqx archive", "permalink": "https://soundcloud.com/inoqx-archive"}
+        ],
+        "collections": [
+            {"id": "soundcloud:playlists:3", "title": "LOST FILES", "kind": "album", "artist": "inoqx",
+             "permalink": "https://soundcloud.com/inoqx/sets/lost-files", "releaseYear": "2025", "trackCount": 8,
+             "artworkUrl": "https://i1.sndcdn.com/artworks-lost-large.jpg"}
+        ]})],
+        _ => Vec::new(),
+    }
+}
+
+/// Answers every search, and never a catalog request.
+fn slow_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => vec![one_track(message)],
+        _ => Vec::new(),
+    }
+}
+
+/// Answers a search for the tracks with artists.
+fn crossed_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => {
+            vec![json!({"type": "catalog", "id": message["id"], "artists": [], "collections": []})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_catalog_request_brings_checked_artists_and_collections_and_their_covers_to_the_page() {
+    let mut harness = catalog_harness("catalog", finds_catalog);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    assert!(ask_catalog(&mut harness, 9, "inoqx").is_empty());
+    let out = harness.until(|out| all_covers(out, 9).len() == 2);
+    let Some(Outbound::ProviderSearchCatalog {
+        artists,
+        collections,
+        failed: false,
+        ..
+    }) = out.first()
+    else {
+        panic!("expected a catalog, got {out:?}");
+    };
+    // The artist whose page is not a SoundCloud profile is left out; the others keep their order.
+    let names: Vec<_> = artists.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["inoqx", "inoqx archive"]);
+    assert_eq!(artists[0].permalink, "https://soundcloud.com/inoqx");
+    assert_eq!(
+        (artists[0].followers_count, artists[0].track_count),
+        (Some(1200), Some(40))
+    );
+    // No profile text on a result card.
+    assert_eq!(
+        (&artists[0].description, &artists[0].location),
+        (&None, &None)
+    );
+    assert_eq!(collections.len(), 1);
+    assert_eq!(
+        collections[0].permalink,
+        "https://soundcloud.com/inoqx/sets/lost-files"
+    );
+    // Each cover names its list, and the page never sees a picture's remote address.
+    let mut places: Vec<_> = all_covers(&out, 9)
+        .iter()
+        .map(|cover| (cover.of == Some(CoverOf::Artist), cover.index))
+        .collect();
+    places.sort_unstable();
+    assert_eq!(places, [(false, 0), (true, 0)]);
+    let page = serde_json::to_string(&out).unwrap();
+    assert!(!page.contains("sndcdn"), "{page}");
+
+    // An error answer fails that request alone.
+    assert!(ask_catalog(&mut harness, 10, "broken").is_empty());
+    let out = harness.until(|out| !catalogs(out).is_empty());
+    assert_eq!(catalogs(&out), [(10, true, 0, 0)]);
+    assert!(harness.search(11, "broken").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(11, false, 1)]);
+}
+
+#[test]
+fn searches_never_wait_for_a_catalog_request_and_only_the_newest_one_waits_its_turn() {
+    let mut harness = catalog_harness("slowcat", slow_catalog);
+    assert!(ask_catalog(&mut harness, 1, "ino").is_empty());
+    // The add-on never answers the catalog request, and search after search is still sent and answered at once.
+    for query_id in [2, 3, 4, 5, 6] {
+        assert!(harness.search(query_id, "inoqx").is_empty());
+        let out = harness.until(|out| !results(out).is_empty());
+        assert_eq!(results(&out), [(query_id, false, 1)]);
+        assert!(catalogs(&out).is_empty());
+    }
+    // Typing on: one is out, the newest waits, and the one it replaces is answered as failed.
+    assert!(ask_catalog(&mut harness, 7, "inoq").is_empty());
+    assert_eq!(
+        catalogs(&ask_catalog(&mut harness, 8, "inoqx")),
+        [(7, true, 0, 0)]
+    );
+    let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
+    assert_eq!(catalogs(&out), [(1, true, 0, 0)]);
+    // The waiting one then went out and is still open when the add-on is turned off.
+    assert_eq!(
+        catalogs(&harness.switch("slowcat", false)),
+        [(8, true, 0, 0)]
+    );
+}
+
+#[test]
+fn an_add_on_without_catalog_search_is_never_asked_and_a_crossed_answer_stops_one_with_it() {
+    let mut harness = Harness::new("plain", &[("plain", "soundcloud", hello_search)]);
+    harness.addons.start(harness.now);
+    harness.switch("plain", true);
+    harness.until(has_state("plain", AddonState::On));
+    assert_eq!(
+        catalogs(&ask_catalog(&mut harness, 1, "q")),
+        [(1, true, 0, 0)]
+    );
+    assert!(harness.search(2, "q").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(2, false, 1)]);
+
+    let mut harness = catalog_harness("crosscat", crossed_catalog);
+    assert!(harness.search(3, "q").is_empty());
+    let out = harness.until(has_state("crosscat", AddonState::Failed));
+    assert_eq!(results(&out), [(3, true, 0)]);
 }
 
 #[test]
@@ -490,6 +737,7 @@ fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_pag
             source: "soundcloud".into(),
             query_id: 3,
             tracks: more,
+            credits: Vec::new(),
             failed: false,
         })
         .unwrap_err(),
@@ -564,13 +812,12 @@ fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_o
     // Nothing is installed any more, so only the two official cards are left.
     let left: Vec<_> = list(&out).unwrap().iter().map(|view| view.state).collect();
     assert_eq!(left, [AddonState::Available, AddonState::Available]);
-    assert_eq!(*harness.spy.removed.lock().unwrap(), ["running", "was-on"]);
-    // "was-on" was retired on its own thread when it was turned off; "running" was ended right away.
-    let give_up = Instant::now() + Duration::from_secs(5);
-    while harness.spy.live.load(Ordering::SeqCst) != 0 {
-        assert!(Instant::now() < give_up, "an add-on still runs");
-        thread::sleep(Duration::from_millis(10));
-    }
+    // Each sandbox goes once its own process has ended, in either order.
+    harness.settled();
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+    let mut removed = harness.spy.removed.lock().unwrap().clone();
+    removed.sort();
+    assert_eq!(removed, ["running", "was-on"]);
     assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
     // Nothing left to remove the next time.
     harness.request(AddonRequest::Refresh);
@@ -705,28 +952,101 @@ fn an_answer_to_a_request_never_sent_stops_the_add_on_and_fails_its_requests() {
 }
 
 #[test]
-fn requests_time_out_and_only_four_are_out_at_once_with_the_newest_waiting() {
+fn requests_time_out_and_one_search_is_out_at_once_with_the_newest_waiting() {
     let mut harness = Harness::new("busy", &[("busy", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
     harness.switch("busy", true);
     harness.until(has_state("busy", AddonState::On));
-    for query_id in 1..=4 {
-        assert!(harness.search(query_id, "q").is_empty());
-    }
-    assert!(harness.search(5, "q").is_empty());
+    assert!(harness.search(1, "i").is_empty());
+    // Typing on: the add-on answers in turn, so later searches wait instead of queueing behind each other in it.
+    assert!(harness.search(2, "in").is_empty());
     // A newer search replaces the one that was waiting; the replaced one is answered as failed.
-    assert_eq!(results(&harness.search(6, "q")), [(5, true, 0)]);
+    assert_eq!(results(&harness.search(3, "ino")), [(2, true, 0)]);
+    assert_eq!(results(&harness.search(4, "inoqx")), [(3, true, 0)]);
 
     let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
-    let mut failed = results(&out);
-    failed.sort_unstable();
-    assert_eq!(
-        failed,
-        [(1, true, 0), (2, true, 0), (3, true, 0), (4, true, 0)]
-    );
-    // The waiting search went out once there was room, and times out in its own time.
+    assert_eq!(results(&out), [(1, true, 0)]);
+    // The waiting search went out once the first was answered, and times out in its own time.
     let later = harness.now + REQUEST_TIMEOUT + REQUEST_TIMEOUT;
-    assert_eq!(results(&harness.addons.tick(later)), [(6, true, 0)]);
+    assert_eq!(results(&harness.addons.tick(later)), [(4, true, 0)]);
+}
+
+/// The queries `searches_in_turn` was sent, in order. Only `a_search_answer_sends_the_newest_waiting_search_at_once`
+/// uses it.
+static IN_TURN_QUERIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Answers each search like `hello_search` and notes its query.
+fn searches_in_turn(message: &Value) -> Vec<Value> {
+    if message["type"] == "search" {
+        IN_TURN_QUERIES
+            .lock()
+            .unwrap()
+            .push(message["query"].as_str().unwrap_or_default().to_owned());
+    }
+    hello_search(message)
+}
+
+/// Can search and browse, and never answers either.
+fn search_browse_silent(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse"]})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_search_answer_sends_the_newest_waiting_search_at_once() {
+    let mut harness = Harness::new("turns", &[("turns", "soundcloud", searches_in_turn)]);
+    harness.addons.start(harness.now);
+    harness.switch("turns", true);
+    harness.until(has_state("turns", AddonState::On));
+    assert!(harness.search(1, "ino").is_empty());
+    assert!(harness.search(2, "inoq").is_empty());
+    assert_eq!(results(&harness.search(3, "inoqx")), [(2, true, 0)]);
+    // The add-on answers the first search; the newest one goes out and is answered too, without a timeout.
+    let out = harness.until(|out| results(out).len() >= 2);
+    assert_eq!(results(&out), [(1, false, 1), (3, false, 1)]);
+    assert_eq!(
+        IN_TURN_QUERIES.lock().unwrap().as_slice(),
+        ["ino", "inoqx"],
+        "the replaced search never reached the add-on"
+    );
+}
+
+#[test]
+fn browse_requests_share_the_four_places_with_the_one_search() {
+    let mut harness = Harness::new("full", &[("full", "soundcloud", search_browse_silent)]);
+    harness.addons.start(harness.now);
+    harness.switch("full", true);
+    harness.until(has_state("full", AddonState::On));
+    assert!(harness.search(1, "q").is_empty());
+    for query_id in 2..=4 {
+        assert!(
+            harness
+                .request(AddonRequest::Artist {
+                    query_id,
+                    source: "soundcloud".into(),
+                    target: format!("https://soundcloud.com/a{query_id}"),
+                })
+                .is_empty()
+        );
+    }
+    // Four are out: a fifth browse request fails at once.
+    let out = harness.request(AddonRequest::Artist {
+        query_id: 5,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/a5".into(),
+    });
+    assert!(out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtist {
+            query_id: 5,
+            failed: true,
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -792,7 +1112,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     launched
         .stdin
         .write_all(
-            b"echo [%BANANA_ADDON_PROTOCOL%] [%USERNAME%] [%BANANA_ADDON_DATA%] [%TEMP%] [%LOCALAPPDATA%]\r\n\
+            b"echo [%BANANA_ADDON_PROTOCOL%] [%BANANA_ADDON_FEATURES%] [%USERNAME%] [%BANANA_ADDON_DATA%] [%TEMP%] [%LOCALAPPDATA%]\r\n\
               echo written> \"%BANANA_ADDON_DATA%\\probe.txt\"\r\n\
               type \"%BANANA_ADDON_DATA%\\probe.txt\"\r\nexit\r\n",
         )
@@ -808,11 +1128,157 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     drop(launched.process);
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
-    assert!(out.contains("[1]"), "{out}");
+    assert!(out.contains("[1] [artists releaseDate]"), "{out}");
     // Nothing of Banana's own environment is passed on.
     assert!(out.contains("[%USERNAME%]"), "{out}");
     assert!(out.contains("Packages"), "{out}");
     assert!(out.contains("written"), "{out}");
+}
+
+/// How long the core thread may be kept by one request. The waits it must not make are a second long.
+const BRIEF: Duration = Duration::from_millis(500);
+
+#[test]
+fn an_add_on_that_does_not_end_holds_up_nothing_while_it_is_uninstalled() {
+    let mut harness = Harness::new(
+        "stubborn",
+        &[
+            ("a", "soundcloud", hello_search),
+            ("b", "spotify", hello_only),
+        ],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.switch("b", true);
+    harness.until(has_state("b", AddonState::On));
+    harness.switch("a", false);
+    harness.settled();
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    let started = Instant::now();
+    harness.request(AddonRequest::Uninstall { id: "b".into() });
+    assert!(started.elapsed() < BRIEF, "{:?}", started.elapsed());
+    // Its files stay until the process is gone, and nothing starts it again meanwhile.
+    assert!(harness.folder("b").exists());
+    let launches = harness.spy.launches.load(Ordering::SeqCst);
+    harness.switch("b", true);
+    harness.request(AddonRequest::Uninstall { id: "b".into() });
+    harness.request(AddonRequest::Refresh);
+    assert!(harness.folder("b").exists());
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), launches);
+
+    let out = harness.settled();
+    assert_eq!(state_of(&out, "b"), None);
+    assert!(!harness.folder("b").exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["b"]);
+}
+
+#[test]
+fn an_add_on_can_be_turned_on_again_or_uninstalled_while_its_process_still_ends() {
+    let mut harness = Harness::new("off-and-on", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+
+    harness.switch("a", false);
+    harness.switch("a", true);
+    assert_eq!(
+        harness.spy.launches.load(Ordering::SeqCst),
+        1,
+        "not beside the old one"
+    );
+    harness.until(has_state("a", AddonState::On));
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 2);
+
+    harness.switch("a", false);
+    let started = Instant::now();
+    harness.request(AddonRequest::Uninstall { id: "a".into() });
+    assert!(started.elapsed() < BRIEF, "{:?}", started.elapsed());
+    harness.settled();
+    assert!(!harness.folder("a").exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["a"]);
+}
+
+#[test]
+fn a_sandbox_that_is_in_use_stays_on_the_saved_list_until_it_can_be_removed() {
+    let mut harness = Harness::new("sandbox-in-use", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.spy.sandbox_in_use.store(true, Ordering::SeqCst);
+    harness.uninstall("a");
+    assert!(!harness.folder("a").exists());
+    // The choice is gone, and what is left to do is on disk for the next run.
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": ["a"]})
+    );
+    harness.request(AddonRequest::Refresh);
+    assert!(harness.spy.removed.lock().unwrap().is_empty());
+
+    harness.spy.sandbox_in_use.store(false, Ordering::SeqCst);
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["a"]);
+    assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(harness.spy.removed.lock().unwrap().len(), 1, "once");
+}
+
+#[test]
+fn quitting_during_an_uninstall_finishes_it() {
+    let mut harness = Harness::new("quit-uninstall", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.until(has_state("a", AddonState::On));
+    harness.spy.stubborn.store(true, Ordering::SeqCst);
+    harness.request(AddonRequest::Uninstall { id: "a".into() });
+    let started = Instant::now();
+    harness.addons.shutdown();
+    assert!(started.elapsed() <= SHUTDOWN_WAIT + BRIEF);
+    assert!(!harness.folder("a").exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["a"]);
+}
+
+#[test]
+fn the_longest_allowed_texts_of_every_add_on_fit_one_page_message() {
+    let ids: Vec<String> = (0..banana_addon::MAX_ADDONS)
+        .map(|n| format!("{n:040}"))
+        .collect();
+    let scratch = Scratch::new("long-texts");
+    for id in &ids {
+        scratch.addon(id, "soundcloud");
+        let path = scratch.0.join(id).join(MANIFEST_FILE);
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["name"] = json!("\u{65e5}".repeat(60));
+        manifest["description"] = json!("\u{65e5}".repeat(300));
+        manifest["disclaimer"] = json!("\u{65e5}".repeat(600));
+        manifest["homepage"] = json!(format!("https://{}", "a".repeat(192)));
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    }
+    let sink: EventSink = Arc::new(|_| true);
+    let mut addons = Addons::with_store(
+        scratch.0.clone(),
+        Box::new(SharedStore::default()),
+        Box::new(FakeLauncher {
+            behaviors: HashMap::new(),
+            spy: Arc::default(),
+        }),
+        sink,
+    );
+    let out = addons.start(Instant::now());
+    let shown = list(&out).unwrap();
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|view| view.disclaimer.as_deref() == Some("\u{65e5}".repeat(600).as_str()))
+            .count(),
+        banana_addon::MAX_ADDONS
+    );
+    for message in &out {
+        assert!(banana_ipc::encode(message).is_ok());
+    }
 }
 
 #[test]
@@ -833,6 +1299,11 @@ fn shutdown_ends_every_add_on_within_the_wait() {
 
 #[path = "install_tests.rs"]
 mod install_tests;
+#[path = "signin_window_tests.rs"]
+mod signin_window_tests;
+
+#[path = "browse_tests.rs"]
+mod browse_tests;
 
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {
@@ -1170,8 +1641,109 @@ fn with_covers(message: &Value) -> Vec<Value> {
     }
 }
 
-/// The covers told to the page for `query`, by place in the results.
-fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+fn with_browse_art(message: &Value) -> Vec<Value> {
+    let art = |name: &str| format!("https://i1.sndcdn.com/{name}-large.jpg");
+    let track = |n: u32, cover: Option<String>| {
+        json!({"id": format!("sc-{n}"), "title": format!("Song {n}"), "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/song-{n}"), "artworkUrl": cover})
+    };
+    let release = |n: u32, cover: Option<String>| {
+        json!({"id": format!("set-{n}"), "title": format!("Set {n}"), "kind": "playlist", "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/sets/set-{n}"), "artworkUrl": cover})
+    };
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse"]})]
+        }
+        Some("artist") => vec![json!({"type": "artist", "id": message["id"],
+            "artist": {"id": "soundcloud:users:1", "name": "Uploader",
+                       "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar")},
+            "tracks": [track(0, Some(art("first"))), track(1, None), track(2, Some(art("third")))],
+            "collections": [release(0, Some(art("set"))), release(1, None), release(2, None), release(3, None)]})],
+        Some("collection") => vec![json!({"type": "collection", "id": message["id"],
+            "collection": {"id": "set-0", "title": "Set 0", "kind": "playlist", "artist": "Uploader",
+                           "permalink": "https://soundcloud.com/uploader/sets/set-0"},
+            "tracks": [track(0, None), track(1, Some(art("second")))]})],
+        _ => Vec::new(),
+    }
+}
+
+/// The pictures told to an artist or release page for `query`, by their place on it.
+fn browse_covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderBrowseArt {
+                query_id, covers, ..
+            } if *query_id == query => Some(covers),
+            _ => None,
+        })
+        .flatten()
+        .map(|cover| (cover.index, cover.art_url.clone()))
+        .collect()
+}
+
+#[test]
+fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large() {
+    let mut harness = Harness::new("browse-art", &[("covers", "soundcloud", with_browse_art)]);
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+
+    harness.request(AddonRequest::Artist {
+        query_id: 7,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    // The avatar, two of the three tracks, the release with a picture, and the avatar again for the three without.
+    let out = harness.until(|out| browse_covers_of(out, 7).len() == 7);
+    let held = browse_covers_of(&out, 7);
+    assert_eq!(
+        held.keys().copied().collect::<Vec<_>>(),
+        [0, 1, 3, 4, 5, 6, 7]
+    );
+    assert!([5, 6, 7].iter().all(|at| held[at] == held[&0]));
+    // Every request made, as made: the shared avatar is asked for once.
+    let mut urls = asked.lock().unwrap().clone();
+    urls.sort();
+    assert_eq!(
+        urls,
+        [
+            "https://i1.sndcdn.com/avatar-t500x500.jpg",
+            "https://i1.sndcdn.com/first-t300x300.jpg",
+            "https://i1.sndcdn.com/set-t500x500.jpg",
+            "https://i1.sndcdn.com/third-t300x300.jpg",
+        ]
+    );
+
+    // A search typed meanwhile takes nothing from a page's pictures, and a release page falls back to a track's.
+    harness.search(8, "q");
+    harness.request(AddonRequest::Collection {
+        query_id: 9,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/set-0".into(),
+    });
+    let out = harness.until(|out| browse_covers_of(out, 9).len() == 2);
+    assert_eq!(
+        browse_covers_of(&out, 9)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [0, 2]
+    );
+}
+
+/// The covers told to the page for `query`, as they came.
+fn all_covers(out: &[Outbound], query: u32) -> Vec<&banana_ipc::ProviderCover> {
     out.iter()
         .filter_map(|message| match message {
             Outbound::ProviderSearchArt {
@@ -1180,6 +1752,13 @@ fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
             _ => None,
         })
         .flatten()
+        .collect()
+}
+
+/// The same by place in the results.
+fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    all_covers(out, query)
+        .into_iter()
         .map(|cover| (cover.index, cover.art_url.clone()))
         .collect()
 }
@@ -1280,12 +1859,15 @@ fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
     let sink: EventSink = Arc::new(move |event| tell.lock().unwrap().send(event).is_ok());
     let wanted = |name: &str| {
         vec![(
+            None,
             0,
             format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
         )]
     };
-    covers.expect(1);
-    covers.expect(2);
+    covers.expect("soundcloud", 1);
+    covers.expect("soundcloud", 2);
+    // Another source searched for the same words has covers of its own.
+    covers.expect("spotify", 3);
     // The newer search is answered first, and the older one while its cover downloads.
     assert!(
         covers
@@ -1305,6 +1887,54 @@ fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
     let out = covers.arrived(arrived);
     assert_eq!(covers_of(out.as_slice(), 2).len(), 1);
     assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn a_catalog_request_does_not_drop_the_covers_of_the_songs_nor_a_search_those_of_the_artists() {
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let covers = Covers::with_fetch(
+        Arc::default(),
+        Arc::new(move |url| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    );
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    let sink: EventSink = Arc::new(move |event| tell.lock().unwrap().send(event).is_ok());
+    let wanted = |of: Option<CoverOf>, name: &str| {
+        vec![(
+            of,
+            0,
+            format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
+        )]
+    };
+    covers.expect("soundcloud", 1);
+    covers.expect_catalog("soundcloud", 2);
+    covers.start("soundcloud", 1, &wanted(None, "song"), &sink);
+    covers.start(
+        "soundcloud",
+        2,
+        &wanted(Some(CoverOf::Artist), "artist"),
+        &sink,
+    );
+    drop(go);
+    let mut seen: Vec<_> = (0..2)
+        .map(|_| {
+            let event = told.recv_timeout(Duration::from_secs(5)).expect("a cover");
+            let EventKind::Cover(arrived) = event.kind else {
+                panic!("not a cover");
+            };
+            let out = covers.arrived(arrived);
+            (
+                all_covers(out.as_slice(), 1).len(),
+                all_covers(out.as_slice(), 2).len(),
+            )
+        })
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(0, 1), (1, 0)]);
 }
 
 #[test]
@@ -1339,7 +1969,7 @@ fn with_play(message: &Value, play: impl FnOnce(&Value) -> Vec<Value>) -> Vec<Va
             vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
         }
         Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [
-            {"id": "spotify:track:abc", "title": "Night Drive", "artist": "Band"}
+            {"id": "spotify:track:2TpxZ7JUBn3uw46aR7qd6V", "title": "Night Drive", "artist": "Band"}
         ]})],
         _ => play(message),
     }
@@ -1880,6 +2510,19 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
         }
         other => panic!("unexpected artist outbound: {other:?}"),
     }
+    // The artist's picture is kept for the Discord card of their songs, and only theirs.
+    assert_eq!(
+        harness
+            .addons
+            .artist_picture("https://soundcloud.com/uploader/night-drive"),
+        Some("https://i1.sndcdn.com/avatars-42.jpg")
+    );
+    assert_eq!(
+        harness
+            .addons
+            .artist_picture("https://soundcloud.com/someone-else/night-drive"),
+        None
+    );
 
     assert!(
         harness
@@ -1915,6 +2558,255 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
         }
         other => panic!("unexpected collection outbound: {other:?}"),
     }
+}
+
+/// An add-on that lists an artist's tracks two to a page: the first page has no cursor, the second is the one the first named
+/// and is the last. Each track's id says which cursor it was asked with, and the pictures say where they sit.
+fn hello_browse_tracks(message: &Value) -> Vec<Value> {
+    let track = |n: u32, asked: &str| {
+        json!({"id": format!("sc-{asked}-{n}"), "title": format!("Song {n} from {asked}"), "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/song-{n}"),
+               "artworkUrl": format!("https://i1.sndcdn.com/song-{n}-large.jpg")})
+    };
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1,
+            "capabilities": ["search", "browse", "browseTracks"]})],
+        Some("artistTracks") => match message["cursor"].as_str() {
+            Some("cut") => vec![json!({"type": "artistTracks", "id": message["id"],
+                "tracks": [track(3, "cut")], "incomplete": true})],
+            None => vec![json!({"type": "artistTracks", "id": message["id"],
+                "tracks": [track(0, "first"), track(1, "first")], "next": "after-1"})],
+            Some(cursor) => vec![json!({"type": "artistTracks", "id": message["id"],
+                "tracks": [track(2, cursor)]})],
+        },
+        _ => Vec::new(),
+    }
+}
+
+fn artist_tracks_of(out: &[Outbound], query: u32) -> Option<&Outbound> {
+    out.iter().find(
+        |m| matches!(m, Outbound::ProviderArtistTracks { query_id, .. } if *query_id == query),
+    )
+}
+
+#[test]
+fn an_artists_tracks_come_a_page_at_a_time_with_their_pictures() {
+    let mut harness = Harness::new(
+        "artist-tracks",
+        &[("sc-tracks", "soundcloud", hello_browse_tracks)],
+    );
+    let art = Arc::new(crate::art::MemoryArt::default());
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("sc-tracks", true);
+    harness.until(has_state("sc-tracks", AddonState::On));
+
+    let target = "https://soundcloud.com/uploader";
+    assert!(
+        harness
+            .request(AddonRequest::ArtistTracks {
+                query_id: 50,
+                source: "soundcloud".into(),
+                target: target.into(),
+                cursor: None,
+            })
+            .is_empty()
+    );
+    let out = harness
+        .until(|out| artist_tracks_of(out, 50).is_some() && browse_covers_of(out, 50).len() == 2);
+    match artist_tracks_of(&out, 50) {
+        Some(Outbound::ProviderArtistTracks {
+            source,
+            tracks,
+            next,
+            partial: false,
+            failed: false,
+            ..
+        }) => {
+            assert_eq!(source, "soundcloud");
+            assert_eq!(tracks.len(), 2);
+            assert_eq!(next.as_deref(), Some("after-1"));
+        }
+        other => panic!("unexpected first page: {other:?}"),
+    }
+    // Index 0 is a page's own picture, which this page has none of, so the tracks sit at 1 and 2.
+    assert_eq!(
+        browse_covers_of(&out, 50)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+
+    // The page after it is asked for with the cursor the first one named, and is the last: it names no cursor.
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 51,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: Some("after-1".into()),
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 51).is_some());
+    match artist_tracks_of(&out, 51) {
+        Some(Outbound::ProviderArtistTracks {
+            tracks,
+            next: None,
+            failed: false,
+            ..
+        }) => {
+            assert_eq!(tracks.len(), 1);
+            // The add-on was handed the cursor it named, and not another.
+            assert_eq!(tracks[0].title.as_str(), "Song 2 from after-1");
+        }
+        other => panic!("unexpected last page: {other:?}"),
+    }
+
+    // A list the add-on could not follow to its end is passed on as partial, not as finished.
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 52,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: Some("cut".into()),
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 52).is_some());
+    assert!(matches!(
+        artist_tracks_of(&out, 52),
+        Some(Outbound::ProviderArtistTracks {
+            next: None,
+            partial: true,
+            failed: false,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_add_on_that_did_not_say_browse_tracks_in_its_hello_is_never_asked() {
+    // The manifest allows it, as the harness's does for every add-on, but this hello leaves it out.
+    let mut harness = Harness::new(
+        "artist-tracks-gated",
+        &[("sc-browse", "soundcloud", hello_browse)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sc-browse", true);
+    harness.until(has_state("sc-browse", AddonState::On));
+    let out = harness.request(AddonRequest::ArtistTracks {
+        query_id: 60,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+        cursor: None,
+    });
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::ProviderArtistTracks {
+            query_id: 60,
+            failed: true,
+            next: None,
+            ..
+        }]
+    ));
+    // Nothing was sent to the add-on: it is still running and a request it can answer still works.
+    harness.request(AddonRequest::Artist {
+        query_id: 61,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    harness.until(|out| {
+        out.iter().any(|m| {
+            matches!(
+                m,
+                Outbound::ProviderArtist {
+                    query_id: 61,
+                    failed: false,
+                    ..
+                }
+            )
+        })
+    });
+}
+
+fn tracks_oversized_or_error(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![
+            json!({"type": "hello", "protocol": 1, "capabilities": ["browse", "browseTracks"]}),
+        ],
+        Some("artistTracks") if message["cursor"].is_string() => {
+            vec![json!({"type": "error", "id": message["id"], "code": "notFound"})]
+        }
+        Some("artistTracks") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({
+                        "id": format!("sc-{n}"),
+                        "title": "t".repeat(512),
+                        "artist": "a".repeat(512),
+                        "album": "b".repeat(512),
+                        "durationMs": 200_000,
+                        "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")
+                    })
+                })
+                .collect();
+            vec![
+                json!({"type": "artistTracks", "id": message["id"], "tracks": tracks, "next": "more"}),
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_page_of_tracks_too_big_for_the_page_is_cut_and_loses_its_cursor_and_an_error_fails() {
+    let mut harness = Harness::new(
+        "artist-tracks-big",
+        &[("sc-big", "soundcloud", tracks_oversized_or_error)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sc-big", true);
+    harness.until(has_state("sc-big", AddonState::On));
+    let target = "https://soundcloud.com/uploader";
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 70,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: None,
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 70).is_some());
+    let message = artist_tracks_of(&out, 70).unwrap();
+    assert!(banana_ipc::encode(message).is_ok());
+    match message {
+        Outbound::ProviderArtistTracks {
+            tracks,
+            next,
+            partial,
+            failed: false,
+            ..
+        } => {
+            assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS);
+            // The page after would start past the tracks that were cut, so none is offered, and the page is told it has a gap.
+            assert_eq!(*next, None);
+            assert!(*partial);
+        }
+        other => panic!("unexpected oversized page: {other:?}"),
+    }
+
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 71,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: Some("more".into()),
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 71).is_some());
+    assert!(matches!(
+        artist_tracks_of(&out, 71),
+        Some(Outbound::ProviderArtistTracks {
+            tracks,
+            next: None,
+            failed: true,
+            ..
+        }) if tracks.is_empty()
+    ));
 }
 
 #[test]
@@ -2063,4 +2955,68 @@ fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
         } => assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS),
         other => panic!("unexpected oversized collection reply: {other:?}"),
     }
+}
+
+#[test]
+fn an_add_on_whose_process_ends_is_started_again_twice_and_then_left_for_the_user() {
+    let mut harness = Harness::new("restart-tries", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let launches = |harness: &Harness| harness.spy.launches.load(Ordering::SeqCst);
+    let crash = |harness: &mut Harness, at: Instant| {
+        let slot = harness.addons.slots.get_mut("crasher").unwrap();
+        slot.running.as_mut().unwrap().process.kill();
+        let out = harness.addons.tick(at);
+        assert_eq!(
+            state_of(&out, "crasher"),
+            Some((AddonState::Failed, Some("stopped")))
+        );
+    };
+    let restart = |harness: &mut Harness, at: Instant, pause: Duration| {
+        let before = launches(harness);
+        assert!(
+            harness
+                .addons
+                .tick(at + pause - Duration::from_millis(1))
+                .is_empty()
+        );
+        assert_eq!(launches(harness), before);
+        harness.addons.tick(at + pause);
+        assert_eq!(launches(harness), before + 1);
+        harness.until(has_state("crasher", AddonState::On));
+    };
+
+    let mut at = harness.now;
+    for pause in RESTART_PAUSES {
+        crash(&mut harness, at);
+        restart(&mut harness, at, pause);
+        at += pause;
+    }
+    crash(&mut harness, at);
+    assert!(harness.addons.tick(at + RESTART_FORGET).is_empty());
+    assert_eq!(launches(&harness), 3);
+
+    // The user's Restart gives both tries back, and so does a long enough run.
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    crash(&mut harness, at);
+    restart(&mut harness, at, RESTART_PAUSES[0]);
+    let later = at + RESTART_PAUSES[0] + RESTART_FORGET;
+    crash(&mut harness, later);
+    restart(&mut harness, later, RESTART_PAUSES[0]);
+}
+
+#[test]
+fn turning_a_crashed_add_on_off_cancels_its_restart() {
+    let mut harness = Harness::new("restart-off", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let slot = harness.addons.slots.get_mut("crasher").unwrap();
+    slot.running.as_mut().unwrap().process.kill();
+    harness.addons.tick(harness.now);
+    harness.switch("crasher", false);
+    harness.addons.tick(harness.now + RESTART_PAUSES[0]);
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
 }

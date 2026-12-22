@@ -3,15 +3,15 @@ import {send} from '../host.js';
 import {WIRE, cleanArtBindings, cleanArtPage, cleanArtState} from '../logic/appleWire.js';
 import {artPath} from '../logic/clean.js';
 import {fsOpen, fsQueueOpen} from '../player/fullscreen.js';
-import {UP_NEXT_CAP, npShown, onPlayerChange, upRowHtml, upShown} from '../player/nowplaying.js';
+import {UP_NEXT_CAP, npShown, onPlayerChange, upMoreHtml, upRowHtml, upShown} from '../player/nowplaying.js';
 import {AP, setThumb} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
 import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
-import {artArrived, artBroken, artHtml, markArtBroken, settleArt, songCover, tokenArt} from './art.js';
+import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
-import {artFailed, watchCover} from '../views/index.js';
+import {artFailed, artNamed, watchCover} from '../views/index.js';
 
 /* ---------- Covers of the player ----------
    The host names the cover of every Apple song in the queue by an opaque token and says where it stands: held at a local path,
@@ -44,19 +44,20 @@ export const demandSources = new Set();
 export const pageHooks = new Set();
 
 function forget() { ART.entries.clear(); prune(); }
-function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); }
+function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); goneArt.clear(); }
 /* Keeps the records of the covers a queue entry or a page still names. */
 function prune() {
  while (ART.spots.size > MAX_SPOTS) ART.spots.delete(ART.spots.keys().next().value);
  const live = new Set(ART.entries.values());
- for (const token of ART.tokens.keys()) if (!live.has(token) && !ART.spots.has(token)) { ART.tokens.delete(token); tokenArt.delete(token); }
+ for (const token of ART.tokens.keys()) if (!live.has(token) && !ART.spots.has(token)) { ART.tokens.delete(token); tokenArt.delete(token); goneArt.delete(token); }
  return live;
 }
 const queueEntries = () => [S.cur, ...S.up].filter(Boolean);
 
+const GONE = ['absent', 'rejected', 'failed'];
 /* Takes one record in. Returns the paths that can be drawn again though they had failed. */
 function take(r) {
- if (r.state === 'stale') { ART.tokens.delete(r.token); ART.spots.delete(r.token); ART.asked.delete(r.token); tokenArt.delete(r.token); return; }
+ if (r.state === 'stale') { ART.tokens.delete(r.token); ART.spots.delete(r.token); ART.asked.delete(r.token); tokenArt.delete(r.token); goneArt.delete(r.token); return; }
  const known = ART.tokens.get(r.token);
  if (known && r.revision < known.revision) return;
  // The host sends the path of a picture it holds: that clears an earlier failure, and the next failure is told again.
@@ -65,6 +66,7 @@ function take(r) {
  else if (path && known && known.missed) ART.revived = true;
  ART.tokens.set(r.token, {token: r.token, revision: r.revision, state: r.state, path, missed: undefined});
  if (path) tokenArt.set(r.token, path); else tokenArt.delete(r.token);
+ if (GONE.includes(r.state)) goneArt.add(r.token); else goneArt.delete(r.token);
 }
 
 /* Gives every Apple song of the queue the cover of its entry and takes it from songs that left. True when a song draws
@@ -200,22 +202,24 @@ export function onArtPage(p) {
  if (reset || ART.revived || told.some(token => bound.has(token)) ||
      (songs.size && queueEntries().some(e => songs.has(e.song)))) afterRecords();
  else scheduleDemand();
- lay(told, true);
+ // The drawn covers may not carry their token yet: the page is drawn again once.
+ lay(told);
+ artNamed();
 }
-/* Lays covers that arrived on what the pages draw of them, only the picture. `named` says the drawn covers may not carry their
-   token yet: the page is then drawn again once. A large cover is drawn again too, for its large form. */
-function lay(tokens, named = false) {
+/* Lays covers that arrived on what the pages draw of them, only the picture. A large cover is drawn again, for its large
+   form, and so is the page when `redraw` says so. */
+function lay(tokens, redraw = false) {
  const changed = new Set(tokens);
- let redraw = named;
- for (const el of $$('#view .art[data-art], #pllist .art[data-art]')) {
-  const token = el.getAttribute('data-art');
+ for (const el of $$('#view .art[data-art], #view .art[data-art-copy], .findstage .art[data-art], #qSuggest .art[data-art], #pllist .art[data-art]')) {
+  const copy = el.getAttribute('data-art-copy'), token = copy || el.getAttribute('data-art');
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
   if (!path || artBroken(path) || now === path) continue;
-  // A genre tile cover is a small picture that takes no tint, so it is not sampled.
-  const plain = el.classList.contains('gcart');
+  // A genre tile cover is a small picture that takes no tint, so it is not sampled, and neither is a Top picks copy.
+  const plain = !!copy || el.classList.contains('gcart'), old = img ? null : el.cloneNode?.(true);
   if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}, '', {tint: !plain}))) { redraw = true; continue; }
   if (!plain) watchCover(base(el));
+  fadeCover(el, old);
  }
  syncAppleSidebar(true);
  if (redraw) artFailed();
@@ -236,7 +240,7 @@ export function onArtState(p) {
   changed.push(r.token);
  }
  afterRecords();
- if (changed.some(token => ART.spots.has(token))) lay(changed);
+ if (changed.some(token => ART.spots.has(token))) lay(changed, headerArt().some(token => (tokenArt.has(token) || goneArt.has(token)) && changed.includes(token)));
  if (retry) wait(retry);
 }
 
@@ -291,7 +295,7 @@ export function onArtError(e) {
  const path = artPath(t.getAttribute('src'));
  if (!path) return;
  reportMiss(path);
- if (markArtBroken(path) && (t.closest('#view, #pllist') || $$('#view img, #pllist img').some(img => img.getAttribute('src') === path))) artFailed();
+ if (markArtBroken(path) && (t.closest('#view, .findstage, #pllist') || $$('#view img, #pllist img').some(img => img.getAttribute('src') === path))) artFailed();
  redrawWithout();
 }
 
@@ -303,9 +307,15 @@ function grow(list) {
  if (count >= S.up.length || count < UP_NEXT_CAP || list.classList.contains('drag-on')) return;
  if (list.scrollTop + 2 * list.clientHeight < list.scrollHeight) return;
  const more = S.up.slice(count, count + UP_NEXT_CAP);
- list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join(''));
+ list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join('') + upMoreHtml(count + more.length));
  upShown[which] = count + more.length;
  paintQueue();
+}
+/* The banner and the logo of the artist page on screen. The page draws them only once they are held, so no cover on it names
+   their tokens before that. */
+function headerArt() {
+ const artist = route.name === 'appleArtist' ? AA.cache.get(route.id) : null;
+ return artist ? [artist.bannerToken, artist.logoToken].filter(token => ART.tokens.has(token)) : [];
 }
 /* token -> 'visible' or 'near' (within one list height of what is on screen). */
 function onScreen() {
@@ -323,9 +333,8 @@ function onScreen() {
   });
  }
  for (const source of demandSources) for (const token of source()) if (ART.tokens.has(token) && !want.has(token)) want.set(token, 'near');
- const artist = route.name === 'appleArtist' ? AA.cache.get(route.id) : null;
- for (const token of artist ? [artist.bannerToken, artist.logoToken] : []) if (ART.tokens.has(token)) want.set(token, 'visible');
- for (const root of [$('#view'), $('#pllist')]) {
+ for (const token of headerArt()) want.set(token, 'visible');
+ for (const root of [$('#view'), $('.findstage .view'), $('#pllist')]) {
   if (!ART.spots.size || !root || typeof root.querySelectorAll !== 'function') continue;
   const all = root.getBoundingClientRect(), top = Math.max(all.top, 0), bottom = Math.min(all.bottom, innerHeight), height = bottom - top;
   if (!(height > 0)) continue;

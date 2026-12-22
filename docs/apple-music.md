@@ -2,7 +2,7 @@
 
 ## Status
 
-Apple Music support is written and covered by tests, but it is switched off in every build. Nothing in Banana starts the helper. The tests use fakes and synthetic Apple data. Nobody has played music with a live Apple Music account through Banana.
+Apple Music support is on in every build. When the helper is installed next to Banana, it starts with Banana if somebody may be signed in, and otherwise when the listener presses Sign in; without the helper, the Apple side reports that it is not installed. The tests use fakes and synthetic Apple data, and CI does not play music with a live Apple Music account.
 
 The pieces:
 
@@ -31,7 +31,7 @@ flowchart TD
 
 - **Protocol.** Commands include `configure`, `authorize`, `setQueue`, `play`, `seek` and `apiRequest`, and events include `ready`, `authStatus`, `state`, `nowPlaying` and `apiResult`. Unknown keys and operations are rejected on both sides. See `apps/apple-player/PROTOCOL.md` for the full list, the limits and the error codes.
 - **Network policy.** The helper cancels every request to a host outside the table in `apps/apple-player/lib/allowlist.js`. Several hosts there are still marked to confirm with a real developer token.
-- **Supervision.** `banana-apple`'s `machine.rs` is a pure state machine for the helper's life: wait for `ready`, configure once per run, restart with backoff after a crash, renew the token through a planned restart, and give up after a set number of restarts until the user retries. `supervisor.rs` runs it on one thread. Each helper process is put in a Windows job object so it cannot outlive Banana.
+- **Supervision.** `banana-apple`'s `machine.rs` is a pure state machine for the helper's life: wait for `ready`, configure once per run, restart with backoff after a crash, replace a helper that stops answering while music should play, renew the token through a planned restart, and give up after a set number of restarts. From there, and when no developer token was found, it starts the helper again by itself after 30 seconds, then after longer waits of up to 30 minutes, so Apple Music comes back after a start without a network. Such a try never starts music, and Retry on the card works at any time. An unusable data folder, a second instance and a refused configure wait for the user. `supervisor.rs` runs it on one thread. Each helper process is put in a Windows job object so it cannot outlive Banana.
 - **Worker.** `crates/banana-desktop/src/apple/worker.rs` and its modules under `worker/` run on one thread. It owns the Apple engine (`engine.rs`, which plays one Apple item at a time) and the catalog (`catalog.rs`, at most four requests waiting at once).
 
 To work on the helper itself:
@@ -47,17 +47,40 @@ See `apps/apple-player/README.md` for the pinned build hashes and known limits. 
 
 ## The gates
 
-Two constants keep Apple Music off:
+Two constants turn Apple Music on:
 
 - `APPLE_ROUTE_READY` in `crates/banana-desktop/src/core_thread.rs` turns on the router's Apple route, the Settings card, the search section and Apple queue rows.
 - `APPLE_HOST_ENABLED` in `crates/banana-apple/src/lib.rs` allows Banana to start the helper.
 
-They must flip together in one commit, and tests check that they agree. While they are off, the `dormant` test in `banana-apple` fails if any crate or interface file outside `crates/banana-desktop/src/apple/` names `banana-apple`. The desktop's `apple` module carries `#[allow(dead_code)]` for the same reason, so the compiler does not warn about unused Apple code. Check for callers by hand before you call Apple code dead.
+Both are `true` and must stay in sync; tests check that they agree. The `apple_host_is_on_and_references_stay_confined` test in `banana-apple` checks the host gate and fails if any crate or interface file outside `crates/banana-desktop/src/apple/` names `banana-apple`, except the desktop dependency declaration. Only the token importer and `core_thread.rs`'s single `apple::wiring::starter(` call reach the rest of the Apple module. The desktop's `apple` module carries `#[allow(dead_code)]` because some parts are used only by tests or later work, so the compiler does not warn about them. Check for callers by hand before you call Apple code dead.
 
-When the gates are on, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides at startup what this run can do. The helper starts only if both gates are on, the helper is found and a usable developer token is stored.
+At startup, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides what this run can do. The helper can start only if both gates are on and the helper is found. It starts at once when a sign out is owed, or when its profile folder exists and `appleSignedIn` in `prefs.json` is not `false`. Otherwise `Waiting` in the same file shows signed out and starts it at the first Sign in, which goes out when the helper has said that nobody is signed in. Without the helper, the Settings card still shows its status in Demo mode, with sign-in, search and Apple items kept off.
 
 - **Finding the helper.** A release build looks for `apple-player\electron.exe` and `apple-player\app` next to `banana.exe`. A debug build with the `apple-dev` feature uses `apps/apple-player` and the Electron build that `npm run setup` downloaded.
-- **The developer token.** The owner mints it with `apps/apple-player/scripts/mint-token.mjs` and pipes it into the `banana-musickit-token` binary, which stores it in Windows Credential Manager. The private key that signs the token never reaches Banana, and the token is never written to a file.
+
+## The developer token
+
+Every Apple Music request needs a developer token. The helper uses the one that Apple's own web player at music.apple.com sends to every visitor. That token belongs to Apple. Apple has not given Banana permission to use it, and can replace or block it on any day. When that happens, Banana needs a new release.
+
+- **Finding it.** `apps/apple-player/lib/webtoken.js` reads the web player's page and its script when the helper starts, and takes the one token issued by `AMPWebPlay`. This runs in a separate in-memory session that can reach only that page, its scripts and Apple's token test. The token stays in the helper's memory. It is never logged, written to disk or sent to the Rust side, which only learns which token is in use and when it expires.
+- **The web player's origin.** Apple answers 401 to this token unless the request says it comes from `https://music.apple.com`. The helper sets `Origin` and `Referer` to that on the hidden player's own requests to `api.music.apple.com`, `amp-api.music.apple.com` and `*.itunes.apple.com`. The sign in window keeps its real origin.
+- **Checking it.** The helper asks `https://api.music.apple.com/v1/test` whether Apple accepts the token. A catalog read cannot tell, because Apple's caches answer popular reads with 200 even for a broken token.
+- **Renewing it.** After a 401 or 403 the helper runs that test again. If Apple refuses the token, the host restarts the helper once when the music is idle or between tracks, and after ten minutes at the latest. The new helper reads a fresh token. It does the same shortly before the token expires. A second refusal within an hour does not cause another restart.
+- **The fallback.** If the web token is missing or refused, or takes longer than 12 seconds to find, the helper uses the token stored in Windows Credential Manager. The owner mints one with `apps/apple-player/scripts/mint-token.mjs` and pipes it into the `banana-musickit-token` binary, and the private key that signs it never reaches Banana. With neither token, the Apple card says that the developer token isn't valid. The log line `apple token:` says which one is in use.
+
+### Signing in
+
+MusicKit files the listener's sign in under the issuer of the developer token. Renewing the web token keeps the issuer, so the listener stays signed in. A stored token from another issuer has its own sign in: the card shows Sign in, and the listener signs in once for it. The first sign in stays where it is and works again as soon as the web token does. Settings and local music are not affected. Sign out ends both.
+
+Signing out also takes the Apple Music songs out of the queue, the history and Undo. Songs of other sources stay in their order. If an Apple Music song was current, the next one left takes its place, paused. The same happens when another account signs in, or one that Banana cannot confirm as the same. When the sign in expires, the Apple Music songs are set aside in the same way and come back only when the same account is confirmed. `crates/banana-core/src/session/apple.rs` does this.
+
+### Logos, banners and motion videos
+
+`api.music.apple.com` answers HTTP 400 to a read with `extend=editorialArtwork`, also with the web player's token. `amp-api.music.apple.com`, the host the web player itself uses, answers it. The player page sends catalog reads that ask for an `editorial` extension there and leaves every other read on MusicKit's host. When such a read fails, the worker asks again without the extension, so the page keeps its latest release and similar artists and shows the typed artist name.
+
+An artist page with a banner or a motion video draws a wide header. For a video, the app reads Apple's HLS playlists from its video host, takes one silent H.264 rendition (1920 or 1280 pixels wide) and downloads that single MP4 file into memory. The page plays it from the app's own `/media/` route, so the page itself never reaches Apple. The clip is dropped when the page is left, and nothing is written to disk. With reduced motion only the still frame is fetched and shown.
+
+The helper throws away a reply that contains something shaped like a credential. Picture addresses on `mzstatic.com` can be long enough to look like one, so their paths are left out of the length check. A token anywhere in the reply is still caught.
 
 ## Covers
 

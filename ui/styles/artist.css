@@ -6,9 +6,7 @@
 .banner h1{font-size:72px;line-height:1;color:#F5F1E6;margin-bottom:17px;text-shadow:0 2px 24px rgba(0,0,0,.25)}
 .banner .roundbtn:not(.play),.banner .btn.ghost{border-color:rgba(245,241,230,.28);color:#F5F1E6;background:rgba(14,13,11,.25)}
 .arthead{position:relative;display:flex;flex-direction:column;align-items:center;padding-top:16px}
-.arthead>*:not(.artistbanner){position:relative;z-index:1}
-.arthead .artistbanner{position:absolute;inset:-16px 0 auto;height:280px;z-index:0;overflow:hidden;border-radius:16px;opacity:.58;pointer-events:none}
-.arthead .artistbanner img{width:100%;height:100%;object-fit:cover}
+.arthead>*{position:relative;z-index:1}
 .arthead .wordmark{display:inline-flex;align-items:center;justify-content:center;max-width:min(520px,80vw)}
 .arthead .wordmark img{display:block;max-width:100%;max-height:110px;object-fit:contain}
 .arthead .wordmark .art{background:none}
@@ -16,6 +14,30 @@
 .arthead .avatar{width:232px;height:232px;border-radius:50%;box-shadow:0 24px 60px rgba(0,0,0,.45)}
 .arthead h1{font-size:72px;line-height:1;margin:22px 0 22px;text-align:center;max-width:100%;overflow-wrap:anywhere}
 .artacts{display:flex;align-items:center;gap:12px}
+/* A wrapper that only marks where a SoundCloud picture goes. */
+.scart{display:contents}
+/* A SoundCloud artist's logo and facts, between the name and the buttons. */
+.artmeta{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 10px;max-width:100%;margin:-8px 0 20px;font-size:14px;color:var(--text2);text-align:center}
+.artmeta .sclogo,.chip-sc .sclogo{padding:0}
+.scall{margin-top:39px}
+.scall .scmore{margin-top:18px}
+/* The wide header, for Apple's motion artwork or banner: the picture fills it edge to edge under the top bar, with the
+   name and the buttons beside it at the bottom left. The top margin is the top bar (76px and its border) and the view's
+   own 4px. */
+.arthead.wide{align-items:flex-start;justify-content:flex-end;min-height:clamp(360px,56.25cqi,62vh);margin:-81px calc(-1 * var(--pad)) 0;padding:96px var(--pad) 32px;background:#12110F;color:#F5F1E6}
+.arthead.wide>.heromedia{position:absolute;inset:0;z-index:0;overflow:hidden}
+/* The video goes in here. It needs the header's size: a slot with no height reads as scrolled away, which pauses the clip. */
+.motionslot{position:absolute;inset:0}
+.heromedia .art{position:absolute;inset:0;width:100%;height:100%;background:none}
+.heromedia img,.heromedia video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 20%}
+.heromedia::after{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(to top,rgba(10,9,8,.8),rgba(10,9,8,0) 60%),linear-gradient(to bottom,rgba(10,9,8,.4),rgba(10,9,8,0) 110px)}
+.heroline{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;max-width:100%}
+.arthead.wide h1{min-width:0;margin:0;font-size:61px;text-align:left;text-shadow:0 2px 24px rgba(0,0,0,.35)}
+.arthead.wide .wordmark{justify-content:flex-start;max-width:none}
+.arthead.wide .wordmark .art img{width:auto;height:auto;max-width:min(442px,calc(100cqi - 2 * var(--pad)));max-height:94px}
+.arthead.wide .roundbtn:not(.play),.arthead.wide .btn.ghost{border-color:rgba(245,241,230,.28);color:#F5F1E6;background:rgba(14,13,11,.35)}
+.arthead.wide>[role=status]{margin-top:12px}
+.main:has(.arthead.wide) .topbar:not(.stuck){border-bottom-color:transparent}
 .arthead .roundbtn.play{width:64px;height:64px}
 .arthead .roundbtn.play svg{width:24px;height:24px}
 .banner .roundbtn.play{width:56px;height:56px}
@@ -66,5 +88,8 @@
 /* Toast */
 .toast{position:fixed;left:calc(var(--sidebar) + var(--pad));bottom:calc(var(--bar) + 20px);z-index:60;display:flex;align-items:center;gap:16px;max-width:520px;padding:12px 12px 12px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);font-size:14px;animation:pop var(--t) var(--ease)}
 .toast[hidden]{display:none}
+/* Inside a dialog the toast sits at the bottom centre of the window, clear of the sidebar measurements. */
+dialog > .toast{left:0;right:0;bottom:20px;width:max-content;max-width:min(520px,calc(100% - 32px));margin-inline:auto}
+#settings:has(#zoomRange) > .toast{zoom:var(--ui-zoom)}
 .toast button{font-weight:600;padding:6px 12px;border-radius:8px;border:1px solid var(--b2)}
 .toast button:hover{background:var(--hover2)}

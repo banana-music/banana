@@ -88,7 +88,7 @@ test('a merged row shows every logo in play order, the first brighter, and plays
  assert.match(row('s2'), /data-versions="s2 s2b s2c"/, 'the row knows its versions, so it counts as playing when any of them plays');
  assert.match(row('s2'), /<span class="findLogos lead" role="img" aria-label="Plays from Apple Music\. Also on Spotify, this computer">(<svg[^]*?<\/svg>){3}<\/span>/);
  assert.match(row('s2'), /data-act="playTop" data-ctx="search" data-id="s2"/);
- assert.match(row('s2'), /<span>\d+<\/span><svg class="bn-np bn-np--s"/, 'the brand mark takes the number\'s place while the song plays');
+ assert.match(row('s2'), /<span>\d+<\/span><span class="bn-np bn-np--s"/, 'the brand mark takes the number\'s place while the song plays');
  assert.match(row('s6'), /<span class="findLogos" role="img" aria-label="Spotify">/, 'a song on one service has no bright first logo');
  assert.doesNotMatch(row('s6'), /data-versions/);
  assert.equal((html.match(/data-song="s2b"/g) || []).length, 0, 'the Spotify copy is not a second row');
@@ -250,4 +250,31 @@ test('applySearchTopGlow sets --glow for hex, rgb, and artist avatar arrays with
  const html = resultsHtml('Crush', avatarCatalog, 6, 'all', 'all', '', 'apple');
  assert.match(html, /class="findCard findTop artist" data-accent="#E0533D"/);
  assert.doesNotMatch(html, /class="findCard findTop[^"]*"[^>]*style=/);
+});
+
+test('artist navigation skips unavailable pages independently of play order', async () => {
+ const {preferredArtistSource} = await import('../../ui/js/views/search.js');
+ const pages = new Map(['local','soundcloud','apple','spotify'].map(id => [id,{id}]));
+ for (const src of ['spotify','apple','soundcloud','local']) {
+  assert.equal(preferredArtistSource(pages),src);
+  pages.set(src,{id:null});
+ }
+ assert.equal(preferredArtistSource(pages),undefined);
+});
+
+test('Spotify needs browse access and valid artist credits to take priority', async () => {
+ const {artistPage,preferredArtistSource} = await import('../../ui/js/views/search.js');
+ const id = '0123456789ABCDEFGHIJKL';
+ const s = {artistName:'North Hall',addonArtists:[{name:'North Hall',id}]};
+ const apple = {id:'123'};
+ for (const page of [artistPage('spotify',s,()=>false),
+  artistPage('spotify',{artistName:s.artistName},()=>true),
+  artistPage('spotify',{...s,addonArtists:[{name:s.artistName,id:'bad'}]},()=>true)]) {
+  assert.equal(page,null);
+  assert.equal(preferredArtistSource(new Map([['spotify',page],['apple',apple]])),'apple');
+ }
+ const page = artistPage('spotify',s,()=>true);
+ assert.equal(page.route,'spotifyArtist');
+ assert.equal(page.id,id);
+ assert.equal(preferredArtistSource(new Map([['apple',apple],['spotify',page]])),'spotify');
 });

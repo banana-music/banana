@@ -2,6 +2,8 @@
  --bg:#0E0D0B;--s1:#12110E;--s2:#14120F;--s3:#161410;--s4:#1A1814;--s5:#1F1C16;--b1:#1F1C16;--b2:#24211A;--b3:#38342B;
  --text:#F5F1E6;--text2:#A39C8A;--faint:#8E8778;
  --accent:#FFD23F;--on-accent:#1A1813;--accent-text:#FFD23F;--accent-soft:rgba(255,210,63,.13);
+ /* The focus ring of the light shell's controls. Full screen is dark in both themes and keeps --accent. */
+ --ring:var(--accent);
  --hover:rgba(245,241,230,.05);--hover2:rgba(245,241,230,.09);--scrim:rgba(14,13,11,.86);--shadow:0 18px 50px rgba(0,0,0,.45);
  --track-off:#2C2820;--knob-off:#D8D2C4;--knob-on:#1A1813;
  --display:'Space Grotesk',Inter,'Segoe UI',system-ui,sans-serif;--ui:Inter,'Segoe UI',system-ui,sans-serif;
@@ -14,13 +16,16 @@
  --circle:rgba(0,0,0,.28);--circle-off:#5E584A;--circle-off-o:1;
  --field:rgba(26,24,21,.83);--field-line:#292520;--placeholder:var(--faint);--kbd-bg:transparent;--kbd-line:var(--b3);
  --src-dot:#2A2620;--src-ring:#1A1814;--q-div:#3A352C;--src-pill:rgba(255,255,255,.05);--src-pill-on:rgba(255,255,255,.10);
+ /* Settings > Integrations: its controls' lines, and Discord's own colours, which stay dark in both themes */
+ --ctl-line:#2A2620;--ctl-sel:#24211A;--lastfm:#D51007;
+ --dc-blurple:#5865F2;--dc-card:#232428;--dc-member:#2B2D31;--dc-button:#4E5058;--dc-text:#F2F3F5;--dc-text2:#DBDEE1;--dc-muted:#B5BAC1;--dc-online:#23A55A;--dc-ink:#14120F;
  --apple-ink:#F6F2EA;--ease:cubic-bezier(.2,.7,.2,1);--t-fast:.14s;--t:.22s;--t-throw:.3s;--t-trail:.46s;
  color-scheme:dark
 }
 :root.light{
  --bg:#F7F3EA;--s1:#FBF8F1;--s2:#F3EEE3;--s3:#EFE9DD;--s4:#EAE3D5;--s5:#E3DBCB;--b1:#E6DFD1;--b2:#D9D0BE;--b3:#CDC3AE;
  --text:#1A1813;--text2:#5A5446;--faint:#6B6454;
- --accent-text:#7A5C00;--accent-soft:rgba(255,210,63,.28);
+ --accent-text:#7A5C00;--accent-soft:rgba(255,210,63,.28);--ring:var(--accent-text);
  --hover:rgba(26,24,19,.05);--hover2:rgba(26,24,19,.08);--scrim:rgba(247,243,234,.9);--shadow:0 18px 50px rgba(60,48,20,.18);
  --track-off:#D8D0BF;--knob-off:#FFFFFF;
  /* The HANDOFF has no light stills: the light shell keeps its shipped look */
@@ -30,5 +35,6 @@
  --circle:var(--s3);--circle-off:var(--text);--circle-off-o:.45;--apple-ink:#171513;
  --field:var(--s3);--field-line:var(--b2);--placeholder:var(--text2);--kbd-bg:var(--s4);--kbd-line:var(--b2);
  --src-dot:var(--s5);--src-ring:var(--s3);--q-div:var(--b3);--src-pill:var(--hover);--src-pill-on:var(--hover2);
+ --ctl-line:var(--b2);--ctl-sel:var(--s5);
  color-scheme:light
 }

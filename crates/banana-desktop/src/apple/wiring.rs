@@ -1,16 +1,21 @@
 //! Starts the Apple side for the core thread: decides at startup what Apple Music can do this run, and when the helper may
 //! start, wires the supervisor, the catalog and the worker together.
 //!
-//! The helper starts only when both gates are on ([`APPLE_ROUTE_READY`] and `APPLE_HOST_ENABLED`), the helper is found
-//! next to Banana and a usable developer token is stored. Otherwise the route only shows a typed status. The decision is
-//! [`plan`], a pure function, so the gate rule is tested without starting anything.
+//! The helper starts only when both gates are on ([`APPLE_ROUTE_READY`] and `APPLE_HOST_ENABLED`) and the helper is found next
+//! to Banana. Otherwise the route only shows a typed status. No stored developer token is needed: the helper takes the one of
+//! Apple's web player, and a stored one is only its fallback. The decision is [`plan`], a pure function, so the gate rule is
+//! tested without starting anything.
+//!
+//! A helper that may start does so with Banana only when somebody may be signed in or a sign out is owed. Otherwise the card
+//! shows signed out, and the helper starts when the listener presses Sign in ([`Waiting`]).
 
 use super::catalog::{Catalog, HelperLink, LinkRecv};
 use super::locate::{LocateError, locate};
-use super::token::{CredentialVault, StoredTokenSource, TokenInfo, TokenProblem, probe, unix_now};
+use super::token::StoredTokenSource;
 use super::worker::{ArtPipe, Worker, WorkerMsg, WorkerOut};
 use crate::art::MemoryArt;
-use crate::core_thread::{APPLE_ROUTE_READY, AppleSide, AppleStart, CoreMsg};
+use crate::core_thread::{APPLE_ROUTE_READY, AppleLeft, AppleSide, AppleStart, CoreMsg};
+use crate::{config, diag_log::DiagLog};
 use banana_apple::art::HttpFetcher;
 use banana_apple::machine::Policy;
 use banana_apple::process::SpawnSpec;
@@ -18,16 +23,18 @@ use banana_apple::protocol::Command;
 use banana_apple::supervisor::{
     CommandError, Handle, IssuedToken, SupervisorConfig, TokenError, TokenSource,
 };
+use banana_core::player::PlayerCommand;
 use banana_host::{AppleEvent, AppleRequest};
 use banana_ipc::{AppleReason, AppleState};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{path::Path, time::SystemTime};
 
 /// What Apple Music does this run.
 #[derive(Debug)]
 pub(crate) enum Plan {
-    /// Start the helper with this spec.
+    /// The helper can start with this spec, now or at a Sign in.
     Start(SpawnSpec),
     /// Show only this status; the helper does not start.
     Status(AppleState, Option<AppleReason>),
@@ -37,25 +44,17 @@ pub(crate) enum Plan {
 pub(crate) fn plan(
     route_ready: bool,
     host_enabled: bool,
-    token: Result<(), TokenProblem>,
     helper: Result<SpawnSpec, LocateError>,
 ) -> Option<Plan> {
     if !(route_ready && host_enabled) {
         return None;
     }
-    Some(match (token, helper) {
-        (Err(TokenProblem::Missing), _) => Plan::Status(AppleState::NotSetUp, None),
-        (Err(TokenProblem::ExpiresSoon), _) => {
-            Plan::Status(AppleState::Unavailable, Some(AppleReason::TokenExpired))
-        }
-        (Err(TokenProblem::Unreadable | TokenProblem::Invalid(_)), _) => {
-            Plan::Status(AppleState::Unavailable, Some(AppleReason::TokenInvalid))
-        }
-        (Ok(()), Err(LocateError::HelperMissing)) => Plan::Status(AppleState::NotInstalled, None),
-        (Ok(()), Err(LocateError::UnsafePath | LocateError::Io(_))) => {
+    Some(match helper {
+        Err(LocateError::HelperMissing) => Plan::Status(AppleState::NotInstalled, None),
+        Err(LocateError::UnsafePath | LocateError::Io(_)) => {
             Plan::Status(AppleState::Unavailable, Some(AppleReason::DataDirUnusable))
         }
-        (Ok(()), Ok(spec)) => Plan::Start(spec),
+        Ok(spec) => Plan::Start(spec),
     })
 }
 
@@ -113,6 +112,82 @@ impl Drop for Live {
     }
 }
 
+/// Starts the worker and gives it these messages first. `None` when it could not start.
+type LateStart = Box<dyn FnOnce(Vec<WorkerMsg>) -> Option<Box<dyn AppleSide>> + Send>;
+
+/// Nobody is signed in: the helper starts when the listener presses Sign in.
+struct Waiting {
+    start: Option<LateStart>,
+    running: Option<Box<dyn AppleSide>>,
+    /// The newest volume, for the worker once it runs.
+    volume: Option<AppleRequest>,
+    core: Sender<CoreMsg>,
+}
+
+impl Waiting {
+    fn new(core: Sender<CoreMsg>, start: LateStart) -> Self {
+        status(&core, AppleState::SignedOut, None);
+        Self {
+            start: Some(start),
+            running: None,
+            volume: None,
+            core,
+        }
+    }
+}
+
+impl AppleSide for Waiting {
+    fn wants_local(&self) -> bool {
+        true
+    }
+
+    fn send(&mut self, requests: Vec<AppleRequest>) {
+        if let Some(running) = &mut self.running {
+            return running.send(requests);
+        }
+        let mut first = Vec::new();
+        for request in requests {
+            match request {
+                AppleRequest::Player(PlayerCommand::SetVolume { .. }) => {
+                    self.volume = Some(request);
+                }
+                AppleRequest::SignIn => first.push(WorkerMsg::SignInWhenReady),
+                AppleRequest::SignOut => first.push(WorkerMsg::Requests(vec![request])),
+                // The router asks for songs, pages and covers only while somebody is signed in. What still comes, such as an
+                // empty list of queue covers, expects no answer.
+                _ => {}
+            }
+        }
+        if first.is_empty() {
+            return;
+        }
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        if let Some(volume) = self.volume.take() {
+            first.insert(0, WorkerMsg::Requests(vec![volume]));
+        }
+        self.running = start(first);
+        if self.running.is_none() {
+            status(
+                &self.core,
+                AppleState::Unavailable,
+                Some(AppleReason::HelperFailing),
+            );
+        }
+    }
+}
+
+/// Whether the helper starts with Banana. Without its profile folder there is no sign-in to find, whatever was remembered. A
+/// folder and nothing remembered is an earlier version's, so the helper has to say.
+fn starts_now(left: AppleLeft, data_dir: &Path) -> bool {
+    match left {
+        AppleLeft::SignOutOwed => true,
+        AppleLeft::MaybeSignedIn => data_dir.try_exists().unwrap_or(true),
+        AppleLeft::SignedOut => false,
+    }
+}
+
 fn status(core: &Sender<CoreMsg>, state: AppleState, reason: Option<AppleReason>) {
     let _ = core.send(CoreMsg::Apple(AppleEvent::Status { state, reason }));
 }
@@ -123,17 +198,15 @@ pub(crate) fn starter(local_app_data: PathBuf, art: Arc<MemoryArt>) -> Option<Ap
     starter_with(
         APPLE_ROUTE_READY,
         banana_apple::APPLE_HOST_ENABLED,
-        || probe(&CredentialVault::new(), unix_now()),
         || locate(&local_app_data),
         art,
     )
 }
 
-/// [`starter`] with the gates and the two startup reads passed in, so a test can see which reads happen.
+/// [`starter`] with the gates and the startup read passed in, so a test can see whether it happens.
 fn starter_with(
     route_ready: bool,
     host_enabled: bool,
-    token: impl FnOnce() -> Result<TokenInfo, TokenProblem>,
     helper: impl FnOnce() -> Result<SpawnSpec, LocateError>,
     art: Arc<MemoryArt>,
 ) -> Option<AppleStart> {
@@ -141,13 +214,26 @@ fn starter_with(
     if !(route_ready && host_enabled) {
         return None;
     }
-    let decided = plan(route_ready, host_enabled, token().map(|_| ()), helper())?;
+    let decided = plan(route_ready, host_enabled, helper())?;
     Some(Box::new(
-        move |core: Sender<CoreMsg>| -> Box<dyn AppleSide> {
+        move |core: Sender<CoreMsg>, left: AppleLeft| -> Box<dyn AppleSide> {
             match decided {
                 Plan::Status(state, reason) => {
                     status(&core, state, reason);
                     Box::new(StatusOnly)
+                }
+                Plan::Start(spec) if !starts_now(left, &spec.data_dir) => {
+                    let to_core = core.clone();
+                    Box::new(Waiting::new(
+                        core,
+                        Box::new(move |first| {
+                            let live = start(spec, art, to_core)?;
+                            for message in first {
+                                let _ = live.tx.send(message);
+                            }
+                            Some(Box::new(live))
+                        }),
+                    ))
                 }
                 Plan::Start(spec) => match start(spec, art, core.clone()) {
                     Some(live) => Box::new(live),
@@ -165,8 +251,9 @@ fn starter_with(
     ))
 }
 
-/// A token source that tells the worker the lifetime of every token it mints, so the card's expiry warning follows the
-/// token each helper is configured with, a rotated one too.
+/// A token source that tells the worker the lifetime of every stored token it mints, so the card's expiry warning follows the
+/// token each helper is configured with, a rotated one too. The warning goes away when the helper says it uses the web
+/// player's token instead.
 struct ReportingTokens<T: TokenSource> {
     inner: T,
     worker: Sender<WorkerMsg>,
@@ -180,6 +267,11 @@ impl<T: TokenSource> TokenSource for ReportingTokens<T> {
             .send(WorkerMsg::TokenLifetime(issued.expires_in));
         Ok(issued)
     }
+}
+
+/// The worker lines written to the log file. They are made of fixed words and numbers, never a title, id or address.
+fn kept_in_the_log(line: &str) -> bool {
+    line.starts_with("apple browse ") || line.starts_with("apple cover lookup failed")
 }
 
 /// Starts the supervisor, the catalog and the worker thread.
@@ -215,13 +307,28 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
         },
         tx.clone(),
     );
+    // A release build has no console: without the file, why a list or a cover failed would be gone.
+    let diag = std::env::var_os("LOCALAPPDATA").map(|local| {
+        DiagLog::new(&config::app_data_directory(
+            Path::new(&local),
+            std::env::var_os("BANANA_DATA_DIR").as_deref(),
+            cfg!(feature = "cdp-test"),
+        ))
+    });
     std::thread::Builder::new()
         .name("apple-worker".into())
         .spawn(move || {
             worker.run(rx, |out| {
                 core.send(match out {
                     WorkerOut::Event(event) => CoreMsg::Apple(event),
-                    WorkerOut::Log(line) => CoreMsg::AppleLog(line),
+                    WorkerOut::Log(line) => {
+                        if let Some(diag) = diag.as_ref().filter(|_| kept_in_the_log(&line)) {
+                            diag.write(SystemTime::now(), &line);
+                        }
+                        CoreMsg::AppleLog(line)
+                    }
+                    WorkerOut::SignOutOwed(owed) => CoreMsg::AppleSignOutOwed(owed),
+                    WorkerOut::SignedIn(signed_in) => CoreMsg::AppleSignedIn(signed_in),
                 })
                 .is_ok()
             });
@@ -275,6 +382,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_helper_starts_with_banana_only_when_a_sign_in_may_exist() {
+        let root = std::env::temp_dir().join(format!("banana-apple-left-{}", std::process::id()));
+        let missing = root.join("missing");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(starts_now(AppleLeft::MaybeSignedIn, &root));
+        assert!(!starts_now(AppleLeft::MaybeSignedIn, &missing));
+        assert!(!starts_now(AppleLeft::SignedOut, &root));
+        assert!(starts_now(AppleLeft::SignOutOwed, &missing));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn volume(percent: u8) -> AppleRequest {
+        AppleRequest::Player(PlayerCommand::SetVolume {
+            percent,
+            muted: false,
+        })
+    }
+
+    #[test]
+    fn a_waiting_side_starts_the_helper_once_at_a_sign_in_with_the_newest_volume() {
+        struct Running(Sender<Vec<AppleRequest>>);
+        impl AppleSide for Running {
+            fn wants_local(&self) -> bool {
+                true
+            }
+            fn send(&mut self, requests: Vec<AppleRequest>) {
+                self.0.send(requests).unwrap();
+            }
+        }
+        let (core, to_core) = mpsc::channel();
+        let (started_tx, started) = mpsc::channel();
+        let (later_tx, later) = mpsc::channel();
+        let mut side = Waiting::new(
+            core,
+            Box::new(move |first| {
+                started_tx.send(first).unwrap();
+                Some(Box::new(Running(later_tx)))
+            }),
+        );
+        assert!(side.wants_local());
+        assert!(matches!(
+            to_core.try_recv(),
+            Ok(CoreMsg::Apple(AppleEvent::Status {
+                state: AppleState::SignedOut,
+                reason: None
+            }))
+        ));
+        side.send(vec![volume(20), AppleRequest::Retry]);
+        side.send(vec![volume(30), AppleRequest::CancelArtistMotion]);
+        assert!(started.try_recv().is_err(), "nothing starts by itself");
+        side.send(vec![AppleRequest::SignIn]);
+        let first = started.try_recv().expect("started");
+        assert!(matches!(
+            first.as_slice(),
+            [WorkerMsg::Requests(seed), WorkerMsg::SignInWhenReady] if *seed == [volume(30)]
+        ));
+        side.send(vec![AppleRequest::SignIn]);
+        assert_eq!(later.try_recv().unwrap(), [AppleRequest::SignIn]);
+        assert!(to_core.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_waiting_side_whose_helper_cannot_start_says_so() {
+        let (core, to_core) = mpsc::channel();
+        let mut side = Waiting::new(core, Box::new(|_| None));
+        side.send(vec![AppleRequest::SignIn]);
+        assert!(matches!(
+            to_core.try_iter().last(),
+            Some(CoreMsg::Apple(AppleEvent::Status {
+                state: AppleState::Unavailable,
+                reason: Some(AppleReason::HelperFailing)
+            }))
+        ));
+        side.send(vec![AppleRequest::SignIn]);
+    }
+
     /// The two gates flip together, in one commit, with the UI that shows Apple Music.
     #[test]
     fn the_route_gate_and_the_helper_gate_are_one_switch() {
@@ -299,29 +483,28 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "apple-dev"))]
-    fn with_default_features_nothing_about_apple_starts() {
-        assert!(!std::hint::black_box(APPLE_ROUTE_READY));
-        assert!(!std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
-        assert!(starter(std::env::temp_dir(), Arc::new(MemoryArt::default())).is_none());
-        // Even with a token and a helper, a gate that is off means no plan, so `supervisor::start` is never reached.
+    fn the_default_build_turns_both_gates_on() {
+        assert!(std::hint::black_box(APPLE_ROUTE_READY));
+        assert!(std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
+        // With both gates on, startup builds the Apple side even when no helper is installed; the plan then shows a status.
+        let started = starter(std::env::temp_dir(), Arc::new(MemoryArt::default()));
+        assert!(
+            started.is_some(),
+            "the route gate is on, so startup builds the Apple side"
+        );
+        // Even with a helper, a gate that is off means no plan, so `supervisor::start` is never reached.
         for (route, host) in [(false, false), (true, false), (false, true)] {
-            assert!(
-                plan(route, host, Ok(()), Ok(spec())).is_none(),
-                "{route} {host}"
-            );
+            assert!(plan(route, host, Ok(spec())).is_none(), "{route} {host}");
         }
     }
 
-    /// Security (16597d4): a gate that is off means startup does not even read the Credential Manager or look for the
-    /// helper.
+    /// Security (16597d4): a gate that is off means startup does not even look for the helper.
     #[test]
     fn with_a_gate_off_startup_reads_nothing() {
         for (route, host) in [(false, false), (true, false), (false, true)] {
             let started = starter_with(
                 route,
                 host,
-                || panic!("the token was read with a gate off"),
                 || panic!("the helper was looked for with a gate off"),
                 Arc::new(MemoryArt::default()),
             );
@@ -330,48 +513,29 @@ mod tests {
     }
 
     /// The status a plan shows, or `None` when it starts the helper.
-    fn shown(
-        token: Result<(), TokenProblem>,
-        helper: Result<SpawnSpec, LocateError>,
-    ) -> Option<(AppleState, Option<AppleReason>)> {
-        match plan(true, true, token, helper).expect("both gates on") {
+    fn shown(helper: Result<SpawnSpec, LocateError>) -> Option<(AppleState, Option<AppleReason>)> {
+        match plan(true, true, helper).expect("both gates on") {
             Plan::Start(_) => None,
             Plan::Status(state, reason) => Some((state, reason)),
         }
     }
 
+    /// The web player's token comes from the helper, so a PC with no stored token starts it too.
     #[test]
-    fn the_helper_starts_only_with_a_token_and_a_found_helper() {
+    fn the_helper_can_start_whenever_it_is_found() {
         use AppleReason as R;
         use AppleState as S;
         assert!(matches!(
-            plan(true, true, Ok(()), Ok(spec())),
+            plan(true, true, Ok(spec())),
             Some(Plan::Start(started)) if started.electron_exe == spec().electron_exe
         ));
         assert_eq!(
-            shown(Err(TokenProblem::Missing), Ok(spec())),
-            Some((S::NotSetUp, None))
-        );
-        assert_eq!(
-            shown(Err(TokenProblem::ExpiresSoon), Ok(spec())),
-            Some((S::Unavailable, Some(R::TokenExpired)))
-        );
-        assert_eq!(
-            shown(Err(TokenProblem::Unreadable), Ok(spec())),
-            Some((S::Unavailable, Some(R::TokenInvalid)))
-        );
-        assert_eq!(
-            shown(Ok(()), Err(LocateError::HelperMissing)),
+            shown(Err(LocateError::HelperMissing)),
             Some((S::NotInstalled, None))
         );
         assert_eq!(
-            shown(Ok(()), Err(LocateError::UnsafePath)),
+            shown(Err(LocateError::UnsafePath)),
             Some((S::Unavailable, Some(R::DataDirUnusable)))
-        );
-        // A missing token wins over a missing helper: the first step to show is the token.
-        assert_eq!(
-            shown(Err(TokenProblem::Missing), Err(LocateError::HelperMissing)),
-            Some((S::NotSetUp, None))
         );
     }
 }

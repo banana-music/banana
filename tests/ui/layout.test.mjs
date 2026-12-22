@@ -65,14 +65,18 @@ test('long titles and album names do not size the song table', () => {
 test('the number column keeps a gap before the cover when it is squeezed', () => {
   const pad = find('.tt .n', 'padding-right');
   assert.ok(pad && parseFloat(pad) >= 12, 'padding-right on .tt .n is ' + pad);
-  // The play button over the number (left 12px, 32px wide) still clears the gap at the squeezed width.
-  assert.equal(find('.tt .n .rowplay', 'left'), '12px');
+  // The play button over the number (left 27px, 32px wide) still clears the gap at the squeezed width.
+  assert.equal(find('.tt .n .rowplay', 'left'), '27px');
 });
 
 // The live check found the bar's SoundCloud title and uploader at 0px and the Now playing credit cut
 // off. These guard the rules behind the fix; only a live check can prove the pixels.
 test('SoundCloud credit keeps its room in the bar and wraps in Now playing', () => {
-  assert.equal(find('.now .sctext', 'flex'), '1 1 auto', 'the text column takes the free width');
+  // No provider's bar text column grows to fill the bar; every column sizes to its own text and shrinks as one flex item,
+  // so the heart sits right after the title block above a SoundCloud badge as it does for local and Apple songs.
+  assert.equal(find('.now .sctext', 'flex'), null, 'the SoundCloud text column does not stretch past its text');
+  assert.equal(find('.now>.heart', 'flex'), 'none', 'the heart never grows or shrinks');
+  assert.equal(find('.now>.heart', 'margin-left'), '4px', 'the same gap follows every title block');
   assert.equal(find('.now .sclogo-bar img', 'height'), '10px');
   assert.equal(find('.now .sclogo-bar:focus-visible', 'outline-offset'), '-2px', 'the ring is not clipped by the column');
   // No SoundCloud rule may restyle the shared layout classes, and the logo has no rule as a grid.
@@ -87,6 +91,47 @@ test('Up next titles truncate to one line', () => {
   assert.equal(find('.uprow .tl', 'white-space'), 'nowrap');
   assert.equal(find('.uprow .tl', 'text-overflow'), 'ellipsis');
   assert.equal(find('.uprow .tl', 'overflow'), 'hidden');
+});
+
+test('Up next rows line up with the heading at rest and slide right for the drag handle on hover and focus', () => {
+  // The list reaches 4px further into the panel padding so rows end at the Clear button's right edge with the scrollbar clear of them.
+  assert.equal(find('.uplist', 'margin-right'), '-8px');
+  assert.equal(find('.uplist', 'padding-right'), '4px');
+  assert.equal(find('.upbtn', 'position'), 'relative');
+  assert.equal(find('.upgrip', 'position'), 'absolute');
+  assert.equal(find('.upgrip', 'left'), '0');
+  assert.equal(find('.upgrip', 'width'), '10px');
+  assert.equal(find('.upgrip', 'margin-right'), null, 'the grip no longer takes a column at rest');
+  assert.match(find('.upbtn', 'transition') || '', /^padding-left 130ms /);
+  for (const s of ['.uprow:hover .upbtn[data-key]', '.uprow.hv .upbtn[data-key]', '.uprow:focus-within .upbtn[data-key]', '.uprow.lifted .upbtn[data-key]']) assert.equal(find(s, 'padding-left'), '18px', s);
+  assert.equal(find('.uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key]', 'padding-left'), '0', 'rows passed over during a drag stay at rest');
+  assert.equal(find('.uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key] .upgrip', 'opacity'), '0', 'their handles stay hidden');
+  // Reduced motion: the shared motion rules remove the slide transition.
+  assert.match(css['motion.css'], /\.reduce-motion \*[^{]*\{animation:none!important;transition:none!important\}/);
+  assert.match(css['motion.css'], /@media \(prefers-reduced-motion:reduce\)\{[^}]*\*::after\{animation:none!important;transition:none!important\}/);
+});
+
+test('SoundCloud queue rows place the small cloud before the uploader at search-row size and colour', () => {
+  assert.equal(find('.uprow .scmark', 'width'), '12px');
+  assert.equal(find('.uprow .scmark', 'height'), '12px');
+  assert.equal(find('.uprow .sclogo-row', 'color'), 'var(--faint)');
+  assert.equal(find('.uprow .sclogo-row', 'display'), 'inline-flex');
+  assert.equal(find('.findLogos', 'color'), 'var(--faint)', 'same colour as in search result rows');
+});
+
+test('Up next keeps its scrollbar gutter but shows the thumb only on hover, focus inside or drag', () => {
+  // Both the panel and the full-screen queue use .uplist, so one set of rules covers them; the sidebar playlist list is separate.
+  assert.equal(find('.uplist', 'scrollbar-gutter'), 'stable', 'the 4px gutter stays reserved so rows never shift');
+  assert.equal(find('.uplist::-webkit-scrollbar', 'width'), '4px');
+  assert.equal(find('.uplist::-webkit-scrollbar-thumb', 'background'), 'transparent', 'the thumb is invisible at rest');
+  assert.equal(find('.uplist:hover::-webkit-scrollbar-thumb', 'background'), 'var(--b3)', 'hovering the list shows the thumb');
+  assert.equal(find('.uplist:focus-within::-webkit-scrollbar-thumb', 'background'), 'var(--b3)', 'keyboard focus inside the list shows it');
+  assert.equal(find('.uplist::-webkit-scrollbar-thumb:active', 'background'), 'var(--text2)', 'dragging the thumb keeps it visible and brightens it');
+  assert.equal(find('.uplist.scroll-on::-webkit-scrollbar-thumb', 'background'), 'var(--b3)', 'the class the pointer and focus listeners set shows the thumb too');
+  assert.equal(find('.uplist::-webkit-scrollbar-thumb:hover', 'background'), 'var(--text2)');
+  const fallback = css['player.css'].slice(css['player.css'].indexOf('@supports not selector(::-webkit-scrollbar)'));
+  assert.match(fallback, /\.uplist\{scrollbar-width:thin;scrollbar-color:transparent transparent\}/);
+  assert.match(fallback, /\.uplist:hover,\.uplist:focus-within,\.uplist\.scroll-on,\.uplist:active\{scrollbar-color:var\(--b3\) transparent\}/);
 });
 
 test('the player bar gives way to narrow windows down to the window minimum', () => {
@@ -267,20 +312,26 @@ test('the playing indicator is the supplied now-playing mark, bounces only while
   assert.ok(mark, 'now-playing-mark.css is linked and shipped');
   const rawMark = readFileSync(join(ROOT, 'ui/styles/now-playing-mark.css'), 'utf8');
   assert.match(rawMark, /\/\* Banana now playing mark: Equalizer\. Generated from the design board's own numbers\. Do not hand edit\. \*\//);
-  assert.match(mark, /\.bn-np rect \{ animation: none; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--s \.b0 \{ animation: bn-eq-s0 1\.6s linear infinite; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--m \.b6 \{ animation: bn-eq-m6 1\.6s linear infinite; \}/);
-  assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing rect \{ animation: none !important; \}\n\}/);
+  assert.match(mark, /\.bn-np\.is-playing > svg \{ visibility: hidden; \}/);
+  assert.match(mark, /\.bn-np\.is-playing\.bn-np--s > \.bn-eq \.b0 \{ animation: bn-eq-s0a 1\.6s linear infinite; \}/);
+  assert.match(mark, /\.bn-np\.is-playing\.bn-np--m > \.bn-eq \.b6 > b \{ animation: bn-eq-m6b 1\.6s linear infinite; \}/);
+  assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing > \.bn-eq \{ display: none; \}\n  \.bn-np\.is-playing > svg \{ visibility: visible; \}\n\}/);
+  // The graphics card can move the bars by itself only while the keyframes touch nothing but transform.
+  const steps = rawMark.match(/^ +[\d.]+% \{.*\}$/gm);
+  assert.equal(steps.length, 12 * 2 * 25);
+  for (const step of steps) assert.match(step, /\{ transform: translateY\(-?[\d.]+%\); \}$/);
+  // The bars are spans too: a row rule that hides the number must not reach inside the mark.
+  assert.doesNotMatch(css['search.css'], /\.findNum span/);
   assert.match(css['tracks.css'], /\.bn-np\{overflow:visible\}/);
   assert.match(css['tracks.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
-  assert.match(css['tracks.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
+  assert.match(css['tracks.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:31px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
   assert.match(css['sonic-mode.css'], /\.bn-brand__mark \{ overflow: visible; \}/);
   assert.match(css['sidebar.css'], /:root\.light \.brand \.bn-np g\{fill:var\(--text\)\}/);
   assert.doesNotMatch(css['motion.css'], /\.bars|@keyframes wave/);
   assert.doesNotMatch(Object.values(css).join('\n'), /\.bars/);
   const html = readFileSync(join(ROOT, 'ui/index.html'), 'utf8');
   assert.match(html, /<link rel="stylesheet" href="\/styles\/now-playing-mark\.css">/);
-  assert.match(html, /class="bn-brand__mark bn-np bn-np--m brand-mark" width="34" height="22" viewBox="13 24 98 66"/);
+  assert.match(html, /class="bn-np bn-np--m brand-mark" aria-hidden="true"><svg class="bn-brand__mark bn-still" width="34" height="22" viewBox="13 24 98 66"/);
 });
 
 test('the player bar times sit at the ends of the seek bar, like the HANDOFF', () => {
@@ -299,7 +350,8 @@ test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () 
   assert.equal(find('.upside>.tm', 'grid-area'), '1/1');
   assert.equal(find('.upside>.tm', 'pointer-events'), 'none', 'duration text cannot intercept Remove');
   assert.equal(find('.upside>.upact', 'grid-area'), '1/1');
-  assert.equal(find('.uprow .autotag', 'opacity'), '0', 'queue labels stay hidden at rest');
+  assert.equal(find('.autospark', 'opacity'), null, 'the autoplay sparkle always shows');
+  assert.equal(find('.autospark', 'flex'), 'none', 'the artist is cut before the sparkle is');
   assert.equal(find('.uprow .upside>.upact:not(:disabled)', 'pointer-events', '@media (hover:none)'), 'auto');
   assert.equal(find('.upacts', 'flex'), null, 'the old own-line arrow strip is gone');
   assert.equal(find('.uplist', 'gap'), '8px');

@@ -6,6 +6,7 @@
 //! add-on source and id, and only the add-on can play it: without `play` it is left out, so nothing unplayable reaches
 //! the page.
 
+use crate::browse::{AddonCredit, spotify_id};
 use banana_core::{
     ids::{AddonTrackRef, TrackIdentity},
     soundcloud::Permalink,
@@ -36,6 +37,9 @@ pub struct AddonTrack {
     /// The track's cover. Only an address on a host the desktop allows for the source is ever fetched.
     #[serde(default)]
     pub artwork_url: Option<String>,
+    /// The credited artists, each with the reference that opens their page. Needs `artists` in [`crate::FEATURES`].
+    #[serde(default)]
+    pub artists: Vec<AddonCredit>,
 }
 
 fn text(value: &str) -> Option<PlainText> {
@@ -47,7 +51,10 @@ fn text(value: &str) -> Option<PlainText> {
     (!clean.as_str().is_empty()).then_some(clean)
 }
 
-fn track_id(value: &str) -> bool {
+fn track_id(source: &str, value: &str) -> bool {
+    if source == "spotify" {
+        return spotify_id(value, "track").is_some();
+    }
     (1..=MAX_ID_BYTES).contains(&value.len())
         && value
             .bytes()
@@ -58,7 +65,7 @@ fn track_id(value: &str) -> bool {
 /// of a source other than SoundCloud needs an add-on that `plays`. A track never gets a blank artist: credit is
 /// required.
 pub fn to_track_meta(source: &str, track: &AddonTrack, plays: bool) -> Option<TrackMeta> {
-    if !track_id(&track.id) {
+    if !track_id(source, &track.id) {
         return None;
     }
     let title = text(&track.title)?;

@@ -256,7 +256,7 @@ fn recent_tracks_parse_catalog_and_library_rows() {
         lib_song_item("i.upload", "Upload Only", None),
         json!({"id": "songs", "type": "songs", "attributes": {"name": "No Params", "artistName": "A"}}),
         json!({"id": "v", "type": "music-videos", "attributes": {"name": "Video"}}),
-        json!({"id": "bad", "type": "library-songs", "attributes": {"name": "Broken"}}),
+        json!({"id": "bad", "type": "library-songs", "attributes": {"name": "Broken", "artistName": 7}}),
     ];
     let next = "/v1/me/recent/played/tracks?types=songs,library-songs&offset=10&limit=10";
     let page = parse_recent_tracks(&browse_page(items, Some(next)), 10, 0, None).expect("parses");
@@ -377,4 +377,54 @@ fn heavy_rotation_and_recently_added_parse_mixed_pages() {
     .expect("parses");
     assert!(unknown.items.is_empty());
     assert_eq!(unknown.unsupported, 1);
+}
+
+#[test]
+fn only_a_personal_mix_keeps_its_description_as_plain_text() {
+    let mix = |id: &str, kind: &str, description: Value| {
+        json!({"id": id, "type": "playlists", "attributes": {
+            "name": "Mix", "playlistType": kind, "description": description}})
+    };
+    let page = browse_page(
+        vec![
+            mix(
+                "pl.1",
+                "personal-mix",
+                json!({"short": "A, <b>B</b>\nand C &amp; D&#39;s", "standard": "long"}),
+            ),
+            mix(
+                "pl.2",
+                "personal-mix",
+                json!({"standard": "Only <a href=\"x\">this</a>\u{202E}"}),
+            ),
+            mix(
+                "pl.3",
+                "editorial",
+                json!({"standard": "An editor wrote this"}),
+            ),
+            mix("pl.4", "personal-mix", json!("not an object")),
+            mix("pl.5", "personal-mix", json!({"short": "<br>"})),
+        ],
+        None,
+    );
+    let parsed = parse_heavy_rotation(&page, 8, 0, None).expect("parses");
+    let lines: Vec<Option<&str>> = parsed
+        .items
+        .iter()
+        .map(|item| match item {
+            BrowseItem::Playlist(p) => p.mix_line.as_ref().map(|line| line.as_str()),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            Some("A, B and C & D's"),
+            Some("Only this"),
+            None,
+            None,
+            None
+        ]
+    );
+    assert_eq!(parsed.malformed, 0);
 }

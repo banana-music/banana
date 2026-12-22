@@ -34,7 +34,8 @@ export const REASON_LINES = {
  signInCancelled: 'Sign in was cancelled',
  signInDenied: 'Apple didn\'t allow that sign in',
  signInUnsupported: 'This Apple Music player can\'t sign in',
- signInFailed: 'Sign in didn\'t work. Try again'
+ signInFailed: 'Sign in didn\'t work. Try again',
+ signOutFailed: 'Sign out didn\'t work. Try again'
 };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 export const reasonLine = r => own(REASON_LINES, r) ? REASON_LINES[r] : '';
@@ -169,8 +170,8 @@ export const ERROR_TOASTS = {
 };
 
 /* Local-only controls: Apple Music plays through its own player, so these settings do not apply to its songs.
-   The equalizer, normalization and crossfade are not listed: logic/sound.js locks them for Apple Music and SoundCloud with their own sentence. */
-export const LOCAL_ONLY_KEYS = ['gapless', 'outputDevice', 'exclusive', 'sampleRate', 'bitDepth', 'resampler'];
+   The equalizer is not listed: logic/sound.js locks it with its own sentence. Normalization, crossfade and gapless stay open there. */
+export const LOCAL_ONLY_KEYS = ['outputDevice', 'exclusive', 'sampleRate', 'bitDepth', 'resampler'];
 export const APPLE_LOCK_NOTE = 'Not used for Apple Music.';
 
 /* The Settings card for one status: the line, an optional calm note, and at most two buttons.
