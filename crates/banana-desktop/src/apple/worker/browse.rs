@@ -58,6 +58,7 @@ impl<P: HelperPort> Worker<P> {
         self.browse.targets.clear();
         self.browse.editable.clear();
         self.browse.deletable.clear();
+        self.browse.edits.clear();
         self.browse.active_ids.clear();
         self.browse.total_bytes = 0;
         jobs

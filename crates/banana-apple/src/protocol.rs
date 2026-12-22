@@ -323,6 +323,8 @@ pub const MAX_WRITE_ITEMS: usize = 100;
 pub const MAX_PLAYLIST_NAME: usize = 100;
 /// The longest description that goes back to Apple with a new name, in characters.
 pub const MAX_PLAYLIST_DESCRIPTION: usize = 4000;
+/// The longest playlist whose order can change, in entries. The whole list goes in one command.
+pub const MAX_PLAYLIST_ORDER: usize = 500;
 
 fn write_ids(ids: &[String], min: usize) -> bool {
     (min..=MAX_WRITE_ITEMS).contains(&ids.len()) && ids.iter().all(|id| is_catalog_song_id(id))
@@ -420,6 +422,13 @@ pub enum Command {
     /// Delete a library playlist for good.
     PlaylistDelete {
         id: String,
+    },
+    /// Replace what a library playlist holds with this whole list, which is the same entries in another order. `videos` are the
+    /// places of the music videos in it, in rising order.
+    PlaylistReorder {
+        id: String,
+        entries: Vec<String>,
+        videos: Vec<usize>,
     },
     /// Save catalog songs or albums to the listener's library.
     LibraryAdd {
@@ -588,6 +597,7 @@ impl Command {
             Self::PlaylistRemoveSong { .. } => "playlistRemoveSong",
             Self::PlaylistRename { .. } => "playlistRename",
             Self::PlaylistDelete { .. } => "playlistDelete",
+            Self::PlaylistReorder { .. } => "playlistReorder",
             Self::LibraryAdd { .. } => "libraryAdd",
             Self::RetryCdm => "retryCdm",
         }
@@ -653,6 +663,17 @@ impl Command {
                     && description.as_deref().is_none_or(is_playlist_description)
             }
             Self::PlaylistDelete { id } => is_apple_resource_id(id),
+            Self::PlaylistReorder {
+                id,
+                entries,
+                videos,
+            } => {
+                is_apple_resource_id(id)
+                    && (2..=MAX_PLAYLIST_ORDER).contains(&entries.len())
+                    && entries.iter().all(|entry| is_apple_resource_id(entry))
+                    && videos.iter().all(|at| *at < entries.len())
+                    && videos.is_sorted_by(|a, b| a < b)
+            }
             Self::LibraryAdd { ids, .. } => write_ids(ids, 1),
             Self::Authorize
             | Self::SignOut
@@ -796,6 +817,19 @@ impl Command {
             Self::PlaylistDelete { id } => {
                 out.extend_from_slice(b"{\"id\":");
                 serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::PlaylistReorder {
+                id,
+                entries,
+                videos,
+            } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"entries\":");
+                serde_json::to_writer(&mut *out, entries).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"videos\":");
+                serde_json::to_writer(&mut *out, videos).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::LibraryAdd { kind, ids } => {
@@ -1592,6 +1626,44 @@ mod browse_protocol_tests {
                 bad.op()
             );
         }
+    }
+
+    #[test]
+    fn a_new_order_is_a_bounded_list_that_says_which_entries_are_videos() {
+        let order = |id: &str, entries: &[&str], videos: &[usize]| Command::PlaylistReorder {
+            id: id.into(),
+            entries: entries.iter().map(|id| (*id).to_owned()).collect(),
+            videos: videos.to_vec(),
+        };
+        let good = order("p.a", &["i.2", "i.v", "i.1"], &[1]);
+        assert!(!good.needs_cdm() && !good.is_serial());
+        let line = good.encode(7).expect("valid");
+        assert!(std::str::from_utf8(line.as_bytes()).expect("utf8").ends_with(
+            "\"op\":\"playlistReorder\",\"payload\":{\"id\":\"p.a\",\"entries\":[\"i.2\",\"i.v\",\"i.1\"],\"videos\":[1]}}\n"
+        ));
+        let id = "i.123456789012345678";
+        assert!(
+            order("p.a", &[id; MAX_PLAYLIST_ORDER], &[])
+                .encode(1)
+                .is_ok()
+        );
+        for bad in [
+            order("..", &["i.1", "i.2"], &[]),
+            order("p.a", &[], &[]),
+            order("p.a", &["i.1"], &[]),
+            order("p.a", &["i.1", "i.2,i.3"], &[]),
+            order("p.a", &["i.1", "i.2"], &[2]),
+            order("p.a", &["i.1", "i.2"], &[1, 0]),
+            order("p.a", &["i.1", "i.2"], &[1, 1]),
+            order("p.a", &[id; MAX_PLAYLIST_ORDER + 1], &[]),
+        ] {
+            assert!(matches!(bad.encode(1), Err(ProtocolError::InvalidCommand)));
+        }
+        let long = "i".repeat(100);
+        assert!(matches!(
+            order("p.a", &[long.as_str(); MAX_PLAYLIST_ORDER], &[]).encode(1),
+            Err(ProtocolError::CommandTooLarge)
+        ));
     }
 
     #[test]

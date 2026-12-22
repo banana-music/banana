@@ -295,6 +295,19 @@
     if (!onlyKeys(p, ['id']) || !browseIdValid(p.id)) return null;
     return { method: 'DELETE', path: '/v1/me/library/playlists/' + p.id, params: {} };
   }
+  // Apple replaces what the playlist holds with this list. The host has just read all of it and only moved an entry.
+  function playlistReorderCall(p) {
+    if (!onlyKeys(p, ['id', 'entries', 'videos']) || !browseIdValid(p.id)) return null;
+    if (!Array.isArray(p.entries) || p.entries.length < 2 || p.entries.length > 500 || !p.entries.every(browseIdValid)) return null;
+    var inOrder = Array.isArray(p.videos) && p.videos.every(function (at, i) {
+      return Number.isInteger(at) && at >= 0 && at < p.entries.length && (i === 0 || at > p.videos[i - 1]);
+    });
+    if (!inOrder) return null;
+    var data = p.entries.map(function (id, at) {
+      return { id: id, type: p.videos.indexOf(at) === -1 ? 'library-songs' : 'library-music-videos' };
+    });
+    return { method: 'PUT', path: '/v1/me/library/playlists/' + p.id + '/tracks', params: {}, body: { data: data } };
+  }
   function libraryAddCall(p) {
     if (!onlyKeys(p, ['type', 'ids']) || LIBRARY_TYPES.indexOf(p.type) === -1 || !writeIdsValid(p.ids, 1)) return null;
     var params = {};
@@ -310,6 +323,7 @@
     playlistRemoveSong: playlistRemoveSongCall,
     playlistRename: playlistRenameCall,
     playlistDelete: playlistDeleteCall,
+    playlistReorder: playlistReorderCall,
     libraryAdd: libraryAddCall,
   };
 
@@ -671,6 +685,7 @@
           case 'playlistRemoveSong':
           case 'playlistRename':
           case 'playlistDelete':
+          case 'playlistReorder':
           case 'libraryAdd': {
             if (!needMusic(id)) return;
             var write = WRITES[cmd.op](p);

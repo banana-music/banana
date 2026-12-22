@@ -173,6 +173,7 @@ const LIBRARY_TYPES = ['songs', 'albums'];
 const MAX_WRITE_ITEMS = 100;
 const MAX_PLAYLIST_NAME = 100;
 const MAX_PLAYLIST_DESCRIPTION = 4000;
+const MAX_PLAYLIST_ORDER = 500;
 
 function favoriteItem(p) {
   exactKeys(p, ['type', 'id']);
@@ -307,6 +308,14 @@ const COMMAND_VALIDATORS = {
   playlistDelete(p) {
     exactKeys(p, ['id']);
     return { id: browseId(p.id) };
+  },
+  // The whole playlist in its new order. `videos` are the places of the music videos in it, in rising order.
+  playlistReorder(p) {
+    exactKeys(p, ['id', 'entries', 'videos']);
+    if (!Array.isArray(p.entries) || p.entries.length < 2 || p.entries.length > MAX_PLAYLIST_ORDER) bad();
+    if (!Array.isArray(p.videos) || p.videos.length > p.entries.length) bad();
+    const videos = p.videos.map((at, i) => inRangeInt(at, i ? p.videos[i - 1] + 1 : 0, p.entries.length - 1));
+    return { id: browseId(p.id), entries: p.entries.map(browseId), videos };
   },
   libraryAdd(p) {
     exactKeys(p, ['type', 'ids']);

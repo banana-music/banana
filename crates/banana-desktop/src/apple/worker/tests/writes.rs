@@ -535,3 +535,226 @@ fn a_rename_waiting_for_its_reading_dies_with_its_account() {
     assert!(told(&out).is_empty(), "the host ended the request itself");
     assert!(sent(&rig).is_empty());
 }
+
+/// A playlist of these library ids, opened, with the row keys of what the page shows.
+fn ordered(ids: &[&str]) -> (Rig, AppleBrowseCard, Vec<String>) {
+    let songs: Vec<String> = (0..ids.len()).map(|n| format!("{}", 7000 + n)).collect();
+    let songs: Vec<&str> = songs.iter().map(String::as_str).collect();
+    let mut rig = signed_in(Duration::from_millis(400), &songs);
+    rig.link.0.lock().unwrap().mine_ids = names(ids);
+    let mine = card(&mut rig, 201, "Mine");
+    let keys = rows(&mut rig, 203, &mine);
+    (rig, mine, keys)
+}
+
+fn put(card: &AppleBrowseCard, row: &str, after: Option<&str>) -> Ask {
+    Ask::ReorderPlaylist {
+        playlist: card.reference.clone(),
+        row: row.to_owned(),
+        after: after.map(str::to_owned),
+    }
+}
+
+fn orders(rig: &Rig) -> Vec<Vec<String>> {
+    sent(rig)
+        .into_iter()
+        .filter(|(kind, _, _)| *kind == "order")
+        .map(|(_, _, line)| line)
+        .collect()
+}
+
+#[test]
+fn a_new_order_sends_back_everything_the_playlist_holds() {
+    // The page shows a, b, c and d. The videos between them stay where they are.
+    let list = ["i.a", "i.v1", "i.b", "i.c", "i.v2", "i.d"];
+    for (row, after, expected, videos) in [
+        (
+            3,
+            None,
+            ["i.d", "i.a", "i.v1", "i.b", "i.c", "i.v2"],
+            "[2, 5]",
+        ),
+        (
+            0,
+            Some(3),
+            ["i.v1", "i.b", "i.c", "i.v2", "i.d", "i.a"],
+            "[0, 3]",
+        ),
+        (
+            0,
+            Some(1),
+            ["i.v1", "i.b", "i.a", "i.c", "i.v2", "i.d"],
+            "[0, 4]",
+        ),
+        (
+            2,
+            Some(0),
+            ["i.a", "i.c", "i.v1", "i.b", "i.v2", "i.d"],
+            "[2, 4]",
+        ),
+    ] {
+        let (mut rig, mine, keys) = ordered(&list);
+        assert_eq!(keys.len(), 4);
+        let write = put(&mine, &keys[row], after.map(|at: usize| keys[at].as_str()));
+        assert_eq!(told(&ask(&mut rig, 7, write)), [(7, Told::Moved)]);
+        rig.drain(Duration::from_millis(60));
+        let mut line = names(&expected);
+        line.push(format!("videos {videos}"));
+        assert_eq!(orders(&rig), [line]);
+    }
+}
+
+/// The page loads 25 rows at a time. The rest of the list comes from Apple and goes back behind them, and a song that stands in
+/// it twice moves by its row.
+#[test]
+fn a_partly_loaded_playlist_keeps_its_unloaded_end() {
+    let ids: Vec<String> = (0..230).map(|n| format!("i.n{}", n % 200)).collect();
+    let list: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (mut rig, mine, keys) = ordered(&list);
+    assert_eq!(keys.len(), 25);
+    let out = ask(&mut rig, 7, put(&mine, &keys[0], Some(&keys[24])));
+    assert_eq!(told(&out), [(7, Told::Moved)]);
+    let mut expected = ids.clone();
+    let moved = expected.remove(0);
+    expected.insert(24, moved);
+    expected.push("videos []".into());
+    assert_eq!(orders(&rig), [expected]);
+}
+
+/// Anything the page does not show the way Apple has it stops the change before it is sent.
+#[test]
+fn a_playlist_that_changed_elsewhere_is_never_overwritten() {
+    for now in [
+        &["i.b", "i.a", "i.c"][..],
+        &["i.a", "i.c"],
+        &["i.x", "i.a", "i.b", "i.c"],
+        &["i.a", "i.b", "i.x", "i.c"],
+        &["i.a", "i.b", "i.v1", "i.c"],
+        &[],
+    ] {
+        let (mut rig, mine, keys) = ordered(&["i.a", "i.b", "i.c"]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.mine = now.iter().map(|_| "7000".to_owned()).collect();
+            a.mine_ids = names(now);
+        }
+        let out = ask(&mut rig, 7, put(&mine, &keys[0], Some(&keys[2])));
+        assert_eq!(told(&out), [(7, Told::NotListed)], "{now:?}");
+        assert!(sent(&rig).is_empty(), "{now:?}");
+    }
+    // What was added behind the shown rows stays there.
+    let (mut rig, mine, keys) = ordered(&["i.a", "i.b"]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.mine.push("7002".into());
+        a.mine_ids.push("i.x".into());
+    }
+    let out = ask(&mut rig, 7, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(7, Told::Moved)]);
+    assert_eq!(orders(&rig), [names(&["i.b", "i.a", "i.x", "videos []"])]);
+}
+
+#[test]
+fn a_new_order_needs_an_editable_playlist_its_own_rows_and_a_list_read_whole() {
+    let (mut rig, mine, keys) = ordered(&["i.a", "i.b"]);
+    let shared = card(&mut rig, 204, "Shared");
+    for (request, write, result) in [
+        (5, put(&shared, &keys[0], None), Told::Refused),
+        (6, put(&mine, "w999-1-0", None), Told::NotListed),
+        (7, put(&mine, &keys[1], Some("w999-1-0")), Told::NotListed),
+    ] {
+        assert_eq!(told(&ask(&mut rig, request, write)), [(request, result)]);
+    }
+    for (reply, result) in [
+        (BrowseReply::Status(403), Told::Refused),
+        (BrowseReply::Status(500), Told::AppleBusy),
+        (BrowseReply::Status(429), Told::AppleBusy),
+        (BrowseReply::Malformed, Told::CannotReorder),
+        (BrowseReply::TooLarge, Told::CannotReorder),
+    ] {
+        rig.link.0.lock().unwrap().browse_replies.push_back(reply);
+        let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(8, result)]);
+    }
+    assert!(sent(&rig).is_empty());
+    for count in [100, 501] {
+        // 100 with no total could be a first page whose link is missing.
+        let ids: Vec<String> = (0..count).map(|n| format!("i.n{n}")).collect();
+        let list: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let (mut rig, mine, keys) = ordered(&list);
+        let out = ask(&mut rig, 7, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(7, Told::CannotReorder)], "{count}");
+        assert!(sent(&rig).is_empty(), "{count}");
+    }
+}
+
+/// Two moves in a row: the second one fits the order the first one made, and an old answer from Apple is not taken for a change
+/// made elsewhere.
+#[test]
+fn a_second_move_builds_on_the_first_even_when_apple_answers_late() {
+    let (mut rig, mine, keys) = ordered(&["i.a", "i.b", "i.c"]);
+    let out = ask(&mut rig, 7, put(&mine, &keys[2], None));
+    assert_eq!(told(&out), [(7, Told::Moved)]);
+    rig.link.0.lock().unwrap().mine_lag = Some((1, names(&["i.a", "i.b", "i.c"])));
+    let out = ask(&mut rig, 8, put(&mine, &keys[1], Some(&keys[2])));
+    assert_eq!(told(&out), [(8, Told::Moved)]);
+    assert_eq!(
+        orders(&rig)[1..],
+        [names(&["i.c", "i.b", "i.a", "videos []"])]
+    );
+}
+
+/// Songs Banana has just added must be in what Apple returns before the list goes back, or they would be lost.
+#[test]
+fn an_addition_apple_does_not_show_yet_stops_a_new_order() {
+    let (mut rig, mine, keys) = ordered(&["i.a", "i.b"]);
+    assert_eq!(
+        told(&ask(&mut rig, 7, add(&mine, &["9100"]))),
+        [(7, Told::Added)]
+    );
+    let out = ask(&mut rig, 8, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(8, Told::NotListed)]);
+    assert!(orders(&rig).is_empty());
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.mine.push("9100".into());
+        a.mine_ids.push("i.new".into());
+    }
+    let out = ask(&mut rig, 9, put(&mine, &keys[1], None));
+    assert_eq!(told(&out), [(9, Told::Moved)]);
+    assert_eq!(orders(&rig), [names(&["i.b", "i.a", "i.new", "videos []"])]);
+}
+
+#[test]
+fn an_unclear_answer_to_a_new_order_is_told_and_nothing_is_sent_again() {
+    for (reply, result) in [(Some(500), Told::Unconfirmed), (Some(403), Told::Refused)] {
+        let (mut rig, mine, keys) = ordered(&["i.a", "i.b"]);
+        rig.link.0.lock().unwrap().write_replies.push_back(reply);
+        let out = ask(&mut rig, 7, put(&mine, &keys[1], None));
+        assert_eq!(told(&out), [(7, result)]);
+        rig.drain(Duration::from_millis(60));
+        assert_eq!(orders(&rig).len(), 1);
+    }
+}
+
+/// The sign-in goes while the playlist is read: its order is never sent, not even after the next sign-in.
+#[test]
+fn a_new_order_waiting_for_its_reading_dies_with_its_account() {
+    let (mut rig, mine, keys) = ordered(&["i.a", "i.b"]);
+    rig.link.0.lock().unwrap().browse_hold = true;
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::LibraryWrite {
+        request: 7,
+        write: put(&mine, &keys[1], None),
+    }]));
+    rig.send(auth(AuthState::SignedOut));
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.browse_hold = false;
+        let held = std::mem::take(&mut a.browse_held);
+        a.inbox.extend(held);
+    }
+    rig.send(auth(AuthState::SignedIn));
+    let out = rig.drain(Duration::from_millis(500));
+    assert!(told(&out).is_empty(), "the host ended the request itself");
+    assert!(sent(&rig).is_empty());
+}

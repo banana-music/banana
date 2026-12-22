@@ -23,6 +23,7 @@ test('every START-HERE command parses with a valid payload', () => {
     playlistRemoveSong: { id: 'p.abc123', song: 'i.AbC123' },
     playlistRename: { id: 'p.abc123', name: 'Road trip', description: 'Two\nlines', isPublic: false },
     playlistDelete: { id: 'p.abc123' },
+    playlistReorder: { id: 'p.abc123', entries: ['i.AbC123', 'i.v'], videos: [1] },
     libraryAdd: { type: 'albums', ids: ['1440857780'] },
   };
   assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
@@ -121,6 +122,17 @@ test('the playlist edits take only their own checked fields', () => {
   assert.equal(ok('playlistDelete', { id: 'p.a', name: 'A' }), false);
   assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1,i.2' }), false);
   assert.equal(ok('playlistRemoveSong', { id: 'p.a', song: 'i.1', mode: 'first' }), false);
+});
+
+test('a new playlist order is a whole, bounded list', () => {
+  const ok = (more) => P.parseCommand(cmd('playlistReorder', { id: 'p.a', entries: ['i.1', 'i.2', 'i.3'], videos: [], ...more })).ok;
+  assert.equal(ok({}), true);
+  assert.equal(ok({ videos: [0, 2] }), true);
+  assert.equal(ok({ entries: Array(500).fill('i.123456789012345678') }), true);
+  for (const bad of [
+    { id: '..' }, { id: 'p.a/tracks' }, { entries: [] }, { entries: ['i.1'] }, { entries: 'i.1' }, { entries: ['i.1', '../x'] }, { entries: ['i.1', 7] },
+    { entries: Array(501).fill('i.1') }, { videos: [3] }, { videos: [-1] }, { videos: [1, 1] }, { videos: [2, 0] }, { videos: ['1'] }, { videos: [0.5] }, { videos: null }, { mode: 'all' },
+  ]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
 });
 
 for (const op of ['favoriteAdd', 'favoriteRemove']) test(op + ' takes one catalog id of a listed type and nothing else', () => {

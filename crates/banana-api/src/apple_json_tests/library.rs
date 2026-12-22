@@ -193,6 +193,49 @@ fn playlist_details_keep_the_text_as_it_is_and_refuse_what_they_cannot_read() {
     assert!(parse_library_playlist_details(&json!({"data": []}), "p.1").is_err());
 }
 
+/// What is read here goes back to Apple as the whole playlist, so nothing may be missing without an error.
+#[test]
+fn a_playlist_order_is_whole_or_an_error() {
+    let song = |id: &str| json!({"id": id, "type": "library-songs", "attributes": {"playParams": {"catalogId": "9001"}}});
+    let video = json!({"id": "i.v", "type": "library-music-videos"});
+    let read = |value: Value| parse_library_playlist_order(&value, "p.1", 2, 0);
+    let next = |offset: u32| format!("/v1/me/library/playlists/p.1/tracks?offset={offset}&limit=2");
+    let page = read(json!({"data": [song("i.1"), video]  , "next": next(2), "meta": {"total": 5}}))
+        .expect("parses");
+    assert!(page.more);
+    assert_eq!(page.total, Some(5));
+    let kept: Vec<_> = page
+        .entries
+        .iter()
+        .map(|e| (e.library_id.as_str(), e.video, e.catalog.is_some()))
+        .collect();
+    assert_eq!(kept, [("i.1", false, true), ("i.v", true, false)]);
+    assert!(!read(json!({"data": [song("i.1")]})).expect("the end").more);
+    let two = [song("i.1"), song("i.2")];
+    assert!(
+        !read(json!({"data": two, "meta": {"total": 2}}))
+            .expect("the end")
+            .more
+    );
+    assert!(read(json!({"data": []})).expect("empty").entries.is_empty());
+    for bad in [
+        json!({"data": two}),
+        json!({"data": [song("i.1")], "meta": {"total": 2}}),
+        json!({"data": two, "next": next(3)}),
+        json!({"data": two, "next": next(1)}),
+        json!({"data": two, "next": "/v1/me/library/playlists/p.2/tracks?offset=2&limit=2"}),
+        json!({"data": two, "next": 7}),
+        json!({"data": [], "next": next(0)}),
+        json!({"data": [song("i.1"), {"id": "i.2", "type": "library-episodes"}]}),
+        json!({"data": [song("i.1"), {"type": "library-songs"}]}),
+        json!({"data": [song("i/1")]}),
+        json!({"data": [5]}),
+        json!({}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn can_delete_is_known_only_from_a_boolean() {
     let of = |flag: Value| {

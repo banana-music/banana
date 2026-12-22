@@ -81,6 +81,7 @@ mod mix;
 mod motion;
 mod page_art;
 mod playlist_counts;
+mod playlist_order;
 mod queue_art;
 mod settle;
 mod storefront;
@@ -89,7 +90,7 @@ mod writes;
 pub(crate) use self::art::ArtPipe;
 use self::{
     art::*, artist::*, artist_play::*, browse_state::*, mix::*, page_art::*, playlist_counts::*,
-    queue_art::*, settle::*, storefront::*, writes::*,
+    playlist_order::*, queue_art::*, settle::*, storefront::*, writes::*,
 };
 
 /// How often the worker looks at its waiting catalog requests and the engine's scrub timer.

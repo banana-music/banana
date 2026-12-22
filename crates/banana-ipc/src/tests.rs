@@ -1717,6 +1717,8 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "removeFromPlaylist", "playlist": playlist, "row": "w1-2-3"}),
         json!({"action": "renamePlaylist", "playlist": playlist, "name": "Früh"}),
         json!({"action": "deletePlaylist", "playlist": playlist}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "w1-2-0"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": null}),
     ] {
         assert!(
             matches!(
@@ -1763,6 +1765,13 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         json!({"action": "deletePlaylist", "playlist": album}),
         json!({"action": "deletePlaylist", "playlist": "p.abc"}),
         json!({"action": "deletePlaylist"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "after": "w1-2-0"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "w1-2-3"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": "i.1/x"}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "../1", "after": null}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": 0}),
+        json!({"action": "reorderPlaylist", "playlist": playlist, "row": "w1-2-3", "after": null, "entries": ["i.1"]}),
+        json!({"action": "reorderPlaylist", "playlist": album, "row": "w1-2-3", "after": null}),
     ] {
         assert!(write(payload.clone()).is_err(), "{payload}");
     }
@@ -2028,6 +2037,8 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleFavoriteResult::Added, "added"),
         (AppleFavoriteResult::Removed, "removed"),
         (AppleFavoriteResult::Renamed, "renamed"),
+        (AppleFavoriteResult::Moved, "moved"),
+        (AppleFavoriteResult::CannotReorder, "cannotReorder"),
         (AppleFavoriteResult::Refused, "refused"),
         (AppleFavoriteResult::AppleBusy, "appleBusy"),
         (AppleFavoriteResult::AppleUnavailable, "appleUnavailable"),

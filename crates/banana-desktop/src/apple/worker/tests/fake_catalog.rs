@@ -63,7 +63,7 @@ fn lib_song(id: &str, name: &str, catalog_id: Option<&str>) -> Value {
 }
 
 /// One page of the `p.mine` playlist. An empty id stands for a song that is only in the library.
-fn mine_page(ids: &[String], limit: u8, offset: u32) -> Value {
+fn mine_page(ids: &[String], library: &[String], limit: u8, offset: u32) -> Value {
     let end = offset as usize + usize::from(limit);
     let data: Vec<_> = ids
         .iter()
@@ -72,7 +72,14 @@ fn mine_page(ids: &[String], limit: u8, offset: u32) -> Value {
         .take(usize::from(limit))
         .map(|(at, id)| {
             let catalog = (!id.is_empty()).then_some(id.as_str());
-            lib_song(&format!("i.m{at}"), "Mine", catalog)
+            let id = library
+                .get(at)
+                .cloned()
+                .unwrap_or_else(|| format!("i.m{at}"));
+            if id.starts_with("i.v") {
+                return json!({"id": id, "type": "library-music-videos", "attributes": {"name": "Video"}});
+            }
+            lib_song(&id, "Mine", catalog)
         })
         .collect();
     let mut page = json!({"data": data});
@@ -409,7 +416,14 @@ impl HelperLink for Link {
                         if let BrowseRequest::LibraryPlaylistTracks { id, page } = request
                             && id == "p.mine"
                         {
-                            data = mine_page(&a.mine, page.limit, page.offset);
+                            let mut library = a.mine_ids.clone();
+                            if let Some((reads, old)) = &mut a.mine_lag
+                                && *reads > 0
+                            {
+                                *reads -= 1;
+                                library = old.clone();
+                            }
+                            data = mine_page(&a.mine, &library, page.limit, page.offset);
                         }
                         if !a.mine.is_empty()
                             && matches!(request, BrowseRequest::LibraryPlaylists(page) if page.offset == 0)
@@ -470,8 +484,9 @@ impl HelperLink for Link {
             | Command::PlaylistRemoveSong { .. }
             | Command::PlaylistRename { .. }
             | Command::PlaylistDelete { .. }
+            | Command::PlaylistReorder { .. }
             | Command::LibraryAdd { .. } => {
-                a.writes_sent.push(match command {
+                let line = match command {
                     Command::FavoriteAdd { kind, id } => {
                         ("favorite", format!("{kind:?}"), vec![id.clone()])
                     }
@@ -496,9 +511,20 @@ impl HelperLink for Link {
                         vec![name.clone(), format!("{description:?} {is_public:?}")],
                     ),
                     Command::PlaylistDelete { id } => ("delete", id.clone(), Vec::new()),
+                    Command::PlaylistReorder {
+                        id,
+                        entries,
+                        videos,
+                    } => {
+                        a.mine_ids = entries.clone();
+                        let mut line = entries.clone();
+                        line.push(format!("videos {videos:?}"));
+                        ("order", id.clone(), line)
+                    }
                     Command::LibraryAdd { kind, ids } => ("save", format!("{kind:?}"), ids.clone()),
                     _ => unreachable!(),
-                });
+                };
+                a.writes_sent.push(line);
                 let status = a.write_replies.pop_front().flatten();
                 if !a.write_silent {
                     a.inbox.push_back(answer(id, status, json!({})));

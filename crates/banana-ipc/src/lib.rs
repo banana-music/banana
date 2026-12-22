@@ -1126,6 +1126,13 @@ pub enum AppleLibraryWrite {
     DeletePlaylist {
         playlist: ResourceRef,
     },
+    /// One row of the playlist's own page goes right behind another one, or to the start of the playlist without `after`. Both are
+    /// occurrence keys, as in `RemoveFromPlaylist`.
+    ReorderPlaylist {
+        playlist: ResourceRef,
+        row: String,
+        after: Option<String>,
+    },
 }
 
 /// The name of a playlist is the listener's own text, so it is left out.
@@ -1144,6 +1151,7 @@ impl fmt::Debug for AppleLibraryWrite {
             Self::RemoveFromPlaylist { .. } => ("RemoveFromPlaylist", 1),
             Self::RenamePlaylist { .. } => ("RenamePlaylist", 0),
             Self::DeletePlaylist { .. } => ("DeletePlaylist", 0),
+            Self::ReorderPlaylist { .. } => ("ReorderPlaylist", 1),
         };
         f.debug_struct("AppleLibraryWrite")
             .field("action", &action)
@@ -1166,7 +1174,8 @@ impl AppleLibraryWrite {
             | Self::UnfavoriteArtist { .. }
             | Self::RemoveFromPlaylist { .. }
             | Self::RenamePlaylist { .. }
-            | Self::DeletePlaylist { .. } => &[],
+            | Self::DeletePlaylist { .. }
+            | Self::ReorderPlaylist { .. } => &[],
         }
     }
 
@@ -1184,8 +1193,17 @@ impl AppleLibraryWrite {
         {
             return Err(IpcError::Schema);
         }
+        if let Self::ReorderPlaylist { row, after, .. } = self
+            && (!is_handle_text(row)
+                || after
+                    .as_ref()
+                    .is_some_and(|after| after == row || !is_handle_text(after)))
+        {
+            return Err(IpcError::Schema);
+        }
         let (reference, fewest) = match self {
             Self::RemoveFromPlaylist { playlist, .. }
+            | Self::ReorderPlaylist { playlist, .. }
             | Self::RenamePlaylist { playlist, .. }
             | Self::DeletePlaylist { playlist } => (
                 Some((
@@ -1593,6 +1611,10 @@ pub enum AppleFavoriteResult {
     Removed,
     /// A playlist has its new name.
     Renamed,
+    /// A playlist has its new order.
+    Moved,
+    /// Not sent: the playlist is too long to send back whole, or Apple's list of it could not be read whole.
+    CannotReorder,
     /// Apple answered that it did not do it.
     Refused,
     /// Not done: Apple is limiting requests, or too many changes are waiting. The listener may try again.

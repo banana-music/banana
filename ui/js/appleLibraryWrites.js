@@ -53,7 +53,7 @@ const SHARED_LINES = {
 const ACCOUNT_CHANGED = 'Nothing was sent, because the connection to Apple Music changed.';
 
 /* `all` gives `done` every result, also the ones that have a shared line. */
-function ask(payload, done, {all = false} = {}) {
+export function ask(payload, done, {all = false} = {}) {
  let id = null;
  try { id = appleLibraryOn() ? send(WIRE.in.libraryWrite, payload) : null; } catch { id = null; }
  if (!Number.isSafeInteger(id) || id < 0) { toast(SHARED_LINES.appleUnavailable); return false; }
@@ -79,7 +79,7 @@ export function resetWrites() {
 
 /* Reads lists the page already shows again, once Apple has had a moment. A list that is just loading another page waits its
    turn, a few times at most. */
-function rereadLater(find, tries = 5) {
+export function rereadLater(find, tries = 5) {
  const gen = AB.gen;
  setTimeout(() => {
   if (AB.gen !== gen || !appleConnected()) return;
@@ -220,10 +220,10 @@ function tryAgain(text, current, run) {
 }
 
 /* ---------- Editing a playlist ----------
-   Apple documents none of these three requests; its own web player sends them. None has Undo: Apple puts a song back only at
+   The order of a playlist is in appleReorder.js. Apple documents none of these three requests; its own web player sends them. None has Undo: Apple puts a song back only at
    the end, and a deleted playlist does not come back. After an unclear answer the lists are read again and nothing is sent a
    second time. */
-const liveCard = ref => {
+export const liveCard = ref => {
  const e = appleLibraryOn() && ref ? colOf(SIDEBAR_VIEW) : null;
  return e ? sideItems(e).find(it => it.kind === 'card' && sameRef(it.ref, ref)) || null : null;
 };

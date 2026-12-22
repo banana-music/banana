@@ -190,6 +190,10 @@ struct Answers {
     details: (Option<u16>, Value),
     /// The catalog ids a read of the `p.mine` playlist returns, in order.
     mine: Vec<String>,
+    /// The library ids of its entries, in order. Empty: `i.m0`, `i.m1` and so on. An id that starts with `i.v` is a video.
+    mine_ids: Vec<String>,
+    /// How many further reads of `p.mine` still answer with the list it had before the last change.
+    mine_lag: Option<(u32, Vec<String>)>,
 }
 
 /// Artwork of the songs a search returns.

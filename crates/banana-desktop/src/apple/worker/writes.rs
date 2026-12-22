@@ -1,5 +1,5 @@
-//! The changes in the listener's Apple Music account: likes, other favorites, songs into and out of a playlist, new, renamed
-//! and deleted playlists, and saved songs and albums.
+//! The changes in the listener's Apple Music account: likes, other favorites, songs into and out of a playlist, new, renamed,
+//! reordered and deleted playlists, and saved songs and albums.
 //!
 //! One is sent at a time, in the order of the clicks, and each once. Nothing else in the worker sends any. When Apple's answer
 //! does not come, or says nothing certain, a like, an unlike and an addition to a playlist are looked up once; the page is
@@ -42,6 +42,12 @@ pub(super) enum Write {
         name: String,
     },
     DeletePlaylist(LibraryId),
+    /// One row right behind another, or to the start. Read first, then sent: see [`OrderRead`].
+    Reorder {
+        playlist: LibraryId,
+        row: String,
+        after: Option<String>,
+    },
 }
 
 /// A change that has not been sent: its request id and when it was clicked.
@@ -61,6 +67,8 @@ pub(super) enum WriteCheck {
         name: String,
         pending: Pending<LibraryPlaylistDetails>,
     },
+    /// Everything a playlist holds, read before its new order is sent. Nothing has been sent yet.
+    BeforeReorder(OrderRead),
 }
 
 /// Reads a playlist to its end, to see whether the songs sent stand there.
@@ -106,6 +114,17 @@ impl<P: HelperPort> Worker<P> {
             AppleLibraryWrite::DeletePlaylist { playlist } => self
                 .own_playlist(&playlist, &self.browse.deletable)
                 .map(Write::DeletePlaylist),
+            AppleLibraryWrite::ReorderPlaylist {
+                playlist,
+                row,
+                after,
+            } => self
+                .own_playlist(&playlist, &self.browse.editable)
+                .map(|playlist| Write::Reorder {
+                    playlist,
+                    row,
+                    after,
+                }),
             AppleLibraryWrite::NewPlaylist { name, .. } => Ok(Write::NewPlaylist { name, songs }),
             AppleLibraryWrite::SaveSongs { .. } => Ok(Write::Save(LibraryKind::Songs, songs)),
             AppleLibraryWrite::SaveAlbum { album } => match self.write_target(&album) {
@@ -237,6 +256,7 @@ impl<P: HelperPort> Worker<P> {
                             | Write::RemoveSong { .. }
                             | Write::Rename { .. }
                             | Write::DeletePlaylist(_)
+                            | Write::Reorder { .. }
                     ))
             });
             let Some(at) = next else { return };
@@ -257,6 +277,18 @@ impl<P: HelperPort> Worker<P> {
                 self.writes.remove(at);
                 continue;
             }
+            if let Write::Reorder {
+                playlist,
+                row,
+                after,
+            } = &next.write
+            {
+                let request = next.request;
+                let read = OrderRead::new(playlist.clone(), row.clone(), after.clone());
+                self.writes.remove(at);
+                self.read_order(request, read, out);
+                continue;
+            }
             let sent = match &next.write {
                 Write::Favorite(song) => self.catalog.favorite_song(song),
                 Write::FavoriteItem(kind, id) => self.catalog.favorite(*kind, id),
@@ -270,7 +302,7 @@ impl<P: HelperPort> Worker<P> {
                     self.catalog.remove_from_playlist(playlist, song)
                 }
                 Write::DeletePlaylist(playlist) => self.catalog.delete_playlist(playlist),
-                Write::Rename { .. } => unreachable!("handled above"),
+                Write::Rename { .. } | Write::Reorder { .. } => unreachable!("handled above"),
             };
             match sent {
                 Ok(pending) => {
@@ -296,11 +328,13 @@ impl<P: HelperPort> Worker<P> {
             None => self.waiting.push(Waiting::Write(request, write, pending)),
             Some(Ok(())) => {
                 self.mark_changed(&write);
+                self.note_edit(&write, true);
                 let done = match write {
                     Write::Unfavorite(..) | Write::RemoveSong { .. } | Write::DeletePlaylist(_) => {
                         AppleFavoriteResult::Removed
                     }
                     Write::Rename { .. } => AppleFavoriteResult::Renamed,
+                    Write::Reorder { .. } => AppleFavoriteResult::Moved,
                     _ => AppleFavoriteResult::Added,
                 };
                 out.push(told(request, &write, done));
@@ -312,6 +346,7 @@ impl<P: HelperPort> Worker<P> {
                     error_name(&error)
                 )));
                 self.mark_changed(&write);
+                self.note_edit(&write, false);
                 match self.check(&write) {
                     Some(check) => self.waiting.push(Waiting::WriteCheck(request, check)),
                     None => out.push(told(request, &write, AppleFavoriteResult::Unconfirmed)),
@@ -347,7 +382,8 @@ impl<P: HelperPort> Worker<P> {
             | Write::Save(..)
             | Write::RemoveSong { .. }
             | Write::Rename { .. }
-            | Write::DeletePlaylist(_) => None,
+            | Write::DeletePlaylist(_)
+            | Write::Reorder { .. } => None,
         }
     }
 
@@ -432,6 +468,7 @@ impl<P: HelperPort> Worker<P> {
                     Err(error) => out.extend(failed(request, &write, &error)),
                 }
             }
+            WriteCheck::BeforeReorder(read) => self.read_order(request, read, out),
             WriteCheck::PlaylistEnd(mut end) => {
                 let result = match end.pending.try_result() {
                     None => {
@@ -498,6 +535,11 @@ impl<P: HelperPort> Worker<P> {
             Write::NewPlaylist { .. } | Write::Rename { .. } => {
                 vec![BrowseCollectionKey::LibraryPlaylists]
             }
+            Write::Reorder { playlist, .. } => {
+                vec![BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(
+                    playlist.as_str().to_owned(),
+                ))]
+            }
             Write::Save(..) => vec![
                 BrowseCollectionKey::LibrarySongs,
                 BrowseCollectionKey::LibraryAlbums,
@@ -558,6 +600,7 @@ impl Write {
             Self::RemoveSong { .. } => "playlist removal",
             Self::Rename { .. } => "playlist rename",
             Self::DeletePlaylist(_) => "playlist deletion",
+            Self::Reorder { .. } => "playlist order",
         }
     }
 }
@@ -566,14 +609,14 @@ fn favorite_id(id: &str) -> Result<CatalogId, AppleFavoriteResult> {
     CatalogId::new(id).map_err(|_| AppleFavoriteResult::Refused)
 }
 
-fn told(request: u32, write: &Write, result: AppleFavoriteResult) -> WorkerOut {
+pub(super) fn told(request: u32, write: &Write, result: AppleFavoriteResult) -> WorkerOut {
     WorkerOut::Event(match write {
         Write::Favorite(_) => AppleEvent::Favorite { request, result },
         _ => AppleEvent::LibraryWrite { request, result },
     })
 }
 
-fn failed(request: u32, write: &Write, error: &CatalogError) -> [WorkerOut; 2] {
+pub(super) fn failed(request: u32, write: &Write, error: &CatalogError) -> [WorkerOut; 2] {
     [
         WorkerOut::Log(format!(
             "apple {} failed: {}",
@@ -585,7 +628,7 @@ fn failed(request: u32, write: &Write, error: &CatalogError) -> [WorkerOut; 2] {
 }
 
 /// What a failed change means for the listener. Only an answer that shows Apple did not do it counts as a refusal.
-fn outcome(error: &CatalogError) -> AppleFavoriteResult {
+pub(super) fn outcome(error: &CatalogError) -> AppleFavoriteResult {
     match error {
         CatalogError::Unauthorized
         | CatalogError::Forbidden

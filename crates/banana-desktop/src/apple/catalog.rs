@@ -18,7 +18,8 @@
 //!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
 //! * **The writes are [`Catalog::favorite`], [`Catalog::unfavorite`], [`Catalog::add_to_playlist`],
-//!   [`Catalog::remove_from_playlist`], [`Catalog::rename_playlist`], [`Catalog::delete_playlist`], [`Catalog::new_playlist`]
+//!   [`Catalog::remove_from_playlist`], [`Catalog::rename_playlist`], [`Catalog::delete_playlist`],
+//!   [`Catalog::reorder_playlist`], [`Catalog::new_playlist`]
 //!   and [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second
 //!   time.
 //!
@@ -28,7 +29,8 @@
 use banana_api::apple_json::{
     self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryAlbumsPage,
     LibraryArtistsPage, LibraryPlaylistDetails, LibraryPlaylistsPage, LibrarySongsPage,
-    RecommendationsPage, SearchPage, SongList, TrackPage, is_catalog_song_id, is_storefront_code,
+    PlaylistEntry, PlaylistOrderPage, RecommendationsPage, SearchPage, SongList, TrackPage,
+    is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::protocol::{
     ApiResult, BrowseRequest, Command, ErrorCode, Event, FavoriteKind, LibraryKind, PageRequest,
@@ -540,6 +542,46 @@ impl Catalog {
         self.submit_command(
             Command::PlaylistDelete {
                 id: playlist.as_str().to_owned(),
+            },
+            |_| Ok(()),
+        )
+    }
+
+    /// One page of everything a library playlist holds, for sending it back in another order.
+    pub fn library_playlist_order(
+        &self,
+        playlist: &LibraryId,
+        offset: u32,
+    ) -> Result<Pending<PlaylistOrderPage>, CatalogError> {
+        let limit = apple_json::TRACKS_MAX_LIMIT;
+        let page = page_request(limit, limit, offset, None)?;
+        resource_id(playlist.as_str())?;
+        let id = playlist.as_str().to_owned();
+        let request = BrowseRequest::LibraryPlaylistTracks {
+            id: id.clone(),
+            page,
+        };
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_playlist_order(value, &id, limit, offset)
+        })
+    }
+
+    /// Gives a library playlist a new order. Apple does not document this request either. It replaces the whole list, so
+    /// `entries` must be everything the playlist holds, as just read.
+    pub fn reorder_playlist(
+        &self,
+        playlist: &LibraryId,
+        entries: &[PlaylistEntry],
+    ) -> Result<Pending<()>, CatalogError> {
+        let videos = entries.iter().enumerate().filter(|(_, entry)| entry.video);
+        self.submit_command(
+            Command::PlaylistReorder {
+                id: playlist.as_str().to_owned(),
+                videos: videos.map(|(at, _)| at).collect(),
+                entries: entries
+                    .iter()
+                    .map(|entry| entry.library_id.as_str().to_owned())
+                    .collect(),
             },
             |_| Ok(()),
         )

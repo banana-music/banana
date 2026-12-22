@@ -78,6 +78,25 @@ impl std::fmt::Debug for LibraryPlaylistDetails {
     }
 }
 
+/// One entry of a library playlist as Apple keeps it, for sending the whole list back in another order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistEntry {
+    pub library_id: LibraryId,
+    /// A music video. Everything else a playlist holds here is a song.
+    pub video: bool,
+    /// The catalog song it stands for, when Apple says so.
+    pub catalog: Option<CatalogId>,
+}
+
+/// One page of the entries of a library playlist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistOrderPage {
+    pub entries: Vec<PlaylistEntry>,
+    pub total: Option<u32>,
+    /// Whether another page follows, right behind this one.
+    pub more: bool,
+}
+
 /// One page of the listener's library songs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibrarySongsPage {
@@ -497,6 +516,86 @@ pub fn parse_library_playlist_details(
         can_edit: flag("canEdit")?,
         is_public: flag("isPublic")?,
         description,
+    })
+}
+
+/// `GET /v1/me/library/playlists/{id}/tracks`, for sending the list back in another order. An entry left out would be gone from
+/// the playlist, so nothing is skipped here: an entry that is not known, a next link that does not go on right behind this
+/// page, and a list that may be cut off are all errors.
+pub fn parse_library_playlist_order(
+    value: &Value,
+    playlist_id: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<PlaylistOrderPage, AppleJsonError> {
+    let wrong = || AppleJsonError::WrongShape;
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(wrong)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let entries: Vec<_> = data
+        .iter()
+        .map(|item| {
+            let library_id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| is_apple_resource_id(id))
+                .and_then(|id| LibraryId::new(id).ok())?;
+            let video = match item.get("type").and_then(Value::as_str)? {
+                "library-songs" => false,
+                "library-music-videos" => true,
+                _ => return None,
+            };
+            let catalog = item
+                .pointer("/attributes/playParams/catalogId")
+                .and_then(Value::as_str)
+                .filter(|id| is_catalog_song_id(id))
+                .and_then(|id| CatalogId::new(id).ok());
+            Some(PlaylistEntry {
+                library_id,
+                video,
+                catalog,
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(wrong)?;
+    let end = u32::try_from(entries.len())
+        .ok()
+        .and_then(|count| offset.checked_add(count))
+        .ok_or_else(wrong)?;
+    let total = meta_total(root);
+    let more = match root.get("next") {
+        None | Some(Value::Null) => {
+            let whole = match total {
+                Some(total) => total == end,
+                None => entries.len() < usize::from(limit),
+            };
+            if !whole {
+                return Err(wrong());
+            }
+            false
+        }
+        Some(_) => {
+            let path = format!("/v1/me/library/playlists/{playlist_id}/tracks");
+            let filters = NextFilters {
+                limit: Some(limit),
+                ..NextFilters::default()
+            };
+            let next = page_next(root, &path, &["limit", "l"], offset, &filters);
+            if entries.is_empty() || next != Some(end) {
+                return Err(wrong());
+            }
+            true
+        }
+    };
+    Ok(PlaylistOrderPage {
+        entries,
+        total,
+        more,
     })
 }
 

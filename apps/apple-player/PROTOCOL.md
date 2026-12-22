@@ -31,6 +31,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `playlistRemoveSong` | `{id, song}` | Takes every copy of one song out of a library playlist. A write. See below. |
 | `playlistRename` | `{id, name, description?, isPublic?}` | Renames a library playlist. A write. See below. |
 | `playlistDelete` | `{id}` | Deletes a library playlist for good. A write, sent only after a question that names it. See below. |
+| `playlistReorder` | `{id, entries, videos}` | Replaces what a library playlist holds with the same entries in another order. A write. See below. |
 | `libraryAdd` | `{type, ids}` | Saves songs or albums to the listener's library. A write. See below. |
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
 
@@ -82,12 +83,14 @@ path for one, and `apiRequest` stays a GET.
 | `playlistRemoveSong` | `id` as above; `song` is one library song id in the same form | `DELETE /v1/me/library/playlists/<id>/tracks?ids[library-songs]=<song>&mode=all` |
 | `playlistRename` | `name` as in `playlistCreate`; `description` is at most 4000 characters and may have line breaks; `isPublic` is a boolean | `PATCH /v1/me/library/playlists/<id>` with `{"attributes":{"name","description","isPublic"}}`, and `?with=shared` when public |
 | `playlistDelete` | `id` as above | `DELETE /v1/me/library/playlists/<id>` |
+| `playlistReorder` | `entries` is everything the playlist holds in its new order, 2 to 500 library ids; `videos` are the places of the music videos in it, rising | `PUT /v1/me/library/playlists/<id>/tracks` with `{"data":[{"id","type"},...]}`, where `type` is `library-songs` or `library-music-videos` |
 | `libraryAdd` | `type` is `songs` or `albums`; `ids` is 1 to 100 catalog ids | `POST /v1/me/library?ids[<type>]=<id>,<id>` |
 
-Apple does not document the requests behind `favoriteRemove`, `playlistRemoveSong`, `playlistRename` and `playlistDelete`. Its web player sends
+Apple does not document the requests behind `favoriteRemove`, `playlistRemoveSong`, `playlistRename`, `playlistDelete` and `playlistReorder`. Its web player sends
 them, so they can change without notice. Each is a command of its own, so nothing that adds can turn into one that removes. The host reads a
 playlist's description and visibility right before a rename and sends them back unchanged, because Apple may drop what is left out. One that
-Apple did not name is left out, not guessed.
+Apple did not name is left out, not guessed. An entry that is missing from `playlistReorder` would leave the playlist, so the host reads the
+whole playlist right before it and only moves an entry in what it read.
 
 The helper sends a write once and never repeats it. It answers with an `apiResult` that carries the command's `replyTo`:
 

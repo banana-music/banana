@@ -223,6 +223,8 @@ pub(super) struct CollectionRecord {
     pub(super) last_used: u64,
     /// The listener changed it on Apple Music since it was read: the next first page is read again.
     pub(super) stale: bool,
+    /// The rows of a library playlist as the page shows them, for changing its order.
+    pub(super) order: Option<ListOrder>,
 }
 
 impl CollectionRecord {
@@ -237,6 +239,7 @@ impl CollectionRecord {
             last_refresh_at: None,
             last_used: 0,
             stale: false,
+            order: None,
         }
     }
 
@@ -338,6 +341,8 @@ pub(super) struct Browse {
     pub(super) editable: HashSet<String>,
     /// The ones Apple says the listener may delete.
     pub(super) deletable: HashSet<String>,
+    /// What Banana changed in a library playlist a moment ago, by library id.
+    pub(super) edits: HashMap<String, RecentEdit>,
     pub(super) jobs: Vec<BrowseJob>,
     /// Bounded background playlist count reads for cards without Apple's count.
     pub(super) counts: Vec<PlaylistCountJob>,
@@ -381,6 +386,7 @@ impl Default for Browse {
             targets: HashMap::new(),
             editable: HashSet::new(),
             deletable: HashSet::new(),
+            edits: HashMap::new(),
             jobs: Vec::new(),
             counts: Vec::new(),
             count_seen: HashSet::new(),

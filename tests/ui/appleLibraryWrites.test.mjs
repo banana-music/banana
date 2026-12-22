@@ -10,6 +10,8 @@ const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, ap
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { store } = await import('../../ui/js/state.js');
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
+const { ORDER_MAX, appleOrderHint, appleReorderable, appleSteps, dropAppleRow, moveAppleRow, placeRow, stepAppleRow } = await import('../../ui/js/appleReorder.js');
+const { reg } = await import('../../ui/js/browse/collections.js');
 
 const toastEl = env.el('#toast'), menu = env.el('#menu');
 const text = () => toastEl.innerHTML;
@@ -29,6 +31,18 @@ function setup() {
  window.banana.appleLibraryWrite = payload => { sent.push(payload); return ++nextId; };
 }
 const mine = () => editableApplePlaylists()[0];
+// A change that an earlier test left waiting has a real timer, and only the real clock can end it.
+function fakeTimers() {
+ resetWrites();
+ mock.timers.enable({ apis: ['setTimeout'] });
+}
+// Ends a test with fake timers. All of them run out first: one that is cleared after the reset would break the next test's timers.
+function realTimers() {
+ resetWrites();
+ mock.timers.tick(WRITE_TIMEOUT_MS);
+ mock.timers.reset();
+ AB.cols.delete('playlistTracks:library.playlist.m1');
+}
 // A change still waiting would keep the process open until its timeout.
 after(resetWrites);
 
@@ -69,7 +83,7 @@ test('each answer says what happened, and an unclear one never offers to add aga
 
 test('no answer at all ends as not confirmed, and a late one is dropped', () => {
  setup();
- mock.timers.enable({ apis: ['setTimeout'] });
+ fakeTimers();
  try {
   addToApplePlaylist(mine(), [apple(9001)]);
   mock.timers.tick(WRITE_TIMEOUT_MS);
@@ -77,7 +91,7 @@ test('no answer at all ends as not confirmed, and a late one is dropped', () => 
   answer('added');
   assert.match(text(), /did not confirm/);
   assert.equal(sent.length, 1);
- } finally { mock.timers.reset(); }
+ } finally { realTimers(); }
 });
 
 test('a lost connection keeps the change until the host says what became of it', () => {
@@ -95,7 +109,7 @@ test('a lost connection keeps the change until the host says what became of it',
 
 test('an open playlist is read again a moment after the change', () => {
  setup();
- mock.timers.enable({ apis: ['setTimeout'] });
+ fakeTimers();
  try {
   const entry = { key: 'playlistTracks:library.playlist.m1', view: 'playlistTracks', detail: ref('playlist', 'm1', 'library'), state: 'done', items: [], songs: new Set(), after: [], reqId: null, more: 'idle', follow: 0 };
   AB.cols.set(entry.key, entry);
@@ -106,7 +120,7 @@ test('an open playlist is read again a moment after the change', () => {
   mock.timers.tick(REREAD_MS);
   assert.equal(entry.state, 'loading');
   AB.cols.delete(entry.key);
- } finally { mock.timers.reset(); }
+ } finally { realTimers(); }
 });
 
 test('saving can be tried again, because Apple keeps one copy', () => {
@@ -373,7 +387,7 @@ test('a question from one account cannot be answered in the next', () => {
 
 test('after a removal the list is read again when songs behind it moved up, or when more than one row left', () => {
  for (const [songs, cursor, busy, reads] of [[[9001, 9002], null, false, 0], [[9001, 9002], 'next', false, 1], [[9001, 9001, 9002], null, false, 1], [[9001, 9002], 'next', true, 1]]) {
-  mock.timers.enable({ apis: ['setTimeout'] });
+  fakeTimers();
   try {
    setupEdit();
    const entry = openPlaylist('m1', songs, cursor);
@@ -391,11 +405,7 @@ test('after a removal the list is read again when songs behind it moved up, or w
    const asked = browses().slice(before);
    assert.equal(asked.length, reads, JSON.stringify([songs, cursor, busy]));
    if (reads) assert.equal(asked[0].refresh, true);
-  } finally {
-   resetWrites();
-   mock.timers.reset();
-   AB.cols.delete('playlistTracks:library.playlist.m1');
-  }
+  } finally { realTimers(); }
  }
 });
 
@@ -522,4 +532,105 @@ test('only a real yes from the host makes a card editable', () => {
  ]);
  assert.deepEqual(items.map(i => i.canAdd), [true, undefined, undefined]);
  assert.equal(song(appleTrackId(songRow(1).track)).apple, true);
+});
+
+/* ---------- The order of a playlist ---------- */
+const catalogs = entry => entry.items.map(it => Number(it.track.identity.catalog));
+const move = (row, after) => ({ action: 'reorderPlaylist', playlist: own('m1'), row: 'w1-1-' + row, after: after === null ? null : 'w1-1-' + after });
+
+test('a row goes right behind another one or to the start', () => {
+ const list = ['a', 'b', 'c', 'd'].map(key => ({ key }));
+ const at = (key, after) => placeRow(list, key, after).map(it => it.key).join('');
+ assert.deepEqual([at('a', 'd'), at('d', null), at('a', 'b'), at('c', 'a')], ['bcda', 'dabc', 'bacd', 'acbd']);
+ for (const [key, after] of [['a', null], ['b', 'a'], ['a', 'a'], ['x', 'a'], ['a', 'x']]) assert.equal(placeRow(list, key, after), list, key + after);
+});
+
+test('a moved song stands in its place at once, goes to Apple as one step, and goes back when Apple says no', () => {
+ for (const [result, words, reads] of [['moved', /Saved the new order of Mine on Apple Music/, 0], ['refused', /did not accept the new order of Mine/, 0], ['cannotReorder', /can't change the order|can&#39;t change the order/, 0], ['appleBusy', /nothing was moved/, 0], ['notListed', /Mine has changed on Apple Music/, 1], ['unconfirmed', /did not confirm the new order/, 1], ['strange', /did not confirm the new order/, 1]]) {
+  fakeTimers();
+  try {
+   setupEdit();
+   const entry = openPlaylist('m1', [9001, 9002, 9003]);
+   assert.equal(moveAppleRow(entry, 'w1-1-2', null), true);
+   assert.deepEqual(sent, [move(2, null)]);
+   assert.deepEqual(catalogs(entry), [9003, 9001, 9002]);
+   const before = browses().length;
+   answer(result);
+   assert.match(text(), words, result);
+   assert.deepEqual(catalogs(entry), result === 'moved' ? [9003, 9001, 9002] : [9001, 9002, 9003], result);
+   mock.timers.tick(REREAD_MS);
+   assert.equal(browses().length - before, reads, result);
+   assert.equal(sent.length, 1, 'never sent again');
+  } finally { realTimers(); }
+ }
+});
+
+test('moves made while one is on its way wait, and several of one song become one', () => {
+ setupEdit();
+ const entry = openPlaylist('m1', [9001, 9002, 9003, 9004]);
+ const row = { entry, item: entry.items[0] };
+ for (let i = 0; i < 3; i++) assert.equal(stepAppleRow(row, 1), true);
+ assert.equal(stepAppleRow(row, 1), false, 'it is the last one');
+ assert.deepEqual(catalogs(entry), [9002, 9003, 9004, 9001]);
+ assert.deepEqual(sent, [move(0, 1)]);
+ answer('moved');
+ assert.deepEqual(sent, [move(0, 1), move(0, 3)]);
+ assert.doesNotMatch(text(), /Saved/, 'not before the last one');
+ moveAppleRow(entry, 'w1-1-2', null);
+ assert.deepEqual(catalogs(entry), [9003, 9002, 9004, 9001]);
+ assert.equal(sent.length, 2);
+ answer('refused');
+ assert.deepEqual(catalogs(entry), [9002, 9001, 9003, 9004], 'what Apple confirmed stays');
+ assert.equal(sent.length, 2, 'a waiting move is not sent on a list that went back');
+ AB.cols.delete('playlistTracks:library.playlist.m1');
+});
+
+test('rows that load or leave while a move is on its way keep their places', () => {
+ setupEdit();
+ const entry = openPlaylist('m1', [9001, 9002, 9003]);
+ moveAppleRow(entry, 'w1-1-0', 'w1-1-2');
+ const later = { ...entry.items[0], key: 'w1-2-0', track: { ...entry.items[0].track, identity: { catalog: '9009' } } };
+ entry.items = entry.items.filter(it => it.key !== 'w1-1-1').concat(later);
+ answer('refused');
+ assert.deepEqual(catalogs(entry), [9001, 9003, 9009]);
+ AB.cols.delete('playlistTracks:library.playlist.m1');
+});
+
+test('only an editable playlist in Apple\'s own order can be changed', () => {
+ setupEdit();
+ const { items } = openPlaylist('m1', [9001, 9002]), entry = AB.cols.get('playlistTracks:library.playlist.m1');
+ const labels = item => songMenuItems(apple(9001), { appleRow: { entry, item } }).map(i => i.label).filter(l => /^Move/.test(l));
+ assert.equal(appleReorderable(entry), true);
+ assert.match(appleOrderHint(entry), /Drag a song/);
+ assert.deepEqual([labels(items[0]), labels(items[1])], [['Move down'], ['Move up']]);
+ store.listSort[entry.key] = { key: 'title', dir: 'asc' };
+ assert.equal(appleReorderable(entry), false);
+ assert.match(appleOrderHint(entry), /Original order/);
+ assert.deepEqual(labels(items[0]), []);
+ delete store.listSort[entry.key];
+ mine().trackCount = ORDER_MAX + 1;
+ assert.equal(moveAppleRow(entry, 'w1-1-0', 'w1-1-1'), false);
+ assert.match(appleOrderHint(entry), /up to 500 songs/);
+ mine().trackCount = 2;
+ const shared = openPlaylist('s1', [9001, 9002]);
+ assert.deepEqual([appleReorderable(shared), appleOrderHint(shared)], [false, '']);
+ assert.deepEqual(appleSteps({ entry: { ...entry, view: 'albumTracks' }, item: items[0] }), { up: false, down: false });
+ status('signedOut');
+ assert.equal(moveAppleRow(entry, 'w1-1-0', 'w1-1-1'), false);
+ assert.deepEqual(sent, []);
+ for (const id of ['m1', 's1']) AB.cols.delete('playlistTracks:library.playlist.' + id);
+});
+
+test('a drop names the row and the one before it, also for a song that is there twice', () => {
+ setupEdit();
+ const entry = openPlaylist('m1', [9001, 9002, 9001]);
+ const [a, b, c] = entry.items.map(item => reg({ item, entry }));
+ assert.equal(dropAppleRow([a, c, b], { from: 2, to: 1, id: c }), true);
+ assert.deepEqual(sent, [move(2, 0)]);
+ assert.deepEqual(entry.items.map(i => i.key), ['w1-1-0', 'w1-1-2', 'w1-1-1']);
+ answer('moved');
+ assert.equal(dropAppleRow(['gone', c], { from: 1, to: 1, id: c }), false, 'the page was drawn again meanwhile');
+ assert.equal(dropAppleRow([a, c, b], { from: 1, to: 1, id: c }), false, 'nothing moved');
+ assert.equal(sent.length, 1);
+ AB.cols.delete('playlistTracks:library.playlist.m1');
 });

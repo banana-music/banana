@@ -221,8 +221,10 @@ export function cleanMixFailed(p) {
      appleLibraryWrite {action: 'removeFromPlaylist', playlist, row}  row is the occurrence key of a row in that playlist's page;
                                                                     every copy of its song goes
      appleLibraryWrite {action: 'renamePlaylist', playlist, name}
-     appleLibraryWrite {action: 'deletePlaylist', playlist}         a card with canDelete, after a question that names it */
-export const FAVORITE_RESULTS = ['added', 'removed', 'renamed', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
+     appleLibraryWrite {action: 'deletePlaylist', playlist}         a card with canDelete, after a question that names it
+     appleLibraryWrite {action: 'reorderPlaylist', playlist, row, after}   row goes right behind the row after, or first when after is
+                                                                    null; both are occurrence keys of that playlist's page */
+export const FAVORITE_RESULTS = ['added', 'removed', 'renamed', 'moved', 'cannotReorder', 'refused', 'appleBusy', 'appleUnavailable', 'notListed', 'unconfirmed', 'atEnd'];
 export function cleanFavorite(p) {
  if (!record(p) || !u32(p.request)) return null;
  return {request: p.request, result: FAVORITE_RESULTS.includes(p.result) ? p.result : 'unconfirmed'};

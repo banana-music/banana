@@ -28,6 +28,7 @@ impl<P: HelperPort> Worker<P> {
             .unwrap_or(1);
         let next_offset = outcome_next_offset(&outcome);
         let total = outcome_total(&outcome);
+        let hidden = outcome_hidden(&outcome);
         let mut art = BrowseArtCollector::new(job.scope);
         let items = self.browse_items(&job, outcome, &mut art);
         let art_refs = art.refs;
@@ -102,6 +103,18 @@ impl<P: HelperPort> Worker<P> {
             });
             collection.bytes += bytes;
             collection.last_loaded_at = Some(now);
+            if matches!(
+                job.key,
+                BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(_))
+            ) {
+                collection.order = ListOrder::with_page(
+                    collection.order.take(),
+                    job.offset,
+                    &items,
+                    hidden,
+                    next_offset,
+                );
+            }
         }
         self.browse.total_bytes += bytes;
         self.browse.touch(&job.key);
@@ -740,6 +753,19 @@ pub(super) fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
         BrowseOutcome::Genres(page) => page.next_offset,
         // A search is one page: no continuation.
         BrowseOutcome::Search(_) => None,
+    }
+}
+
+/// The entries of a track page that the page does not show.
+fn outcome_hidden(outcome: &BrowseOutcome) -> usize {
+    match outcome {
+        BrowseOutcome::Tracks(page) => {
+            page.unplayable
+                + page.unsupported
+                + page.malformed
+                + page.tracks.len().saturating_sub(MAX_APPLE_BROWSE_ROWS)
+        }
+        _ => 0,
     }
 }
 

@@ -6,6 +6,7 @@ import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSl
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits, spotifyCredits} from './ui/links.js';
+import {appleSteps, stepAppleRow} from './appleReorder.js';
 import {movePlaylistTrack, removePlaylistTrack} from './playlistEditing.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
@@ -90,7 +91,11 @@ export function songMenuItems(id, opts = {}) {
   editItems.push({id: 'plremove', label: 'Remove from ' + edit.title, icon: icon('minus')});
   addBlock(items, editItems);
  }
- if (appleRowRemovable(opts.appleRow)) addBlock(items, [{id: 'appleRemove', label: 'Remove from this playlist', icon: icon('minus')}]);
+ const steps = appleSteps(opts.appleRow), own = [];
+ if (steps.up) own.push({id: 'appleUp', label: 'Move up', icon: icon('up')});
+ if (steps.down) own.push({id: 'appleDown', label: 'Move down', icon: icon('down')});
+ if (appleRowRemovable(opts.appleRow)) own.push({id: 'appleRemove', label: 'Remove from this playlist', icon: icon('minus')});
+ if (own.length) addBlock(items, own);
  const model = songInfo(id, s);
  const extra = [{id: 'info', label: 'Song info and credits', icon: icon('info')}];
  // The info dialog has its own Copy song info button, so a SoundCloud menu keeps to the shorter list.
@@ -130,6 +135,7 @@ export function runSongPick(id, pick, opts = {}) {
  if (pick === 'like') { toggleLike(id); return true; }
  if (pick === 'applePl') return appleWritable(id) && openApplePlaylistMenu([id], opts);
  if (pick === 'appleSave') return saveToAppleLibrary([id]);
+ if (pick === 'appleUp' || pick === 'appleDown') return stepAppleRow(opts.appleRow, pick === 'appleUp' ? -1 : 1);
  if (pick === 'appleRemove') return removeFromApplePlaylist(opts.appleRow);
  if (pick === 'lib' && !s.apple && !isLocal()) {
   if (store.library.has(id)) store.library.delete(id); else store.library.add(id);

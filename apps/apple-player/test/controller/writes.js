@@ -66,6 +66,7 @@ test('the playlist edits are one request each, built from checked fields, and a 
   for (const [op, payload, method, path, params, body] of [
     ['playlistRemoveSong', { id: 'p.a', song: 'i.1' }, 'DELETE', list + '/tracks', { 'ids[library-songs]': 'i.1', mode: 'all' }, null],
     ['playlistDelete', { id: 'p.a' }, 'DELETE', list, {}, null],
+    ['playlistReorder', { id: 'p.a', entries: ['i.2', 'i.v', 'i.1'], videos: [1] }, 'PUT', list + '/tracks', {}, { data: [{ id: 'i.2', type: 'library-songs' }, { id: 'i.v', type: 'library-music-videos' }, { id: 'i.1', type: 'library-songs' }] }],
     ['playlistRename', { id: 'p.a', name: 'New', description: 'Two\nlines', isPublic: true }, 'PATCH', list, { with: 'shared' }, { attributes: { name: 'New', description: 'Two\nlines', isPublic: true } }],
     ['playlistRename', { id: 'p.a', name: 'New', isPublic: false }, 'PATCH', list, {}, { attributes: { name: 'New', isPublic: false } }],
     ['playlistRename', { id: 'p.a', name: 'New' }, 'PATCH', list, {}, { attributes: { name: 'New' } }],
@@ -86,6 +87,16 @@ test('the playlist edits are one request each, built from checked fields, and a 
     const failing = await writer(() => { throw new TypeError('Failed to fetch'); });
     await failing.ctl.handleCommand({ id: 9, op, payload });
     assert.equal(failing.api.length, 1, 'never sent again');
+  }
+});
+
+test('a new order that is not whole or not clean is never sent', async () => {
+  const good = { id: 'p.a', entries: ['i.1', 'i.2'], videos: [] };
+  for (const bad of [{ entries: [] }, { entries: ['i.1'] }, { entries: ['i.1', '..'] }, { entries: Array(501).fill('i.1') }, { videos: [2] }, { videos: [1, 0] }, { videos: 'x' }]) {
+    const t = await writer(() => ({}));
+    await t.ctl.handleCommand({ id: 9, op: 'playlistReorder', payload: { ...good, ...bad } });
+    assert.equal(t.sent.at(-1).payload.code, 'bad-payload');
+    assert.equal(t.api.length, 0);
   }
 });
 
