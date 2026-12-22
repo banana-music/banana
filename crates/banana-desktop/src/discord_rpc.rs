@@ -750,13 +750,20 @@ impl Pace {
 }
 
 /// Waits for a free slot unless the frame is not wanted any more: false when Banana is quitting, Discord was turned off,
-/// or the wait outlived the card, which `version` names.
-fn wait_for_slot(shared: &(Mutex<SharedState>, Condvar), pace: &mut Pace, version: u64) -> bool {
+/// or the wait outlived the card. A position that only moved on with the song is the same card.
+fn wait_for_slot(
+    shared: &(Mutex<SharedState>, Condvar),
+    pace: &mut Pace,
+    card: &Option<PresenceTrack>,
+) -> bool {
     let (lock, cv) = shared;
     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut waited = false;
     loop {
-        if state.stop || !state.enabled || (waited && state.version != version) {
+        if state.stop
+            || !state.enabled
+            || (waited && comparable_track(&state.track) != comparable_track(card))
+        {
             return false;
         }
         let Some(wait) = pace.wait(Instant::now()) else {
@@ -1000,7 +1007,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 
     loop {
         let now_unix = unix_now_ms();
-        let (enabled, track, stop, version) = {
+        let (enabled, track, stop) = {
             let (lock, cv) = &*shared;
             let mut state = match lock.lock() {
                 Ok(guard) => guard,
@@ -1038,12 +1045,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
                     .wait_while(state, |s| !s.stop && s.version == seen)
                     .unwrap_or_else(|e| e.into_inner());
             }
-            (
-                state.enabled,
-                state.current_track(),
-                state.stop,
-                state.version,
-            )
+            (state.enabled, state.current_track(), state.stop)
         };
 
         if !enabled || stop {
@@ -1107,7 +1109,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 
         if let Some(handle) = pipe.as_mut() {
             let mut slot = || {
-                let free = wait_for_slot(&shared, &mut pace, version);
+                let free = wait_for_slot(&shared, &mut pace, &track);
                 if free {
                     pace.note(Instant::now());
                 }
@@ -2323,6 +2325,67 @@ mod tests {
         }
         presence.update(true, Some(numbered(6)));
         assert_eq!(next()["details"], "Song 6");
+        drop(presence);
+    }
+
+    #[test]
+    fn a_refused_cards_second_try_still_goes_while_the_song_plays_on() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, updates) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut pipe, _) = listener.accept().expect("accept");
+            read_frame(&mut pipe).expect("handshake");
+            let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
+                .expect("encode ready");
+            pipe.write_all(&ready).expect("write ready");
+            while let Ok((_, message)) = read_frame(&mut pipe) {
+                let activity = message["args"]["activity"].clone();
+                let evt = (activity["details"] == "Song 5").then_some("ERROR");
+                let ack = encode_frame(
+                    OP_FRAME,
+                    &json!({"cmd": "SET_ACTIVITY", "evt": evt, "nonce": message["nonce"]}),
+                )
+                .expect("encode ack");
+                if pipe.write_all(&ack).is_err() || tx.send(activity).is_err() {
+                    break;
+                }
+            }
+        });
+        let presence = DiscordPresence::start_paced(
+            Some("1234567890".into()),
+            Box::new(move || std::net::TcpStream::connect(addr).ok()),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+        );
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(10))
+                .expect("update")
+        };
+        for number in 1..=4 {
+            presence.update(true, Some(numbered(number)));
+            next();
+        }
+        let playing = |elapsed_ms| PresenceTrack {
+            playing: true,
+            elapsed_ms: Some(elapsed_ms),
+            ..numbered(5)
+        };
+        let began = Instant::now();
+        presence.update(true, Some(playing(0)));
+        assert!(next()["assets"].is_object());
+        // The core reports the position four times a second while the plain card waits for a slot.
+        let plain = loop {
+            let elapsed = u32::try_from(began.elapsed().as_millis()).expect("short");
+            presence.update(true, Some(playing(elapsed)));
+            if let Ok(card) = updates.recv_timeout(Duration::from_millis(100)) {
+                break card;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "never sent");
+        };
+        assert_eq!(plain["details"], "Song 5");
+        assert!(plain["assets"].is_null(), "{plain}");
         drop(presence);
     }
 
