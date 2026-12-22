@@ -1,7 +1,7 @@
 /* Track table */
 .tt{width:100%;border-collapse:separate;border-spacing:0 0}
 .tt th{height:36px;padding:0 0 8px;text-align:left;font-size:14px;font-weight:500;color:var(--text2);border-bottom:1px solid var(--b2)}
-.tt th.n{width:76px;padding-left:22px;padding-right:26px;text-align:center}
+.tt th.n{width:76px;padding-left:29px;padding-right:19px;text-align:center}
 .tt th.al{width:24.2%}
 .tt th.tm{width:80px;text-align:right;padding-right:12px}
 .tt th.lk{width:100px}
@@ -18,18 +18,18 @@
 .tt tbody tr:focus-visible td{box-shadow:inset 0 2px 0 var(--text),inset 0 -2px 0 var(--text)}
 .tt tbody tr:focus-visible td:first-child{box-shadow:inset 2px 2px 0 var(--text),inset 0 -2px 0 var(--text)}
 .tt tbody tr:focus-visible td:last-child{box-shadow:inset -2px 2px 0 var(--text),inset 0 -2px 0 var(--text)}
-.tt .n{position:relative;padding-left:22px;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
-/* The number, play button and playing mark share one centre, 36px in. The space to their left holds the popular dot. */
+.tt .n{position:relative;padding-left:29px;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
+/* The number, play button and playing mark share one centre, 43px in. The space to their left holds the popular dot. */
 .tt .n .num{display:inline-block;width:28px;text-align:center}
-.tt .n .popdot{position:absolute;left:6px;top:50%;width:14px;height:14px;margin-top:-7px;display:grid;place-items:center}
+.tt .n .popdot{position:absolute;left:12px;top:50%;width:14px;height:14px;margin-top:-7px;display:grid;place-items:center}
 .tt .n .popdot::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--text2)}
-.tt .n .rowplay{position:absolute;left:20px;top:50%;margin-top:-16px;width:32px;height:32px;display:grid;place-items:center;border-radius:50%;color:var(--text);opacity:0}
+.tt .n .rowplay{position:absolute;left:27px;top:50%;margin-top:-16px;width:32px;height:32px;display:grid;place-items:center;border-radius:50%;color:var(--text);opacity:0}
 .tt .n .rowplay svg{width:16px;height:16px}
 .tt tr:hover .n .num,.tt tr:focus-within .n .num,.tt tr.playing .n .num{visibility:hidden}
 .tt tr:hover .n .rowplay,.tt tr:focus-within .n .rowplay{opacity:1}
 .tt tr.playing .n .bn-np{display:block}
 .tt tr.playing:hover .n .bn-np,.tt tr.playing:focus-within .n .bn-np{display:none}
-.tt .n .bn-np{display:none;position:absolute;left:24px;top:50%;margin-top:-8.75px;overflow:visible}
+.tt .n .bn-np{display:none;position:absolute;left:31px;top:50%;margin-top:-8.75px;overflow:visible}
 :root.light .tt tr.playing .n .bn-np g{fill:var(--accent-text)}
 :root.light .tt tr.playing .n .bn-np .bn-eq b{background:var(--accent-text)}
 .tt .ti{display:flex;align-items:center;gap:14px;min-width:0;padding-right:16px}
