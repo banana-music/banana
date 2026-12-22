@@ -365,22 +365,48 @@ fn next_previous_pause_and_seek_during_a_blend_leave_one_song() {
     t.clear();
     t.input(Command::Next);
     t.wait(8_000);
-    assert_eq!(Test::pc_loads(&t.told_pc()), ["pc3"]);
+    assert_eq!(Test::pc_loads(&t.told_pc()), ["", "pc3"]);
     assert!(
         t.router
             .take_soundcloud_commands()
             .contains(&PlayerCommand::ResetSession)
     );
 
-    let mut t = Test::new(&["am1", "sc2", "am3"]);
-    t.blend();
-    t.wait(1_000);
-    t.clear();
-    t.input(Command::Previous);
-    assert_eq!(t.current().1, "am1");
-    t.wait(8_000);
-    let requests = t.router.take_apple_requests();
-    assert_eq!(Test::apple_loads(&requests), ["am1"]);
+    // Previous goes back to the very song that is the tail. Its player still has it near its end, so it is stopped first and
+    // then starts again.
+    for first in ["am1", "pc1"] {
+        let mut t = Test::new(&[first, "sc2", "am3"]);
+        t.blend();
+        t.wait(1_000);
+        t.clear();
+        t.input(Command::Previous);
+        assert_eq!(t.current().1, first);
+        t.wait(8_000);
+        let told = t.told_pc();
+        let requests = t.router.take_apple_requests();
+        let (loads, starts_at) = if first == "am1" {
+            let starts_at = requests.iter().find_map(|request| match request {
+                AppleRequest::Player(PlayerCommand::LoadWindow(window)) => {
+                    window.current.as_ref().map(|_| window.position_ms)
+                }
+                _ => None,
+            });
+            (Test::apple_loads(&requests), starts_at)
+        } else {
+            let starts_at = told.iter().find_map(|told| match told {
+                Told::Command(command) => match &**command {
+                    PlayerCommand::LoadWindow(window) => {
+                        window.current.as_ref().map(|_| window.position_ms)
+                    }
+                    _ => None,
+                },
+                Told::Gain(_) => None,
+            });
+            (Test::pc_loads(&told), starts_at)
+        };
+        assert_eq!(loads, ["", first]);
+        assert_eq!(starts_at, Some(0));
+    }
 
     for command in [
         Command::TogglePlay,

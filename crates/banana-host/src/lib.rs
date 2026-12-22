@@ -1337,17 +1337,24 @@ impl Router {
     }
 
     /// While a song from the Apple player is the tail, the window that would stop that player waits until the fade is over.
+    /// When a song for the same player comes first, the stop goes out in front of it: that song may be the tail itself, which
+    /// the player would otherwise take for the one it already plays, and not start again.
     fn hold_apple(&mut self) {
         let tail = self.stream_fade.tail() == Some(Service::Apple);
         let held = &mut self.held.apple;
-        self.apple.requests.retain(|request| {
-            let AppleRequest::Player(PlayerCommand::LoadWindow(window)) = request else {
-                return true;
-            };
-            // Only the newest window counts, whether it waits or goes out.
-            *held = (tail && window.current.is_none()).then(|| request.clone());
-            held.is_none()
-        });
+        for request in std::mem::take(&mut self.apple.requests) {
+            if let AppleRequest::Player(PlayerCommand::LoadWindow(window)) = &request {
+                // Only the newest stop counts, whether it waits or goes out.
+                let stop = held.take();
+                if window.current.is_some() {
+                    self.apple.requests.extend(stop);
+                } else if tail {
+                    *held = Some(request);
+                    continue;
+                }
+            }
+            self.apple.requests.push(request);
+        }
     }
 
     /// True while a streaming song fades, so [`Router::advance_stream_fade`] is due every [`FADE_STEP_MS`].
@@ -1781,8 +1788,17 @@ impl Router {
                 self.held.pc = Some(command.clone());
                 return true;
             }
-            self.held.pc = None;
+            // As in `hold_apple`: the song before is stopped first, also when it is the one that comes back.
+            if let Some(stop) = self.held.pc.take().filter(|_| window.current.is_some())
+                && !self.tell_base_engine(&stop)
+            {
+                return false;
+            }
         }
+        self.tell_base_engine(command)
+    }
+
+    fn tell_base_engine(&mut self, command: &PlayerCommand) -> bool {
         let result = self
             .active_engine()
             .expect("embedded engine")
