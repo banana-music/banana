@@ -65,7 +65,8 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
                     "recommendations": true, "recent": true, "librarySongs": true,
                     "libraryAlbums": true, "libraryArtists": true, "favorites": false,
                     "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                    "artistAlbums": true, "search": true, "genres": true, "charts": true
+                    "artistAlbums": true, "artistSingles": true, "search": true, "genres": true,
+                    "charts": true
                 }
             }
         }])
