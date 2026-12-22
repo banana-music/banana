@@ -267,7 +267,7 @@ function markExpected(up, beforeKeys) {
 export function startLocalRadio(seedId) {
  const s = song(seedId);
  if (!s || s.sc || s.apple) return false;
- const ids = localMix(seedId, {songs: Lib.songs, albums: Lib.albums, likes: store.likes, plays: store.songPlays, recent: store.recent});
+ const ids = localMix(seedId, {songs: Lib.songs, albums: Lib.albums, artists: Lib.artists, likes: store.likes, plays: store.songPlays, recent: store.recent});
  if (!ids.length) return false;
  A.playList(ids, 0, null, false);
  return true;
@@ -284,7 +284,7 @@ export function startRadio(seedId) {
 
 function localAutoplayBatch(seedId) {
  return localMix(seedId, {
-  songs: Lib.songs, albums: Lib.albums, likes: store.likes, plays: store.songPlays,
+  songs: Lib.songs, albums: Lib.albums, artists: Lib.artists, likes: store.likes, plays: store.songPlays,
   recent: store.recent, includeSeed: false
  });
 }

@@ -26,6 +26,7 @@ use banana_api::apple_json::{
     LibraryArtistsPage, LibraryPlaylistsPage, LibrarySongsPage, RecommendationsPage, SearchPage,
     SongList, TrackPage, is_catalog_song_id, is_storefront_code,
 };
+use banana_apple::machine::Status;
 use banana_apple::protocol::{
     ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
 };
@@ -113,6 +114,8 @@ pub enum CatalogError {
     NotFound,
     /// An HTTP 5xx answer.
     Server,
+    /// Any other HTTP error answer, with its status.
+    Status(u16),
     /// The request failed without a more specific reason.
     Failed,
     /// The helper answered with an error code that has no entry above.
@@ -139,6 +142,7 @@ impl fmt::Display for CatalogError {
             Self::Forbidden => "Apple Music refused the request",
             Self::NotFound => "Apple Music has no such item",
             Self::Server => "Apple Music had a server error",
+            Self::Status(_) => "Apple Music refused the request",
             Self::Failed => "the request failed",
             Self::Helper(_) => "the helper reported an error",
             Self::Decode => "the answer could not be decoded",
@@ -1108,7 +1112,13 @@ impl Shared {
                 (Some(id), Event::Error(error)) => self.finish(id, Err(error_code(error.code))),
                 _ => false,
             },
-            Notice::Status(_) => false,
+            Notice::Status(status) => {
+                if *status != Status::Ready {
+                    self.helper_lost();
+                }
+                false
+            }
+            Notice::RestartSoon => false,
         };
         if !answered {
             forward(notice);
@@ -1158,6 +1168,25 @@ impl Shared {
         }
     }
 
+    /// The helper that had the waiting requests is gone or being replaced, so none of them is answered any more. They end
+    /// now instead of holding their slots until they time out: the next helper's first reads need the slots. They end
+    /// as a timeout, not as "not ready": they were sent, and Apple may have got them.
+    fn helper_lost(&self) {
+        let waiting: Vec<Waiter> = {
+            let mut state = lock(&self.state);
+            let ids: Vec<u32> = state.pending.keys().copied().collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    state.remember_expired(id);
+                    state.pending.remove(&id)
+                })
+                .collect()
+        };
+        for waiter in waiting {
+            (waiter.complete)(Err(CatalogError::Timeout));
+        }
+    }
+
     /// No request can start or finish any more: everything still waiting ends as stopped.
     fn close(&self) {
         let waiting: Vec<Waiter> = {
@@ -1190,6 +1219,7 @@ fn api_outcome(result: &ApiResult) -> Result<&Value, CatalogError> {
         (Some(404), _) => CatalogError::NotFound,
         (Some(429), _) => CatalogError::RateLimited,
         (Some(500..=599), _) => CatalogError::Server,
+        (Some(status @ 400..=499), _) => CatalogError::Status(status),
         (_, Some(code)) => error_code(code),
         _ => CatalogError::Failed,
     })
