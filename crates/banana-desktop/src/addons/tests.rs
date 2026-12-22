@@ -2956,3 +2956,67 @@ fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
         other => panic!("unexpected oversized collection reply: {other:?}"),
     }
 }
+
+#[test]
+fn an_add_on_whose_process_ends_is_started_again_twice_and_then_left_for_the_user() {
+    let mut harness = Harness::new("restart", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let launches = |harness: &Harness| harness.spy.launches.load(Ordering::SeqCst);
+    let crash = |harness: &mut Harness, at: Instant| {
+        let slot = harness.addons.slots.get_mut("crasher").unwrap();
+        slot.running.as_mut().unwrap().process.kill();
+        let out = harness.addons.tick(at);
+        assert_eq!(
+            state_of(&out, "crasher"),
+            Some((AddonState::Failed, Some("stopped")))
+        );
+    };
+    let restart = |harness: &mut Harness, at: Instant, pause: Duration| {
+        let before = launches(harness);
+        assert!(
+            harness
+                .addons
+                .tick(at + pause - Duration::from_millis(1))
+                .is_empty()
+        );
+        assert_eq!(launches(harness), before);
+        harness.addons.tick(at + pause);
+        assert_eq!(launches(harness), before + 1);
+        harness.until(has_state("crasher", AddonState::On));
+    };
+
+    let mut at = harness.now;
+    for pause in RESTART_PAUSES {
+        crash(&mut harness, at);
+        restart(&mut harness, at, pause);
+        at += pause;
+    }
+    crash(&mut harness, at);
+    assert!(harness.addons.tick(at + RESTART_FORGET).is_empty());
+    assert_eq!(launches(&harness), 3);
+
+    // The user's Restart gives both tries back, and so does a long enough run.
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    crash(&mut harness, at);
+    restart(&mut harness, at, RESTART_PAUSES[0]);
+    let later = at + RESTART_PAUSES[0] + RESTART_FORGET;
+    crash(&mut harness, later);
+    restart(&mut harness, later, RESTART_PAUSES[0]);
+}
+
+#[test]
+fn turning_a_crashed_add_on_off_cancels_its_restart() {
+    let mut harness = Harness::new("restart-off", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let slot = harness.addons.slots.get_mut("crasher").unwrap();
+    slot.running.as_mut().unwrap().process.kill();
+    harness.addons.tick(harness.now);
+    harness.switch("crasher", false);
+    harness.addons.tick(harness.now + RESTART_PAUSES[0]);
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+}
