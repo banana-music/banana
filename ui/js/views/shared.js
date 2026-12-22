@@ -1,5 +1,6 @@
 import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
+import {drawnCount, holdRows} from '../logic/rowWindow.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {S, addonSong, albumTitle, artistName, isLikedSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
@@ -38,7 +39,7 @@ export function trackTable(ids, ctx, opts = {}) {
  // when this local playlist is sorted or filtered.
  const editSlots = new Map();
  if (edit) ids.forEach((id, k) => { if (!editSlots.has(id)) editSlots.set(id, []); editSlots.get(id).push(k); });
- const rows = visibleIds.map((id, i) => {
+ const rowHtml = (id, i) => {
   const s = song(id); if (!s) return '';
   const playingRow = S.cur && S.cur.song === id;
   const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
@@ -60,12 +61,16 @@ export function trackTable(ids, ctx, opts = {}) {
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
    '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + acts + '</td></tr>';
- }).join('');
+ };
+ const range = (from, to) => visibleIds.slice(from, to).map((id, k) => rowHtml(id, from + k)).join('');
+ const drawn = drawnCount(key, visibleIds.length);
+ const rows = range(0, drawn);
+ holdRows(ctx.key, key, drawn, visibleIds.length, range);
  // Play all, Shuffle, double click and a row's Play button all follow the visible filtered order.
  ctxs.set(ctx.key, {...ctx, ids: visibleIds});
  const toolbar = listToolbarHtml(key, opts.label || 'Songs', info);
  const body = visibleIds.length
-  ? '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '">' + listHeadHtml(key, info.sort, showAlbum, opts.likes === false ? '' : 'Liked') + '<tbody>' + rows + '</tbody></table>'
+  ? '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '"' + (drawn < visibleIds.length ? ' data-more' : '') + ' aria-label="' + esc(opts.label || 'Songs') + '">' + listHeadHtml(key, info.sort, showAlbum, opts.likes === false ? '' : 'Liked') + '<tbody>' + rows + '</tbody></table>'
   : listEmptyHtml(key, info.query, opts.label || 'songs');
  return toolbar + body;
 }
