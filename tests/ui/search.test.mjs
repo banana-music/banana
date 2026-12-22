@@ -409,11 +409,14 @@ test('pacing sends the first text at once, one request per interval, and the lat
 });
 
 test('name tags are search text for Apple and keep matching suggestions',async()=>{
- const {appleText,suggestions}=await import('../../ui/js/logic/searchDiscovery.js');
+ const {appleText,canSuggest,parseSearchQuery,suggestions}=await import('../../ui/js/logic/searchDiscovery.js');
  assert.equal(appleText('artist:late'),'late');
  assert.equal(appleText('night album:"Am I" title:run year:2020 genre:rock'),'night Am I run');
  assert.equal(appleText('year:2020 genre:rock'),'');
  const data={songs:[{title:'Run',artist:'Late Night Drive Home',src:'apple'},{title:'Latest',artist:'Someone',src:'apple'}],artists:[{name:'Late Night Drive Home',srcs:['soundcloud']}],albums:[],playlists:[]};
  assert.deepEqual(suggestions(data,'artist:late').map(x=>x.label).sort(),['Late Night Drive Home','Run']);
  assert.deepEqual(suggestions(data,'year:2020'),[]);
+ // No pop-up opens for a search that can never have a suggestion.
+ for(const q of ['year:2012','genre:rock','late year:2012'])assert.equal(canSuggest(parseSearchQuery(q)),false,q);
+ for(const q of ['late','artist:late'])assert.equal(canSuggest(parseSearchQuery(q)),true,q);
 });

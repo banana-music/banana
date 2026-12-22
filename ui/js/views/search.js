@@ -1,7 +1,7 @@
 import {A, L, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
-import {appleText, fieldTag, fold, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
+import {appleText, canSuggest, fieldTag, fold, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {PILLS, PILL_MIN_VALUES, emptyPills, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
@@ -678,7 +678,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  const visibleTabs = songsOnly ? tabs.filter(t => t === 'all' || t === 'songs' || counts[t] > 0) : tabs;
  const chips = visibleTabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
  const suggestionList = songsOnly || parsed.lyrics ? [] : suggestions(data, q, SUGGEST_ROWS, filter);
- sug.offers = !songsOnly && !parsed.lyrics;
+ sug.offers = !songsOnly && canSuggest(parsed);
  sug.waiting = !!status && status.includes('Searching ');
  const lit = sug.rows[sug.active]?.query;
  sug.rows = suggestRows(data, suggestionList, filter);

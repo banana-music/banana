@@ -159,12 +159,14 @@ export function appleText(raw) {
  return [p.freeText, ...p.fields.filter(t => NAMED_FIELDS.includes(t.field)).map(t => t.value)].filter(Boolean).join(' ');
 }
 const NAMED_FIELDS = ['artist', 'title', 'album'];
+/* Whether a parsed query can have suggestions at all: not for lyrics:, and not for a year or genre search. */
+export const canSuggest = parsed => !parsed.lyrics && parsed.fields.every(t => NAMED_FIELDS.includes(t.field));
 
 /* Real title/name suggestions from loaded local and Apple items. Never invents queries or completions. With
    artist:, album: or title: tags only the items that match them are offered; a year or genre search offers none. */
 export function suggestions(data, raw, limit = 5, source = 'all') {
  const parsed = parseSearchQuery(raw);
- if (parsed.lyrics || parsed.fields.some(t => !NAMED_FIELDS.includes(t.field))) return [];
+ if (!canSuggest(parsed)) return [];
  const q = fold(parsed.freeText), qWords = q.split(' ').filter(Boolean);
  if (!q && !parsed.fields.length) return [];
  // What lands after the songs (`scOnly`) adds no suggestion: that row is above the results and would push them down.
