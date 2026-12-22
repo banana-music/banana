@@ -14,6 +14,8 @@ import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './li
 /* The one like rule for every surface: Banana can like local songs, Apple catalog songs and SoundCloud songs (saved on this
    PC), never a SoundCloud playlist, an Apple upload without a catalog id or a song only an add-on can play. */
 export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !s.providerSearch && !addonSong(s)));
+/* A local format the scanner lists but the engine cannot play yet. */
+export const unplayableNote = s => s && s.unplayable === 'opus' ? 'Opus files can\'t play yet' : '';
 export function heartBtn(id, extra = '') {
  const s = song(id);
  if (!likeableSong(s)) return '';
@@ -44,21 +46,23 @@ export function trackTable(ids, ctx, opts = {}) {
   const playingRow = S.cur && S.cur.song === id;
   const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
   const service = serviceName(rawService) ? rawService : null;
-  const disconnected = Array.isArray(opts.unavailable) && opts.unavailable.includes(id);
+  const note = unplayableNote(s);
+  const disconnected = !note && Array.isArray(opts.unavailable) && opts.unavailable.includes(id);
   const from = s.sc ? 'soundcloud' : opts.serviceLogos ? service : null;
   const mark = from ? '<span class="tr-svc">' + serviceIcon(from, 'sm') + '<span class="sr">' + esc(serviceName(from)) + '</span></span>' : '';
   const artist = artistLinkHtml(s);
   const hint = disconnected ? '<span class="reconnect">' + esc('Reconnect ' + (service ? serviceName(service) : 'this service') + ' to play') + '</span>' : '';
   const sub = mark + artist + hint;
-  const rowClass = [playingRow ? 'playing' : '', disconnected ? 'off' : ''].filter(Boolean).join(' ');
+  const rowClass = [playingRow ? 'playing' : '', disconnected || note ? 'off' : ''].filter(Boolean).join(' ');
   const like = opts.likes === false ? '' : heartBtn(id);
   const more = overflowBtn(s.title);
   const slot = edit ? (editSlots.get(id)?.shift() ?? -1) : -1;
   const remove = edit ? '<button class="rowremove" data-act="removeFromPlaylist" data-id="' + esc(id) + '" data-playlist="' + esc(edit.id) + '" data-index="' + slot + '" aria-label="Remove ' + esc(s.title) + ' from ' + esc(edit.title) + '" title="Remove from playlist">' + icon('x', 2) + '</button>' : '';
   const acts = edit ? '<div class="rowacts">' + like + more + remove + '</div>' : (like || more ? '<span class="lkacts">' + like + more + '</span>' : '');
-  return '<tr tabindex="' + (disconnected ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (disconnected ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
-   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (disconnected ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
-   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + esc(s.performer) + '</div>' : '') + '</div></div></td>' +
+  const off = disconnected || !!note;
+  return '<tr tabindex="' + (off ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (off ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
+   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (off ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
+   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + esc(s.performer) + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
    '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + acts + '</td></tr>';
  };

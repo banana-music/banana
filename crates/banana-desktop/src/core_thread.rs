@@ -178,7 +178,8 @@ pub enum CoreMsg {
     SoundCloudSignInCleared,
     /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
     SignInWindowClosed,
-    Stop,
+    /// Save and end. The sender is dropped as soon as the last save is done.
+    Stop(Option<mpsc::Sender<()>>),
 }
 
 #[derive(Debug)]
@@ -353,7 +354,16 @@ impl CoreHandle {
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        self.send(CoreMsg::Stop)
+        self.send(CoreMsg::Stop(None))
+    }
+
+    /// Asks the core thread to save and end, and waits at most `limit` for the save. Join the thread to wait for the
+    /// rest, such as closing the add-ons. False when the save was still running at the limit.
+    pub fn save_and_stop(&self, limit: Duration) -> bool {
+        let (saving, saved) = mpsc::channel();
+        // A thread that is gone has saved already.
+        self.send(CoreMsg::Stop(Some(saving))).is_err()
+            || saved.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
     }
 
     /// The way an add-on's reader thread hands its events to this core thread.
@@ -949,6 +959,7 @@ fn run(
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
+    let mut saving = None;
 
     loop {
         match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
@@ -1137,7 +1148,11 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(CoreMsg::Stop(waiting)) => {
+                saving = waiting;
+                break;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
 
@@ -1338,4 +1353,6 @@ fn run(
         file.flush(&mut router, Instant::now(), true);
     }
     flush_listener(&mut router, &mut listener, Instant::now(), true);
+    // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
+    drop(saving);
 }

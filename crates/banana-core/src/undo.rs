@@ -173,6 +173,8 @@ pub enum UndoAction {
         playing: bool,
         position_ms: u32,
         autos: RemovedRows,
+        /// The listener's queued song that became the started one, with the place it had.
+        taken: Option<Box<(Group, usize, Entry)>>,
         source: Option<Box<UndoAction>>,
     },
 }
@@ -337,6 +339,39 @@ impl UndoAction {
                     Some(NoEffect)
                 }
             }
+        }
+    }
+
+    /// The songs this step puts back behind the picks: they play before a next round of Repeat all that waits there.
+    pub(crate) fn puts_back(&self) -> Vec<EntryId> {
+        match self {
+            Self::Reinsert { entry, group, .. } if *group != Group::Picks => vec![entry.id],
+            Self::RestoreSelection { lane, tail, .. } => {
+                let rows = lane.0.iter().chain(&tail.0);
+                rows.map(|row| row.entry.id).collect()
+            }
+            Self::RestoreSkipped { lane, tail, .. } => {
+                lane.iter().chain(tail).map(|entry| entry.id).collect()
+            }
+            Self::RestoreStart { autos, taken, .. } => {
+                let queued = taken.iter().filter(|taken| taken.0 != Group::Picks);
+                (autos.0.iter().map(|row| row.entry.id))
+                    .chain(queued.map(|taken| taken.2.id))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The songs a started collection added, also when that start took Banana's songs out of Up next.
+    pub(crate) fn added_by_start(&mut self) -> Option<&mut Vec<EntryId>> {
+        match self {
+            Self::RestoreSource { added, .. } => Some(added),
+            Self::RestoreStart {
+                source: Some(source),
+                ..
+            } => source.added_by_start(),
+            _ => None,
         }
     }
 

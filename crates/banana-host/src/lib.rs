@@ -603,9 +603,12 @@ impl Router {
     }
 
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
-        // The choices only mean something for audio that passes through Banana's engine. They
-        // are refused, not stored, while a streaming source plays or in the silent demo.
-        if self.sound_lock().is_some() || !self.engine_shapes_sound() {
+        // The choices only mean something for audio that passes through Banana's engine. All are
+        // refused, not stored, in the silent demo. The equalizer is set by ear, so it is also refused
+        // while a streaming source plays; the other choices count for the next song from the PC.
+        let equalizer =
+            change.eq_on.is_some() || change.preset.is_some() || change.custom.is_some();
+        if (equalizer && self.sound_lock().is_some()) || !self.engine_shapes_sound() {
             return vec![
                 Outbound::Error {
                     code: IpcError::NotAllowed,
@@ -794,7 +797,10 @@ impl Router {
         if matches!(
             &message,
             Inbound::Command(
-                Command::PlayNow { .. } | Command::StartCollection { .. } | Command::ClearQueue
+                Command::PlayNow { .. }
+                    | Command::StartCollection { .. }
+                    | Command::StartList { .. }
+                    | Command::ClearQueue
             ) | Inbound::AppleSignOut
         ) {
             self.cancel_artist_play();
@@ -1173,6 +1179,24 @@ impl Router {
             Command::AddToEnd { track } => Command::AddToEnd {
                 track: self.prepare_track(track)?,
             },
+            Command::StartList {
+                list,
+                source,
+                tracks,
+            } => Command::StartList {
+                list,
+                source,
+                tracks: self.prepare_list(tracks)?,
+            },
+            Command::ExtendList {
+                list,
+                tracks,
+                earlier,
+            } => Command::ExtendList {
+                list,
+                tracks: self.prepare_list(tracks)?,
+                earlier,
+            },
             Command::StartCollection {
                 source, start_at, ..
             } if self.mode == HostMode::Local => {
@@ -1205,6 +1229,24 @@ impl Router {
             }
             command => command,
         })
+    }
+
+    /// The songs of a page list that can be queued. One that cannot, such as a file removed since the page was drawn, is left
+    /// out; a list with none is refused.
+    fn prepare_list(&self, tracks: Vec<TrackMeta>) -> Result<Vec<TrackMeta>, IpcError> {
+        let mut refused = IpcError::Bounds;
+        let known: Vec<_> = tracks
+            .into_iter()
+            .filter_map(|track| {
+                self.prepare_track(track)
+                    .map_err(|error| refused = error)
+                    .ok()
+            })
+            .collect();
+        if known.is_empty() {
+            return Err(refused);
+        }
+        Ok(known)
     }
 
     fn prepare_track(&self, track: TrackMeta) -> Result<TrackMeta, IpcError> {

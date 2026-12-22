@@ -51,6 +51,12 @@ export function installEnv() {
   };
 }
 
+// The page sends a list in messages of many songs. This gives one [op, { track }] per song, in the order they play. The songs
+// before the clicked one, which only the next rounds of Repeat all play, are in earlierSongs.
+export const eachSong = calls => songsOf(calls.filter(([, p]) => !p?.earlier));
+export const earlierSongs = calls => songsOf(calls.filter(([, p]) => p?.earlier === true)).map(([, p]) => p.track);
+const songsOf = calls => calls.flatMap(([op, p]) => p && Array.isArray(p.tracks) ? p.tracks.map(track => [op, { track }]) : [[op, p]]);
+
 const hex = n => n.toString(16).padStart(32, '0');
 // A local library as the host sends it. `visible` trims an album's songIds to a prefix, as the host does
 // when an album is too long for one page; every song still arrives.

@@ -18,6 +18,7 @@
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Go to an album or artist from the song menu.
+- Loop a whole list with Repeat all, even if you start partway through it.
 - Open Song info from a song's menu to see its source, duration and available file details.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
@@ -47,6 +48,7 @@
 - Play FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis files.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
+- See Opus files greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
 ## Playlists and likes
@@ -55,6 +57,7 @@
 - Edit a playlist's name, description, cover style and colors under Edit details.
 - Find a playlist with Ctrl+F while the sidebar has focus.
 - Group playlists by service or show just one service in the sidebar.
+- Keep your likes and playlists after restarting Banana.
 - Like or unlike the current song with L. Find saved songs in Liked songs.
 - Move playlists into folders under Edit details.
 - Rename, duplicate or delete your own playlists from their menu.
@@ -65,6 +68,7 @@
 
 ## Sound for local files
 - Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap.
+- Change Crossfade and Volume normalization even while a streaming song plays.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
 - Choose an output device during playback in Settings under Audio quality.
 - Enable exclusive mode under Audio quality to give Banana sole use of a compatible device. It's off by default.
@@ -94,6 +98,7 @@
 - Filter the tracks on an album or playlist by typing in the search box.
 - Play or shuffle tracks from an artist page, album or playlist.
 - Search for public tracks without a SoundCloud account.
+- See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify
 

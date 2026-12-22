@@ -43,6 +43,7 @@ mod wave5_local {
                     album_id: if i % 2 == 0 { A } else { B }.into(),
                     duration_ms: 120_000,
                     identity: TrackIdentity::Local(id),
+                    unplayable: None,
                 }
             })
             .collect();
@@ -431,6 +432,53 @@ mod wave5_local {
             );
         }
         assert!(matches!(router.snapshot(), QueueSnapshot::Open { picks, .. } if picks.len() == 1));
+    }
+
+    #[test]
+    fn local_collections_skip_unplayable_songs_and_map_starts_to_playable_positions() {
+        let mut library = catalog(6, "Tide");
+        // Library and artist order is [4, 2, 0, 5, 3, 1]; mark 4 and 3 unplayable, leaving [2, 0, 5, 1].
+        for index in [4, 3] {
+            library.songs[index].unplayable = Some("opus".into());
+        }
+        let ids = |indexes: &[usize]| -> Vec<TrackIdentity> {
+            indexes
+                .iter()
+                .map(|&i| TrackIdentity::Local(song_id(i)))
+                .collect()
+        };
+        for (kind, full_start, expected) in [
+            ("library", 0, ids(&[2, 0, 5, 1])),
+            ("library", 1, ids(&[2, 0, 5, 1])),
+            ("library", 2, ids(&[0, 5, 1])),
+            ("library", 3, ids(&[5, 1])),
+            ("library", 5, ids(&[1])),
+            // A position on an unplayable song starts at the next playable one.
+            ("library", 4, ids(&[1])),
+            ("artist", 0, ids(&[2, 0, 5, 1])),
+            ("artist", 4, ids(&[1])),
+        ] {
+            let mut router = Router::with_local(fake(), library.clone());
+            let id = if kind == "library" { "library" } else { ARTIST };
+            let reply = collection(&mut router, kind, id, full_start);
+            assert_eq!(error_code(&reply), None, "{kind} {full_start}");
+            let QueueSnapshot::Open { current, lane, .. } = router.snapshot() else {
+                panic!("open queue");
+            };
+            let actual: Vec<_> = current
+                .into_iter()
+                .chain(lane)
+                .map(|view| view.entry.track.identity)
+                .collect();
+            assert_eq!(actual, expected, "{kind} {full_start}");
+        }
+        // Past the last playable song is out of bounds, and an unplayable song is never queued.
+        let mut router = Router::with_local(fake(), library);
+        assert_eq!(
+            error_code(&collection(&mut router, "library", "library", 6)),
+            Some(IpcError::Bounds)
+        );
+        assert_eq!(state(&router).current, None);
     }
 
     #[test]
@@ -1468,6 +1516,47 @@ fn play_next_run_joins_behind_the_run_and_ahead_of_older_picks_over_the_wire() {
             Some(IpcError::Schema)
         );
     }
+}
+
+#[test]
+fn a_page_list_becomes_the_lane_and_leaves_out_songs_the_host_refuses() {
+    let mut router = Router::new(HostMode::Demo);
+    let local = TRACK_B.replace(
+        r#""catalog":"102""#,
+        r#""local":"l.00000000000000000000000000000001""#,
+    );
+    assert_ne!(local, TRACK_B);
+    let source = r#"{"kind":"playlist","id":"p1","title":"Mine"}"#;
+    let start = format!(r#"{{"list":1,"source":{source},"tracks":[{TRACK_A},{local},{TRACK_B}]}}"#);
+    let outbound = router.handle(Sender::Ui, &wire("ui", 1, "startList", &start));
+    assert_eq!(error_code(&outbound), None);
+    let more = format!(r#"{{"list":1,"tracks":[{TRACK_A}]}}"#);
+    router.handle(Sender::Ui, &wire("ui", 2, "extendList", &more));
+    let QueueSnapshot::Open {
+        current,
+        picks,
+        lane,
+        lane_source,
+        ..
+    } = router.snapshot()
+    else {
+        panic!("open snapshot");
+    };
+    assert_eq!(current.unwrap().entry.track.title.as_str(), "Alpha");
+    assert!(picks.is_empty());
+    assert_eq!(
+        lane.iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Bravo", "Alpha"]
+    );
+    assert_eq!(lane_source.unwrap().title.as_str(), "Mine");
+
+    let refused = format!(r#"{{"list":2,"source":{source},"tracks":[{local}]}}"#);
+    assert_eq!(
+        error_code(&router.handle(Sender::Ui, &wire("ui", 3, "startList", &refused))),
+        Some(IpcError::NotAllowed)
+    );
 }
 
 #[test]
