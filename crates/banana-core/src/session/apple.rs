@@ -397,6 +397,9 @@ impl Session {
                 | Command::AppendArtistTrack { track }
                 | Command::QueueSoundCloud { track, .. }
                 | Command::PlayNow { track, .. } => is_apple(track),
+                Command::QueueSoundCloudPlaylist { songs, .. } => {
+                    songs.iter().any(|song| is_apple(&song.track))
+                }
                 Command::InsertBefore { tracks, .. }
                 | Command::StartCollection { tracks, .. }
                 | Command::StartList { tracks, .. }
