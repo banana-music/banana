@@ -14,6 +14,7 @@ import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
+import {askAppleEqualizer} from './appleEqualizer.js';
 import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
@@ -163,6 +164,7 @@ export function onSettings(p) {
  if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
  // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
+ askAppleEqualizer();
 }
 
 let listenerSaver = null;

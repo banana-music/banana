@@ -93,6 +93,7 @@
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
+- Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
 - Fade each song out and the next one in with Crossfade in Settings under Playback. The songs don't overlap.

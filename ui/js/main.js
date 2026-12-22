@@ -56,6 +56,7 @@ import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoo
 import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
+import {answerAppleEqualizer} from './appleEqualizer.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
 AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
@@ -94,6 +95,8 @@ document.addEventListener('click', e => {
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
+ const eqBtn = e.target.closest('[data-apple-eq]');
+ if (eqBtn) { answerAppleEqualizer(eqBtn.dataset.appleEq); return; }
  const clrBtn = e.target.closest('[data-clear]');
  if (clrBtn) { const d = $('#clearQ'); if (d && d.open) d.close(); if (clrBtn.dataset.clear === 'confirm') { focusHideOnQueueClear(); A.clear(); } return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
@@ -414,7 +417,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open || $('#appleEq').open) return;
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.
@@ -465,6 +468,7 @@ bindSettingsDialog();
 bindShortcutSheet();
 initSliders();
 watchDialogs();
+$('#appleEq').addEventListener('close', () => answerAppleEqualizer('off'));
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.

@@ -1481,6 +1481,7 @@ fn quiet_sound() -> SoundSnapshot {
         preset: banana_core::sound::EqPreset::Flat,
         steps: [0; 10],
         custom: [0; 10],
+        apple_eq: banana_core::sound::AppleEqualizer::Ask,
         normalization: banana_core::sound::Normalization::Off,
         crossfade: false,
         crossfade_secs: 6,
@@ -1511,6 +1512,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
     assert_eq!(value["preset"], "bassBoost");
     assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
     assert_eq!(value["normalization"], "album");
+    assert_eq!(value["appleEq"], "ask");
     assert_eq!(value["crossfade"], false);
     assert_eq!(value["crossfadeSecs"], 6);
     assert_eq!(

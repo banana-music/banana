@@ -610,3 +610,74 @@ fn the_listener_can_change_the_volume_during_a_fade_and_the_sleep_timer_holds_it
     let after = position(&mut router, entry, 198_500, 60_200).expect("it goes on");
     assert!(after < gain && after > 0, "{gain} {after}");
 }
+
+fn curves(router: &mut Router) -> Vec<banana_core::sound::Steps> {
+    let curve = |request| match request {
+        AppleRequest::Equalizer(steps) => Some(steps),
+        _ => None,
+    };
+    let requests = router.take_apple_requests();
+    requests.into_iter().filter_map(curve).collect()
+}
+
+#[test]
+fn apple_music_gets_the_equalizer_only_after_the_listener_said_yes_and_the_answer_is_saved() {
+    use banana_core::sound::{AppleEqualizer, EqPreset};
+    let bass = EqPreset::BassBoost.steps().unwrap();
+    let (mut router, _) = router();
+    assert!(router.enable_apple());
+    router.apple.active = Some(EntryId::from_raw(1));
+    let change = SoundChange {
+        eq_on: Some(true),
+        preset: Some(EqPreset::BassBoost),
+        ..SoundChange::default()
+    };
+    let answer = set(&mut router, change);
+    assert!(
+        sound_of(&answer).eq_on,
+        "not asked yet, so nothing is locked"
+    );
+    assert_eq!(sound_of(&answer).apple_eq, AppleEqualizer::Ask);
+    assert!(curves(&mut router).is_empty());
+
+    let say = |router: &mut Router, yes| {
+        let apple_eq = Some(yes);
+        set(
+            router,
+            SoundChange {
+                apple_eq,
+                ..SoundChange::default()
+            },
+        )
+    };
+    assert_eq!(
+        sound_of(&say(&mut router, true)).apple_eq,
+        AppleEqualizer::On
+    );
+    assert_eq!(curves(&mut router), [bass]);
+    let saved = router.take_prefs_to_save().expect("saved");
+    assert_eq!(saved.sound.apple_eq, AppleEqualizer::On);
+
+    say(&mut router, false);
+    assert_eq!(curves(&mut router), [[0; 10]], "and taken back at once");
+    let refused = set(&mut router, change);
+    assert!(matches!(
+        refused[0],
+        Outbound::Error {
+            code: IpcError::NotAllowed
+        }
+    ));
+    say(&mut router, true);
+    assert_eq!(
+        curves(&mut router),
+        [bass],
+        "the answer can be changed while the song plays"
+    );
+
+    // The next start: the saved answer reaches the player without a question.
+    let (mut next, _) = self::router();
+    next.set_preferences(saved);
+    assert!(curves(&mut next).is_empty(), "no Apple route yet");
+    assert!(next.enable_apple());
+    assert_eq!(curves(&mut next), [bass]);
+}

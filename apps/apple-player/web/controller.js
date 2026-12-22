@@ -338,6 +338,7 @@
   function createController(deps) {
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
+    var equalizer = deps.equalizer || null; // web/equalizer.js
     var now = deps.now || Date.now;
     // A player command that never settles (MusicKit stuck mid-seek) must not hold back the ones behind it for ever.
     var commandTimeoutMs = typeof deps.commandTimeoutMs === 'number' ? deps.commandTimeoutMs : 15000;
@@ -429,7 +430,11 @@
       var on = function (name, fn) {
         music.addEventListener(name, fn);
       };
-      on('playbackStateDidChange', sendState);
+      on('playbackStateDidChange', function () {
+        sendState();
+        if (music.playbackState === 2) equalize();
+        else if (equalizer && [0, 3, 4, 5, 10].indexOf(music.playbackState) !== -1) equalizer.idle();
+      });
       on('playbackVolumeDidChange', sendState);
       on('nowPlayingItemDidChange', function () {
         sendNowPlaying();
@@ -471,6 +476,21 @@
       );
       openSignIn = entry;
       return entry.promise;
+    }
+
+    // MusicKit may bring a new media element with a song, so the equalizer looks again whenever one starts. When the
+    // browser refuses it, the song plays on as it is and the host hears about it once.
+    var equalizerFailed = false;
+    function equalize(bands, id) {
+      if (!equalizer) return;
+      try {
+        if (bands) equalizer.set(bands);
+        else equalizer.follow();
+        equalizerFailed = false;
+      } catch (e) {
+        if (!equalizerFailed) send('error', { code: 'equalizer-failed', message: safeMessage(e) }, id);
+        equalizerFailed = true;
+      }
     }
 
     function needMusic(id) {
@@ -645,6 +665,7 @@
               send('error', { code: 'queue-not-loaded', message: 'queue not loaded' }, id);
               return;
             }
+            if (equalizer) equalizer.wake();
             await music.play();
             return;
           case 'pause':
@@ -668,6 +689,10 @@
             if (!needMusic(id)) return;
             music.volume = p.level;
             sendState();
+            return;
+          case 'equalizer':
+            // It needs no song and no sign in: the curve waits for the first song that plays.
+            equalize(p.bands, id);
             return;
           case 'getState':
             if (!music) {

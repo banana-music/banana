@@ -29,6 +29,7 @@ use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
+use banana_core::sound::Steps;
 use banana_host::{AppleAccount, AppleEvent, FULL_GAIN};
 use banana_ipc::{AppleReason, AppleState};
 use std::time::Duration;
@@ -59,6 +60,9 @@ pub(crate) const AUTHORIZE_DEADLINE: Duration = Duration::from_secs(5 * 60);
 /// How long a step of a fade waits for the player to report the one before it. The supervisor keeps an unreported command
 /// for longer and takes only a few of them, so this must not be short.
 pub(crate) const FADE_CONFIRM: Duration = Duration::from_secs(1);
+
+/// When an equalizer curve that the helper did not take is sent again.
+pub(crate) const EQUALIZER_RETRY: Duration = Duration::from_secs(1);
 
 /// Where the catalog check of an upcoming item stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,6 +163,10 @@ pub(crate) struct AppleEngine {
     /// When the last step of a fade went out, and whether a newer one waits for the player to report it.
     fade_sent: Option<Duration>,
     fade_waits: bool,
+    /// The equalizer curve in half decibels, the command that carried it, and when it goes out again after a refusal.
+    equalizer: Steps,
+    equalizer_id: Option<u32>,
+    equalizer_retry_at: Option<Duration>,
     /// From when the current play intent has been waiting for its matching Playing report, for the start deadline.
     pending_since: Option<Duration>,
     last_transport: Option<Duration>,
@@ -352,6 +360,9 @@ impl AppleEngine {
             self.send_seek(now, position_ms, helper, &mut out);
         }
         self.send_fade_step(now, helper);
+        if self.equalizer_retry_at.is_some_and(|at| now >= at) {
+            self.send_equalizer(now, helper);
+        }
         self.send_lookups(now, &mut out);
         if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
             self.send_load(now, helper, &mut out);
@@ -591,6 +602,9 @@ impl AppleEngine {
                 self.signing_in = None;
                 out.push(EngineOut::Log("apple sign in dropped"));
                 out.push(self.sign_in_ended(None));
+            }
+            Notice::Dropped { id, .. } if self.equalizer_id == Some(id) => {
+                self.equalizer_retry_at = Some(now + EQUALIZER_RETRY);
             }
             Notice::Dropped { id, reason } => self.on_dropped(now, id, reason, helper, &mut out),
             // The helper answered the authorize with an error.
@@ -832,6 +846,26 @@ impl AppleEngine {
         );
     }
 
+    /// A new equalizer curve, in half decibels. The page keeps it for every song until the next one.
+    pub(crate) fn set_equalizer(
+        &mut self,
+        now: Duration,
+        steps: Steps,
+        helper: &mut impl HelperPort,
+    ) {
+        self.equalizer = steps;
+        // A page that is not there yet gets it when it is ready.
+        if self.status == Some(Status::Ready) {
+            self.send_equalizer(now, helper);
+        }
+    }
+
+    fn send_equalizer(&mut self, now: Duration, helper: &mut impl HelperPort) {
+        let bands = self.equalizer.map(|step| f64::from(step) / 2.0);
+        self.equalizer_id = helper.send(&HelperCommand::Equalizer { bands }).ok();
+        self.equalizer_retry_at = self.equalizer_id.is_none().then(|| now + EQUALIZER_RETRY);
+    }
+
     /// The player gets this much of the listener's volume, in thousandths. Steps of a fade wait for each other, so they never
     /// fill the helper's queue; the two ends go out at once.
     pub(crate) fn set_gain(&mut self, now: Duration, gain: u16, helper: &mut impl HelperPort) {
@@ -907,6 +941,8 @@ impl AppleEngine {
             // the previous page's report suppress the first write or Started on the new one.
             self.reported_volume = None;
             self.requested_volume = None;
+            self.equalizer_id = None;
+            self.equalizer_retry_at = None;
             self.pending_since = None;
             if let Some(current) = &mut self.current {
                 current.started = false;
@@ -945,6 +981,10 @@ impl AppleEngine {
                     {
                         self.pending_since = Some(now);
                     }
+                }
+                // A new page starts flat.
+                if previous != Some(Status::Ready) && self.equalizer != Steps::default() {
+                    self.send_equalizer(now, helper);
                 }
                 // The supervisor's restore brings the song back, but plays only what played before the loss.
                 if self.reload.is_some() {
@@ -1308,6 +1348,12 @@ impl AppleEngine {
             // the sign in are fine, so nothing changes here.
             ErrorCode::QueueNotLoaded => {
                 out.push(EngineOut::Log("apple play refused: queue not loaded"));
+            }
+            // The song plays on as it is.
+            ErrorCode::EqualizerFailed => {
+                out.push(EngineOut::Log(
+                    "apple equalizer: refused by the player page",
+                ));
             }
             ErrorCode::NoToken => {
                 out.push(EngineOut::Log(

@@ -14,6 +14,7 @@ test('every START-HERE command parses with a valid payload', () => {
     setQueue: { ids: ['1440857781', 'i.AbC123'], startIndex: 1 },
     seek: { s: 12.5 },
     volume: { level: 0.4 },
+    equalizer: { bands: [6, 5, 4, 2.5, 1, 0, 0, 0, -6, -12] },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
