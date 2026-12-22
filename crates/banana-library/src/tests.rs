@@ -336,52 +336,46 @@ fn a_file_held_locked_by_another_program_is_busy_not_cached_and_found_once_relea
 }
 
 #[test]
-fn opus_files_stay_listed_as_unplayable_and_old_skips_are_read_again() {
+fn opus_files_are_playable_except_surround_and_older_caches_are_read_again() {
     let temp = TempDir::new();
     let music = temp.0.join("music");
     fs::create_dir(&music).unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/good");
     fs::copy(fixtures.join("tone.wav"), music.join("tone.wav")).unwrap();
     fs::copy(fixtures.join("tone.opus"), music.join("tone.opus")).unwrap();
+    let surround = include_bytes!("../../banana-audio/tests/fixtures/surround.opus");
+    fs::write(music.join("surround.opus"), surround).unwrap();
     let roots = [music];
     let art = temp.0.join("art");
     let cancel = AtomicBool::new(false);
     let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
     assert_eq!(first.skipped.unsupported, 0, "Opus is listed, not skipped");
-    assert_eq!(first.library.songs.len(), 2);
-    let opus_path = first
-        .cache
-        .records
-        .keys()
-        .find(|path| path.extension().is_some_and(|ext| ext == "opus"))
-        .cloned()
-        .expect("Opus record in cache");
-    let opus_id = first
-        .paths
-        .0
-        .iter()
-        .find(|(_, path)| **path == opus_path)
-        .map(|(id, _)| id.clone())
-        .expect("Opus path is indexed");
-    let opus = first.library.song(&opus_id).expect("Opus song is listed");
+    assert_eq!(first.library.songs.len(), 3);
+    let song = |output: &ScanOutput, name: &str| {
+        let (id, path) = output
+            .paths
+            .0
+            .iter()
+            .find(|(_, path)| path.ends_with(name))
+            .expect("path is indexed");
+        let song = output.library.song(id).expect("song is listed").clone();
+        (song, path.clone())
+    };
+    let (opus, opus_path) = song(&first, "tone.opus");
     assert_eq!(opus.title.as_str(), "440 Hz Tone");
-    assert_eq!(opus.unplayable.as_deref(), Some("opus"));
+    assert_eq!(opus.unplayable, None);
     assert!(
         opus.duration_ms.abs_diff(1000) <= 50,
         "duration {}",
         opus.duration_ms
     );
-    let playable = first
-        .library
-        .songs
-        .iter()
-        .find(|song| song.id != opus_id)
-        .unwrap();
-    assert_eq!(playable.unplayable, None);
+    assert_eq!(song(&first, "tone.wav").0.unplayable, None);
+    let (surround, surround_path) = song(&first, "surround.opus");
+    assert_eq!(surround.unplayable.as_deref(), Some("opusSurround"));
     assert_eq!(
         first.cache.snapshot(&roots, &art).unwrap().0,
         first.library,
-        "a cache snapshot lists the same Opus song as unplayable"
+        "a cache snapshot lists the same songs"
     );
 
     // A cache from a build that skipped Opus stored it as unsupported; the next scan tries it again.
@@ -390,6 +384,24 @@ fn opus_files_stay_listed_as_unplayable_and_old_skips_are_read_again() {
     let upgraded = scan(&roots, &old, &art, &cancel, |_| {});
     assert_eq!(upgraded.library, first.library);
     assert_eq!(upgraded.skipped.unsupported, 0);
+
+    // One that listed Opus files did not store their channels. The songs can play at once, and the next scan finds out
+    // which of them are surround.
+    let mut old = first.cache.clone();
+    for path in [&opus_path, &surround_path] {
+        let record = old.records.get_mut(path).unwrap();
+        record.track.as_mut().unwrap().opus_channels = None;
+    }
+    let saved = serde_json::to_string(&old).unwrap();
+    assert!(
+        !saved.contains("opus_channels"),
+        "as an older build wrote it"
+    );
+    let old: ScanCache = serde_json::from_str(&saved).unwrap();
+    let (library, ..) = old.snapshot(&roots, &art).unwrap();
+    assert!(library.songs.iter().all(|song| song.unplayable.is_none()));
+    let upgraded = scan(&roots, &old, &art, &cancel, |_| {});
+    assert_eq!(upgraded.library, first.library);
 }
 
 #[test]

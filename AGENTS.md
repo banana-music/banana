@@ -44,7 +44,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `banana-host` | `Router`: decodes page messages, owns the session, returns outbound messages. No I/O. `local.rs` library queries, `apple.rs` + `apple/` the Apple route, `queue_art.rs` queue covers |
 | `banana-ipc` | The message format with the page. `bridge.js` is the script injected into the page, `lib.rs` inbound and outbound types and size limits |
 | `banana-core` | Session, queue, history, shuffle, undo, player commands and reports, sound settings. `ids.rs`, `track.rs`, `account.rs`, `secret.rs` are frozen contracts |
-| `banana-audio` | Native playback: Symphonia decode, cpal output, equalizer and limiter (`dsp.rs`), loudness, crossfade curve (`fade.rs`) |
+| `banana-audio` | Native playback: Symphonia decode, Opus through libopus (`opus.rs`), cpal output, equalizer and limiter (`dsp.rs`), loudness, crossfade curve (`fade.rs`) |
 | `banana-playback` | The `PlaybackEngine` trait the router drives, and a virtual-time fake engine for Demo mode and tests |
 | `banana-library` | Bounded folder scanning, tags and covers (lofty), the library cache |
 | `banana-api` | Apple catalog client traits and JSON parsing (`apple_json.rs` + `apple_json/`), SoundCloud oEmbed |

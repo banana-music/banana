@@ -41,6 +41,9 @@ pub(crate) struct Track {
     pub disc: u16,
     pub duration_ms: u32,
     pub embedded_art: Option<String>,
+    /// The channels of an `.opus` file, zero when it does not say. Older caches have none and are read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opus_channels: Option<u8>,
 }
 
 pub(crate) fn configure_tags() {
@@ -49,6 +52,15 @@ pub(crate) fn configure_tags() {
             .allocation_limit(TAG_LIMIT)
             .preserve_format_specific_items(false),
     );
+}
+
+impl Track {
+    /// Why Banana cannot play this file, when the scan can tell. The decoder takes Opus in mono and stereo only.
+    pub(crate) fn unplayable(&self) -> Option<String> {
+        self.opus_channels
+            .is_some_and(|channels| channels > 2)
+            .then(|| "opusSurround".to_owned())
+    }
 }
 
 pub(crate) fn is_opus(path: &Path) -> bool {
@@ -60,7 +72,7 @@ pub(crate) fn is_opus(path: &Path) -> bool {
 pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     let mut file = open_media(path)?;
     check_id3_size(&mut file)?;
-    // Opus is listed but not decoded yet, so its length comes from Lofty's own audio properties.
+    // Lofty leaves the padding of an Opus file out of its length, which Symphonia's reader counts.
     let opus = is_opus(path);
     let options = ParseOptions::new()
         .read_properties(opus)
@@ -116,6 +128,7 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
             performer,
             genre,
             embedded_art: None,
+            opus_channels: opus.then(|| tagged.properties().channels().unwrap_or(0)),
             duration_ms,
             released: tag.map_or_else(String::new, release_date),
             disc: tag.and_then(Accessor::disk).unwrap_or(0).min(999) as u16,
