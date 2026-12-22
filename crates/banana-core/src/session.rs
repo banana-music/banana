@@ -2105,6 +2105,8 @@ impl Session {
                 if let Some(previous) = previous {
                     // Taken first, so the song being left does not go into history.
                     self.queue.current = None;
+                    // Previous can have put it back in Up next since.
+                    self.queue.remove(previous.id);
                     self.start(previous, playing, changes);
                     self.position_ms = position_ms;
                 }
