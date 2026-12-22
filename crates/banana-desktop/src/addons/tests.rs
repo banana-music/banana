@@ -106,6 +106,8 @@ struct Spy {
     removed: Mutex<Vec<String>>,
     /// Every `hello` Banana sent, as the add-on read it.
     hellos: Mutex<Vec<Value>>,
+    /// The `action` of every `account` request, in the order the add-on read them.
+    account_actions: Mutex<Vec<String>>,
     /// Set to have add-ons ignore `shutdown`, so only force ends them.
     stubborn: AtomicBool,
     /// Set to have Windows refuse to remove a sandbox.
@@ -188,6 +190,10 @@ impl Launcher for FakeLauncher {
                 }
                 if message["type"] == "hello" {
                     spy.hellos.lock().unwrap().push(message.clone());
+                }
+                if message["type"] == "account" {
+                    let action = message["action"].as_str().unwrap_or_default();
+                    spy.account_actions.lock().unwrap().push(action.to_owned());
                 }
                 for answer in behavior(&message) {
                     if !write_frame(&mut to_banana, &answer) {

@@ -17,8 +17,9 @@
 //! is hosted here instead: a second web view in the sign-in window's own WebView2 environment (same profile), built
 //! in a small window this module owns and handed to WebView2 as the new window, so the page keeps its `opener` link.
 //! One popup is open at a time; when it calls `window.close()`, or the user closes it, its window is put away and a
-//! new one is ready for the next popup. Its top-level navigation is limited to HTTPS, it cannot download or open
-//! further popups, and it goes with the sign-in window. Email sign-in needs no popup and stays the supported path.
+//! new one is ready for the next popup. Its top-level navigation is limited to HTTPS, its title shows the host of the
+//! page in it, it cannot download or open further popups, and it goes with the sign-in window. Email sign-in needs no
+//! popup and stays the supported path.
 //! This module never touches, fills or bypasses captchas or bot checks; the person using the window solves those.
 
 use crate::addons::SessionStore;
@@ -58,6 +59,8 @@ const WINDOW_TITLE: &str = "Sign in to SoundCloud - Banana";
 const WINDOW_SIZE: (f64, f64) = (1000.0, 860.0);
 const WINDOW_MIN: (f64, f64) = (760.0, 600.0);
 const POPUP_TITLE: &str = "Sign in - Banana";
+/// The most characters of a host the popup's title shows. A longer one keeps its end, which says whose site it is.
+const POPUP_HOST_CHARS: usize = 32;
 /// The popup's size when the page asks for none, and the bounds of one it asks for.
 const POPUP_SIZE: (f64, f64) = (500.0, 680.0);
 const POPUP_MIN: f64 = 320.0;
@@ -66,11 +69,15 @@ const POPUP_MAX: f64 = 1000.0;
 /// `oauth_token` cookie that appears or changes after the baseline.
 const SETTLE: Duration = Duration::from_secs(3);
 
-/// Browser arguments of the sign-in window's own WebView2 environment, shared by its popups: Banana's usual ones, plus
-/// no scrollbars. SoundCloud's page sets `overflow-y: scroll` on its body, so a sized window still showed a grey bar;
-/// mouse wheel and keyboard scrolling still work.
+/// Browser arguments of the sign-in window's own WebView2 environment, shared by its popups: Banana's usual ones, but
+/// with SmartScreen left on, because a popup can reach sites other than SoundCloud, plus no scrollbars.
+/// SoundCloud's page sets `overflow-y: scroll` on its body, so a sized window still showed a grey bar; mouse wheel and
+/// keyboard scrolling still work.
 fn browser_arguments() -> String {
-    format!("{} --hide-scrollbars", crate::config::browser_arguments())
+    format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,{} --hide-scrollbars",
+        banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES
+    )
 }
 
 /// What a [`SignInWindow::poll`] found.
@@ -164,6 +171,24 @@ pub fn allowed_popup_navigation(url: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
+/// The popup window's title while it shows `url`: the host first, so the user can check whose page asks for a password.
+/// Only the plain title for `about:blank` and anything [`allowed_popup_navigation`] refuses.
+fn popup_title(url: &str) -> String {
+    let host = url
+        .strip_prefix("https://")
+        .filter(|_| allowed_popup_navigation(url))
+        .and_then(|rest| rest.split(['/', '?', '#']).next());
+    let Some(host) = host else {
+        return POPUP_TITLE.to_owned();
+    };
+    let host = host.to_ascii_lowercase();
+    // The check above leaves only ASCII in the host, so any byte is a character boundary.
+    match host.len().checked_sub(POPUP_HOST_CHARS) {
+        Some(cut) if cut > 0 => format!("\u{2026}{} - {POPUP_TITLE}", &host[cut..]),
+        _ => format!("{host} - {POPUP_TITLE}"),
+    }
+}
+
 /// The popup's size: the page's own request kept within bounds, or the default.
 fn popup_size(requested: Option<LogicalSize<f64>>) -> LogicalSize<f64> {
     let (width, height) = requested
@@ -224,6 +249,7 @@ impl Popup {
         self.webview = None;
         if let Some(window) = &self.window {
             window.set_visible(false);
+            window.set_title(POPUP_TITLE);
         }
     }
 }
@@ -275,6 +301,9 @@ fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWind
     };
     let size = popup_size(features.size);
     signin_window::fit_to_work_area(window, (size.width, size.height));
+    window.set_title(POPUP_TITLE);
+    // Weak links, so the handlers inside the web view do not keep the popup alive.
+    let titled: Weak<RefCell<Popup>> = Rc::downgrade(host);
     let built = WebViewBuilder::new()
         .with_environment(features.opener.environment)
         .with_incognito(false)
@@ -282,6 +311,15 @@ fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWind
         .with_default_context_menus(false)
         .with_download_started_handler(|_, _| false)
         .with_navigation_handler(|url| allowed_popup_navigation(&url))
+        // Sent once a page has replaced the one before it, so the title never names a site that is not showing yet.
+        .with_on_page_load_handler(move |_, url| {
+            if let Some(host) = titled.upgrade()
+                && let Ok(popup) = host.try_borrow()
+                && let Some(window) = &popup.window
+            {
+                window.set_title(&popup_title(&url));
+            }
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build(window);
     let Ok(webview) = built else {
@@ -289,7 +327,7 @@ fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWind
     };
     let core = webview.webview();
     // `window.close()` in the popup: wry removes the web view's own container, and this marks the popup for the next
-    // poll to put away. A weak link, so the handler inside the web view does not keep the popup alive.
+    // poll to put away.
     let weak: Weak<RefCell<Popup>> = Rc::downgrade(host);
     let _ = banana_win32::webview_failure::on_window_close_requested(&core, move || {
         if let Some(host) = weak.upgrade()
@@ -635,6 +673,55 @@ mod tests {
         ] {
             assert!(!allowed_popup_navigation(refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_popup_title_names_the_host_of_the_page_in_it() {
+        assert_eq!(
+            popup_title("https://Accounts.Google.com/o/oauth2/v2/auth?client_id=x"),
+            "accounts.google.com - Sign in - Banana"
+        );
+        // Text in the path or query is never taken for the host.
+        assert_eq!(
+            popup_title("https://example.test?https://accounts.google.com/"),
+            "example.test - Sign in - Banana"
+        );
+        // A long host keeps its end.
+        assert_eq!(
+            popup_title("https://accounts.google.com.some-long-name.example.test/"),
+            "\u{2026}.com.some-long-name.example.test - Sign in - Banana"
+        );
+        for plain in [
+            "about:blank",
+            "",
+            "http://example.test/",
+            "data:text/html,x",
+        ] {
+            assert_eq!(popup_title(plain), POPUP_TITLE, "{plain}");
+        }
+    }
+
+    #[test]
+    fn the_sign_in_window_keeps_smartscreen_on() {
+        let arguments = browser_arguments();
+        assert!(!arguments.contains("SmartScreen"), "{arguments}");
+        assert!(arguments.contains(banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES));
+        assert!(arguments.ends_with(" --hide-scrollbars"));
+    }
+
+    #[test]
+    fn a_leftover_profile_is_deleted_and_other_web_view_folders_stay() {
+        let app_data =
+            std::env::temp_dir().join(format!("banana-sc-signin-leftover-{}", std::process::id()));
+        let cookies = profile_dir(&app_data).join("EBWebView").join("Default");
+        let widget = app_data.join("WebView2").join("soundcloud");
+        std::fs::create_dir_all(&cookies).unwrap();
+        std::fs::create_dir_all(&widget).unwrap();
+        std::fs::write(cookies.join("Cookies"), b"left").unwrap();
+        clear_profile_dir(&app_data).unwrap();
+        assert!(!profile_dir(&app_data).exists());
+        assert!(widget.exists());
+        std::fs::remove_dir_all(&app_data).unwrap();
     }
 
     #[test]
