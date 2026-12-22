@@ -34,7 +34,6 @@ struct Manifest {
 struct Fixture {
     path: PathBuf,
     group: String,
-    codec: Option<String>,
     duration_ms: Option<u32>,
     expected_tags: Tags,
     embedded_cover: Option<bool>,
@@ -108,8 +107,7 @@ fn committed_audio_probes_tags_art_and_skip_counts() {
             let song = &output.library.songs[0];
             let artist = &output.library.artists[0];
             let album = &output.library.albums[0];
-            let unplayable = (fixture.codec.as_deref() == Some("opus")).then_some("opus");
-            assert_eq!(song.unplayable.as_deref(), unplayable, "{leaf:?}");
+            assert_eq!(song.unplayable, None, "{leaf:?}");
             assert!(
                 song.duration_ms.abs_diff(fixture.duration_ms.unwrap()) <= 50,
                 "{leaf:?}: {}",
