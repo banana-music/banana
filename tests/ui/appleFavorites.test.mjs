@@ -241,20 +241,73 @@ test('an unlike while Try again of its like is waiting still reaches Apple Music
  });
 });
 
-test('Undo of a like removes only what went to Apple Music', () => {
+// Selects these songs in Up next and clicks Like, which unlikes them when all are liked.
+const selection = await import('../../ui/js/selection.js');
+const { likeSelected } = await import('../../ui/js/batch.js');
+const { S, isLikedSong } = await import('../../ui/js/state.js');
+const clickLike = ids => {
+ const was = S.up;
+ S.up = ids.map((s, i) => ({ song: s, key: 60 + i }));
+ try { selection.selectEvery(true); likeSelected(); } finally { selection.clearSel(); S.up = was; }
+};
+const localSongs = n => Array.from({ length: n }, (_, i) => { const id = 'local-' + i; Lib.songs.set(id, { id, title: 'Local ' + i, artistName: 'Band', albumName: 'Album', durationMs: 180000 }); return id; });
+
+test('Undo of a like of several songs never removes a favorite, because it may be older than the click', () => {
  withTimers(tick => {
   setup();
-  const ids = [9001, 9002].map(apple);
-  for (const id of ids) setLiked(id, true);
-  sendLikes(ids, { quiet: true });
-  for (const id of ids) setLiked(id, false);
-  sendUnlikes(ids, { undo: true });
+  const ids = [9001, 9002, 9003].map(apple);
+  clickLike(ids);
   answer('added');
   tick(FAVORITE_GAP_MS);
-  answerUnlike('removed');
-  tick(FAVORITE_GAP_MS);
-  assert.deepEqual(sent, [{ song: '9001' }, gone(9001)]);
+  toastEl._undo();
+  assert.deepEqual([9001, 9002, 9003].map(liked), [false, false, false]);
+  assert.match(text(), /stay in your favorites there/);
+  answer('added');
+  tick(FAVORITE_GAP_MS * 4);
+  assert.deepEqual(sent, [{ song: '9001' }, { song: '9002' }], 'the third never leaves, and nothing is removed');
   assert.equal(FAV.waiting.length, 0);
+ });
+});
+
+test('the closing message of a mixed unlike still undoes the whole click', () => {
+ for (const [result, words, back] of [['removed', /Removed 5 songs from Liked songs. 2 songs were removed from your Apple Music favorites too/, 2], ['refused', /did not accept the change for 2 songs/, 0], ['unconfirmed', /did not confirm 1 song. 1 song was not sent.*undo and remove them again/, 1], ['appleBusy', /2 songs were not sent to Apple Music, because it is busy/, 0]]) withTimers(tick => {
+  setup();
+  const locals = localSongs(3), ids = [...locals, ...[9001, 9002].map(apple)];
+  assert.equal(locals.length, 3);
+  for (const id of ids) setLiked(id, true);
+  clickLike(ids);
+  assert.equal(ids.some(isLikedSong), false);
+  answerUnlike(result);
+  tick(FAVORITE_GAP_MS);
+  if (FAV.sent) answerUnlike(result);
+  assert.match(text(), words, result);
+  assert.match(text(), />Undo</, result);
+  const before = sent.length;
+  toastEl._undo();
+  assert.equal(ids.every(isLikedSong), true, result);
+  for (let i = 0; i < 3; i++) { tick(FAVORITE_GAP_MS); answer('added'); }
+  assert.equal(sent.length - before, back, result + ': Apple is asked only for what it may have removed');
+  for (const id of locals) { setLiked(id, false); Lib.songs.delete(id); }
+ });
+});
+
+test('a refusal does not hide unlikes that were not confirmed, and songs over the limit come back with Undo', () => {
+ withTimers(tick => {
+  setup();
+  const ids = Array.from({ length: FAVORITES_WAITING + 5 }, (_, i) => apple(20000 + i));
+  for (const id of ids) setLiked(id, true);
+  for (const id of ids) setLiked(id, false);
+  sendUnlikes(ids);
+  answerUnlike('refused');
+  tick(FAVORITE_GAP_MS);
+  answerUnlike('unconfirmed');
+  assert.match(text(), /Removed 205 songs.*did not accept the change for 1 song. Apple Music did not confirm 1 song. 203 songs were not sent.*Undo/);
+  toastEl._undo();
+  assert.equal(ids.every(isLikedSong), true);
+  tick(FAVORITE_GAP_MS);
+  answer('added');
+  tick(FAVORITE_GAP_MS * 4);
+  assert.deepEqual(sent, [gone(20000), gone(20001), { song: '20001' }]);
  });
 });
 

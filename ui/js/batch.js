@@ -1,6 +1,6 @@
 import {isSongPlayable} from './providers.js';
 import {addSongsToPlaylist, addedText, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
-import {likeAgain, likeSession, sendLikes, sendUnlikes} from './appleFavorites.js';
+import {likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {applePlaylistItems, appleWritable} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
@@ -89,8 +89,9 @@ export function queueSelected() {
  if (!k.play.length) return;
  A.addToQueue(k.play);
 }
-/* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was,
-   on Apple Music too for the songs that went there. */
+/* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was.
+   Undo of a like changes Banana only: Banana does not know which songs were Apple Music favorites before the click, and must
+   not remove those. */
 export function likeSelected() {
  const k = selectionInfo();
  if (!k.like.length) return;
@@ -100,12 +101,12 @@ export function likeSelected() {
  const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); drawBar(); };
  const asked = on ? sendLikes(changed, {quiet: true}) > 0 : sendUnlikes(changed, {after: redraw});
  redraw();
- const words = plural(changed.length || k.like.length, 'song', 'songs'), session = likeSession();
+ const words = plural(changed.length || k.like.length, 'song', 'songs');
  toast((on ? 'Liked ' : 'Unliked ') + words + (asked ? '. Asking Apple Music too.' : ''), () => {
   if (!on) likeAgain(changed, asked);
   else {
-   const back = changed.filter(id => setLiked(id, false, {render: false}));
-   if (asked && session === likeSession()) sendUnlikes(back, {after: redraw, undo: true});
+   for (const id of changed) setLiked(id, false, {render: false});
+   if (asked) toast('Unliked again in Banana. Songs that already went to Apple Music stay in your favorites there.');
   }
   redraw();
  });
