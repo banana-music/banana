@@ -1083,6 +1083,19 @@ fn apple_confirmation_clears_on_new_occurrence_end_failure_and_restart() {
             ..
         }
     ));
+    // Its engine loads it again after a failure: starting, until it plays once more.
+    for (report, starting) in [
+        (PlayerReport::Loading { entry: a }, false),
+        (PlayerReport::Loading { entry: b }, true),
+        (PlayerReport::Started { entry: b }, false),
+    ] {
+        s.handle(Input::Player(report));
+        assert!(matches!(
+            s.snapshot(),
+            QueueSnapshot::Open { playing, play_pending, .. }
+                if playing != starting && play_pending == starting
+        ));
+    }
     // End clears confirmation and pending intent (the item is over, not starting).
     let remaining = s.queue.lane[0].id;
     command(&mut s, Command::Remove { entry: remaining });

@@ -506,6 +506,7 @@ impl Router {
                 self.apple.handed.contains(entry)
             }
             PlayerReport::Started { entry }
+            | PlayerReport::Loading { entry }
             | PlayerReport::Paused { entry, .. }
             | PlayerReport::Position { entry, .. }
             | PlayerReport::Ended { entry }
