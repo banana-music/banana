@@ -478,7 +478,7 @@ fn seek_preview_and_cancel_are_display_only_and_switching_track_clears_preview()
     for position_ms in [1000, 1100, 1200] {
         assert!(matches!(
             command(&mut s, Command::SeekPreview { position_ms }).as_slice(),
-            [Effect::State(_)]
+            [Effect::Position { entry, position_ms: shown }] if *entry == current && *shown == position_ms
         ));
     }
     assert!(matches!(
@@ -497,7 +497,10 @@ fn seek_preview_and_cancel_are_display_only_and_switching_track_clears_preview()
     );
     assert!(matches!(
         command(&mut s, Command::SeekCancel).as_slice(),
-        [Effect::State(_)]
+        [Effect::Position {
+            position_ms: 800,
+            ..
+        }]
     ));
     assert!(matches!(
         s.snapshot(),
@@ -520,6 +523,38 @@ fn seek_preview_and_cancel_are_display_only_and_switching_track_clears_preview()
         s.snapshot(),
         QueueSnapshot::Open { position_ms: 0, .. }
     ));
+}
+
+#[test]
+fn a_position_report_moves_the_place_without_the_queue() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let revision = s.resume_revision();
+    let effects = s.handle(Input::Player(PlayerReport::Position {
+        entry: current,
+        position_ms: 250,
+    }));
+    assert_eq!(
+        effects,
+        [Effect::Position {
+            entry: current,
+            position_ms: 250
+        }]
+    );
+    assert_ne!(s.resume_revision(), revision, "the saved place follows it");
+    let QueueSnapshot::Open {
+        current: Some(view),
+        lane,
+        upcoming_count,
+        position_ms,
+        ..
+    } = s.snapshot_of_current()
+    else {
+        panic!("open snapshot");
+    };
+    assert_eq!((view.entry.id, position_ms), (current, 250));
+    assert_eq!((lane.len(), upcoming_count), (0, 1));
 }
 
 #[test]
@@ -2768,4 +2803,83 @@ fn undo_of_a_new_list_brings_back_the_round_before_it() {
     undo(&mut s, UndoScope::Notice(notice(&started).undo.unwrap()));
     assert_eq!(titles(&s.queue.lane), ["5"]);
     assert_eq!(played(&mut s, 7), ["5", "1", "2", "3", "4", "5", "1"]);
+}
+
+fn soundcloud_list(s: &mut Session, names: &[&str]) {
+    let tracks = names
+        .iter()
+        .map(|name| TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                crate::soundcloud::Permalink::parse(&format!(
+                    "https://soundcloud.com/artist/{name}"
+                ))
+                .unwrap(),
+            ),
+            ..track(name)
+        })
+        .collect();
+    command(
+        s,
+        Command::StartList {
+            list: 1,
+            source: source("artist"),
+            tracks,
+        },
+    );
+}
+
+fn fail(s: &mut Session) {
+    let entry = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Failed {
+        entry,
+        reason: UnavailableReason::SoundCloudUnavailable,
+    }));
+}
+
+#[test]
+fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two", "three", "four", "five", "six"]);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("two", true));
+    let entry = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Started { entry }));
+    // The count starts again after a song that plays, and three in a row stop at the third.
+    fail(&mut s);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("four", true));
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("four", false));
+    assert_eq!(titles(&s.queue.lane), ["five", "six"]);
+}
+
+#[test]
+fn soundcloud_failures_between_other_songs_do_not_add_up() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two", "three", "four"]);
+    for next in ["a", "b", "c"] {
+        pick(&mut s, next);
+        fail(&mut s);
+        assert_eq!((playing(&s), s.playing), (next, true));
+        let entry = s.queue.current.as_ref().unwrap().id;
+        s.handle(Input::Player(PlayerReport::Ended { entry }));
+        s.handle(Input::Tick { now_ms: 0 });
+    }
+    assert_eq!((playing(&s), s.playing), ("four", true));
+}
+
+#[test]
+fn a_soundcloud_song_that_fails_stays_when_paused_or_last_and_gets_a_new_try() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two"]);
+    command(&mut s, Command::TogglePlay);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("one", false));
+    assert!(s.current_unavailable());
+    command(&mut s, Command::Next);
+    fail(&mut s);
+    assert_eq!((playing(&s), s.playing), ("two", false));
+    command(&mut s, Command::Previous);
+    assert_eq!(playing(&s), "one");
+    assert!(!s.current_unavailable());
 }
