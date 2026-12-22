@@ -82,6 +82,7 @@ mod motion;
 mod page_art;
 mod playlist_counts;
 mod queue_art;
+mod refresh;
 mod settle;
 mod storefront;
 
@@ -299,6 +300,8 @@ pub(crate) struct Worker<P: HelperPort> {
     evidence_retry_at: Option<Duration>,
     /// When this sign-in was reported.
     evidence_since: Duration,
+    /// Whether the evidence of this sign-in may be read again and remembered, and that read.
+    refresh: refresh::Refresh,
     /// [`EVIDENCE_RETRY`]; tests shorten it.
     evidence_retry: Duration,
     clock: Instant,
@@ -353,6 +356,7 @@ fn error_name(error: &CatalogError) -> &'static str {
         CatalogError::Forbidden => "forbidden",
         CatalogError::NotFound => "not found",
         CatalogError::Server => "server",
+        CatalogError::Status(_) => "status",
         CatalogError::Failed => "failed",
         CatalogError::Helper(_) => "helper error",
         CatalogError::Decode => "decode",
@@ -409,6 +413,7 @@ impl<P: HelperPort> Worker<P> {
             evidence_retries: 0,
             evidence_retry_at: None,
             evidence_since: Duration::ZERO,
+            refresh: refresh::Refresh::default(),
             evidence_retry: EVIDENCE_RETRY,
             clock: Instant::now(),
             browse: Browse::default(),
@@ -539,6 +544,7 @@ impl<P: HelperPort> Worker<P> {
             self.settle(waiting, out);
         }
         self.drive_evidence(out);
+        self.drive_refresh(out);
         self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);

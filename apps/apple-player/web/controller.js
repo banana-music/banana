@@ -530,7 +530,7 @@
               send('authStatus', { configured: false, state: 'signedOut', reason: 'not-configured' }, id);
               return;
             }
-            sendAuth();
+            sendAuth(undefined, undefined, id);
             sendState();
             sendNowPlaying();
             sendQueue();

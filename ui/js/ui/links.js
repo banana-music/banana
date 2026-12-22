@@ -1,7 +1,7 @@
 import {canProviderBrowse} from '../addons.js';
-import {creditSegments} from '../logic/artistCredits.js';
+import {creditSegments, guestCredit} from '../logic/artistCredits.js';
 import {scArtistFromTrack} from '../soundcloud.js';
-import {addonSong, artistName} from '../state.js';
+import {addonSong, artist, artistName} from '../state.js';
 import {esc} from './dom.js';
 
 const appleLink = (id, text) => '<button class="textlink" data-act="go" data-route="appleArtist" data-id="' + esc(id) + '">' + esc(text) + '</button>';
@@ -12,7 +12,8 @@ export const spotifyArtistLink = (id, text) => '<button class="textlink" data-ac
    SoundCloud browse add-on is on, else plain text. */
 export function artistLinkHtml(s) {
  if (!s) return '';
- if (s.artistId) return '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>';
+ const local = localCredit(s);
+ if (local) return '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(local[0]) + '</button>' + esc(local[1]);
  const credits = appleCredits(s);
  if (credits.length && artistName(s)) return creditSegments(artistName(s), credits).map(p => p.id ? appleLink(p.id, p.text) : esc(p.text)).join('');
  const spotify = spotifyCredits(s);
@@ -23,6 +24,15 @@ export function artistLinkHtml(s) {
   return '<span data-artist-name="' + esc(artistName(s)) + '" data-artist-source="soundcloud">' + esc(artistName(s)) + '</span>';
  }
  return esc(artistName(s));
+}
+
+/* The part of a library song's artist line that opens its library artist, and the plain text after it: the whole name, or
+   the album artist before the guests. A compilation performer has no library page, so there is none. */
+export function localCredit(s) {
+ if (!s.artistId) return null;
+ if (!s.performer) return [artistName(s), ''];
+ const main = artist(s.artistId)?.name;
+ return guestCredit(s.performer, main) ? [s.performer.slice(0, main.length), s.performer.slice(main.length)] : null;
 }
 
 /* The credited artists the host named for an Apple song, [{id, name|null}], or none. */

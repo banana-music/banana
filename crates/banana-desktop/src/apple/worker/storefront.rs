@@ -258,6 +258,7 @@ impl<P: HelperPort> Worker<P> {
         // storefront, or the same account after an authorization loss or helper replacement. Old reads are retired.
         let cancelled = self.reset_browse();
         self.browse.evidence = Some(evidence.clone());
+        self.refresh.compared(&evidence);
         self.browse.connected = true;
         out.push(WorkerOut::Event(AppleEvent::Account(
             AppleAccount::SignedIn(Some(evidence)),

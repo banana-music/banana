@@ -28,7 +28,7 @@ export function loadLibrary(data) {
 export const song = id => Lib.songs.get(id);
 export const album = id => Lib.albums.get(id);
 export const artist = id => Lib.artists.get(id);
-export const artistName = s => s ? (artist(s.artistId)?.name ?? s.artistName ?? '') : '';
+export const artistName = s => s ? (s.performer || (artist(s.artistId)?.name ?? s.artistName ?? '')) : '';
 export const albumTitle = s => s ? (album(s.albumId)?.title ?? s.albumName ?? '') : '';
 export const songsOf = ids => ids.map(song).filter(Boolean);
 export const totalMs = ids => songsOf(ids).reduce((a, s) => a + (s.durationMs || 0), 0);

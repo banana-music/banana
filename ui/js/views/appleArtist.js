@@ -134,7 +134,7 @@ export function viewAppleArtist(id) {
  const top = motion ? motionMedia(e) + '<div class="heroline">' + named + '</div>'
   : banner ? bannerMedia(e) + '<div class="heroline">' + named + '</div>'
   : artHtml(src, 'avatar') + named;
- let html = '<div class="arthead' + (hero ? ' hero' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
+ let html = '<div class="arthead' + (hero ? ' wide' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';

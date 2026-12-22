@@ -20,7 +20,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .sbody::-webkit-scrollbar{width:8px}
 .sbody::-webkit-scrollbar-thumb{background:var(--text2);border:2px solid var(--s1);border-radius:8px}
 @supports not selector(::-webkit-scrollbar){.sbody{scrollbar-width:thin;scrollbar-color:var(--text2) var(--s1)}}
-.sbody:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sbody:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
 .sgroup{margin-top:24px}
 .sgroup:first-child{margin-top:12px}
 .sgroup h3{font:600 14px/1 var(--ui);color:var(--text2);margin:0 0 12px}
@@ -39,7 +39,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .pflist{display:flex;flex-direction:column}
 .pfrow{display:flex;align-items:center;gap:12px;width:100%;height:40px;padding:0 8px;border-radius:8px;font-size:14px;font-weight:600;color:var(--text);text-align:left}
 .pfrow:hover{background:var(--hover)}
-.pfrow:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pfrow:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
 .pfrow .pflogo{flex:none;width:16px;height:16px;color:var(--faint)}
 .pfrow span{flex:1;min-width:0}
 .pfrow .tick{flex:none;width:16px;height:16px;color:var(--accent-text);visibility:hidden}
@@ -82,7 +82,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .sheetsub{margin:4px 0 0;font-size:13px;line-height:18px;color:var(--text2)}
 .sheetclose{flex:none}
 .sheetbody{flex:1;min-height:0;overflow-y:auto;padding:4px 28px 26px;scrollbar-gutter:stable}
-.sheetbody:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sheetbody:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
 .sheetgroup{margin-top:18px}
 .sheetgroup:first-child{margin-top:8px}
 .sheetrow{min-height:48px;padding:8px 14px;gap:8px 16px}
@@ -103,7 +103,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .plfield small{margin-left:4px;font-weight:500;color:var(--faint)}
 .plfield textarea,.plfield input[type=text],.plfield select{width:100%;min-width:0;padding:10px 12px;border:1px solid var(--field-line);border-radius:10px;background:var(--field);color:var(--text);font:inherit;font-size:14px;outline:none}
 .plfield textarea{min-height:78px;resize:vertical;line-height:1.45}
-.plfield textarea:focus-visible,.plfield input[type=text]:focus-visible,.plfield select:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,210,63,.14);outline:none}
+.plfield textarea:focus-visible,.plfield input[type=text]:focus-visible,.plfield select:focus-visible{border-color:var(--ring);box-shadow:0 0 0 3px rgba(255,210,63,.14);outline:none}
 .plcoverrow{display:flex;align-items:flex-start;gap:16px}
 .pleditpreview{flex:none;width:104px;height:104px;border-radius:12px;overflow:hidden;box-shadow:0 12px 26px rgba(0,0,0,.3)}
 .pleditpreview .art,.pleditpreview svg{display:block;width:100%;height:100%}
@@ -183,6 +183,17 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .integ .seg [role=radio][aria-checked="true"]{background:var(--ctl-sel);color:var(--text)}
 .integ .select select{height:36px;padding:0 32px 0 14px;border:1px solid var(--ctl-line);border-radius:12px;background:transparent;font-weight:600;color:var(--text)}
 .integ .select svg{right:10px;top:11px;width:14px;height:14px}
+/* Line order opens Banana's own menu (ui/menu.js). In dark theme the tokens sit on the board's measured colours:
+   line #2A2620, chosen row #24211A, tick #FFD23F and menu #1F1C16; light theme follows the same tokens. */
+.igselect{display:inline-flex;align-items:center;gap:8px;flex:none;height:36px;padding:0 10px 0 14px;border:1px solid var(--ctl-line);border-radius:12px;background:transparent;font:600 14px/1 var(--ui);color:var(--text);white-space:nowrap;transition:border-color var(--t-fast)}
+.igselect:hover:not(:disabled),.igselect.hv:not(:disabled){border-color:var(--b2)}
+.igselect:disabled{opacity:.7}
+.igselect svg{flex:none;width:14px;height:14px;color:var(--text2)}
+.menu[data-kind="line-order"]{width:220px;min-width:0;padding:6px;border:1px solid var(--ctl-line);border-radius:14px;background:var(--s5);box-shadow:var(--shadow);transform-origin:top right;animation:lineOrderIn 140ms cubic-bezier(.2,.8,.2,1)}
+.menu[data-kind="line-order"] [role^="menuitem"]{height:38px;padding:0 10px;border-radius:9px;font-weight:600;color:var(--text)}
+.menu[data-kind="line-order"] [role^="menuitem"]+[role^="menuitem"]{margin-top:2px}
+.menu[data-kind="line-order"] [role^="menuitem"][aria-checked="true"]{background:var(--ctl-sel)}
+@keyframes lineOrderIn{from{opacity:0;transform:translateY(-6px) scale(.98)}}
 /* The preview: Discord's own card and member row, in Discord's colours in either theme. */
 .igpreview{flex:none;width:312px;display:flex;flex-direction:column;gap:12px}
 .igpreview h3{margin-bottom:-10px}
