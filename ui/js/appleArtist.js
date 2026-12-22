@@ -51,12 +51,13 @@ function remember(entry) {
 
 /* The credits the host named, by the song's catalog id. They can arrive before the page holds the song, or before it knows
    the song is Apple's, and the song takes them when it gets here (appleTrackId). */
-const credits = new Map();
+const credits = new Map(), albums = new Map();
 const CREDITS_MAX = 4096;
 export function applyAppleCredits(s) {
  const catalog = s && s.identity && s.identity.catalog;
  const known = catalog === undefined ? undefined : credits.get(catalog);
  if (known && s.appleArtists === undefined) s.appleArtists = known;
+ if (albums.has(catalog) && s.appleAlbum === undefined) s.appleAlbum = albums.get(catalog);
 }
 
 /* Every page goes when the account is not connected: its songs and pictures belong to that account. */
@@ -67,7 +68,7 @@ export function dropAppleArtists() {
 /* After a sign out or a new account generation the host forgets the artists it named, so the page stops linking them: the
    player and any page drawing those songs show their artists as plain text until the host names them again. */
 export function forgetArtistLinks() {
- credits.clear();
+ credits.clear(); albums.clear();
  // The album and latest release references on a cached artist page belong to the same generation: a kept one would open
  // nothing, so those cards go back to plain, unopenable covers until the artist is read again.
  let any = false;
@@ -76,7 +77,7 @@ export function forgetArtistLinks() {
   if (entry.latest && entry.latest.ref) { entry.latest.ref = null; any = true; }
   entry.singles = null;
  }
- for (const s of Lib.songs.values()) if (s.apple && s.appleArtists !== undefined) { delete s.appleArtists; any = true; }
+ for (const s of Lib.songs.values()) if (s.apple && (s.appleArtists !== undefined || s.appleAlbum !== undefined)) { delete s.appleArtists; delete s.appleAlbum; any = true; }
  if (any) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
  return any;
 }
@@ -158,18 +159,20 @@ export function onAppleTrackArtists(p) {
  if (!appleConnected()) return;
  let changed = false;
  const linked = new Set();
- for (const {id, artists} of cleanTrackArtists(p)) {
+ for (const {id, artists, album} of cleanTrackArtists(p)) {
   // An artist the host named again is open to ask for again: a page that ended as out of date starts over.
   for (const c of artists) {
    const held = AA.cache.get(c.id);
    if (held && held.state === 'failed' && held.error === 'notListed') { AA.cache.delete(c.id); changed = true; }
   }
-  if (credits.size >= CREDITS_MAX) credits.clear();
+  if (credits.size >= CREDITS_MAX) { credits.clear(); albums.clear(); }
   credits.set(id, artists);
+  if (album) albums.set(id, album);
   const sid = Lib.byIdent.get(identKey({catalog: id})), s = sid === undefined ? null : Lib.songs.get(sid);
   // A catalog song the queue named before the page heard Apple was on is Apple's all the same.
   if (s && s.transient) s.apple = true;
   if (!s || !s.apple) continue;
+  if (album && s.appleAlbum?.id !== album.id) { s.appleAlbum = album; changed = true; linked.add(sid); }
   const key = artists.map(c => c.id + '=' + (c.name || '')).join('|');
   if (Array.isArray(s.appleArtists) && s.appleArtists.map(c => c.id + '=' + (c.name || '')).join('|') === key) continue;
   s.appleArtists = artists; changed = true; linked.add(sid);

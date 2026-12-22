@@ -55,6 +55,8 @@ impl<P: HelperPort> Worker<P> {
         self.browse.cursors.clear();
         self.browse.detail_refs.clear();
         self.browse.artist_ref_pages.clear();
+        self.browse.song_albums.clear();
+        self.browse.song_album_order.clear();
         self.browse.targets.clear();
         self.browse.editable.clear();
         self.browse.deletable.clear();

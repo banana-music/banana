@@ -2347,6 +2347,7 @@ fn apple_outbound_messages_have_exact_json() {
         tracks: vec![AppleTrackArtist {
             id: cid("100"),
             artist: cid("5765"),
+            album: None,
             artists: vec![
                 crate::AppleArtistCredit {
                     id: cid("5765"),

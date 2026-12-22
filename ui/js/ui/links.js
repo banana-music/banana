@@ -1,7 +1,7 @@
 import {canProviderBrowse} from '../addons.js';
 import {creditSegments, guestCredit} from '../logic/artistCredits.js';
 import {scArtistFromTrack} from '../soundcloud.js';
-import {addonSong, artist, artistName} from '../state.js';
+import {addonSong, album, albumTitle, artist, artistName} from '../state.js';
 import {esc} from './dom.js';
 
 const appleLink = (id, text) => '<button class="textlink" data-act="go" data-route="appleArtist" data-id="' + esc(id) + '">' + esc(text) + '</button>';
@@ -26,6 +26,16 @@ export function artistLinkHtml(s) {
  return esc(artistName(s));
 }
 
+/* The album of a song as page HTML: a link to the library album, or to the Apple Music album the host named for this song,
+   else plain text. */
+export function albumLinkHtml(s) {
+ const name = albumTitle(s);
+ if (!name) return '';
+ const al = album(s.albumId);
+ if (al) return '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>';
+ return s.apple && s.appleAlbum ? '<button class="textlink" data-act="appleAlbum" data-id="' + esc(s.id) + '">' + esc(name) + '</button>' : esc(name);
+}
+
 /* The part of a library song's artist line that opens its library artist, and the plain text after it: the whole name, or
    the album artist before the guests. A compilation performer has no library page, so there is none. */
 export function localCredit(s) {
@@ -42,5 +52,5 @@ export const appleCredits = s => s && s.apple && Array.isArray(s.appleArtists) ?
 export const spotifyCredits = s => s && addonSong(s) && Array.isArray(s.addonArtists) && canProviderBrowse('spotify') ? s.addonArtists : [];
 /* A short key of those credits, so a redraw happens when they change. */
 const keyOf = list => list.map(c => c.id + '=' + (c.name || '')).join('|');
-export const appleCreditKey = s => keyOf(appleCredits(s));
+export const appleCreditKey = s => keyOf(appleCredits(s)) + (s && s.apple && s.appleAlbum ? '|' + s.appleAlbum.id : '');
 export const spotifyCreditKey = s => keyOf(spotifyCredits(s));
