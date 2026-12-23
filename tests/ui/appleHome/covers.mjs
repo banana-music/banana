@@ -414,6 +414,19 @@ test('a new account generation turns kept artist links into plain text, and the 
   } finally { S.cur = null; onPlayerChange(); }
 });
 
+test('an album opened from a card without a cover shows the cover of its songs', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('nc1', 'Named album')])]);
+  act('appleOpen', 'Open Named album');
+  const id = lastId('albumTracks');
+  page(id, 'albumTracks', [row(981, { position: 0, artKey: 'b11-0' })], { detail: ref('album', 'nc1') });
+  assert.equal(imgs(view()).length, 0, 'the placeholder until the song cover arrives');
+  bart(id, 'b11-0', 'w1-1-981', ART2);
+  renderView({ keepFocus: true });
+  assert.match(view(), new RegExp('^<div class="colhead"><span class="art cover" data-big="' + escRe(ART2) + '"'));
+  back();
+});
+
 test('an Apple album page takes its tint from the header cover once that picture has loaded', async () => {
   const { tintCache } = await import('../../../ui/js/ui/art.js');
   const { rec } = connect();
