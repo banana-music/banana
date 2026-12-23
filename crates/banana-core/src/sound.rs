@@ -5,6 +5,24 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How loud the listener's volume setting is, as a share of the full amplitude: the cube of the percent, zero when muted.
+///
+/// Every player takes the setting through this curve, so the same setting sounds equally loud for a song from the PC, Apple
+/// Music and SoundCloud. A fade is a second factor on top of it and is not cubed.
+pub fn listener_level(percent: u8, muted: bool) -> f32 {
+    if muted {
+        0.0
+    } else {
+        (f32::from(percent.min(100)) / 100.0).powi(3)
+    }
+}
+
+/// Whether two player levels are one and the same: apart by no more than what a player loses by keeping the number at
+/// single precision. Relative, because low settings are tiny numbers and none of them may pass for silence.
+pub fn same_level(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.abs().max(b.abs())
+}
+
 /// The shortest and longest crossfade the listener can choose, in seconds.
 pub const CROSSFADE_MIN_SECS: u8 = 1;
 pub const CROSSFADE_MAX_SECS: u8 = 12;
@@ -287,6 +305,31 @@ pub struct Loudness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_listeners_volume_is_cubed_and_muted_is_silent() {
+        assert_eq!(listener_level(0, false), 0.0);
+        assert_eq!(listener_level(25, false), 0.015625);
+        assert_eq!(listener_level(50, false), 0.125);
+        assert_eq!(listener_level(100, false), 1.0);
+        assert_eq!(listener_level(200, false), 1.0);
+        assert_eq!(listener_level(80, true), 0.0);
+    }
+
+    #[test]
+    fn no_low_level_passes_for_silence_or_for_its_neighbour() {
+        let level = |percent| f64::from(listener_level(percent, false));
+        for percent in 1..=100 {
+            assert!(
+                !same_level(level(percent), level(percent - 1)),
+                "{percent}%"
+            );
+            // A player that keeps the number at single precision still reports the same level.
+            let exact = level(percent) * 0.7;
+            assert!(same_level(exact, f64::from(exact as f32)), "{percent}%");
+        }
+        assert!(same_level(0.0, 0.0));
+    }
 
     #[test]
     fn the_bands_are_the_iso_octaves_in_order() {

@@ -44,8 +44,6 @@ pub fn is_supervisor_id(id: u32) -> bool {
     id >= INTERNAL_ID_BASE
 }
 
-/// Reported and requested volumes within this distance are the same settled value.
-const VOLUME_EPSILON: f64 = 0.005;
 /// How long to wait before retrying a volume write that was refused as busy or could not be written.
 const VOLUME_RETRY: Duration = Duration::from_millis(100);
 
@@ -719,7 +717,7 @@ impl<T: TokenSource> Core<T> {
 
     fn reported_matches(&self, level: f64) -> bool {
         self.reported_volume
-            .is_some_and(|reported| (reported - level).abs() < VOLUME_EPSILON)
+            .is_some_and(|reported| same_level(reported, level))
     }
 
     /// A play must wait until the current page has the desired volume, unless that level is already reported, the page
@@ -771,10 +769,10 @@ impl<T: TokenSource> Core<T> {
         let matches_desired = self
             .machine
             .volume()
-            .is_some_and(|level| (level - volume).abs() < VOLUME_EPSILON);
+            .is_some_and(|level| same_level(level, volume));
         let confirmed = self
             .volume_in_flight
-            .is_some_and(|(_, level, _)| (level - volume).abs() < VOLUME_EPSILON);
+            .is_some_and(|(_, level, _)| same_level(level, volume));
         if !confirmed && !matches_desired {
             return;
         }

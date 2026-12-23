@@ -30,6 +30,7 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
 use banana_core::sound::Steps;
+use banana_core::sound::{listener_level, same_level};
 use banana_host::{AppleAccount, AppleEvent, FULL_GAIN};
 use banana_ipc::{AppleReason, AppleState};
 use std::time::Duration;
@@ -172,7 +173,7 @@ pub(crate) struct AppleEngine {
     /// The newest volume requested on this page. Dedupe compares against this before the last report, so a quick change
     /// back to the reported level is still sent and the pending level cannot lose.
     requested_volume: Option<f64>,
-    /// The listener's volume, zero when muted.
+    /// The level of the listener's volume, on the curve every player shares; zero when muted.
     volume: Option<f64>,
     /// How much of it the player gets during a fade. `None` is all of it.
     gain: Option<f64>,
@@ -224,11 +225,6 @@ pub(crate) struct AppleEngine {
     /// The helper was started for a Sign in, which goes out once the helper says that nobody is signed in, but not after
     /// this deadline.
     sign_in_waits: Option<Duration>,
-}
-
-/// The same volume. A fade ends on the listener's own level exactly, so this is no wider than rounding.
-fn same_level(a: f64, b: f64) -> bool {
-    (a - b).abs() < 1e-6
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -423,11 +419,7 @@ impl AppleEngine {
                 }
             }
             PlayerCommand::SetVolume { percent, muted } => {
-                self.volume = Some(if muted {
-                    0.0
-                } else {
-                    f64::from(percent.min(100)) / 100.0
-                });
+                self.volume = Some(f64::from(listener_level(percent, muted)));
                 self.send_volume(now, helper);
             }
             PlayerCommand::ResetSession => self.stop(now, helper, &mut out),
