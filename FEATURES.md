@@ -62,6 +62,7 @@
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
 - See an artist's singles and EPs apart from their albums when the files carry a release type tag.
+- See albums by other artists that credit an artist in an Appears on shelf on the artist page.
 - See Opus files with surround sound greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
@@ -99,7 +100,7 @@
 - Change the order of songs in your Apple Music playlists.
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
-- Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
+- Explore an artist's top songs, latest release, albums, singles, EPs, albums by others they appear on and similar artists.
 - Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.

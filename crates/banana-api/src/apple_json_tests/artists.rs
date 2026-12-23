@@ -531,6 +531,20 @@ fn artist_singles_pages_keep_catalog_albums_and_follow_only_their_own_next() {
 }
 
 #[test]
+fn appears_on_pages_read_their_own_view_and_follow_only_their_own_next() {
+    let mut body = json!({
+        "data": [{"id": "123", "type": "albums", "attributes": {"name": "Guests", "artistName": "Other", "releaseDate": "2024-02-01", "trackCount": 9}}],
+        "next": "/v1/catalog/us/artists/10/view/appears-on-albums?offset=25"
+    });
+    let page = parse_artist_appears_on(&body, "us", "10", 25, 0).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.next_offset, Some(25));
+    body["next"] = json!("/v1/catalog/us/artists/10/view/singles?offset=25");
+    let page = parse_artist_appears_on(&body, "us", "10", 25, 0).unwrap();
+    assert_eq!(page.next_offset, None);
+}
+
+#[test]
 fn artist_album_pages_skip_other_resources_and_compilations_and_validate_next() {
     let album = |id: &str, compilation: bool| {
         json!({

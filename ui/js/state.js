@@ -1,4 +1,5 @@
 import {DEMO} from './demo.js';
+import {namesArtist} from './logic/artistCredits.js';
 import {APPLE_ID, LOCAL_ID, identKey, scLink} from './logic/clean.js';
 import {accountId, keepKeys, listenerSaver, madeUpId} from './logic/listenerData.js';
 import {cleanListSort, persistentListSort} from './logic/listTools.js';

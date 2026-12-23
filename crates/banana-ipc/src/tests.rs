@@ -2493,6 +2493,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
         (AppleBrowseView::AlbumTracks, "albumTracks"),
         (AppleBrowseView::ArtistAlbums, "artistAlbums"),
         (AppleBrowseView::ArtistSingles, "artistSingles"),
+        (AppleBrowseView::ArtistAppearsOn, "artistAppearsOn"),
         (AppleBrowseView::Genres, "genres"),
         (AppleBrowseView::Charts, "charts"),
     ] {
@@ -2517,6 +2518,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"view": "artistAlbums", "detail": artist_ref, "refresh": true}),
         json!({"view": "artistSingles", "detail": catalog_artist_ref, "refresh": false}),
         json!({"view": "artistSingles", "detail": catalog_artist_ref, "cursor": "k5", "refresh": false}),
+        json!({"view": "artistAppearsOn", "detail": catalog_artist_ref, "refresh": false}),
         json!({"view": "recent", "refresh": true}),
         json!({"view": "libraryAlbums", "refresh": false}),
         json!({"view": "libraryArtists", "refresh": false}),
@@ -2561,6 +2563,14 @@ fn apple_browse_payload_is_exact_and_bounded() {
         ),
         (
             json!({"view": "artistSingles", "detail": album_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistAppearsOn", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistAppearsOn", "detail": artist_ref, "refresh": false}),
             IpcError::Schema,
         ),
         (
@@ -3086,6 +3096,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "albumTracks": true,
                     "artistAlbums": true,
                     "artistSingles": true,
+                    "artistAppearsOn": true,
                     "search": true,
                     "genres": true,
                     "charts": true
