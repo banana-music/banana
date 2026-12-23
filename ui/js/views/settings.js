@@ -230,7 +230,7 @@ export function sectionHtml(id) {
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
   ]) + group('Lyrics', [
-   sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).')
+   sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).' + (appleOn() ? ' While you\'re signed in to Apple Music, Apple is asked about its songs that LRCLIB has no lyrics for.' : ''))
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', outputNote(), outputDevices()),
