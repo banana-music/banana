@@ -3464,12 +3464,14 @@ fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
 
 #[test]
 fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
+    // Outbound has no PartialEq, so both sides are compared as their debug text.
+    let shown = |messages: Vec<Outbound>| format!("{messages:?}");
     let found = |version: &str, dismissed| {
-        vec![Outbound::UpdateStatus {
+        shown(vec![Outbound::UpdateStatus {
             state: UpdateState::Available,
             version: Some(version.into()),
             dismissed,
-        }]
+        }])
     };
     let mut router = Router::new(HostMode::Demo);
     // Without a shell that can ask, the switch is locked and nothing is queued.
@@ -3482,7 +3484,7 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
     assert!(router.take_update_check());
     assert!(!router.take_update_check());
     assert_eq!(
-        router.finish_update_check(UpdateOutcome::Newer("9.0.0".into())),
+        shown(router.finish_update_check(UpdateOutcome::Newer("9.0.0".into()))),
         found("9.0.0", false)
     );
     router.relay(Inbound::OpenReleasePage);
@@ -3495,7 +3497,7 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
     assert!(router.take_update_check());
     for (version, dismissed) in [("9.0.0", true), ("9.1.0", false)] {
         assert_eq!(
-            router.finish_update_check(UpdateOutcome::Newer(version.into())),
+            shown(router.finish_update_check(UpdateOutcome::Newer(version.into()))),
             found(version, dismissed)
         );
     }
