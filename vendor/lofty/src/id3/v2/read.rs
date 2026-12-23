@@ -169,6 +169,9 @@ where
 	Ok(tag)
 }
 
+/// The ID3v2 tags read from one file. Every one is read whole, so a file that repeats them would take as long as it is.
+pub(crate) const MAX_TAGS_IN_FILE: u32 = 4;
+
 // What one tag's compressed frames may unpack to, all together.
 const MAX_UNPACKED_BYTES: usize = 16 * 1024 * 1024;
 

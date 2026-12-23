@@ -3,6 +3,7 @@ use super::properties::WavProperties;
 use super::tag::RiffInfoList;
 use crate::config::ParseOptions;
 use crate::error::{NotEnoughDataError, TagParseError, UnknownFormatError};
+use crate::id3::v2::read::MAX_TAGS_IN_FILE;
 use crate::id3::v2::tag::Id3v2Tag;
 use crate::iff::chunk::Chunks32;
 use crate::iff::error::ChunkParseError;
@@ -50,6 +51,7 @@ where
 
 	let mut riff_info = RiffInfoList::default();
 	let mut id3v2_tag: Option<Id3v2Tag> = None;
+	let mut tags_read = 0;
 
 	let mut chunks = Chunks32::<_, LittleEndian>::new(data, file_len);
 	while let Some(mut chunk) = chunks.next(parse_options.parsing_mode)? {
@@ -84,7 +86,10 @@ where
 				)
 				.map_err(TagParseError::from)?;
 			},
-			b"ID3 " | b"id3 " if parse_options.read_tags => {
+			b"ID3 " | b"id3 "
+				if parse_options.read_tags && tags_read < MAX_TAGS_IN_FILE =>
+			{
+				tags_read += 1;
 				let Some(tag) = chunk
 					.id3_chunk(parse_options)
 					.map_err(TagParseError::from)?

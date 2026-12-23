@@ -5,6 +5,7 @@ use lofty::{
     config::{ParseOptions, ParsingMode},
     file::{AudioFile, TaggedFileExt},
     id3::v2::Frame,
+    iff::wav::WavFile,
     mpeg::MpegFile,
     tag::ItemKey,
 };
@@ -179,6 +180,26 @@ fn a_field_of_very_many_values_gives_only_the_first_hundred() {
     let file = lofty::read_from_path(music.join(mp3)).unwrap();
     let artists = file.tags()[0].get_strings(ItemKey::TrackArtist).count();
     assert_eq!(artists, 100);
+}
+
+#[test]
+fn only_the_first_tags_of_one_file_are_read() {
+    let scratch = Scratch::new("tags-across");
+    let music = scratch.0.join("music");
+    let tags = chapters::one_tag_each(6);
+    chapters::write_wav(&tones(), &music.join("one.wav"), &tags);
+    let mp3 = [tags.concat(), fs::read(tones().join("tone.mp3")).unwrap()].concat();
+    fs::write(music.join("one.mp3"), mp3).unwrap();
+    let options = || ParseOptions::new().parsing_mode(ParsingMode::BestAttempt);
+    let open = |name: &str| fs::File::open(music.join(name)).unwrap();
+    let wav = WavFile::read_from(&mut open("one.wav"), options()).unwrap();
+    let mp3 = MpegFile::read_from(&mut open("one.mp3"), options()).unwrap();
+    for tag in [wav.id3v2().unwrap(), mp3.id3v2().unwrap()] {
+        for number in 0..6 {
+            let value = tag.get_user_text(&format!("key {number}"));
+            assert_eq!(value.is_some(), number < 4, "tag {number}");
+        }
+    }
 }
 
 #[test]

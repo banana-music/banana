@@ -165,6 +165,16 @@ pub fn many_artists(count: u32) -> Vec<u8> {
     tag(4, 0, &frame(4, b"TPE1", &data))
 }
 
+/// `count` tags, each holding one field of its own.
+pub fn one_tag_each(count: u32) -> Vec<Vec<u8>> {
+    (0..count)
+        .map(|number| {
+            let data = format!("\0key {number}\0value {number}");
+            tag(3, 0, &frame(3, b"TXXX", data.as_bytes()))
+        })
+        .collect()
+}
+
 /// An APE tag holding a title, far more items than a song has, and then an artist.
 pub fn too_many_ape_items() -> Vec<u8> {
     let item = |key: &str, value: &str| {
