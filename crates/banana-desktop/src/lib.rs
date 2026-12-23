@@ -37,6 +37,7 @@ pub mod soundcloud;
 pub mod soundcloud_signin;
 #[cfg(windows)]
 pub mod spotify_signin;
+pub mod start_watch;
 #[cfg(windows)]
 pub mod startup;
 #[cfg(windows)]

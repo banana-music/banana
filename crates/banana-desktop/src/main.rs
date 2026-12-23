@@ -30,6 +30,7 @@ use desktop::run;
 mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
+    use banana_desktop::start_watch::{LATE_MESSAGE, StartLog, StartWatch};
     use banana_desktop::{
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         app_icon,
@@ -775,6 +776,15 @@ mod desktop {
         );
         let diag = DiagLog::new(&app_dir);
         diag.write(SystemTime::now(), "banana started");
+        let start = StartLog::new(diag.clone());
+        // Dropped when the page has loaded. The window thread can be stuck by then, so the question comes from another
+        // thread and a yes ends the process.
+        let mut start_watch = StartWatch::spawn(
+            diag.clone(),
+            || banana_win32::ask_box("Banana", LATE_MESSAGE),
+            || std::process::exit(EXIT_FATAL.into()),
+        );
+        start.step("settings");
         // A crash or a cleanup that failed can leave the SoundCloud sign-in profile behind, still signed in. It goes
         // before any window opens. One a web view is using, in another Windows session, stays.
         if let Err(error) = soundcloud_signin::clear_leftover_at_start(&app_dir) {
@@ -850,6 +860,7 @@ mod desktop {
         let proxy = event_loop.create_proxy();
         let _ = slot.set(proxy.clone());
 
+        start.step("window");
         let window = WindowBuilder::new()
             .with_title(config::WINDOW_TITLE)
             .with_window_classname(config::WINDOW_CLASS)
@@ -859,7 +870,10 @@ mod desktop {
             .with_background_color(BACKGROUND)
             .with_visible(false)
             .build(&event_loop)
-            .map_err(|_| StartupError::Setup("window"))?;
+            .map_err(|error| {
+                start.failed("window", &format!("{error:?}"));
+                StartupError::Setup("window")
+            })?;
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, Frame::Dark);
@@ -870,6 +884,7 @@ mod desktop {
         // The Apple artwork shares the one in-memory art route with SoundCloud and the add-ons.
         let memory_art = Arc::new(MemoryArt::default());
         let addon_art = Arc::clone(&memory_art);
+        start.step("core");
         let core_proxy = proxy.clone();
         let apple = banana_desktop::core_thread::apple_side(
             Path::new(&local_app_data),
@@ -910,7 +925,10 @@ mod desktop {
             },
             |_| {},
         )
-        .map_err(|_| StartupError::Setup("core thread"))?;
+        .map_err(|_| {
+            start.failed("core", "");
+            StartupError::Setup("core thread")
+        })?;
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
@@ -930,6 +948,7 @@ mod desktop {
         let saved = listener.page();
         let _ = core.send(CoreMsg::Listener(Box::new(listener)));
 
+        start.step("media controls");
         // Media controls attach once, before the first snapshot. A failure only
         // disables media keys.
         let media_proxy = proxy.clone();
@@ -956,6 +975,7 @@ mod desktop {
             }
         };
 
+        start.step("tray");
         // Built once, on this thread: the tray handler slot accepts one registration.
         let tray_proxy = proxy.clone();
         let tray = match Tray::new(move |action| {
@@ -970,8 +990,11 @@ mod desktop {
 
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
-        let art = ArtReader::spawn(Arc::new(ArtSources::new(indexes, memory_art)))
-            .map_err(|_| StartupError::Setup("art reader"))?;
+        let art =
+            ArtReader::spawn(Arc::new(ArtSources::new(indexes, memory_art))).map_err(|_| {
+                start.failed("art reader", "");
+                StartupError::Setup("art reader")
+            })?;
 
         let mut view = DesktopView {
             media,
@@ -996,8 +1019,12 @@ mod desktop {
         };
         let clock = Instant::now();
         let mut probe = Probe::default();
-        view.rebuild(probe.generation())
-            .map_err(|_| StartupError::Setup("web view"))?;
+        start.step("web view");
+        view.rebuild(probe.generation()).map_err(|error| {
+            start.failed("web view", &error.to_string());
+            StartupError::Setup("web view")
+        })?;
+        start.step("page");
         probe.expect_load(elapsed_ms(clock));
 
         let mut next_probe = clock + PROBE_INTERVAL;
@@ -1230,6 +1257,7 @@ mod desktop {
                 }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
+                        drop(start_watch.take());
                         if let Some(load_ms) = probe.page_loaded(generation, elapsed_ms(clock)) {
                             note(
                                 &diag,

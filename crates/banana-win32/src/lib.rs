@@ -81,7 +81,7 @@ pub use credential::{
 };
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;
-pub use message_box::message_box;
+pub use message_box::{ask_box, message_box};
 #[cfg(windows)]
 pub use spawn::spawn_sandboxed_in_job;
 pub use spawn::{
