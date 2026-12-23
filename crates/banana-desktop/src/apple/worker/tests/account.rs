@@ -857,6 +857,100 @@ fn an_evidence_read_that_fails_in_passing_is_asked_again() {
     }
 }
 
+/// The same for a read that Apple refuses in passing: no wipe, no sign-out.
+#[test]
+fn an_evidence_read_that_is_refused_in_passing_is_asked_again() {
+    for (library, status) in [(false, 401), (false, 403), (true, 401), (true, 403)] {
+        let mut rig = new_rig(&[]);
+        rig.link.0.lock().unwrap().library = vec!["i.one"];
+        let refuse = |rig: &Rig, status| {
+            let mut a = rig.link.0.lock().unwrap();
+            if library {
+                a.library_status = status;
+            } else {
+                a.storefront_status = status;
+            }
+        };
+        refuse(&rig, Some(status));
+        let mut out = rig.send(auth(AuthState::SignedIn));
+        wait_for_request(
+            &mut rig,
+            if library {
+                "/library/songs"
+            } else {
+                "/storefront"
+            },
+        );
+        refuse(&rig, None);
+        out.extend(rig.until(|seen| evidence_events(seen) > 0));
+        let accounts: Vec<_> = events(&out)
+            .into_iter()
+            .filter_map(|e| match e {
+                AppleEvent::Account(account) => Some(account),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                accounts[..],
+                [AppleAccount::SignedIn(Some(AccountEvidence {
+                    library_fingerprint: Some(_),
+                    ..
+                }))]
+            ),
+            "library {library}, {status}: {accounts:?}"
+        );
+    }
+}
+
+/// Apple goes on refusing the sign-in, as when it expired. The songs are set aside and not removed, the card offers Sign in,
+/// nothing is remembered as a sign-out, and the next sign-in is compared again.
+#[test]
+fn a_sign_in_apple_keeps_refusing_sets_the_account_aside() {
+    for status in [401, 403] {
+        let mut rig = new_rig(&[]);
+        rig.send(WorkerMsg::Notice(Notice::Status(Status::Ready)));
+        rig.link.0.lock().unwrap().storefront_status = Some(status);
+        let mut out = rig.send(auth(AuthState::SignedIn));
+        out.extend(rig.until(|seen| {
+            events(seen)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Account(_)))
+        }));
+        out.extend(rig.drain(Duration::from_millis(40)));
+        assert_eq!(
+            evidence_events(&out),
+            0,
+            "never an unknown account: {out:?}"
+        );
+        let accounts = events(&out)
+            .into_iter()
+            .filter(|e| matches!(e, AppleEvent::Account(_)))
+            .count();
+        assert_eq!(accounts, 1);
+        assert!(events(&out).contains(&&AppleEvent::Account(AppleAccount::Expired)));
+        assert!(events(&out).contains(&&AppleEvent::Status {
+            state: banana_ipc::AppleState::SignedOut,
+            reason: None
+        }));
+        assert!(
+            !out.iter().any(|o| matches!(o, WorkerOut::SignedIn(false))),
+            "the next start opens the player as before"
+        );
+        assert_eq!(rig.sent().len(), 1 + usize::from(EVIDENCE_RETRIES));
+        assert!(!rig.worker.browse.connected);
+
+        rig.link.0.lock().unwrap().storefront_status = None;
+        rig.send(auth(AuthState::SignedIn));
+        let out = rig.until(|seen| evidence_events(seen) > 0);
+        assert!(
+            events(&out)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Account(AppleAccount::SignedIn(Some(_)))))
+        );
+    }
+}
+
 /// Reads sent to a helper that is gone are never answered. They must not hold the slots the next sign-in check needs.
 #[test]
 fn reads_of_a_lost_helper_free_their_slots_at_once() {
@@ -884,7 +978,7 @@ fn reads_of_a_lost_helper_free_their_slots_at_once() {
 fn the_evidence_is_not_asked_for_again_long_after_the_sign_in() {
     let mut rig = new_rig(&[]);
     rig.worker.evidence_since = rig.worker.now();
-    assert!(!rig.worker.ask_evidence_again(&CatalogError::Forbidden));
+    assert!(!rig.worker.ask_evidence_again(&CatalogError::Decode));
     assert!(rig.worker.ask_evidence_again(&CatalogError::Timeout));
     rig.worker.clock = Instant::now()
         .checked_sub(EVIDENCE_WINDOW + Duration::from_secs(1))

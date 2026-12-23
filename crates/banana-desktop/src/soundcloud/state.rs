@@ -17,15 +17,17 @@ impl BridgeState {
             && match command {
                 WidgetCommand::Load {
                     load_id, volume, ..
-                } => *load_id > self.last_load_id && *volume <= 100,
-                WidgetCommand::Volume { percent } => *percent <= 100 && self.current.is_some(),
+                } => *load_id > self.last_load_id && *volume <= 1_000,
+                WidgetCommand::Volume { permille } => *permille <= 1_000 && self.current.is_some(),
                 WidgetCommand::Seek { position_ms } => {
                     *position_ms <= MAX_TIME_MS && self.current.is_some()
                 }
                 WidgetCommand::Play
                 | WidgetCommand::Pause
                 | WidgetCommand::Check
-                | WidgetCommand::Prepare { .. } => self.current.is_some(),
+                | WidgetCommand::Tail => self.current.is_some(),
+                WidgetCommand::TailVolume { permille } => *permille <= 1_000,
+                WidgetCommand::Prepare { .. } | WidgetCommand::TailEnd => true,
                 WidgetCommand::Clear | WidgetCommand::Output { .. } => true,
                 WidgetCommand::List { list_id, .. } => *list_id > self.last_list_id,
             }
@@ -37,7 +39,7 @@ impl BridgeState {
                 self.last_load_id = *load_id;
                 self.current = Some(*load_id);
             }
-            WidgetCommand::Clear => self.current = None,
+            WidgetCommand::Clear | WidgetCommand::Tail => self.current = None,
             WidgetCommand::List { list_id, .. } => {
                 self.last_list_id = *list_id;
                 self.listing = Some(*list_id);
@@ -82,7 +84,7 @@ mod tests {
         state.sent(&load(1));
         assert!(state.admits_event(&ready));
         assert!(state.admits_command(&WidgetCommand::Play));
-        assert!(!state.admits_command(&WidgetCommand::Volume { percent: 101 }));
+        assert!(!state.admits_command(&WidgetCommand::Volume { permille: 1_001 }));
         assert!(state.admits_command(&load(2)));
         state.sent(&load(2));
         assert!(!state.admits_event(&ready));
