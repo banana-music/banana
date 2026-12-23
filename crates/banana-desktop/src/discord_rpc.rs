@@ -998,6 +998,26 @@ impl DiscordPresence {
         Self { shared, thread }
     }
 
+    /// Shows what the queue is at. While a song is still starting the card stays as it is: the song is not heard yet, and
+    /// calling it paused would be wrong.
+    pub(crate) fn show(
+        &self,
+        enabled: bool,
+        snapshot: Option<&QueueSnapshot>,
+        track: Option<PresenceTrack>,
+    ) {
+        let starting = matches!(
+            snapshot,
+            Some(QueueSnapshot::Open {
+                play_pending: true,
+                ..
+            })
+        );
+        if !(enabled && starting) {
+            self.update(enabled, track);
+        }
+    }
+
     /// Updates the desired state without ever blocking on the pipe.
     pub(crate) fn update(&self, enabled: bool, mut track: Option<PresenceTrack>) {
         let (lock, cv) = &*self.shared;
@@ -2383,6 +2403,33 @@ mod tests {
             title: format!("Song {number}"),
             ..song()
         }
+    }
+
+    #[test]
+    fn the_card_stays_as_it_is_while_the_next_song_starts() {
+        let (presence, updates) = paced(Duration::from_secs(2));
+        let wait = Duration::from_secs(10);
+        presence.update(true, Some(numbered(1)));
+        assert_eq!(
+            updates.recv_timeout(wait).expect("first")["details"],
+            "Song 1"
+        );
+        let mut snapshot = sample_snapshot("Song 2", "Artist", None, false, 0, None);
+        if let QueueSnapshot::Open { play_pending, .. } = &mut snapshot {
+            *play_pending = true;
+        }
+        let paused = PresenceTrack {
+            playing: false,
+            elapsed_ms: None,
+            ..numbered(2)
+        };
+        presence.show(true, Some(&snapshot), Some(paused));
+        assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
+        presence.show(true, None, Some(numbered(2)));
+        assert_eq!(
+            updates.recv_timeout(wait).expect("next")["details"],
+            "Song 2"
+        );
     }
 
     #[test]

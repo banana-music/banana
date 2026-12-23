@@ -1467,7 +1467,7 @@ fn run(
             if let Some(presence) = &discord {
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
-                    let track = if discord_on {
+                    let (snapshot, track) = if discord_on {
                         let artist_picture = |song: &TrackIdentity| match song {
                             TrackIdentity::SoundCloud(link) => addons
                                 .as_ref()?
@@ -1531,16 +1531,17 @@ fn run(
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }
-                        presence_from_snapshot(&snapshot, card, address_of, artist_picture).map(
-                            |mut track| {
-                                track.lyrics = lyrics;
-                                track
-                            },
-                        )
+                        let track =
+                            presence_from_snapshot(&snapshot, card, address_of, artist_picture)
+                                .map(|mut track| {
+                                    track.lyrics = lyrics;
+                                    track
+                                });
+                        (Some(snapshot), track)
                     } else {
-                        None
+                        (None, None)
                     };
-                    presence.update(discord_on, track);
+                    presence.show(discord_on, snapshot.as_ref(), track);
                     last_discord_on = discord_on;
                 }
             }
