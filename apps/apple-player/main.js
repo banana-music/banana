@@ -135,14 +135,18 @@ async function checkCdm() {
 // The token session: in memory, no window ever uses it, and only the requests of lib/webtoken.js pass.
 function createTokenKeeper() {
   const s = session.fromPartition(policy.TOKEN_PARTITION);
+  // Set only by a Banana build made with a backup token server.
+  const given = argValue('token-server');
+  const server = policy.tokenServer(given);
+  if (given && !server) slog('token server address ignored');
   s.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: !policy.decideTokenRequest({ url: details.url, fromPage: !!details.webContentsId }).allow });
+    callback({ cancel: !policy.decideTokenRequest({ url: details.url, fromPage: !!details.webContentsId, server }).allow });
   });
   guard.denyDownloads(s, () => slog('download cancelled'));
-  return new TokenKeeper({ fetch: (url, options) => s.fetch(url, { ...options, credentials: 'omit', cache: 'no-store' }) });
+  return new TokenKeeper({ server, fetch: (url, options) => s.fetch(url, { ...options, credentials: 'omit', cache: 'no-store' }) });
 }
 
-// Configures the page with the web player's token, or with the host's when there is no web token Apple accepts. The token
+// Configures the page with the web player's token, or else the token server's or the host's (lib/webtoken.js). The token
 // passes through here inside the payload; it is not kept or logged by this file.
 async function configurePlayer(cmd) {
   const seq = ++configureSeq;
@@ -202,6 +206,8 @@ function withHeaders(headers, replacements) {
 function installWebOrigin(s) {
   s.webRequest.onBeforeSendHeaders((details, callback) => {
     if (!rewriteWebOrigin(details)) return callback({ requestHeaders: details.requestHeaders });
+    // The token server's token is an official one: the player's requests keep their real Origin and Referer.
+    if (tokens && tokens.inUse && tokens.inUse.source === 'server') return callback({ requestHeaders: details.requestHeaders });
     return callback({
       requestHeaders: withHeaders(details.requestHeaders, { Origin: policy.WEB_PLAYER_ORIGIN, Referer: `${policy.WEB_PLAYER_ORIGIN}/` }),
     });

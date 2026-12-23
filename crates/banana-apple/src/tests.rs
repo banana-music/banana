@@ -530,8 +530,10 @@ fn valid_events_parse() {
         })
     );
     parse_event(&line("token", r#"{"source":"stored"}"#)).expect("token");
+    parse_event(&line("token", r#"{"source":"server","expiresInS":43200}"#)).expect("token");
     for bad in [
         r#"{"source":"web"}"#,
+        r#"{"source":"server"}"#,
         r#"{"source":"other","expiresInS":5}"#,
         r#"{"source":"web","expiresInS":-1}"#,
         r#"{"source":"web","expiresInS":99999999}"#,
@@ -832,7 +834,11 @@ fn configures(a: &[Action]) -> bool {
 
 /// Drives a machine to `Ready` at time `t`, token valid for `ttl`.
 fn ready_machine(ttl: Duration) -> Machine {
-    let mut m = Machine::new(Policy::default());
+    machine_with(Policy::default(), ttl)
+}
+
+fn machine_with(policy: Policy, ttl: Duration) -> Machine {
+    let mut m = Machine::new(policy);
     assert!(spawns(&m.step(T0, Input::Start)));
     m.step(T0, Input::Spawned);
     assert!(configures(&m.step(secs(2), Input::Event(good_ready()))));
@@ -1295,6 +1301,40 @@ fn a_refused_token_waits_for_a_track_boundary_at_most_ten_minutes() {
     m.step(secs(20), Input::Event(token_rejected()));
     assert!(!closes(&m.step(secs(619), Input::Tick)));
     assert!(closes(&m.step(secs(620), Input::Tick)));
+}
+
+/// A build with a token server may change issuer at that restart, so it keeps to a gap between songs.
+#[test]
+fn with_a_backup_server_a_refused_token_waits_for_a_gap_between_songs() {
+    let mut m = machine_with(
+        Policy {
+            refused_token_waits: true,
+            ..Policy::default()
+        },
+        secs(50 * 86_400),
+    );
+    m.step(secs(10), Input::Event(playback(Playback::Playing)));
+    m.step(secs(20), Input::Event(token_rejected()));
+    assert!(
+        !closes(&m.step(secs(620), Input::Tick)),
+        "no ten minute cut"
+    );
+    assert!(!closes(&m.step(secs(3499), Input::Tick)));
+    assert!(closes(&m.step(secs(3500), Input::Tick)), "an hour at most");
+
+    let policy = Policy {
+        refused_token_waits: true,
+        ..Policy::default()
+    };
+    let mut m = machine_with(policy, secs(50 * 86_400));
+    m.step(secs(10), Input::Event(playback(Playback::Playing)));
+    m.step(secs(20), Input::Event(token_rejected()));
+    m.step(secs(1000), Input::Event(playback(Playback::Idle)));
+    m.step(secs(1010), Input::Tick);
+    assert!(
+        closes(&m.step(secs(1015), Input::Tick)),
+        "at once when idle"
+    );
 }
 
 #[test]
@@ -2002,13 +2042,13 @@ fn the_helper_gets_exactly_the_documented_arguments_and_environment() {
         .iter()
         .filter_map(|a| a.as_str())
         .collect();
-    assert_eq!(
-        args,
-        [
-            sb.app().to_str().expect("utf8"),
-            format!("--data-dir={}", sb.root.join("data").display()).as_str()
-        ]
-    );
+    let mut expected = vec![
+        sb.app().to_str().expect("utf8").to_owned(),
+        format!("--data-dir={}", sb.root.join("data").display()),
+    ];
+    // Only a build made with a backup token server says anything about one.
+    expected.extend(crate::process::token_server().map(|s| format!("--token-server={s}")));
+    assert_eq!(args, expected);
     let env: Vec<String> = probe["env"]
         .as_array()
         .expect("env")
