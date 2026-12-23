@@ -167,6 +167,7 @@ impl Kit {
     fn end(&mut self) {
         if self.at + 1 < self.queue.len() {
             if self.says_ended {
+                self.state(Playback::Paused);
                 self.state(Playback::Ended);
             }
             self.at += 1;
@@ -177,7 +178,10 @@ impl Kit {
             }
         } else {
             self.playing = false;
-            self.state(Playback::Completed);
+            // In this order, as recorded from the real player.
+            self.state(Playback::Paused);
+            self.state(Playback::Ended);
+            self.state(Playback::Stopped);
         }
     }
 }
@@ -541,6 +545,32 @@ fn a_failure_of_the_song_that_gets_ready_leaves_the_playing_one_alone() {
     world.kit.out.push(broken());
     world.run(STEP);
     assert!(!world.engine.current.as_ref().unwrap().started);
+}
+
+/// MusicKit does not say which song a failure is about. The playing one goes on from where it stopped.
+#[test]
+fn a_failure_of_the_playing_song_near_its_end_is_not_put_down_to_the_next_one() {
+    for says_stopped in [true, false] {
+        let mut world = World::new(false);
+        world.until_left(15_000);
+        assert_eq!(world.handed_over(), [Some("102")]);
+        world.kit.playing = false;
+        world.kit.out.push(Event::Error(HelperError {
+            code: ErrorCode::PlaybackFailed,
+            message: "NETWORK_ERROR: network".into(),
+        }));
+        if says_stopped {
+            world.kit.state(Playback::Stopped);
+        }
+        world.run(10_000);
+        assert_eq!(world.shows(), ("101".into(), true), "{says_stopped}");
+        world.agrees("the song that failed");
+        assert_eq!(world.queues(), 2, "{says_stopped}: loaded once more");
+        let songs = world.songs();
+        let (before, after) = (songs[0], songs[1]);
+        assert_eq!(after.0, "101");
+        assert!(after.1.abs_diff(before.1 + before.2) <= 500, "{songs:?}");
+    }
 }
 
 #[test]

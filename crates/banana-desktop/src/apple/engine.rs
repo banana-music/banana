@@ -186,6 +186,8 @@ pub(crate) struct AppleEngine {
     moved_on: Option<(EntryId, String)>,
     /// When the player last failed to get such a song ready.
     ahead_failed: Option<Duration>,
+    /// Such a failure may have been the playing song's after all: when to look, where that song was, and what was said.
+    ahead_doubt: Option<(Duration, u32, String)>,
     /// The Apple ids among the window's next two slots (a non-Apple slot is `None`).
     next: [Option<(EntryId, String)>; 2],
     /// The core wants the current item playing.
@@ -506,6 +508,7 @@ impl AppleEngine {
         if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
             self.send_load(now, helper, &mut out);
         }
+        self.settle_ahead_doubt(now, helper, &mut out);
         if self.own_pause_at.is_some_and(|at| now >= at) {
             self.own_pause_at = None;
             let playing_on = self
@@ -1058,6 +1061,7 @@ impl AppleEngine {
     fn forget_ahead(&mut self) {
         self.ahead = None;
         self.ahead_given = false;
+        self.ahead_doubt = None;
         self.moved_on = None;
     }
 
@@ -1770,7 +1774,7 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
-        if self.ahead_did_fail(now, reply_to, helper) {
+        if self.ahead_did_fail(now, message, reply_to, helper) {
             out.push(EngineOut::Log("apple early song: could not get ready"));
             return;
         }
@@ -1863,9 +1867,11 @@ impl AppleEngine {
 
     /// A failure that answers no command while the current song plays on is about the song that MusicKit gets ready behind it.
     /// It must not stop the current one. That song is loaded when its turn comes, and says then what is wrong with it.
+    /// MusicKit does not say which song it means, so [`Self::settle_ahead_doubt`] looks whether the current one does play on.
     fn ahead_did_fail(
         &mut self,
         now: Duration,
+        message: &str,
         reply_to: Option<u32>,
         helper: &mut impl HelperPort,
     ) -> bool {
@@ -1876,12 +1882,36 @@ impl AppleEngine {
         }
         if self.ahead.is_some() {
             self.ahead_failed = Some(now);
+            let position_ms = self.current.as_ref().map_or(0, |c| c.position_ms);
+            self.ahead_doubt = Some((now + AHEAD_WAIT, position_ms, message.to_owned()));
             self.prepare_next(None, helper);
             return true;
         }
         // MusicKit often reports one failure twice.
         self.ahead_failed
             .is_some_and(|at| now.saturating_sub(at) < AHEAD_WAIT)
+    }
+
+    /// The current song stopped or stood still after a failure that was put down to the next one: it was its own.
+    fn settle_ahead_doubt(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        let Some((_, was_at, message)) = self.ahead_doubt.take_if(|(at, ..)| now >= *at) else {
+            return;
+        };
+        let stuck = self.want_playing
+            && self.current.as_ref().is_some_and(|current| {
+                current.started
+                    && !current.needs_load
+                    && (self.reported != Some(Playback::Playing) || current.position_ms == was_at)
+            });
+        if stuck {
+            self.ahead_failed = None;
+            self.on_failed(now, &message, None, helper, out);
+        }
     }
 
     fn on_error(&mut self, code: ErrorCode, out: &mut Vec<EngineOut>) {
