@@ -67,7 +67,7 @@ foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_T
 $tokenServer = "$env:BANANA_APPLE_TOKEN_SERVER".Trim()
 if (!$tokenServer -and !$NoTokenServer) { throw 'BANANA_APPLE_TOKEN_SERVER is not set. An installed Banana keeps the address it was built with, so set it, or pass -NoTokenServer for a build without the backup.' }
 if ($tokenServer -and $NoTokenServer) { throw 'BANANA_APPLE_TOKEN_SERVER is set. Clear it for a build with -NoTokenServer.' }
-if ($tokenServer -and $tokenServer -cnotmatch '^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$') { throw 'BANANA_APPLE_TOKEN_SERVER must look like https://tokens.example.com, with nothing after the name.' }
+if ($tokenServer -and ($tokenServer.Length -gt 200 -or $tokenServer -cnotmatch '^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$' -or $tokenServer -cmatch '[/.]apple\.com$')) { throw 'BANANA_APPLE_TOKEN_SERVER must look like https://tokens.example.com, with nothing after the name, at most 200 characters and not a name of Apple.' }
 if ($VmpSignature) {
     # A code signature changes BananaMusicPlayer.exe, and then an older EVS signature no longer fits it.
     if ($SignCommand -or $EvsSign) { throw '-VmpSignature is for a build without code signing. Use -EvsSign with -SignCommand.' }
