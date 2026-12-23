@@ -28,6 +28,10 @@ Add-ons are optional. Banana can list and install two add-ons, SoundCloud and Sp
 
 You can also copy other add-ons into Banana's add-ons folder. Banana does not install or vouch for those add-ons. Only use add-ons you trust. Add-ons may stop working if a service changes its rules or technology, and your use of an add-on and its service must follow that service's terms.
 
+## New versions
+
+Banana does not update itself. It can tell you that a newer version is out and open its release page in your browser. Whether you download and install it is up to you. The [Privacy Policy](PRIVACY.md) describes the check and how to turn it off.
+
 ## No affiliation
 
 Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud or Discord. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.

@@ -113,7 +113,7 @@ If you choose an output device other than the Windows default, WebView2 only let
 
 Banana contacts GitHub to see whether a newer Banana is out, and for the optional add-ons listed in its catalog.
 
-**Newer versions of Banana.** While **Check for updates automatically** in Settings under System is on, which it is by default, Banana asks GitHub once each time it starts for the newest release of `banana-music/banana`. **Check now** asks again when you press it. Banana reads only the version number from the answer. If it is newer than yours, a notice offers to open that release page in your browser. Banana does not download or run anything. To stop the check at launch, turn the switch off. A check that was already sent when you turn it off still finishes.
+**Newer versions of Banana.** While **Check for updates automatically** in Settings under System is on, which it is by default, Banana asks GitHub once each time it starts for the newest release of `banana-music/banana`. **Check now** asks again when you press it, also while the switch is off. The request does not include your version: Banana compares on your PC. It reads only the version number from the answer and does not save the result. If it is newer than yours, a notice offers to open that release page in your browser. Banana does not download or run anything. To stop the check at launch, turn the switch off. A check that was already sent when you turn it off still finishes.
 
 **Add-ons.**
 
