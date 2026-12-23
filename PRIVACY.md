@@ -1,6 +1,6 @@
 # Banana Privacy Policy
 
-Last updated: December 22, 2026
+Last updated: December 23, 2026
 
 This policy explains what the Banana app does with information. It describes the Banana source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
 
@@ -197,6 +197,10 @@ A separate command-line tool, `banana-musickit-token`, lets a developer store an
 This part applies only to builds that were given the address of a backup token server. Installers published by the Banana project have one: a small server that the Banana maintainer runs on Cloudflare. In any other build, the server is run by whoever its maker chose. A build made from this source without that setting contacts no such server.
 
 In a build with an address, Banana asks the server for a short-lived Apple Music developer token only when the helper starts or reloads its player and the web player token is missing, refused or too slow to fetch. If the server has no token to give, the helper uses the one stored in Windows Credential Manager, if there is one. The request carries no account, library or listening information. Cloudflare and the server receive your IP address and ordinary request details. To limit how often it can be asked, the maintainer's server passes your IPv4 address, or the first half of your IPv6 address, to Cloudflare's rate limiter, which counts requests by it. The server's own code writes no log and saves no addresses. How long Cloudflare keeps the counter and its other data about the request is up to Cloudflare and its own privacy policy. Banana then tests the token with Apple. The token stays in memory. Apple Music files a sign-in made with this token apart from your usual one, so you are asked to sign in once, and Sign out clears both.
+
+### Certificate checks
+
+When Banana downloads something itself, such as a cover, online lyrics or an add-on, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for, not what you play or search.
 
 ### Links you open
 
