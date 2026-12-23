@@ -28,7 +28,12 @@ SetupIconFile=..\..\assets\brand\app-icons\windows\icon-yellow.ico
 UninstallDisplayIcon={app}\banana.exe
 UninstallDisplayName={#AppName}
 OutputBaseFilename={#AppName}-Setup-{#Version}
-WizardStyle=modern
+; Light or dark, as Windows is set.
+WizardStyle=modern dynamic
+WizardSmallImageFile=..\..\assets\brand\installer\setup-corner.png
+WizardSmallImageFileDynamicDark=..\..\assets\brand\installer\setup-corner.png
+WizardImageFile=..\..\assets\brand\installer\setup-side.png
+WizardImageFileDynamicDark=..\..\assets\brand\installer\setup-side.png
 Compression=lzma2
 SolidCompression=yes
 ; Banana may sit in the tray. Windows asks it to end, as at sign-out, and it takes the Apple helper with it.
