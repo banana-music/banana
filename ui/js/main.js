@@ -1,4 +1,5 @@
 import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
+import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
@@ -105,6 +106,7 @@ document.addEventListener('click', e => {
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  if (searchAction(act, b)) return;
+ if (updateAction(act)) return;
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
  switch (act) {

@@ -12,6 +12,7 @@ import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
 import {activeTheme, themeNote, themeOptions} from '../themes.js';
+import {UPDATE, updateLine} from '../updates.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
@@ -102,7 +103,7 @@ export const lockOf = k => {
  if (H.settings) {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
   // The host lists a key it cannot change on this PC; an older host does not send the startup state at all.
-  const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || (k === 'openAtStartup' && typeof H.settings.openAtStartup !== 'boolean');
+  const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || ((k === 'openAtStartup' || k === 'autoUpdate') && typeof H.settings[k] !== 'boolean');
   return cannot ? {value: false, note: UNAVAILABLE_NOTE} : null;
  }
  return {value: LOCKED[k], note: LOCK_NOTE};
@@ -191,6 +192,15 @@ function appVersionLabel() {
  return version ? 'Banana ' + version : 'Browser preview';
 }
 
+// The version, what the last check found, and the buttons for it where the host can ask.
+function versionRow() {
+ const asks = hasOp('checkForUpdate') && typeof H.settings?.autoUpdate === 'boolean' && !H.settings.locked?.includes('autoUpdate');
+ const open = asks && UPDATE.state === 'available' ? '<button class="btn ghost" data-act="openReleasePage">Open release page</button>' : '';
+ const check = asks ? '<button class="btn ghost" data-act="checkForUpdate"' + (UPDATE.state === 'checking' ? ' disabled' : '') + '>Check now</button>' : '';
+ const line = asks ? '<span role="status">' + esc(updateLine()) + '</span>' : '';
+ return row('version', 'Version', line, '<div class="verctl"><span class="val">' + esc(appVersionLabel()) + '</span>' + open + check + '</div>');
+}
+
 const NORMALIZATION_NOTE = 'Evens out loudness between songs. Track matches every song; Album keeps each album\'s dynamics.';
 function normalizationRow() {
  // Where the loudness of the song playing comes from is only said while the setting can apply to it.
@@ -220,7 +230,7 @@ export function sectionHtml(id) {
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
   ]) + group('Lyrics', [
-   sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).')
+   sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).' + (appleOn() ? ' While you\'re signed in to Apple Music, Apple is asked about its songs that LRCLIB has no lyrics for.' : ''))
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', outputNote(), outputDevices()),
@@ -276,8 +286,8 @@ export function sectionHtml(id) {
    sw('openAtStartup', 'Open Banana when Windows starts', 'Launch when you sign in to Windows.'),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.')
   ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', ''),
-   row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),
+   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub for a newer version when Banana starts. Nothing is downloaded or installed.'),
+   versionRow(),
    H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
    row('legal', 'Terms and privacy', 'Both open on GitHub, in your browser.', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
   ]);

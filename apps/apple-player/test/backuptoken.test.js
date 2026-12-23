@@ -184,6 +184,15 @@ test("with the server's token the favorite songs playlist is looked up on MusicK
   assert.deepEqual(reads.map((args) => [args[0], args.length]), [['/v1/me/library/playlists', 2]]);
 });
 
+test("with the server's token no lyrics are asked for, because only the web player's token can read their host", async () => {
+  const reads = [];
+  const t = setup({ isAuthorized: true, api: { async music(...args) { reads.push(args); return { data: { data: [] } }; } } });
+  await t.ctl.handleCommand({ id: 1, op: 'configure', payload: { developerToken: BACKUP, appName: 'Banana', appBuild: '1', editorial: false } });
+  await t.ctl.handleCommand({ id: 5, op: 'songLyrics', payload: { storefront: 'br', id: '1440857781' } });
+  assert.deepEqual(reads, []);
+  assert.deepEqual(t.sent.at(-1), { op: 'apiResult', payload: { ok: true, data: { ttml: null } }, replyTo: 5 });
+});
+
 test("main.js keeps the real Origin for the server's token and passes the server only to the token session", () => {
   const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(main, /tokens\.inUse\.source === 'server'\) return callback\(\{ requestHeaders: details\.requestHeaders \}\);/);

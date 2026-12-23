@@ -706,6 +706,37 @@
       }
     }
 
+    // The lyrics of one catalog song. Apple documents neither read; its web player makes them for a signed in listener. The
+    // first one has a time for each word, the second for each line. Only the lyrics text goes to the host, or null when Apple
+    // has none. Any other refusal ends it: a second request would only be refused again.
+    async function sendSongLyrics(id, storefront, song) {
+      var base = '/v1/catalog/' + storefront + '/songs/' + song + '/';
+      var kinds = ['syllable-lyrics', 'lyrics'];
+      var status;
+      for (var i = 0; i < kinds.length; i += 1) {
+        try {
+          var path = base + kinds[i];
+          var res = await music.api.music(path, {}, { url: EDITORIAL_HOST + path });
+          var list = res && res.data && res.data.data;
+          var ttml = Array.isArray(list) && list[0] && list[0].attributes && list[0].attributes.ttml;
+          var found = { ok: true, data: { ttml: ttml } };
+          // One with word times can be too large for an event where the one with line times is not.
+          if (typeof ttml === 'string' && ttml !== '' && eventBytes('apiResult', found, id) <= maxEventBytes) {
+            send('apiResult', found, id);
+            return;
+          }
+        } catch (e) {
+          status = failedStatus(e);
+          if (status === 404) continue;
+          var out = { ok: false, code: 'api-failed' };
+          if (status !== undefined) out.status = status;
+          send('apiResult', out, id);
+          return;
+        }
+      }
+      send('apiResult', { ok: true, data: { ttml: null } }, id);
+    }
+
     // One write. It is sent once and never again from here. Apple's answer body stays in the helper: the host learns only
     // that Apple took the write (an empty `data`), or the status it refused it with. A failure without a status means nobody
     // knows whether Apple took it.
@@ -907,6 +938,24 @@
             var extra = p.shape === 'catalogAlbumTracks' ? { 'meta[albums:tracks]': 'popularity' } : undefined;
             var isEmpty = p.shape === 'libraryPlaylistTracks' ? function () { return playlistExists(p.id); } : undefined;
             await sendApiRead(id, browse.path, browse.params, extra, isEmpty);
+            return;
+          }
+          case 'songLyrics': {
+            if (!needMusic(id)) return;
+            if (!onlyKeys(p, ['storefront', 'id']) || !/^[a-z]{2}$/.test(p.storefront) || !browseIdValid(p.id) || p.id.length > 64) {
+              send('error', { code: 'bad-payload', message: 'unsupported lyrics request' }, id);
+              return;
+            }
+            if (!music.isAuthorized) {
+              send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
+              return;
+            }
+            // Only the web player's token can read the host the lyrics are on.
+            if (!editorialReads) {
+              send('apiResult', { ok: true, data: { ttml: null } }, id);
+              return;
+            }
+            await sendSongLyrics(id, p.storefront, p.id);
             return;
           }
           case 'favoriteAdd':
