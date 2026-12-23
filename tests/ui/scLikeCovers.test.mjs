@@ -7,6 +7,8 @@ globalThis.innerHeight = 800;
 await import('../../ui/js/host.js');
 const {AT_ONCE, RETRY_MS, onScLikeCover, resetScLikeCovers, syncScLikeCovers} = await import('../../ui/js/scLikeCovers.js');
 const {Lib, ensureScLikeSongs, store} = await import('../../ui/js/state.js');
+const {setLiked} = await import('../../ui/js/actions.js');
+const {scSong} = await import('../../ui/js/soundcloud.js');
 
 const PATH = '/art/' + 'a'.repeat(32) + '.jpg';
 const link = n => 'https://soundcloud.com/uploader/song-' + n;
@@ -62,4 +64,28 @@ test('a song without a cover is tried twice and then left alone', () => {
  }
  syncScLikeCovers(now);
  assert.deepEqual(asked(), []);
+});
+
+const entry = durationMs => ({id: 7, track: {identity: {soundCloud: link(0)}, title: 'Song 0', artist: 'Uploader', durationMs}});
+
+test('a like saved without a length takes it when the host learns it, and keeps it', () => {
+ show(1);
+ store.scLikes[link(0)].durationMs = 0;
+ Lib.songs.get('scLike:' + link(0)).durationMs = 0;
+ scSong(entry(null));
+ assert.equal(store.scLikes[link(0)].durationMs, 0);
+ scSong(entry(212000));
+ assert.equal(store.scLikes[link(0)].durationMs, 212000);
+ assert.equal(Lib.songs.get('scLike:' + link(0)).durationMs, 212000);
+ scSong(entry(1000));
+ assert.equal(store.scLikes[link(0)].durationMs, 212000);
+});
+
+test('a new like takes a length the page already holds for the same link', () => {
+ show(0);
+ Lib.songs.set('sc.1', {id: 'sc.1', title: 'Held', sc: {link: link(0)}, durationMs: 90000});
+ Lib.songs.set('row', {id: 'row', title: 'Row', sc: {link: link(0)}, durationMs: 0});
+ setLiked('row', true, {render: false});
+ assert.equal(store.scLikes[link(0)].durationMs, 90000);
+ assert.equal(Lib.songs.get('scLike:' + link(0)).durationMs, 90000);
 });

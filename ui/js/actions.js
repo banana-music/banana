@@ -3,7 +3,7 @@ import {A} from './host.js';
 import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, addonSong, albumTitle, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, albumTitle, curSong, ensureScLikeSongs, heldScLength, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {openList} from './browse/collections.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
@@ -212,13 +212,14 @@ export function setLiked(id, on, {render = true} = {}) {
   const {list, key} = slot;
   if (!!list[key] === on) return false;
   if (on) {
-   const kept = {title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || 0)), likedAt: nextAppleLikeAt(list)};
+   const kept = {title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || (s.sc && heldScLength(key)) || 0)), likedAt: nextAppleLikeAt(list)};
    list[key] = s.apple ? {catalog: key, album: String(s.albumName || '').slice(0, 256), ...kept} : kept;
    trimAppleLikes(list);
    if (s.sc) {
     ensureScLikeSongs();
     const liked = song('scLike:' + key);
     if (liked && s.art) liked.art = s.art;
+    if (liked && kept.durationMs) liked.durationMs = kept.durationMs;
    }
   } else delete list[key];
  } else {
