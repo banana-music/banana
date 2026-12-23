@@ -79,7 +79,8 @@ fn a_pre_start_pause_after_settle_keeps_intent_while_post_start_pause_reports() 
         [PlayerReport::Started { entry: started }] if *started == entry(1)
     ));
     // Once playback started, a settled Paused is genuine and clears intent as before.
-    let out = engine.notice(ms(10_000), state(Playback::Paused), &mut helper);
+    engine.notice(ms(9_700), state(Playback::Paused), &mut helper);
+    let out = engine.tick(ms(10_000), &mut helper);
     assert!(matches!(
         reports(&out).as_slice(),
         [PlayerReport::Paused { entry: paused, position_ms: 0 }] if *paused == entry(1)

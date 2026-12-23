@@ -644,6 +644,10 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::Gain(gain) => {
                 self.engine.set_gain(self.now(), gain, &mut self.port);
             }
+            AppleRequest::PrepareNext(next) => {
+                let next = next.map(|(entry, id)| (entry, id.as_str().to_owned()));
+                self.engine.prepare_next(next, &mut self.port);
+            }
             AppleRequest::Output(output) => {
                 self.send(&HelperCommand::Output(output), out);
             }

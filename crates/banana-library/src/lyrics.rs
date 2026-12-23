@@ -73,7 +73,7 @@ fn sidecar(path: &Path) -> Option<LyricsText> {
     lyrics::parse(&lyrics::decode(&bytes))
 }
 
-/// The song's tags, read with the same limits and strictness as the scan that listed it.
+/// The song's tags, read with the same limits and leniency as the scan that listed it.
 fn probe(path: &Path) -> Option<(File, TaggedFile, ParseOptions)> {
     media::configure_tags();
     let mut file = media::open_media(path).ok()?;
@@ -81,7 +81,7 @@ fn probe(path: &Path) -> Option<(File, TaggedFile, ParseOptions)> {
     let options = ParseOptions::new()
         .read_properties(false)
         .read_cover_art(false)
-        .parsing_mode(ParsingMode::Strict);
+        .parsing_mode(ParsingMode::Relaxed);
     let tagged = Probe::new(&mut file)
         .guess_file_type()
         .ok()?
