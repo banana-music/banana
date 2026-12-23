@@ -296,10 +296,13 @@ mod tests {
         assert!(starts.recv_timeout(Duration::from_secs(2)).is_err());
     }
 
+    /// The title and kind of a request, and when it was sent.
+    type Sent = (String, Lookup, Instant);
+
     /// A worker whose requests the test sees and answers one by one.
     fn by_hand() -> (
         OnlineLyrics,
-        mpsc::Receiver<(String, Lookup, Instant)>,
+        mpsc::Receiver<Sent>,
         mpsc::Sender<Answer>,
         mpsc::Receiver<Outcome>,
     ) {
