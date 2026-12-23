@@ -2668,6 +2668,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                                 "bananaButton": true, "songButton": true, "openSongIn": "match",
                                 "liveLyrics": false},
                 "onlineLyrics": false,
+                "autoUpdate": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
