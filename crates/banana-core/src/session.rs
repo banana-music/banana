@@ -288,8 +288,8 @@ pub enum QueueSnapshot {
         current: Option<EntryView>,
         /// Confirmed playback: Apple Music, SoundCloud and add-on items report true only after their player confirms a start.
         playing: bool,
-        /// An Apple Music item has play intent but has not reported a matching Started yet. The page keeps Pause as
-        /// the action and shows a brief Starting state without letting the clock rise.
+        /// An Apple Music, SoundCloud or add-on item has play intent but its player has not reported a start yet. The page
+        /// keeps Pause as the action and shows a brief Starting state without letting the clock rise.
         #[serde(default)]
         play_pending: bool,
         position_ms: u32,
@@ -881,8 +881,8 @@ impl Session {
                 && (!self.current_is_apple() || self.apple_started),
             play_pending: self.playing
                 && !self.ended
-                && self.current_is_apple()
-                && !self.apple_started,
+                && ((self.current_is_apple() && !self.apple_started)
+                    || (self.current_is_external() && !self.external_started)),
             position_ms: self.shown_position_ms(),
             crossfade_ms: self
                 .crossfade
@@ -2478,6 +2478,9 @@ impl Session {
                 self.position_ms = self.clamp_position(position_ms);
                 changes.position = self.seek_preview.is_none();
             }
+            // Only Apple's player pauses by itself. The others answer a Pause, and Play was pressed since.
+            PlayerReport::Paused { entry, .. }
+                if self.current_is(entry) && self.playing && !self.current_is_apple() => {}
             PlayerReport::Paused { entry, position_ms } if self.current_is(entry) => {
                 self.position_ms = self.clamp_position(position_ms);
                 self.playing = false;
