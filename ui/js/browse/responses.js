@@ -137,9 +137,11 @@ export const BROWSE_COUNT_REPAINT_MS = 150;
    it to its page song as a thumbnail, so the row, its card, the player bar and Now playing draw it, while the art of the live
    queue entry still wins for that entry. Everything is in memory and goes with its list, account or sign-out. */
 const ownsArt = (it, a) => it.artKey === a.artKey && (it.kind === 'song' ? it.key === a.resourceId : it.kind === 'card' && it.ref.id === a.resourceId);
+/* Everything on a shelf that has a cover: its cards and songs, and the artist its title names. */
+export const shelfCards = shelf => shelf.artist ? [...shelf.items, shelf.artist] : shelf.items;
 export function artItem(entry, a) {
  for (const it of entry.items) {
-  if (it.kind === 'shelf') { for (const x of it.items) if (ownsArt(x, a)) return x; } else if (ownsArt(it, a)) return it;
+  if (it.kind === 'shelf') { for (const x of shelfCards(it)) if (ownsArt(x, a)) return x; } else if (ownsArt(it, a)) return it;
  }
  return null;
 }

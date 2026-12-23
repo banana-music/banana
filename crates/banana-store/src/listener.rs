@@ -32,6 +32,7 @@ pub const LISTENER_KEYS: &[&str] = &[
     "appleLikes",
     "scLikes",
     "follows",
+    "blocked",
     "recent",
     "plays",
     "songPlays",

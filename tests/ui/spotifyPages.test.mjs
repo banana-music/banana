@@ -112,6 +112,19 @@ test('the artist page has the songs, the newest release first and the rest in sh
  assert.equal(sent.length, 1);
 });
 
+test('releases of others go on a shelf of their own that names whose they are', () => {
+ const guest = (n, title, kind) => release(ALBUM.slice(0, -1) + n, title, kind, '2026-01-0' + n, {artist: 'Someone else', appearsOn: true});
+ const html = openArtist(() => artistAnswer({collections: [release(ALBUM, 'First', 'album', '2024-05-17'), guest(1, 'Their album', 'album'), guest(2, 'Their single', 'single')]}));
+ // Newer than the artist's own, and still not their latest release or one of their albums.
+ assert.match(html.slice(html.indexOf('class="latest"'), html.indexOf('class="topsongs"')), /First/);
+ const shelf = html.slice(html.indexOf('aria-label="Appears on"'));
+ assert.match(shelf, /Their single.*Someone else · 2026.*Their album.*Someone else · 2026/s);
+ assert.doesNotMatch(html.slice(0, html.indexOf('aria-label="Appears on"')), /Their /);
+ assert.doesNotMatch(html, /aria-label="Singles and EPs"/);
+ resetAddons();
+ assert.doesNotMatch(openArtist(), /Appears on/, 'no shelf without any');
+});
+
 test('Follow is kept on this PC under the artist\'s own key', () => {
  assert.match(openArtist(), new RegExp('data-act="follow" data-id="spotify.artist.' + BAND + '" aria-pressed="false">Follow<'));
  store.follows.add('spotify.artist.' + BAND);

@@ -50,6 +50,7 @@
 - Skip SoundCloud songs that only play as a preview. Banana says so before the song starts.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
+- Tell Banana not to recommend a song or an artist, from a song's menu or in Up next, for a week, a month, three months or until you undo it. Autoplay, related songs, Start radio, the Similar artists mix and Apple Music stations then leave it out, and Settings under Playback lists your choices with Undo. What you play or queue yourself still plays. A switch there, off at first, also picks fewer songs by the same artist and in the same genre.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
@@ -106,6 +107,8 @@
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
+- Open an artist from the picture and name above a More from shelf on Apple Music Home.
+- Play the stations Apple Music picks for you on Home. Banana adds more of the station's songs to Up next while it plays.
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
@@ -138,7 +141,7 @@
 ### Unofficial Spotify add-on
 Banana can't install this add-on because it has no published release. If you already have a copy, you need Spotify Premium.
 
-- Browse artist pages, albums, singles and EPs.
+- Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts, then choose Spotify under Play songs from.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.

@@ -26,8 +26,9 @@ use banana_ipc::{
     AppleLibraryWrite, AppleMixFailure, AppleReason, AppleRowAvailability, AppleSearchFailure,
     AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind,
     CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
-    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES,
-    MAX_QUERY_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_APPLE_STATION_TRACKS,
+    MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider,
+    ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -55,6 +56,8 @@ pub const APPLE_ARTIST_REQUESTS: usize = 16;
 
 /// Similar-artists mix requests that may wait for an answer at once. The oldest is forgotten first.
 pub const APPLE_MIX_REQUESTS: usize = 4;
+/// Questions for the next songs of a station that may wait for an answer at once. The oldest is forgotten first.
+pub const APPLE_STATION_REQUESTS: usize = 4;
 
 /// Likes and library changes that may wait for Apple's answer at once, together. One more is refused as busy, so none is
 /// dropped without an answer.
@@ -122,6 +125,11 @@ pub enum AppleRequest {
     Mix {
         request: u32,
         artist: CatalogId,
+    },
+    /// Ask a station for its next songs, for the `appleStation` message with this id. `station` is the reference of its card.
+    Station {
+        request: u32,
+        station: ResourceRef,
     },
     /// Add one song to the listener's Apple Music favorites, for the click behind the `appleFavorite` message with this id.
     Favorite {
@@ -244,6 +252,15 @@ pub enum AppleEvent {
         tracks: Vec<TrackMeta>,
     },
     MixFailed {
+        request: u32,
+        failure: AppleMixFailure,
+    },
+    /// The next songs of a station, in Apple's order.
+    StationReady {
+        request: u32,
+        tracks: Vec<TrackMeta>,
+    },
+    StationFailed {
         request: u32,
         failure: AppleMixFailure,
     },
@@ -407,6 +424,8 @@ pub(super) struct Apple {
     artist_motion: Option<u32>,
     /// Similar-artists mix requests waiting for an answer, as (request id, seed song, credited artist), oldest first.
     mix_requests: VecDeque<(u32, CatalogId, CatalogId)>,
+    /// Questions to a station waiting for an answer, by request id, oldest first.
+    station_requests: VecDeque<u32>,
     /// Likes waiting for Apple's answer, by request id, oldest first.
     favorite_requests: VecDeque<u32>,
     /// Library changes waiting for Apple's answer, by request id, oldest first.

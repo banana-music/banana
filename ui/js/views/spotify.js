@@ -99,7 +99,8 @@ function latestHtml(col) {
   (col.trackCount ? '<div class="s">' + esc(plural(col.trackCount, 'song', 'songs')) + '</div>' : '') + '</section>';
 }
 function cardHtml(col) {
- const sub = [col.kind === 'album' ? col.artist : kindLabel(col.kind), yearOf(col)].filter(Boolean).join(' · ');
+ // Someone else's release always names whose it is.
+ const sub = [col.kind === 'album' || col.appearsOn === true ? col.artist : kindLabel(col.kind), yearOf(col)].filter(Boolean).join(' · ');
  return '<div class="card"><button class="open" data-scart="' + col.at + '"' + openAttrs(col) + ' data-fk="sp-col-' + col.key + '" aria-label="Open ' + esc(col.title) + '">' + releaseArt(col) + '</button>' +
   '<button class="t"' + openAttrs(col) + ' tabindex="-1" title="' + esc(col.title) + '">' + esc(col.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
 }
@@ -122,10 +123,11 @@ export function viewSpotifyArtist(id) {
  const {entry, html: instead} = load('artist', id);
  if (!entry) return instead;
  const name = String(entry.artist.name || ''), ids = songsOf(entry), first = 1 + entry.tracks.length;
- const releases = entry.collections.flatMap((col, i) => {
+ const all = entry.collections.flatMap((col, i) => {
   const key = spotifyId(col?.id, 'album');
   return key ? [{...col, key, at: first + i, art: entry.art[first + i]}] : [];
  }).sort((a, b) => day(b).localeCompare(day(a)));
+ const releases = all.filter(col => col.appearsOn !== true), guest = all.filter(col => col.appearsOn === true);
  const avatar = avatarOf(entry, id);
  setTint(coverTint(avatar), 'glow');
  const ctx = {key: 'spotifyArtist:' + id, ids, src: ids.length ? {kind: 'spotifyArtist', id, title: name} : null};
@@ -135,12 +137,12 @@ export function viewSpotifyArtist(id) {
    '<button class="roundbtn play" data-act="playCtx" data-ctx="' + ctx.key + '" aria-label="Play ' + esc(name) + '">' + icon('play') + '</button>'
   : '';
  const head = '<div class="arthead" data-artist-name="' + esc(name) + '" data-artist-source="spotify" data-artist-id="' + id + '"><span class="scart" data-scart="0">' + artHtml(avatar, 'avatar') + '</span><h1>' + esc(name) + '</h1><div class="artacts">' + play + followButton(followKey(id)) + '</div></div>';
- if (!ids.length && !releases.length) return head + '<div class="empty"><p role="status">' + 'Spotify has no songs or albums for this artist.' + '</p></div>';
+ if (!ids.length && !all.length) return head + '<div class="empty"><p role="status">' + 'Spotify has no songs or albums for this artist.' + '</p></div>';
  const latest = releases.length ? latestHtml(releases[0]) : '';
  const rows = ids.slice(0, TOP_ROWS).map(sid => topRow(sid, ctx, new Map())).join('');
  const songs = '<section aria-label="' + esc(ARTIST_LINES.songs) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.songs) + '</h2></div>' + (rows ? '<div class="topsongs" role="list">' + rows + '</div>' : '<p class="scmsg">' + esc(ARTIST_LINES.noSongs) + '</p>') + '</section>';
  return head + '<div class="artgrid' + (latest ? '' : ' solo') + '">' + latest + songs + '</div>' +
-  shelf(ARTIST_LINES.albums, releases.filter(col => col.kind === 'album')) + shelf('Singles and EPs', releases.filter(col => col.kind !== 'album'));
+  shelf(ARTIST_LINES.albums, releases.filter(col => col.kind === 'album')) + shelf('Singles and EPs', releases.filter(col => col.kind !== 'album')) + shelf('Appears on', guest);
 }
 
 export function viewSpotifyAlbum(id) {

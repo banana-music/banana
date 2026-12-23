@@ -15,6 +15,8 @@ pub const MAX_REF_BYTES: usize = 500;
 /// The longest cursor for the next page of an artist's tracks, in bytes.
 pub const MAX_CURSOR_BYTES: usize = 400;
 pub const MAX_COLLECTIONS: usize = 50;
+/// The most releases of others on an artist's page (`appearsOn`), beside [`MAX_COLLECTIONS`] of the artist's own.
+pub const MAX_APPEARS_ON: usize = 20;
 /// The most credited artists one track or collection may name.
 pub const MAX_CREDITS: usize = 20;
 /// A Spotify id is always this many letters and digits.
@@ -91,6 +93,10 @@ pub struct AddonCollectionSummary {
     pub release_date: Option<String>,
     #[serde(default)]
     pub track_count: Option<u32>,
+    /// On an artist's page: a release of someone else that this artist is on. Needs `appearsOn` in [`crate::FEATURES`],
+    /// and is refused in any other answer.
+    #[serde(default)]
+    pub appears_on: bool,
     /// The credited artists. Needs `artists` in [`crate::FEATURES`].
     #[serde(default)]
     pub artists: Vec<AddonCredit>,
@@ -166,6 +172,8 @@ pub struct ProviderCollectionSummaryView {
     pub release_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub appears_on: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<ProviderCredit>,
 }
@@ -459,6 +467,7 @@ pub fn to_collection_summary_view(
         release_year: summary.release_year.as_deref().and_then(clean_year),
         release_date: summary.release_date.as_deref().and_then(clean_date),
         track_count: summary.track_count,
+        appears_on: summary.appears_on,
         artists: to_credits(source, &summary.artists),
     })
 }

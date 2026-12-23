@@ -88,6 +88,8 @@ pub(super) fn write_message(
         | Outbound::AppleArtistMotion { .. }
         | Outbound::AppleMix { .. }
         | Outbound::AppleMixFailed { .. }
+        | Outbound::AppleStation { .. }
+        | Outbound::AppleStationFailed { .. }
         | Outbound::AppleFavorite { .. }
         | Outbound::AppleLibraryWrite { .. }
         | Outbound::AppleTrackArtists { .. }

@@ -182,6 +182,12 @@ function browseId(value) {
   return value;
 }
 
+// A station id. Every one starts with `ra.`.
+function stationId(value) {
+  if (!browseId(value).startsWith('ra.')) bad();
+  return value;
+}
+
 // The closed list of what `favoriteAdd` and `favoriteRemove` can name in the listener's Apple Music favorites. One item per command.
 const FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
 // What `libraryAdd` can save, and the most items any write names.
@@ -329,6 +335,10 @@ const COMMAND_VALIDATORS = {
     const id = browseId(p.id);
     if (id.length > 64) bad();
     return { storefront: matching(p.storefront, STOREFRONT_RE), id };
+  },
+  stationTracks(p) {
+    exactKeys(p, ['id']);
+    return { id: stationId(p.id) };
   },
   favoriteAdd: favoriteItem,
   favoriteRemove: favoriteItem,

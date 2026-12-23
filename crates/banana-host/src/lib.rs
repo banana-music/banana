@@ -1190,6 +1190,7 @@ impl Router {
             | Inbound::AppleArtistPlay { .. }
             | Inbound::AppleArtistMotion { .. }
             | Inbound::AppleMix { .. }
+            | Inbound::AppleStation { .. }
             | Inbound::AppleFavorite { .. }
             | Inbound::AppleLibraryWrite(_)
             | Inbound::AppleBrowse(_)

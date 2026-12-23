@@ -104,6 +104,7 @@ pub enum OpName {
     AppleArtistPlay,
     AppleArtistMotion,
     AppleMix,
+    AppleStation,
     AppleFavorite,
     AppleLibraryWrite,
     AppleBrowse,
@@ -296,6 +297,11 @@ pub enum Inbound {
         seed: banana_core::ids::CatalogId,
         artist: banana_core::ids::CatalogId,
     },
+    /// The next songs of a station, for a click on its card or because few of its songs are left in Up next. `station` is the
+    /// reference of a station card the host gave the page. Apple counts the songs as handed out, so the page asks only then.
+    AppleStation {
+        station: ResourceRef,
+    },
     /// The listener clicked the heart of an Apple song: add it to their Apple Music favorites. The host takes only a song it
     /// gave the page, and only while Apple Music is connected.
     AppleFavorite {
@@ -471,6 +477,7 @@ impl fmt::Debug for Inbound {
                 .field("seed", seed)
                 .field("artist", artist)
                 .finish(),
+            Self::AppleStation { .. } => f.write_str("AppleStation"),
             Self::AppleFavorite { song } => {
                 f.debug_struct("AppleFavorite").field("song", song).finish()
             }
@@ -1025,6 +1032,17 @@ pub enum Outbound {
         request: u32,
         code: AppleMixFailure,
     },
+    /// The next songs of a station, the answer to an `appleStation`: in Apple's order, each once, at most
+    /// [`MAX_APPLE_STATION_TRACKS`]. Every track joins the allowlist.
+    AppleStation {
+        request: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+    },
+    /// An `appleStation` that gave no songs: `request` is always the id of that message.
+    AppleStationFailed {
+        request: u32,
+        code: AppleMixFailure,
+    },
     /// What became of an `appleFavorite`: `request` is always the id of that message, and it is told once.
     AppleFavorite {
         request: u32,
@@ -1154,7 +1172,7 @@ pub enum ResourceNamespace {
 }
 
 /// What kind of resource a reference opens. A song reference names a recording; cards are albums, playlists, shelves,
-/// genres or artists.
+/// genres, artists or stations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceKind {
@@ -1164,6 +1182,7 @@ pub enum ResourceKind {
     Shelf,
     Artist,
     Genre,
+    Station,
 }
 
 /// A typed resource reference: provider, namespace, kind and an opaque ID or host-issued handle. The handle is opaque
@@ -1247,7 +1266,7 @@ pub const MAX_APPLE_CARD_TEXT_BYTES: usize = 512;
 /// Longest title, artist or album text in a browse song row, in bytes. Keeps a full page inside [`MAX_FRAME_BYTES`].
 pub const MAX_APPLE_ROW_TEXT_BYTES: usize = 256;
 /// Most items nested inside one recommendation shelf item.
-pub const MAX_APPLE_SHELF_ITEMS: usize = 10;
+pub const MAX_APPLE_SHELF_ITEMS: usize = 12;
 
 fn is_handle_text(text: &str) -> bool {
     !text.is_empty()
@@ -1810,6 +1829,10 @@ pub struct AppleBrowseCard {
 pub struct AppleBrowseShelf {
     pub reference: ResourceRef,
     pub title: String,
+    /// The artist the title names ("More from ..."), as a catalog artist card with its `catalog_id`. Only when Apple's answer
+    /// named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<Box<AppleBrowseCard>>,
     #[serde(default)]
     pub items: Vec<AppleBrowseItem>,
 }
@@ -1873,6 +1896,8 @@ pub const MAX_APPLE_ARTIST_ALBUMS: usize = 24;
 pub const MAX_APPLE_ARTIST_SIMILAR: usize = 10;
 /// The most tracks one `appleMix` message carries, seed song included.
 pub const MAX_APPLE_MIX_TRACKS: usize = 25;
+/// The most tracks one `appleStation` message carries.
+pub const MAX_APPLE_STATION_TRACKS: usize = 10;
 /// The most similar artists a Banana-built Similar artists mix reads.
 pub const MAX_APPLE_MIX_SIMILAR: usize = 5;
 /// The longest Apple catalog id the page may name, in bytes.
@@ -1917,7 +1942,7 @@ pub enum SoundCloudSkipReason {
     Credit,
 }
 
-/// Why a Banana-built Similar artists mix could not be given. Wire names as in [`IpcError`], plus `empty`.
+/// Why a Banana-built Similar artists mix, or the next songs of a station, could not be given. Wire names as in [`IpcError`], plus `empty`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AppleMixFailure {
@@ -1927,9 +1952,10 @@ pub enum AppleMixFailure {
     AppleBusy,
     /// Apple has no top songs for this seed artist in this storefront.
     NotFound,
-    /// The host does not hold this seed song or its credited artist: search or open the artist again.
+    /// The host does not hold this seed song or its credited artist: search or open the artist again. For a station: the
+    /// card it came from belongs to an earlier sign-in.
     NotListed,
-    /// Apple returned no playable tracks for the mix.
+    /// Apple returned no playable tracks.
     Empty,
 }
 
@@ -2114,6 +2140,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtistPlay
                 | AppleArtistMotion
                 | AppleMix
+                | AppleStation
                 | AppleFavorite
                 | AppleLibraryWrite
                 | AppleBrowse
@@ -2315,6 +2342,12 @@ struct AppleFavoritePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AppleStationPayload {
+    station: ResourceRef,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleMixPayload {
     seed: String,
     artist: String,
@@ -2469,6 +2502,17 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let seed = banana_core::ids::CatalogId::new(seed).map_err(|_| IpcError::Bounds)?;
             let artist = banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)?;
             Inbound::AppleMix { seed, artist }
+        }
+        AppleStation => {
+            let AppleStationPayload { station } = parse(payload)?;
+            if station.provider != ResourceProvider::AppleMusic
+                || station.namespace != ResourceNamespace::Catalog
+                || station.kind != ResourceKind::Station
+                || !is_handle_text(&station.id)
+            {
+                return Err(IpcError::Schema);
+            }
+            Inbound::AppleStation { station }
         }
         AppleFavorite => {
             let AppleFavoritePayload { song } = parse(payload)?;

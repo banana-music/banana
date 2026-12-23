@@ -331,6 +331,35 @@ impl Router {
                     code: failure,
                 }]
             }
+            AppleEvent::StationReady { request, tracks } => {
+                if !self.take_station_request(request) {
+                    return Vec::new();
+                }
+                let mut seen = HashSet::new();
+                let tracks: Vec<TrackMeta> = tracks
+                    .into_iter()
+                    .filter(|track| matches!(track.identity, TrackIdentity::Catalog(_)))
+                    .filter(|track| seen.insert(track.identity.clone()))
+                    .take(MAX_APPLE_STATION_TRACKS)
+                    .collect();
+                if tracks.is_empty() {
+                    return vec![Outbound::AppleStationFailed {
+                        request,
+                        code: AppleMixFailure::Empty,
+                    }];
+                }
+                self.allow_apple_tracks(tracks.iter().cloned());
+                vec![Outbound::AppleStation { request, tracks }]
+            }
+            AppleEvent::StationFailed { request, failure } => {
+                if !self.take_station_request(request) {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleStationFailed {
+                    request,
+                    code: failure,
+                }]
+            }
             AppleEvent::Favorite { request, result } => {
                 let Some(at) = self
                     .apple
@@ -544,6 +573,9 @@ impl Router {
                 self.remember_browse_art(scope, generation, &collection, &items);
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
+                for artist in shelf_artists(&items) {
+                    self.allow_apple_artist(artist);
+                }
                 let mut out = Vec::new();
                 if request.view == AppleBrowseView::PlaylistTracks
                     && request.detail.as_ref().is_some_and(|detail| {
