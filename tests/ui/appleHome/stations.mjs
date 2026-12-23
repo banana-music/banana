@@ -5,6 +5,8 @@ import {
 } from './fixture.mjs';
 
 const { PLAY, songStarts, send } = await import('../../../ui/js/host.js');
+const { resetRadioState } = await import('../../../ui/js/radio.js');
+const { store } = await import('../../../ui/js/state.js');
 const { STATION, STATION_TIMEOUT_MS, TOP_UP, cancelStation } = await import('../../../ui/js/appleStation.js');
 
 const station = (id, title = 'Station ' + id) => ({ kind: 'card', reference: ref('station', id), title });
@@ -96,10 +98,31 @@ test('a question that brings nothing is asked again only with the next song, and
   next();
   assert.equal(questions.length, 5);
   assert.equal(lane.length, 0);
-  fail(); publish();
+  fail();
   assert.match(env.el('#toast').innerHTML, /Couldn(?:'|&#39;)t get more songs from this station\./);
   assert.equal(STATION.run, null);
   assert.equal(PLAY.bounded, false, 'Autoplay may follow the last song');
+});
+
+test('Autoplay follows the last song of a station that gives no more, but not while that song is paused', () => {
+  const mixes = [];
+  window.banana.appleMix = payload => { mixes.push(payload); return 4242; };
+  store.settings.autoplay = true;
+  try {
+    const last = () => { home(); play(); answer(songs(1, 2)); onBridge({ op: 'appleTrackArtists', payload: { tracks: [{ id: 'c2', artist: '5001' }] } }); fail(); next(); };
+    last();
+    assert.deepEqual(mixes, [], 'the station is asked first');
+    fail();
+    assert.deepEqual(mixes, [{ seed: 'c2', artist: '5001' }], 'at once: no new queue comes before the song is over');
+    publish(); publish();
+    assert.equal(mixes.length, 1);
+    mixes.length = 0; resetRadioState();
+    last();
+    publish({ playing: false }); fail(); publish({ playing: false });
+    assert.deepEqual(mixes, []);
+    publish();
+    assert.equal(mixes.length, 1, 'it plays again');
+  } finally { store.settings.autoplay = false; delete window.banana.appleMix; resetRadioState(); }
 });
 
 test('nothing is asked for with Repeat on, after Clear, after another start or after the account ended', () => {

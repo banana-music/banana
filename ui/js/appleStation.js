@@ -10,6 +10,7 @@ import {AB} from './browse/collections.js';
 import {A, PLAY, send, songStarts} from './host.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, cleanMix, cleanMixFailed} from './logic/appleWire.js';
+import {autoplayAfterStation} from './radio.js';
 import {S, song} from './state.js';
 import {toast} from './ui/toast.js';
 
@@ -42,13 +43,16 @@ export function playStation(card) {
  STATION.wish = {card, starts, gen: AB.gen};
 }
 
-/* The station gives no more songs. What it gave plays on, and Autoplay may follow it like any other song. */
-function endRun(say = false) {
+/* The station gives no more songs. What it gave plays on, and Autoplay may follow it like any other song. dry: this is its last
+   song and the listener chose nothing else, so Autoplay starts now. */
+function endRun(dry = false) {
  const run = STATION.run;
  STATION.run = null;
  if (!run || songStarts.chosen !== run.chosen || !A.playsFrom(run.src)) return;
  PLAY.bounded = false;
- if (say) toast(BROWSE_LINES.stationEnded);
+ if (!dry) return;
+ toast(BROWSE_LINES.stationEnded);
+ autoplayAfterStation();
 }
 export function cancelStation() { STATION.run = null; STATION.wish = null; }
 
@@ -60,7 +64,8 @@ function settle(id, tracks, code) {
  STATION.asked = null;
  const current = asked.gen === AB.gen, wish = STATION.wish;
  STATION.wish = null;
- if (current && asked.run) more(asked.run, tracks);
+ // The host may show no new queue until the last song is over, so a question that brought nothing is settled here.
+ if (current && asked.run) { more(asked.run, tracks); if (!wish) stationPump(); }
  // Something else was started meanwhile, or another station was clicked: the late songs never take over.
  else if (current && !wish && songStarts.n === asked.starts) {
   if (tracks?.length) begin(asked.card, tracks);
@@ -110,6 +115,7 @@ export function stationPump() {
  if (S.upMore || S.repeat !== 'off' || STATION.asked) return;
  const left = waiting.filter(id => run.ids.has(id)).length;
  if (left > TOP_UP) return;
- if (run.triedAt === S.cur.key) { if (!left) endRun(true); return; }
+ // Autoplay adds nothing to a paused song, so the end waits until it plays again.
+ if (run.triedAt === S.cur.key) { if (!left && (S.playing || S.playPending)) endRun(true); return; }
  if (!ask(run.ref, {run})) run.triedAt = S.cur.key;
 }
