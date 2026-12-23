@@ -31,6 +31,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .srow .lt{font-size:15px;font-weight:600}
 .srow .ld{font-size:13px;color:var(--text2);margin-top:3px;max-width:540px}
 .srow .val{font-size:14px;color:var(--text2)}
+.srow .verctl{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:12px}
 .srow .legalctl{display:flex;flex-wrap:wrap;gap:8px}
 .srow .legalctl a{text-decoration:none}
 /* Play songs from (Settings, Accounts): title 15/700, help 13px, 40px rows with a 16px logo and a yellow check. */
