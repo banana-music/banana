@@ -318,13 +318,43 @@ pub fn parse_artist_singles(
     limit: u8,
     offset: u32,
 ) -> Result<BrowsePage, AppleJsonError> {
+    artist_view_albums(value, storefront, artist, "singles", limit, offset)
+}
+
+/// One page of the albums by other artists that this artist appears on,
+/// `GET /v1/catalog/{storefront}/artists/{id}/view/appears-on-albums`. Anything that is not a catalog album is left out.
+pub fn parse_artist_appears_on(
+    value: &Value,
+    storefront: &str,
+    artist: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<BrowsePage, AppleJsonError> {
+    artist_view_albums(
+        value,
+        storefront,
+        artist,
+        "appears-on-albums",
+        limit,
+        offset,
+    )
+}
+
+fn artist_view_albums(
+    value: &Value,
+    storefront: &str,
+    artist: &str,
+    view: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<BrowsePage, AppleJsonError> {
     let filters = NextFilters {
         limit: Some(limit),
         ..NextFilters::default()
     };
     let mut page = parse_browse_page(
         value,
-        &format!("/v1/catalog/{storefront}/artists/{artist}/view/singles"),
+        &format!("/v1/catalog/{storefront}/artists/{artist}/view/{view}"),
         &["limit", "l"],
         offset,
         &filters,

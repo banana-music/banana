@@ -70,6 +70,7 @@ export const ARTIST_LINES = {
  songs: 'Top songs',
  albums: 'Albums',
  singles: 'Singles and EPs',
+ appearsOn: 'Appears on',
  noSongs: 'No top songs.',
  latest: 'Latest release',
  fans: 'Fans also like',

@@ -173,6 +173,8 @@ export function cleanArtistPage(p) {
  if (p.banner === true) result.banner = true;
  const singles = cleanRef(p.singles);
  if (singles && singles.kind === 'artist' && singles.namespace === 'catalog') result.singles = singles;
+ const appearsOn = cleanRef(p.appearsOn);
+ if (appearsOn && appearsOn.kind === 'artist' && appearsOn.namespace === 'catalog') result.appearsOn = appearsOn;
  if (Array.isArray(p.play_excluded)) result.playExcluded = new Set(p.play_excluded.slice(0, MAX_ARTIST_SONGS).filter(id => have.has(id)));
  return result;
 }
@@ -265,7 +267,8 @@ export function cleanFavorite(p) {
    Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names the item in appleArtPage,
    which tells its cover; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
    echoes back. */
-export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'artistSingles', 'search', 'genres', 'charts'];
+export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'artistSingles', 'artistAppearsOn', 'search', 'genres', 'charts'];
+const ARTIST_SHELF_VIEWS = ['artistSingles', 'artistAppearsOn'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
 export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
 export const REF_NAMESPACES = ['catalog', 'library'];
@@ -320,10 +323,10 @@ export function browsePayload(view, detail = null, cursor = null, refresh = fals
  const ref = detail ? cleanRef(detail) : null;
  if (detail && !ref) return null;
  if ((view === 'playlistTracks' || view === 'albumTracks' || view === 'artistAlbums') && !ref) return null;
- if (view === 'artistSingles' && (!ref || ref.kind !== 'artist' || ref.namespace !== 'catalog')) return null;
+ if (ARTIST_SHELF_VIEWS.includes(view) && (!ref || ref.kind !== 'artist' || ref.namespace !== 'catalog')) return null;
  if (view === 'genres' && ref) return null;
  if (view === 'charts' && ref && (ref.kind !== 'genre' || ref.namespace !== 'catalog')) return null;
- if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks' && view !== 'artistAlbums' && view !== 'artistSingles' && !(view === 'charts' && ref.kind === 'genre' && ref.namespace === 'catalog')) return null;
+ if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks' && view !== 'artistAlbums' && !ARTIST_SHELF_VIEWS.includes(view) && !(view === 'charts' && ref.kind === 'genre' && ref.namespace === 'catalog')) return null;
  if (cursor !== null && (!handle(cursor) || refresh)) return null;
  const p = {view};
  if (ref) p.detail = ref;
@@ -409,8 +412,8 @@ export function cleanBrowseItems(list) {
  }
  return out;
 }
-/* The singles and EPs of an artist: catalog album cards, each with Apple's own id (so a release the page already lists as an
-   album is not shown twice) and its year. */
+/* The singles and EPs of an artist, or the albums by others they appear on: catalog album cards, each with Apple's own id
+   (so a release the page already lists in another shelf is not shown twice) and its year. */
 function cleanSingles(list) {
  const out = [];
  for (const it of (Array.isArray(list) ? list : []).slice(0, MAX_BROWSE_ROWS)) {
@@ -440,7 +443,7 @@ export function cleanBrowsePage(p) {
   const items = p.items.slice(0,4).filter(it => it?.kind === 'shelf').map(it => cleanShelf(it,true)).filter(Boolean);
   return {...s, collection:{key:c.key,revision:c.revision},items,cursor:null};
  }
- const out = {...s, collection: {key: c.key, revision: c.revision}, items: s.view === 'artistSingles' ? cleanSingles(p.items) : cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
+ const out = {...s, collection: {key: c.key, revision: c.revision}, items: ARTIST_SHELF_VIEWS.includes(s.view) ? cleanSingles(p.items) : cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
  if (u32(p.total) && p.total <= 1000000) out.total = p.total;
  return out;
 }

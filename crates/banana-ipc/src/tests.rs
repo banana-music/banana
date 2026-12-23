@@ -2320,6 +2320,7 @@ fn apple_outbound_messages_have_exact_json() {
         motion: false,
         banner: false,
         singles: None,
+        appears_on: None,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -2368,6 +2369,12 @@ fn apple_outbound_messages_have_exact_json() {
             kind: ResourceKind::Artist,
             id: "d9".to_owned(),
         }),
+        appears_on: Some(ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace: ResourceNamespace::Catalog,
+            kind: ResourceKind::Artist,
+            id: "d11".to_owned(),
+        }),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -2396,7 +2403,8 @@ fn apple_outbound_messages_have_exact_json() {
             "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
             "similar": [{"id": "77", "name": "Other"}],
             "years": [{"id": "301", "year": 2018}],
-            "singles": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d9"}}})
+            "singles": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d9"},
+            "appearsOn": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d11"}}})
     );
     for (kind, wire) in [
         (ArtistArtKind::Artist, "artist"),
@@ -2533,6 +2541,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
         (AppleBrowseView::AlbumTracks, "albumTracks"),
         (AppleBrowseView::ArtistAlbums, "artistAlbums"),
         (AppleBrowseView::ArtistSingles, "artistSingles"),
+        (AppleBrowseView::ArtistAppearsOn, "artistAppearsOn"),
         (AppleBrowseView::Genres, "genres"),
         (AppleBrowseView::Charts, "charts"),
     ] {
@@ -2557,6 +2566,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"view": "artistAlbums", "detail": artist_ref, "refresh": true}),
         json!({"view": "artistSingles", "detail": catalog_artist_ref, "refresh": false}),
         json!({"view": "artistSingles", "detail": catalog_artist_ref, "cursor": "k5", "refresh": false}),
+        json!({"view": "artistAppearsOn", "detail": catalog_artist_ref, "refresh": false}),
         json!({"view": "recent", "refresh": true}),
         json!({"view": "libraryAlbums", "refresh": false}),
         json!({"view": "libraryArtists", "refresh": false}),
@@ -2601,6 +2611,14 @@ fn apple_browse_payload_is_exact_and_bounded() {
         ),
         (
             json!({"view": "artistSingles", "detail": album_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistAppearsOn", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "artistAppearsOn", "detail": artist_ref, "refresh": false}),
             IpcError::Schema,
         ),
         (
@@ -3127,6 +3145,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "albumTracks": true,
                     "artistAlbums": true,
                     "artistSingles": true,
+                    "artistAppearsOn": true,
                     "search": true,
                     "genres": true,
                     "charts": true

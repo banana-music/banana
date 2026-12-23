@@ -199,6 +199,7 @@ fn waiting_artist_requests_are_capped_and_the_oldest_answer_is_dropped() {
             motion: false,
             banner: false,
             singles: None,
+            appears_on: None,
             latest: None,
             similar: Vec::new(),
             years: Vec::new(),

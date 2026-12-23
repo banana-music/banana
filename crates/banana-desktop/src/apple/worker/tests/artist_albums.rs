@@ -348,7 +348,7 @@ fn singles_of(rig: &mut Rig, request: u32) -> ResourceRef {
     events(&out)
         .into_iter()
         .find_map(|e| match e {
-            AppleEvent::ArtistPage { singles, .. } => singles.clone(),
+            AppleEvent::ArtistPage { singles, .. } => singles.as_deref().cloned(),
             _ => None,
         })
         .expect("the page names its singles")

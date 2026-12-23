@@ -1,4 +1,5 @@
 import {DEMO} from './demo.js';
+import {namesArtist} from './logic/artistCredits.js';
 import {APPLE_ID, LOCAL_ID, identKey, scLink} from './logic/clean.js';
 import {accountId, keepKeys, listenerSaver, madeUpId} from './logic/listenerData.js';
 import {readBlocks} from './logic/blocks.js';
@@ -72,7 +73,20 @@ export function metaOf(id) {
  return m;
 }
 export function artistSongs(aid) { return [...Lib.songs.values()].filter(s => s.artistId === aid); }
-export function artistAlbums(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).sort((a, b) => String(b.released).localeCompare(String(a.released))); }
+const newestFirst = (a, b) => String(b.released).localeCompare(String(a.released));
+export function artistAlbums(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).sort(newestFirst); }
+/* Albums by other artists with a song that credits this one. A line that is another library artist's whole name is that
+   artist, even when it contains this one's ("Marina and the Diamonds"). */
+export function artistAppearsOn(aid) {
+ const name = Lib.artists.get(aid)?.name;
+ if (!name) return [];
+ const others = new Set([...Lib.artists.values()].filter(a => a.id !== aid).map(a => String(a.name).toLowerCase()));
+ const ids = new Set();
+ for (const s of Lib.songs.values()) {
+  if (s.artistId !== aid && s.performer && !ids.has(s.albumId) && !others.has(s.performer.toLowerCase()) && namesArtist(s.performer, name)) ids.add(s.albumId);
+ }
+ return [...ids].map(id => Lib.albums.get(id)).filter(a => a && a.artistId !== aid).sort(newestFirst);
+}
 /* Only the demo keeps sample play counts. Other libraries start at zero, so a first play saves 1. */
 export function songPlays(id) {
  const demo = Lib.data && Lib.data.demo === true && Lib.data.local !== true;

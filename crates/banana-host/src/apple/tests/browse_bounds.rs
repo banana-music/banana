@@ -388,6 +388,7 @@ fn nested_recommendation_shelves_with_quote_heavy_text_stay_inside_one_encoded_f
 fn an_album_card_keeps_its_catalog_id_and_year_among_an_artists_singles_only() {
     for (view, kept) in [
         (AppleBrowseView::ArtistSingles, true),
+        (AppleBrowseView::ArtistAppearsOn, true),
         (AppleBrowseView::Recent, false),
     ] {
         let (mut router, _) = router();
