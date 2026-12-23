@@ -15,7 +15,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 
 | op | payload | notes |
 |---|---|---|
-| `configure` | `{developerToken?, appName?, appBuild?}` | Once per helper run. The helper uses the developer token of Apple's web player and falls back to this one, so it may be missing. A JWT (max 4096 bytes), kept in memory only. Answered with `token` and then `authStatus`, or with `error{code:"no-token"}` when there is no token at all. To change the token, restart the helper. |
+| `configure` | `{developerToken?, appName?, appBuild?}` | Once per helper run. The helper uses the developer token of Apple's web player, then the backup token server's if it was started with one, and falls back to this one, so it may be missing. A JWT (max 4096 bytes), kept in memory only. Answered with `token` and then `authStatus`, or with `error{code:"no-token"}` when there is no token at all. To change the token, restart the helper. |
 | `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. |
 | `signOut` | `{}` | |
 | `setQueue` | `{ids:[1..300], startIndex?}` | Song ids, `[A-Za-z0-9._-]{1,64}`. Does not start playback. |
@@ -143,7 +143,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 |---|---|
 | `ready` | `{cdm:"ready"\|"unavailable", reason?, cdmVersion?, helperVersion, electron, musickit:"loading"\|"loaded"\|"unavailable", musickitVersion?}`. Sent again whenever it changes. `reason` is `no-components-api`, `timeout` or `rejected`. The CDM wait has a 30 s limit, so the helper never hangs. |
 | `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}`. The final state of an `authorize` or a `signOut` carries `replyTo` set to that command's id, so the host can tell a late answer to an attempt it already ended. So does the answer to a `getState`, which is no news about the account. `signedIn` in answer to a `signOut` means Apple's script refused it. |
-| `token` | `{source:"web"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's stays valid. Never the token. |
+| `token` | `{source:"web"\|"server"\|"stored", expiresInS?}`. Sent before a `configure` is answered: whose developer token the player gets, and how many seconds the web player's or the server's stays valid. Never the token. |
 | `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
 | `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null; an address that is not, or is over 512 characters, is sent as null and the rest of the event is kept. |
@@ -158,6 +158,11 @@ Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large
 `token-rejected` means that Apple refuses the developer token the player is using. The helper sends it at most once per
 `configure`, after a 401 or 403 from Apple's API and only when Apple's own token test says the same about the token alone. The
 host then restarts the helper at a quiet moment, and the new run reads the web player's token again.
+
+`--token-server=https://<host>` is a start argument, passed only by a host built with a backup token server. Only a bare https
+origin outside `apple.com` counts. The helper asks `GET /v1/token` there when the web player's token is missing, refused or
+not found within 8 seconds, and takes `{token, expiresAt}`. With that token the player keeps its own `Origin` and
+`Referer`, and `editorial` extensions are left out of catalog reads.
 
 `player-load-failed` means the player page itself failed to load: the host treats it as a lost page and loads the page
 again. A `play` refused because the last `setQueue` failed or has not confirmed yet is answered with

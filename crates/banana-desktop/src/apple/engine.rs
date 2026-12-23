@@ -200,6 +200,12 @@ pub(crate) struct AppleEngine {
     /// From when the card warns that the developer token runs out soon, and whether it does now.
     token_warn_at: Option<Duration>,
     token_expiring: bool,
+    /// The helper is configured with the backup token server's token. MusicKit files a sign-in under the token's issuer, so
+    /// "signed out" then says nothing about the listener's usual sign-in.
+    backup_token: bool,
+    /// The player's last "signed out" answered the listener's own Sign out, so on any token nobody is signed in. Until the
+    /// next sign-in.
+    signed_out_asked: bool,
     /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
     signing_in: Option<(u32, Duration)>,
     /// A sign out the helper has not answered yet.
@@ -541,8 +547,10 @@ impl AppleEngine {
     }
 
     /// The helper's word on the account, once it gave one.
+    /// Not told is an unasked "signed out" on the backup token: the usual sign-in may well be there.
     pub(crate) fn signed_in(&self) -> Option<bool> {
         self.signed_in
+            .filter(|&signed_in| signed_in || !self.backup_token || self.signed_out_asked)
     }
 
     fn send_waiting_sign_in(
@@ -1187,11 +1195,15 @@ impl AppleEngine {
             ),
             Some(Status::Ready) => {
                 let expiring = self.token_expiring.then_some(AppleReason::TokenExpiring);
+                let signed_out = self
+                    .backup_token
+                    .then_some(AppleReason::BackupSignIn)
+                    .or(expiring);
                 match self.signed_in {
                     Some(true) => (AppleState::Connected, expiring),
                     // Until the helper says, the card shows it starting rather than guessing.
                     None => (AppleState::Starting, None),
-                    Some(false) => (AppleState::SignedOut, expiring),
+                    Some(false) => (AppleState::SignedOut, signed_out),
                 }
             }
         };
@@ -1200,6 +1212,13 @@ impl AppleEngine {
 
     /// The helper's sign-in state. `reply_to` names the authorize a final state answers, when it answers one.
     fn on_auth(&mut self, auth: &AuthStatus, reply_to: Option<u32>, out: &mut Vec<EngineOut>) {
+        // Taken first: the answer to a sign out ends what the engine owes.
+        let signing_out = self.owes_sign_out() || self.answers_sign_out(reply_to);
+        match auth.state {
+            AuthState::SignedIn => self.signed_out_asked = false,
+            AuthState::SignedOut if self.answers_sign_out(reply_to) => self.signed_out_asked = true,
+            _ => {}
+        }
         if self.auth_during_sign_out(auth, reply_to, out) {
             return;
         }
@@ -1225,8 +1244,14 @@ impl AppleEngine {
         if let Some(signed_in) = signed_in.filter(|_| changed) {
             self.signed_in = Some(signed_in);
             if !signed_in {
+                // Without a sign out, the backup token's "signed out" only sets the account's songs aside until the usual
+                // sign-in is back.
                 out.push(EngineOut::Event(AppleEvent::Account(
-                    AppleAccount::SignedOut,
+                    if self.backup_token && !signing_out {
+                        AppleAccount::Expired
+                    } else {
+                        AppleAccount::SignedOut
+                    },
                 )));
             }
         }
@@ -1321,10 +1346,20 @@ impl AppleEngine {
             }
             Event::Token(token) => match token.origin {
                 TokenOrigin::Web => {
+                    self.backup_token = false;
                     self.web_token(out);
                     out.push(EngineOut::Log("apple token: web player"));
                 }
+                TokenOrigin::Server => {
+                    self.backup_token = true;
+                    // Like the web token, it renews by itself: no stored token's expiry to warn about.
+                    self.web_token(out);
+                    out.push(EngineOut::Log(
+                        "apple token: backup server, no web player token",
+                    ));
+                }
                 TokenOrigin::Stored => {
+                    self.backup_token = false;
                     out.push(EngineOut::Log("apple token: stored, no web player token"));
                 }
             },

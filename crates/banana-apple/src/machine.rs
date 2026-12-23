@@ -110,6 +110,10 @@ pub struct Policy {
     pub silence: Duration,
     /// How long each of those questions may go unanswered.
     pub answer_within: Duration,
+    /// Set for a build with a backup token server, where the renewal after a refused token can change whose token is used,
+    /// and with it the listener's sign-in. That restart then waits for a gap between songs for as long as a normal renewal
+    /// does, instead of at most ten minutes.
+    pub refused_token_waits: bool,
 }
 
 impl Default for Policy {
@@ -126,6 +130,7 @@ impl Default for Policy {
             token_hard_margin: Duration::from_secs(120),
             silence: Duration::from_secs(20),
             answer_within: Duration::from_secs(10),
+            refused_token_waits: false,
         }
     }
 }
@@ -895,7 +900,12 @@ impl Machine {
             return;
         }
         self.token_rejected_at = Some(now);
-        let renew_by = now + self.policy.token_hard_margin + TOKEN_REJECTED_GRACE;
+        let renew_by = now
+            + if self.policy.refused_token_waits {
+                self.policy.token_refresh_margin
+            } else {
+                self.policy.token_hard_margin + TOKEN_REJECTED_GRACE
+            };
         self.token_expires = Some(self.token_expires.map_or(renew_by, |at| at.min(renew_by)));
     }
 

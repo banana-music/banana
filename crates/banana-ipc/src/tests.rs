@@ -2171,6 +2171,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleReason::SignInUnsupported, "signInUnsupported"),
         (AppleReason::SignInFailed, "signInFailed"),
         (AppleReason::SignOutFailed, "signOutFailed"),
+        (AppleReason::BackupSignIn, "backupSignIn"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
     }

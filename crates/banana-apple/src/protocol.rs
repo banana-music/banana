@@ -954,8 +954,9 @@ wire_enum!(
     }
 );
 wire_enum!(
-    /// Whose developer token the helper uses: the one of Apple's web player, or the one Banana stored.
-    TokenOrigin { Web = "web", Stored = "stored" }
+    /// Whose developer token the helper uses: the one of Apple's web player, the backup token server's, or the one Banana
+    /// stored.
+    TokenOrigin { Web = "web", Server = "server", Stored = "stored" }
 );
 
 wire_enum!(
@@ -1024,7 +1025,7 @@ pub struct AuthStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenInUse {
     pub origin: TokenOrigin,
-    /// How long the web player's token stays valid. The host knows the lifetime of its own.
+    /// How long the web player's or the server's token stays valid. The host knows the lifetime of its own.
     pub expires_in: Option<Duration>,
 }
 
