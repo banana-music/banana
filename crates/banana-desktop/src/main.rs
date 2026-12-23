@@ -55,6 +55,7 @@ mod desktop {
         taskbar::{self, TaskbarControls},
         themes::{self, InstalledThemes},
         tray::Tray,
+        update_check,
         window_mode::WindowModes,
     };
     use banana_host::HostMode;
@@ -102,6 +103,7 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
+        SoundCloudFade(Vec<banana_host::SoundCloudFade>),
         SoundCloudOutput(banana_playback::WebOutput),
         /// From the SoundCloud player view with this number.
         SoundCloudSignal(u32, WidgetSignal),
@@ -139,6 +141,8 @@ mod desktop {
         PickFolder(Vec<String>),
         /// A credit link the page asked to open; already passed `config::external_link`.
         OpenLink(String),
+        /// Open the release page of this version, as the user asked.
+        OpenReleasePage(String),
         /// An add-on's sign-in link the user asked to open.
         OpenSignIn(String),
         /// Open, bring forward or close the SoundCloud sign-in window.
@@ -190,6 +194,23 @@ mod desktop {
         }
         *last = Some(now);
         true
+    }
+
+    /// Opens a release page of Banana's own repository. Only the version comes from GitHub, and only digits and dots of
+    /// it: the address is built here.
+    fn open_release_page(version: &str, last: &mut Option<Instant>) {
+        let Some(link) = update_check::release_page(version) else {
+            return;
+        };
+        if !link_allowed_now(last) {
+            return;
+        }
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = banana_win32::open_https_url(&link);
+        drop(spawn_guard);
+        if opened.is_err() {
+            log("link open failed");
+        }
     }
 
     /// Opens an add-on's sign-in link in the default browser. The add-on chose the address, so it is checked again here:
@@ -382,7 +403,7 @@ mod desktop {
                     if config::is_new_window_allowed(&uri) {
                         return NewWindowResponse::Allow;
                     }
-                    // A SoundCloud credit link opens in the user's browser.
+                    // A link to a service page or to Banana's terms opens in the user's browser.
                     if let Some(link) = config::external_link(&uri) {
                         let _ = link_proxy.send_event(UserEvent::OpenLink(link.to_owned()));
                     }
@@ -725,6 +746,7 @@ mod desktop {
             test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
+        let name_suffix = config::test_suffix(test_dir.as_deref(), cfg!(feature = "cdp-test"));
         match guard.acquire(&instance) {
             Ok(InstanceOutcome::Primary) => {}
             Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
@@ -865,6 +887,7 @@ mod desktop {
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
+                        CoreEvent::SoundCloudFade(steps) => UserEvent::SoundCloudFade(steps),
                         CoreEvent::SoundCloudOutput(output) => UserEvent::SoundCloudOutput(output),
                         CoreEvent::SoundCloudList(request) => UserEvent::SoundCloudList(request),
                         CoreEvent::Settings {
@@ -875,6 +898,7 @@ mod desktop {
                             media_keys,
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
+                        CoreEvent::OpenReleasePage(version) => UserEvent::OpenReleasePage(version),
                         CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
                         CoreEvent::SoundCloudSignIn(command) => {
                             UserEvent::SoundCloudSignIn(command)
@@ -891,6 +915,11 @@ mod desktop {
         if let Some(entry) = WindowsStartup::for_current_exe() {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
         }
+
+        // Lets the core ask GitHub about newer releases: once at launch while the switch is on, and on Check now.
+        let _ = core.enable_update_check(Arc::new(
+            banana_desktop::addons::install::GitHub::with_timeout(Duration::from_secs(20)),
+        ));
 
         // Sent before the page exists, so its first document finds the file ready.
         let (listener, listener_start) = ListenerData::open(&app_dir);
@@ -984,9 +1013,13 @@ mod desktop {
         let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
         let mut addons = Some(Box::new(
-            Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
-                .with_covers(Covers::new(addon_art))
-                .with_sessions(Box::new(CredentialSessions::new(&app_dir))),
+            Addons::new(
+                &app_dir,
+                Box::new(SandboxLauncher { name_suffix }),
+                view.core.addon_sink(),
+            )
+            .with_covers(Covers::new(addon_art))
+            .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix))),
         ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
@@ -1101,6 +1134,15 @@ mod desktop {
                     }
                     if let Some(listing) = soundcloud.take_listing() {
                         let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
+                }
+                Event::UserEvent(UserEvent::SoundCloudFade(steps)) => {
+                    for step in steps {
+                        let device = soundcloud.wants_device();
+                        let open = |id| open_soundcloud(id, target, &app_dir, device, &view.proxy);
+                        if let Some(report) = soundcloud.fade(step, open) {
+                            let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                        }
                     }
                 }
                 Event::UserEvent(UserEvent::SoundCloudList(request)) => {
@@ -1255,6 +1297,9 @@ mod desktop {
                     let _ = view.core.send(CoreMsg::PickerClosed);
                 }
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
+                Event::UserEvent(UserEvent::OpenReleasePage(version)) => {
+                    open_release_page(&version, &mut last_link);
+                }
                 Event::UserEvent(UserEvent::OpenSignIn(link)) => {
                     open_sign_in(&link, &mut last_link);
                 }

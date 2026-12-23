@@ -207,7 +207,7 @@ fn volume_syncs_mute_unmute_and_page_scoped_dedupe() {
         },
         &mut helper,
     );
-    assert_eq!(helper.take(), ["volume 0.25"]);
+    assert_eq!(helper.take(), [volume_at(25, 1_000)]);
     engine.player(
         ms(10),
         window(1, Some(slot(1, "a1")), [None, None], false, 0),
@@ -233,11 +233,15 @@ fn volume_syncs_mute_unmute_and_page_scoped_dedupe() {
     );
     assert_eq!(
         helper.take(),
-        ["volume 0.25"],
+        [volume_at(25, 1_000)],
         "unmute restores the saved percentage"
     );
     // The current page reports the settled level: a repeated 25% edit is not sent again on this page.
-    engine.notice(ms(40), state_volume(Playback::Idle, 0.25), &mut helper);
+    engine.notice(
+        ms(40),
+        state_volume(Playback::Idle, level_at(25, 1_000)),
+        &mut helper,
+    );
     engine.player(
         ms(50),
         PlayerCommand::SetVolume {
@@ -261,16 +265,30 @@ fn volume_syncs_mute_unmute_and_page_scoped_dedupe() {
     );
     assert_eq!(
         helper.take(),
-        ["volume 0.25"],
+        [volume_at(25, 1_000)],
         "a report from the previous page does not suppress the new page's write"
     );
+    // The lowest settings are tiny levels, and none of them passes for silence: a mute there is still sent.
+    listener(&mut engine, &mut helper, 1, false);
+    assert_eq!(helper.take(), [volume_at(1, 1_000)]);
+    engine.notice(
+        ms(90),
+        state_volume(Playback::Idle, level_at(1, 1_000)),
+        &mut helper,
+    );
+    listener(&mut engine, &mut helper, 1, true);
+    assert_eq!(helper.take(), ["volume 0"]);
 }
 
 #[test]
 fn a_quick_volume_reversal_to_the_reported_level_is_still_sent() {
     let (mut engine, mut helper) = playing(0);
     helper.take();
-    engine.notice(ms(10), state_volume(Playback::Playing, 0.25), &mut helper);
+    engine.notice(
+        ms(10),
+        state_volume(Playback::Playing, level_at(25, 1_000)),
+        &mut helper,
+    );
     helper.take();
     // 25% is reported, then 80% is requested, then 25% again before either write reported back.
     engine.player(
@@ -291,13 +309,21 @@ fn a_quick_volume_reversal_to_the_reported_level_is_still_sent() {
     );
     assert_eq!(
         helper.take(),
-        ["volume 0.8", "volume 0.25"],
+        [volume_at(80, 1_000), volume_at(25, 1_000)],
         "the reversal is sent against the newest request, not dropped against the old report"
     );
     // The 80% report landing late changes neither the newest request nor a repeated 25% edit.
-    engine.notice(ms(40), state_volume(Playback::Playing, 0.8), &mut helper);
+    engine.notice(
+        ms(40),
+        state_volume(Playback::Playing, level_at(80, 1_000)),
+        &mut helper,
+    );
     assert!(helper.take().is_empty());
-    engine.notice(ms(50), state_volume(Playback::Playing, 0.25), &mut helper);
+    engine.notice(
+        ms(50),
+        state_volume(Playback::Playing, level_at(25, 1_000)),
+        &mut helper,
+    );
     engine.player(
         ms(60),
         PlayerCommand::SetVolume {
@@ -372,6 +398,87 @@ fn a_song_picked_while_the_helper_restarts_plays_once_it_is_ready() {
         helper.take(),
         ["target a1 7 playing", "setQueue a1", "seek 7", "play"]
     );
+}
+
+fn listener(engine: &mut AppleEngine, helper: &mut FakeHelper, percent: u8, muted: bool) {
+    engine.player(
+        ms(1_000),
+        PlayerCommand::SetVolume { percent, muted },
+        helper,
+    );
+}
+
+/// The supervisor takes only a few unreported commands, so the steps of a fade must never pile up in it.
+#[test]
+fn the_steps_of_a_fade_wait_for_each_other_and_its_end_is_the_listeners_volume_exactly() {
+    let (mut engine, mut helper) = playing(0);
+    listener(&mut engine, &mut helper, 30, false);
+    engine.notice(
+        ms(1_010),
+        state_volume(Playback::Playing, level_at(30, 1_000)),
+        &mut helper,
+    );
+    helper.take();
+    engine.set_gain(ms(1_050), 900, &mut helper);
+    assert_eq!(helper.take().len(), 1);
+    // The page has not said yet that it plays at that level.
+    engine.set_gain(ms(1_100), 800, &mut helper);
+    engine.set_gain(ms(1_150), 500, &mut helper);
+    engine.tick(ms(1_160), &mut helper);
+    assert!(helper.take().is_empty());
+    engine.notice(
+        ms(1_170),
+        state_volume(Playback::Playing, level_at(30, 900)),
+        &mut helper,
+    );
+    engine.tick(ms(1_180), &mut helper);
+    assert_eq!(helper.take(), [volume_at(30, 500)], "only the newest step");
+    // A page that says nothing does not hold the fade for ever.
+    engine.set_gain(ms(1_200), 400, &mut helper);
+    engine.tick(ms(2_100), &mut helper);
+    assert!(helper.take().is_empty());
+    engine.tick(ms(2_200), &mut helper);
+    assert_eq!(helper.take(), [volume_at(30, 400)]);
+    // The ends do not wait.
+    engine.set_gain(ms(2_210), 0, &mut helper);
+    engine.set_gain(ms(2_220), 1_000, &mut helper);
+    assert_eq!(helper.take(), ["volume 0".to_owned(), volume_at(30, 1_000)]);
+    engine.tick(ms(9_000), &mut helper);
+    assert!(helper.take().is_empty(), "nothing is left to send");
+}
+
+#[test]
+fn a_volume_change_or_a_mute_during_a_fade_counts_at_once_and_after_it() {
+    let (mut engine, mut helper) = playing(0);
+    listener(&mut engine, &mut helper, 40, false);
+    engine.set_gain(ms(1_000), 0, &mut helper);
+    engine.notice(ms(1_010), state_volume(Playback::Playing, 0.0), &mut helper);
+    engine.set_gain(ms(1_020), 500, &mut helper);
+    helper.take();
+    listener(&mut engine, &mut helper, 80, false);
+    assert_eq!(helper.take(), [volume_at(80, 500)]);
+    listener(&mut engine, &mut helper, 80, true);
+    assert_eq!(helper.take(), ["volume 0"]);
+    engine.set_gain(ms(1_100), 700, &mut helper);
+    engine.set_gain(ms(1_150), 1_000, &mut helper);
+    assert!(helper.take().is_empty(), "a muted fade stays muted");
+    listener(&mut engine, &mut helper, 80, false);
+    assert_eq!(helper.take(), [volume_at(80, 1_000)]);
+}
+
+#[test]
+fn a_new_page_in_the_middle_of_a_fade_gets_the_level_of_the_fade() {
+    let (mut engine, mut helper) = playing(0);
+    listener(&mut engine, &mut helper, 50, false);
+    engine.set_gain(ms(1_000), 0, &mut helper);
+    engine.notice(ms(1_100), Notice::Status(Status::Recovering), &mut helper);
+    engine.notice(ms(1_200), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(1_210), state_volume(Playback::Playing, 1.0), &mut helper);
+    helper.take();
+    engine.set_gain(ms(1_300), 200, &mut helper);
+    assert_eq!(helper.take(), [volume_at(50, 200)]);
+    engine.set_gain(ms(1_350), 1_000, &mut helper);
+    assert_eq!(helper.take(), [volume_at(50, 1_000)]);
 }
 
 const BASS: &str = "equalizer [6.0, 5.0, 4.0, 2.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]";

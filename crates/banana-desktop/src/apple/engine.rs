@@ -30,7 +30,8 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
 use banana_core::sound::Steps;
-use banana_host::{AppleAccount, AppleEvent};
+use banana_core::sound::{listener_level, same_level};
+use banana_host::{AppleAccount, AppleEvent, FULL_GAIN};
 use banana_ipc::{AppleReason, AppleState};
 use std::time::Duration;
 
@@ -45,6 +46,9 @@ pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
 /// How long after a refused pause the engine sends it again, and how often at most.
 pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
+/// At its end a song reports a pause and then, about a millisecond later, that it ended. A pause that the player reports by
+/// itself counts only when no end follows it within this time.
+pub(crate) const END_FOLLOWS: Duration = Duration::from_millis(250);
 /// How long after a refused song load the engine sends it again. The commands ahead of it have mostly settled by then.
 pub(crate) const LOAD_RETRY: Duration = Duration::from_millis(250);
 /// How long after a failure of the song whose turn it is the engine loads it once more.
@@ -62,8 +66,26 @@ pub(crate) const AUTHORIZE_DEADLINE: Duration = Duration::from_secs(5 * 60);
 /// configure), short enough that Apple's window never opens long after the click.
 pub(crate) const START_SIGN_IN_DEADLINE: Duration = Duration::from_secs(90);
 
+/// How long a step of a fade waits for the player to report the one before it. The supervisor keeps an unreported command
+/// for longer and takes only a few of them, so this must not be short.
+pub(crate) const FADE_CONFIRM: Duration = Duration::from_secs(1);
+
 /// When an equalizer curve that the helper did not take is sent again.
 pub(crate) const EQUALIZER_RETRY: Duration = Duration::from_secs(1);
+
+/// How long the engine waits for the player to name the song it runs into by itself, before it loads that song after all.
+pub(crate) const AHEAD_WAIT: Duration = Duration::from_secs(2);
+/// A position that falls by this much without a seek is the next song's, reported ahead of its name.
+const AHEAD_JUMP_MS: u32 = 5_000;
+
+/// The song the player was given to follow the current one.
+#[derive(Debug)]
+struct Ahead {
+    entry: EntryId,
+    id: String,
+    /// The player has it in its queue, right behind the current one.
+    ready: bool,
+}
 
 /// Where the catalog check of an upcoming item stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +179,16 @@ struct Current {
 #[derive(Debug, Default)]
 pub(crate) struct AppleEngine {
     current: Option<Current>,
+    /// The song the player runs into by itself at the end of the current one.
+    ahead: Option<Ahead>,
+    /// The player got such a song since the last load. It may still run into one that was taken back a moment ago.
+    ahead_given: bool,
+    /// The player ran into this song. The core hears that the one before ended, and its next window names this one.
+    moved_on: Option<(EntryId, String)>,
+    /// When the player last failed to get such a song ready.
+    ahead_failed: Option<Duration>,
+    /// Such a failure may have been the playing song's after all: when to look, where that song was, and what was said.
+    ahead_doubt: Option<(Duration, u32, String)>,
     /// The Apple ids among the window's next two slots (a non-Apple slot is `None`).
     next: [Option<(EntryId, String)>; 2],
     /// The core wants the current item playing.
@@ -168,6 +200,13 @@ pub(crate) struct AppleEngine {
     /// The newest volume requested on this page. Dedupe compares against this before the last report, so a quick change
     /// back to the reported level is still sent and the pending level cannot lose.
     requested_volume: Option<f64>,
+    /// The level of the listener's volume, on the curve every player shares; zero when muted.
+    volume: Option<f64>,
+    /// How much of it the player gets during a fade. `None` is all of it.
+    gain: Option<f64>,
+    /// When the last step of a fade went out, and whether a newer one waits for the player to report it.
+    fade_sent: Option<Duration>,
+    fade_waits: bool,
     /// The equalizer curve in half decibels, the command that carried it, and when it goes out again after a refusal.
     equalizer: Steps,
     equalizer_id: Option<u32>,
@@ -197,6 +236,8 @@ pub(crate) struct AppleEngine {
     /// A refused pause is sent again at this time; and how many times it was sent again since the user paused.
     pause_retry_at: Option<Duration>,
     pause_retries: u8,
+    /// When a pause that the player reported by itself counts, see [`END_FOLLOWS`].
+    own_pause_at: Option<Duration>,
     /// From when the card warns that the developer token runs out soon, and whether it does now.
     token_warn_at: Option<Duration>,
     token_expiring: bool,
@@ -206,6 +247,8 @@ pub(crate) struct AppleEngine {
     /// The player's last "signed out" answered the listener's own Sign out, so on any token nobody is signed in. Until the
     /// next sign-in.
     signed_out_asked: bool,
+    /// Apple refused the sign-in that the helper still reports, so the card offers Sign in. Until the next sign-in.
+    sign_in_refused: bool,
     /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
     signing_in: Option<(u32, Duration)>,
     /// A sign out the helper has not answered yet.
@@ -337,6 +380,7 @@ impl AppleEngine {
                 let was_playing = self.want_playing;
                 self.want_playing = true;
                 self.pause_retry_at = None;
+                self.own_pause_at = None;
                 if !was_playing {
                     // A Playing report from before this play intent belongs to the pause and must not confirm this start.
                     self.reported = None;
@@ -359,6 +403,7 @@ impl AppleEngine {
                 let was_playing = self.want_playing;
                 self.want_playing = false;
                 self.pause_retries = 0;
+                self.own_pause_at = None;
                 self.pending_since = None;
                 if self.needs_load() {
                     self.reload = None;
@@ -379,10 +424,17 @@ impl AppleEngine {
             }
             PlayerCommand::Seek { position_ms } if self.needs_load() => {
                 // The next load starts there.
+                let mut again = false;
                 if let Some(current) = &mut self.current {
                     current.position_ms = position_ms;
+                    again = std::mem::take(&mut current.ended);
                 }
-                self.feed_target(helper);
+                if again && self.want_playing {
+                    // The player ran into the next song, and the listener went back into this one before the queue moved on.
+                    self.send_load(now, helper, &mut out);
+                } else {
+                    self.feed_target(helper);
+                }
             }
             PlayerCommand::Seek { position_ms } => {
                 if let Some(current) = &mut self.current {
@@ -407,20 +459,8 @@ impl AppleEngine {
                 }
             }
             PlayerCommand::SetVolume { percent, muted } => {
-                let level = if muted {
-                    0.0
-                } else {
-                    f64::from(percent.min(100)) / 100.0
-                };
-                // Dedupe against the newest request while one is pending; only fall back to the page's report when
-                // nothing was requested yet. A quick 80% then 25% after a 25% report therefore sends both.
-                let same = self
-                    .requested_volume
-                    .or(self.reported_volume)
-                    .is_some_and(|known| (known - level).abs() < 0.005);
-                if !same && helper.send(&HelperCommand::Volume { level }).is_ok() {
-                    self.requested_volume = Some(level);
-                }
+                self.volume = Some(f64::from(listener_level(percent, muted)));
+                self.send_volume(now, helper);
             }
             PlayerCommand::ResetSession => self.stop(now, helper, &mut out),
         }
@@ -451,6 +491,7 @@ impl AppleEngine {
             self.pending_seek = None;
             self.send_seek(now, position_ms, helper, &mut out);
         }
+        self.send_fade_step(now, helper);
         if self.equalizer_retry_at.is_some_and(|at| now >= at) {
             self.send_equalizer(now, helper);
         }
@@ -458,6 +499,17 @@ impl AppleEngine {
         self.retry_sign_out(now, helper, &mut out);
         if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
             self.send_load(now, helper, &mut out);
+        }
+        self.settle_ahead_doubt(now, helper, &mut out);
+        if self.own_pause_at.is_some_and(|at| now >= at) {
+            self.own_pause_at = None;
+            let playing_on = self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.started && !current.needs_load);
+            if self.reported == Some(Playback::Paused) && playing_on {
+                self.paused(helper, &mut out);
+            }
         }
         if self.pause_retry_at.is_some_and(|at| now >= at) {
             self.pause_retry_at = None;
@@ -547,10 +599,26 @@ impl AppleEngine {
     }
 
     /// The helper's word on the account, once it gave one.
-    /// Not told is an unasked "signed out" on the backup token: the usual sign-in may well be there.
+    /// Not told is an unasked "signed out" on the backup token, or a sign-in Apple refused: it may well be there next time.
     pub(crate) fn signed_in(&self) -> Option<bool> {
-        self.signed_in
-            .filter(|&signed_in| signed_in || !self.backup_token || self.signed_out_asked)
+        self.signed_in.filter(|&signed_in| {
+            signed_in || self.signed_out_asked || !(self.backup_token || self.sign_in_refused)
+        })
+    }
+
+    /// Apple refuses the sign-in and keeps doing so. This is no sign-out: the account's songs are set aside, nothing is
+    /// remembered for the next start, and the card offers Sign in.
+    pub(crate) fn sign_in_refused(&mut self) -> Vec<EngineOut> {
+        if self.signed_in != Some(true) {
+            return Vec::new();
+        }
+        self.signed_in = Some(false);
+        self.sign_in_refused = true;
+        vec![
+            EngineOut::Log("apple sign in: refused by Apple"),
+            EngineOut::Event(AppleEvent::Account(AppleAccount::Expired)),
+            EngineOut::Event(self.status_event()),
+        ]
     }
 
     fn send_waiting_sign_in(
@@ -912,7 +980,7 @@ impl AppleEngine {
         self.lookups
             .retain(|(entry, _)| next.iter().flatten().any(|(upcoming, _)| upcoming == entry));
         self.send_lookups(now, out);
-        let Some(slot) = window.current else {
+        let Some(slot) = window.current.clone() else {
             if self.current.is_some() {
                 self.stop(now, helper, out);
             }
@@ -936,6 +1004,9 @@ impl AppleEngine {
             }
             return;
         }
+        if self.adopt(now, &window, slot.entry, &id, helper, out) {
+            return;
+        }
         self.want_playing = window.playing;
         self.pending_seek = None;
         self.current = Some(Current {
@@ -954,9 +1025,159 @@ impl AppleEngine {
         self.send_load(now, helper, out);
     }
 
+    /// The Apple song that follows the current one by itself, for the player to load early. `None` takes it back.
+    pub(crate) fn prepare_next(
+        &mut self,
+        next: Option<(EntryId, String)>,
+        helper: &mut impl HelperPort,
+    ) {
+        // MusicKit cannot tell the same song twice in a row apart, and nor could the reports.
+        let next = next.filter(|(_, id)| {
+            self.current.as_ref().is_some_and(|current| {
+                current.accepted && !current.needs_load && !current.ended && current.id != *id
+            })
+        });
+        if next.is_none() && !self.ahead_given {
+            return;
+        }
+        let id = next.as_ref().map(|(_, id)| id.clone());
+        let sent = helper.send(&HelperCommand::PrepareNext { id }).is_ok();
+        self.ahead_given |= next.is_some();
+        self.ahead = next.filter(|_| sent).map(|(entry, id)| Ahead {
+            entry,
+            id,
+            ready: false,
+        });
+    }
+
+    fn forget_ahead(&mut self) {
+        self.ahead = None;
+        self.ahead_given = false;
+        self.ahead_doubt = None;
+        self.moved_on = None;
+    }
+
+    /// The player plays another song than the current one: it ran into the one behind it. That is the end of the current one.
+    /// Only the song the queue still wants next may play on. The core decides, and [`Self::adopt`] takes the song over.
+    fn ran_into(
+        &mut self,
+        now: Duration,
+        id: &str,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        let ahead = self.ahead.take();
+        self.forget_ahead();
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        let (entry, known) = (current.entry, current.ended);
+        // The player no longer has it, so to play it again it has to be loaded.
+        current.needs_load = true;
+        current.started = false;
+        self.pending_since = None;
+        self.pending_seek = None;
+        self.seek_settle = None;
+        let ended = known || self.want_playing;
+        current.ended = ended;
+        match ahead.filter(|ahead| ended && ahead.id == id) {
+            Some(ahead) => self.moved_on = Some((ahead.entry, ahead.id)),
+            None => {
+                out.push(EngineOut::Log(
+                    "apple early song: not the next one any more, stopped",
+                ));
+                self.transport(now, &HelperCommand::Pause, helper, out);
+            }
+        }
+        if ended && !known {
+            out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Ended {
+                entry,
+            })));
+            self.advance_target(helper);
+        }
+    }
+
+    /// The window names the song that the player ran into by itself, or is about to: nothing is loaded again.
+    fn adopt(
+        &mut self,
+        now: Duration,
+        window: &PlayerWindow,
+        entry: EntryId,
+        id: &str,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) -> bool {
+        let ended = self.current.as_ref().is_some_and(|current| current.ended);
+        let arrived = self
+            .moved_on
+            .take()
+            .is_some_and(|(at, song)| at == entry && song == id);
+        let coming = self
+            .ahead
+            .take()
+            .is_some_and(|ahead| ahead.ready && ahead.entry == entry && ahead.id == id);
+        self.forget_ahead();
+        if !(ended && window.position_ms == 0 && (arrived || coming)) {
+            return false;
+        }
+        let was_playing = std::mem::replace(&mut self.want_playing, window.playing);
+        self.pending_seek = None;
+        self.seek_settle = None;
+        self.load_ids.clear();
+        self.current = Some(Current {
+            entry,
+            id: id.to_owned(),
+            rev: window.rev,
+            accepted: false,
+            started: false,
+            ended: false,
+            replaying: false,
+            needs_load: false,
+            retried: false,
+            position_ms: 0,
+        });
+        self.pending_since = window.playing.then_some(now);
+        // Until the player names the song and says that it plays.
+        self.reload = Some(Reload::At(now + AHEAD_WAIT));
+        self.feed_target(helper);
+        if window.playing != was_playing {
+            let command = if window.playing {
+                HelperCommand::Play
+            } else {
+                HelperCommand::Pause
+            };
+            self.transport(now, &command, helper, out);
+        }
+        if arrived {
+            self.accept(out);
+        }
+        true
+    }
+
+    /// The player named the current song.
+    fn accept(&mut self, out: &mut Vec<EngineOut>) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        if !std::mem::replace(&mut current.accepted, true) {
+            out.push(EngineOut::Event(AppleEvent::Report(
+                PlayerReport::Accepted {
+                    rev: current.rev,
+                    entry: current.entry,
+                },
+            )));
+        }
+        if !self.want_playing {
+            self.reload = None;
+        }
+        // Playing may have arrived before NowPlaying named the track: confirm the start now.
+        self.mark_started(out);
+    }
+
     /// Sends the current item to the helper, at its position and with the play state the core wants now.
     fn send_load(&mut self, now: Duration, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
         self.reload = None;
+        self.forget_ahead();
         // A refusal of the load before this one says nothing any more.
         let old = std::mem::take(&mut self.load_ids);
         self.sent.retain(|(id, _)| !old.contains(id));
@@ -965,6 +1186,7 @@ impl AppleEngine {
         };
         current.accepted = false;
         current.needs_load = false;
+        current.ended = false;
         self.seek_settle =
             (current.position_ms > 0).then_some((current.position_ms, now + SEEK_SETTLE));
         let mut commands = vec![HelperCommand::SetQueue {
@@ -1003,6 +1225,7 @@ impl AppleEngine {
         self.feed_target(helper);
         self.current = None;
         self.reload = None;
+        self.forget_ahead();
     }
 
     fn transport(
@@ -1032,6 +1255,47 @@ impl AppleEngine {
             helper,
             out,
         );
+    }
+
+    /// The player gets this much of the listener's volume, in thousandths. Steps of a fade wait for each other, so they never
+    /// fill the helper's queue; the two ends go out at once.
+    pub(crate) fn set_gain(&mut self, now: Duration, gain: u16, helper: &mut impl HelperPort) {
+        self.gain = (gain < FULL_GAIN).then(|| f64::from(gain) / f64::from(FULL_GAIN));
+        if gain == 0 || gain >= FULL_GAIN {
+            self.send_volume(now, helper);
+        } else {
+            self.fade_waits = true;
+            self.send_fade_step(now, helper);
+        }
+    }
+
+    /// Sends the newest step of a fade once the player reported the one before it, or did not for a while.
+    fn send_fade_step(&mut self, now: Duration, helper: &mut impl HelperPort) {
+        let settled = self
+            .requested_volume
+            .is_none_or(|level| self.reported_volume.is_some_and(|at| same_level(at, level)));
+        let waited = self
+            .fade_sent
+            .is_none_or(|at| now.saturating_sub(at) >= FADE_CONFIRM);
+        if self.fade_waits && (settled || waited) {
+            self.fade_sent = Some(now);
+            self.send_volume(now, helper);
+        }
+    }
+
+    /// Sends the level the player should be at, when it is not the newest one it was sent. Only when nothing was sent yet
+    /// does the page's own report count: a quick 80% then 25% after a 25% report therefore sends both.
+    fn send_volume(&mut self, now: Duration, helper: &mut impl HelperPort) {
+        self.fade_waits = false;
+        let level = self.volume.unwrap_or(1.0) * self.gain.unwrap_or(1.0);
+        let same = self
+            .requested_volume
+            .or(self.reported_volume)
+            .is_some_and(|known| same_level(known, level));
+        if !same && helper.send(&HelperCommand::Volume { level }).is_ok() {
+            self.requested_volume = Some(level);
+            self.fade_sent = Some(now);
+        }
     }
 
     /// A new equalizer curve, in half decibels. The page keeps it for every song until the next one.
@@ -1091,6 +1355,7 @@ impl AppleEngine {
             self.equalizer_id = None;
             self.equalizer_retry_at = None;
             self.pending_since = None;
+            self.forget_ahead();
             if let Some(current) = &mut self.current {
                 current.started = false;
             }
@@ -1215,7 +1480,10 @@ impl AppleEngine {
         // Taken first: the answer to a sign out ends what the engine owes.
         let signing_out = self.owes_sign_out() || self.answers_sign_out(reply_to);
         match auth.state {
-            AuthState::SignedIn => self.signed_out_asked = false,
+            AuthState::SignedIn => {
+                self.signed_out_asked = false;
+                self.sign_in_refused = false;
+            }
             AuthState::SignedOut if self.answers_sign_out(reply_to) => self.signed_out_asked = true,
             _ => {}
         }
@@ -1282,25 +1550,13 @@ impl AppleEngine {
         match event {
             Event::AuthStatus(auth) => self.on_auth(&auth, None, out),
             Event::NowPlaying(NowPlaying::Item(track)) => {
-                let matches = self
-                    .current
-                    .as_ref()
-                    .is_some_and(|current| current.id == track.id && !current.needs_load);
-                if matches
-                    && let Some(current) = &mut self.current
-                    && !current.accepted
-                {
-                    current.accepted = true;
-                    out.push(EngineOut::Event(AppleEvent::Report(
-                        PlayerReport::Accepted {
-                            rev: current.rev,
-                            entry: current.entry,
-                        },
-                    )));
-                }
-                // Playing may have arrived before NowPlaying named the track: confirm the start now.
-                if matches {
-                    self.mark_started(out);
+                let Some(current) = self.current.as_ref().filter(|c| !c.needs_load) else {
+                    return;
+                };
+                if current.id == track.id {
+                    self.accept(out);
+                } else if self.ahead_given && current.accepted {
+                    self.ran_into(now, &track.id, helper, out);
                 }
             }
             Event::NowPlaying(NowPlaying::Cleared) => {}
@@ -1328,6 +1584,10 @@ impl AppleEngine {
                             return;
                         }
                         self.seek_settle = None;
+                    } else if self.ahead_given
+                        && position_ms.saturating_add(AHEAD_JUMP_MS) < current.position_ms
+                    {
+                        return;
                     }
                     current.position_ms = position_ms;
                     out.push(EngineOut::Event(AppleEvent::Report(
@@ -1363,11 +1623,19 @@ impl AppleEngine {
                     out.push(EngineOut::Log("apple token: stored, no web player token"));
                 }
             },
+            Event::Queue(queue) => {
+                let next = usize::try_from(queue.index)
+                    .ok()
+                    .and_then(|at| queue.items.get(at + 1));
+                if let Some(ahead) = &mut self.ahead {
+                    ahead.ready = next.is_some_and(|item| item.id == ahead.id);
+                }
+            }
+            Event::ApiResult(_) | Event::SignInWindow(_) => {}
             Event::OutputStatus(status) => out.push(EngineOut::Event(AppleEvent::Output {
                 seq: status.seq,
                 ok: status.ok,
             })),
-            Event::Queue(_) | Event::ApiResult(_) | Event::SignInWindow(_) => {}
         }
     }
 
@@ -1389,6 +1657,7 @@ impl AppleEngine {
             current.entry
         };
         self.pending_since = None;
+        self.reload = None;
         out.push(EngineOut::Event(AppleEvent::Report(
             PlayerReport::Started { entry },
         )));
@@ -1402,14 +1671,16 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
-        let Some((entry, position_ms, ended, started)) = self
+        if playback != Playback::Paused {
+            self.own_pause_at = None;
+        }
+        let Some((entry, ended, started)) = self
             .current
             .as_ref()
             .filter(|current| current.accepted && !current.needs_load)
             .map(|current| {
                 (
                     current.entry,
-                    current.position_ms,
                     current.ended || current.replaying,
                     current.started,
                 )
@@ -1429,16 +1700,11 @@ impl AppleEngine {
                 if self.want_playing && (!started || !settled) {
                     return;
                 }
-                self.want_playing = false;
-                self.pending_since = None;
-                if let Some(current) = &mut self.current {
-                    current.started = false;
+                if self.want_playing {
+                    self.own_pause_at = Some(now + END_FOLLOWS);
+                } else {
+                    self.paused(helper, out);
                 }
-                out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
-                    entry,
-                    position_ms,
-                })));
-                self.feed_target(helper);
             }
             Playback::Ended | Playback::Completed if !ended => {
                 self.pending_since = None;
@@ -1453,6 +1719,21 @@ impl AppleEngine {
             }
             _ => {}
         }
+    }
+
+    /// The player paused, by a command or by itself.
+    fn paused(&mut self, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
+        self.want_playing = false;
+        self.pending_since = None;
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        current.started = false;
+        out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+            entry: current.entry,
+            position_ms: current.position_ms,
+        })));
+        self.feed_target(helper);
     }
 
     /// W15: after `Ended` the target moves on, so a restart before the core loads the next item does not replay the end of
@@ -1485,6 +1766,10 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
+        if self.ahead_did_fail(now, message, reply_to, helper) {
+            out.push(EngineOut::Log("apple early song: could not get ready"));
+            return;
+        }
         let Some(current) = &mut self.current else {
             return;
         };
@@ -1566,8 +1851,58 @@ impl AppleEngine {
             // evidence, and a later signed out report from the helper is no change, so nothing is wiped.
             if self.signed_in == Some(true) {
                 self.signed_in = Some(false);
+                self.sign_in_refused = true;
                 out.push(EngineOut::Event(self.status_event()));
             }
+        }
+    }
+
+    /// A failure that answers no command while the current song plays on is about the song that MusicKit gets ready behind it.
+    /// It must not stop the current one. That song is loaded when its turn comes, and says then what is wrong with it.
+    /// MusicKit does not say which song it means, so [`Self::settle_ahead_doubt`] looks whether the current one does play on.
+    fn ahead_did_fail(
+        &mut self,
+        now: Duration,
+        message: &str,
+        reply_to: Option<u32>,
+        helper: &mut impl HelperPort,
+    ) -> bool {
+        let plays = self.reported == Some(Playback::Playing)
+            && self.current.as_ref().is_some_and(|current| current.started);
+        if reply_to.is_some() || !plays {
+            return false;
+        }
+        if self.ahead.is_some() {
+            self.ahead_failed = Some(now);
+            let position_ms = self.current.as_ref().map_or(0, |c| c.position_ms);
+            self.ahead_doubt = Some((now + AHEAD_WAIT, position_ms, message.to_owned()));
+            self.prepare_next(None, helper);
+            return true;
+        }
+        // MusicKit often reports one failure twice.
+        self.ahead_failed
+            .is_some_and(|at| now.saturating_sub(at) < AHEAD_WAIT)
+    }
+
+    /// The current song stopped or stood still after a failure that was put down to the next one: it was its own.
+    fn settle_ahead_doubt(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        let Some((_, was_at, message)) = self.ahead_doubt.take_if(|(at, ..)| now >= *at) else {
+            return;
+        };
+        let stuck = self.want_playing
+            && self.current.as_ref().is_some_and(|current| {
+                current.started
+                    && !current.needs_load
+                    && (self.reported != Some(Playback::Playing) || current.position_ms == was_at)
+            });
+        if stuck {
+            self.ahead_failed = None;
+            self.on_failed(now, &message, None, helper, out);
         }
     }
 

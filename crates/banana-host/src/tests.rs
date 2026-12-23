@@ -4,8 +4,8 @@ use banana_core::ids::EntryId;
 use banana_core::player::PlayerCommand;
 use banana_core::queue::Origin;
 use banana_core::session::{AccountEvent, Command, Input, QueueSnapshot, Session};
-use banana_host::{HostMode, Router};
-use banana_ipc::{Inbound, IpcError};
+use banana_host::{HostMode, Router, UpdateOutcome};
+use banana_ipc::{Inbound, IpcError, Outbound, UpdateState};
 use std::io::Cursor;
 
 mod wave5_local {
@@ -525,6 +525,57 @@ mod wave5_local {
             panic!("plain lyrics");
         };
         assert!(lines.len() > 50 && lines.len() < 2_000);
+    }
+
+    #[test]
+    fn long_lyrics_lose_the_times_of_their_words_before_any_line() {
+        use banana_core::lyrics::{LyricLine, LyricWord, Lyrics, LyricsSource, LyricsText};
+        let song = |count: u32| {
+            let line = |n: u32| LyricLine {
+                at_ms: 10_000 + n * 2_000,
+                text: "made up words that say nothing much at all here".into(),
+                words: (0..10)
+                    .map(|w| LyricWord {
+                        from: w * 4,
+                        at_ms: 10_000 + n * 2_000 + w * 200,
+                        end_ms: Some(10_190 + n * 2_000 + w * 200),
+                    })
+                    .collect(),
+            };
+            LyricsText::Synced((0..count).map(line).collect())
+        };
+        // Lines sent, and whether they have word times: a usual song, a long one, and one too long even without them.
+        for (count, all, timed) in [(60, true, true), (200, true, false), (2_000, false, false)] {
+            let (mut router, entry) = playing_without_lyrics(false);
+            ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+            router.take_lyrics_request().expect("a read");
+            let found = Lyrics {
+                source: LyricsSource::Tags,
+                text: song(count),
+            };
+            let reply = router.finish_lyrics(entry, Some(found), None);
+            let [
+                message @ Outbound::Lyrics {
+                    lyrics:
+                        Some(Lyrics {
+                            text: LyricsText::Synced(sent),
+                            ..
+                        }),
+                    ..
+                },
+            ] = reply.as_slice()
+            else {
+                panic!("lyrics: {reply:?}");
+            };
+            assert_eq!(sent.len() == count as usize, all, "{count}");
+            assert!(!sent.is_empty());
+            assert!(
+                sent.iter().all(|line| line.words.is_empty() != timed),
+                "{count}"
+            );
+            let frame = banana_ipc::encode(message).expect("it fits");
+            assert!(frame.len() - 4 <= banana_ipc::MAX_FRAME_BYTES);
+        }
     }
 
     #[test]
@@ -2669,6 +2720,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                                 "bananaButton": true, "songButton": true, "openSongIn": "match",
                                 "liveLyrics": false},
                 "onlineLyrics": false,
+                "autoUpdate": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -2757,7 +2809,7 @@ fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
         );
         assert!(router.take_prefs_to_save().is_some());
 
-        for key in ["autoUpdate", "volume"] {
+        for key in ["syncPlaylists", "volume"] {
             let bad = wire(
                 "ui",
                 54,
@@ -3461,4 +3513,45 @@ fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
     router.relay(Inbound::SleepAt { at: Some(1) });
     router.tick(1_000);
     assert!(!playing(&router), "a paused song stays paused");
+}
+
+#[test]
+fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
+    // Outbound has no PartialEq, so both sides are compared as their debug text.
+    let shown = |messages: Vec<Outbound>| format!("{messages:?}");
+    let found = |version: &str, dismissed| {
+        shown(vec![Outbound::UpdateStatus {
+            state: UpdateState::Available,
+            version: Some(version.into()),
+            dismissed,
+        }])
+    };
+    let mut router = Router::new(HostMode::Demo);
+    // Without a shell that can ask, the switch is locked and nothing is queued.
+    assert!(!router.settings_snapshot().auto_update);
+    assert!(!router.take_update_check());
+    assert!(router.relay(Inbound::CheckForUpdate).is_empty());
+
+    router.enable_update_check();
+    assert!(router.settings_snapshot().auto_update);
+    assert!(router.take_update_check());
+    assert!(!router.take_update_check());
+    assert_eq!(
+        shown(router.finish_update_check(UpdateOutcome::Newer("9.0.0".into()))),
+        found("9.0.0", false)
+    );
+    router.relay(Inbound::OpenReleasePage);
+    assert_eq!(router.take_release_page().as_deref(), Some("9.0.0"));
+    assert_eq!(router.take_release_page(), None);
+    assert!(router.take_prefs_to_save().is_some());
+
+    // Check now asks again. The same version stays dismissed and a later one does not.
+    router.relay(Inbound::CheckForUpdate);
+    assert!(router.take_update_check());
+    for (version, dismissed) in [("9.0.0", true), ("9.1.0", false)] {
+        assert_eq!(
+            shown(router.finish_update_check(UpdateOutcome::Newer(version.into()))),
+            found(version, dismissed)
+        );
+    }
 }

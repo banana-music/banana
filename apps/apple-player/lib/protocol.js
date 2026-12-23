@@ -243,6 +243,11 @@ const COMMAND_VALIDATORS = {
     if (p.startIndex !== undefined) out.startIndex = inRangeInt(p.startIndex, 0, ids.length - 1);
     return out;
   },
+  // The song that follows the playing one by itself, or null to take it back.
+  prepareNext(p) {
+    exactKeys(p, ['id']);
+    return { id: p.id === null ? null : matching(p.id, ID_RE) };
+  },
   seek(p) {
     exactKeys(p, ['s']);
     return { s: inRangeNumber(p.s, 0, 86400) };
@@ -318,6 +323,12 @@ const COMMAND_VALIDATORS = {
     clean.offset = out.offset;
     if (out.language !== undefined) clean.language = out.language;
     return clean;
+  },
+  songLyrics(p) {
+    exactKeys(p, ['storefront', 'id']);
+    const id = browseId(p.id);
+    if (id.length > 64) bad();
+    return { storefront: matching(p.storefront, STOREFRONT_RE), id };
   },
   favoriteAdd: favoriteItem,
   favoriteRemove: favoriteItem,

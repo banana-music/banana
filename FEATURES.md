@@ -20,7 +20,8 @@
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default. A song listed there under a slightly different name is found too, but never another version of it.
-- Follow each word as it's sung when LRCLIB has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
+- See Apple Music's own lyrics for its songs when LRCLIB has none. This uses the same switch and needs you to be signed in to Apple Music.
+- Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service when available.
@@ -37,6 +38,7 @@
 
 ## Up next
 - Add songs to the end of the queue or choose Play next.
+- Autoplay also follows a SoundCloud song with similar ones when your SoundCloud add-on can name them. SoundCloud often has none for a song it only previews.
 - Choose Add only new when a playlist overlaps with what's playing or queued.
 - Clear the queue or remove individual songs.
 - Drag songs into order or move them with Alt and the arrow keys.
@@ -98,6 +100,7 @@
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
+- Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
@@ -114,6 +117,7 @@
 - Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
+- Blend SoundCloud songs into each other, and into songs from your PC or Apple Music, with Crossfade in Settings under Playback.
 - Open the original track on SoundCloud.
 - Paste a public playlist link into Add from SoundCloud to queue its songs.
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
@@ -164,13 +168,16 @@ Banana can't install this add-on because it has no published release. If you alr
 
 ## Windows and settings
 - Check the installed version in Settings under System.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub once at launch, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.
 - Go back and forward with Alt+Left and Alt+Right.
+- Keep a newer Banana when you open an older installer by mistake. Setup asks before it installs the older version.
 - Open Settings with Ctrl+comma. Changes save automatically.
 - Press ? for the keyboard shortcut list.
 - Quit Banana, reopen the window, pause or skip songs from the tray menu.
+- Read the Terms of Service and the Privacy Policy from Settings under System or from the installer. They open on GitHub.
 - Start Banana when you sign in to Windows by turning on the option under System. It's off by default.
 
 ## Discord

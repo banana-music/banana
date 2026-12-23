@@ -32,6 +32,8 @@ mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
+mod stream_fade;
+mod update;
 mod web_output;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
@@ -41,9 +43,20 @@ pub use lyrics::{LyricsRequest, OnlineRequest};
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{
     Access, LinkRequest, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS,
-    Member, PlaylistRequest, ResolvedLink, ResolvedPlaylist, resolve_link, resolve_playlist,
+    Member, PlaylistRequest, ResolvedLink, ResolvedPlaylist, SoundCloudFade, resolve_link,
+    resolve_playlist,
 };
 pub use startup::StartupRegistration;
+use stream_fade::{Blend, Next, Service, StreamFade};
+pub use stream_fade::{FADE_STEP_MS, FULL_GAIN};
+pub use update::UpdateOutcome;
+
+/// What would stop a player whose song is still the tail of a blend.
+#[derive(Default)]
+struct Held {
+    pc: Option<PlayerCommand>,
+    apple: Option<AppleRequest>,
+}
 
 /// Maximum number of results for a Demo search.
 pub const DEMO_SEARCH_LIMIT: u8 = 25;
@@ -120,10 +133,14 @@ pub struct Router {
     /// True when the build supplies a public Discord application ID for local RPC.
     discord_available: bool,
     addons: addons::Addons,
+    /// Crossfade for the songs that Apple Music and SoundCloud play.
+    stream_fade: StreamFade,
+    held: Held,
     lyrics_request: Option<LyricsRequest>,
     /// The newest `lyricsSearch` the shell has not taken: its message id and text.
     lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
+    updates: update::Updates,
 }
 
 impl std::fmt::Debug for Router {
@@ -235,9 +252,12 @@ impl Router {
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
+            stream_fade: StreamFade::default(),
+            held: Held::default(),
             lyrics_request: None,
             lyrics_search: None,
             lookups: lyrics::Lookups::default(),
+            updates: update::Updates::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -574,6 +594,7 @@ impl Router {
             .filter(|setting| {
                 (startup.is_none() || *setting != LockedSetting::OpenAtStartup)
                     && (!self.discord_available || *setting != LockedSetting::Discord)
+                    && (!self.update_check_enabled() || *setting != LockedSetting::AutoUpdate)
             })
             .collect();
         SettingsSnapshot {
@@ -592,6 +613,7 @@ impl Router {
             discord: self.discord_available && self.prefs.discord,
             discord_card: self.prefs.discord_card,
             online_lyrics: self.prefs.online_lyrics,
+            auto_update: self.update_check_enabled() && self.prefs.auto_update,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -799,6 +821,12 @@ impl Router {
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
+            SettingKey::AutoUpdate => {
+                if !self.update_check_enabled() {
+                    return vec![Outbound::Settings(self.settings_snapshot())];
+                }
+                &mut self.prefs.auto_update
+            }
             SettingKey::Discord => {
                 if !self.discord_available {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -971,6 +999,7 @@ impl Router {
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 outbound.extend(self.apple_browse_state());
+                outbound.extend(self.update_status_if_enabled());
                 outbound.extend(self.queue_art_messages());
                 if self.addons.enabled {
                     self.addons.requests.push(AddonRequest::Refresh);
@@ -1003,6 +1032,14 @@ impl Router {
             }
             Inbound::ProviderCollection { source, target } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Collection {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
+            Inbound::ProviderRelated { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Related {
                     query_id: id,
                     source,
                     target,
@@ -1063,6 +1100,9 @@ impl Router {
                 self.addons.requests.push(AddonRequest::CheckUpdates);
                 return Vec::new();
             }
+            Inbound::CheckForUpdate => return self.check_for_update(),
+            Inbound::DismissUpdate => return self.dismiss_update(),
+            Inbound::OpenReleasePage => return self.open_release_page(),
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetDiscordCard(change) => return self.set_discord_card(change),
@@ -1160,6 +1200,7 @@ impl Router {
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }
+            | Inbound::ProviderRelated { .. }
             | Inbound::ProviderLibrary { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
@@ -1238,6 +1279,149 @@ impl Router {
         outbound
     }
 
+    /// Moves the fades between songs on to `now_ms`, and starts a blend into the next song when its time has come. The shell
+    /// calls it after every message and tick, before it takes the commands for the players.
+    pub fn advance_stream_fade(&mut self, now_ms: u64) -> Vec<Outbound> {
+        let length = if self.engine_shapes_sound() {
+            self.prefs.sound.crossfade_ms()
+        } else {
+            0
+        };
+        let mut outbound = Vec::new();
+        let next = self
+            .session
+            .follower()
+            .filter(|next| self.has_player(&next.track.identity))
+            .map(Next::from);
+        if let Some(link) = self.stream_fade.prepare(now_ms, length, next.as_ref()) {
+            self.soundcloud.lead.push(SoundCloudFade::Prepare(link));
+        }
+        if let Some(ahead) = self.stream_fade.prepare_apple(now_ms, next.as_ref()) {
+            self.apple.requests.push(AppleRequest::PrepareNext(ahead));
+        }
+        if let Some(blend) = self.stream_fade.begin(now_ms, length, next.as_ref()) {
+            outbound = self.blend(blend);
+        }
+        let step = self
+            .stream_fade
+            .advance(now_ms, length, self.session.continues());
+        match step.stop {
+            Some(Service::Pc) => {
+                if let Some(command) = self.held.pc.take() {
+                    self.apply_base_command(&command);
+                }
+            }
+            Some(Service::Apple) => self.apple.requests.extend(self.held.apple.take()),
+            Some(Service::SoundCloud) => self.soundcloud.fade.push(SoundCloudFade::TailEnd),
+            None => {}
+        }
+        for (service, gain) in [Service::Pc, Service::Apple, Service::SoundCloud]
+            .into_iter()
+            .zip(step.gains)
+        {
+            if let Some(gain) = gain {
+                let gain = self.gain(service, gain);
+                self.soundcloud.fade.extend(gain);
+            }
+        }
+        if let Some(gain) = step.soundcloud_tail {
+            self.soundcloud.fade.push(SoundCloudFade::TailGain(gain));
+        }
+        if let Some(entry) = step.mixed {
+            let report = PlayerReport::Crossfade {
+                entry,
+                duration_ms: 0,
+            };
+            outbound.extend(self.apply(Input::Player(report)).0);
+        }
+        if self.soundcloud.enabled && self.soundcloud.fade_ms != Some(length) {
+            self.soundcloud.fade_ms = Some(length);
+            let ahead = stream_fade::prepare_ahead_ms(length);
+            self.soundcloud
+                .lead
+                .push(SoundCloudFade::PrepareAhead(ahead));
+        }
+        outbound
+    }
+
+    /// The song can play here, so a blend may move on to it early.
+    fn has_player(&self, song: &TrackIdentity) -> bool {
+        match song {
+            TrackIdentity::SoundCloud(_) => self.soundcloud.enabled,
+            TrackIdentity::Catalog(_) => self.apple.enabled,
+            _ => true,
+        }
+    }
+
+    /// Moves the queue on to the next song now. The song before keeps its player as the tail.
+    fn blend(&mut self, blend: Blend) -> Vec<Outbound> {
+        if blend.from == Service::SoundCloud {
+            self.soundcloud.lead.push(SoundCloudFade::Tail);
+        }
+        let silent = self.gain(blend.to, 0);
+        self.soundcloud.lead.extend(silent);
+        let mut outbound = Vec::new();
+        // The same two reports the engine gives when it mixes two songs from this PC.
+        for report in [
+            PlayerReport::Crossfade {
+                entry: blend.next,
+                duration_ms: blend.length_ms,
+            },
+            PlayerReport::Started { entry: blend.next },
+        ] {
+            outbound.extend(self.apply(Input::Player(report)).0);
+        }
+        outbound
+    }
+
+    /// Gives a player its share of the volume. SoundCloud's is returned, because its place among the commands matters.
+    fn gain(&mut self, service: Service, gain: u16) -> Option<SoundCloudFade> {
+        match service {
+            Service::Pc => {
+                if let Some(engine) = self.active_engine() {
+                    engine.set_gain(gain);
+                }
+                None
+            }
+            Service::Apple => {
+                if self.apple.enabled {
+                    self.apple.requests.push(AppleRequest::Gain(gain));
+                }
+                None
+            }
+            Service::SoundCloud => self
+                .soundcloud
+                .enabled
+                .then_some(SoundCloudFade::Gain(gain)),
+        }
+    }
+
+    /// While a song from the Apple player is the tail, the window that would stop that player waits until the fade is over.
+    /// When a song for the same player comes first, the stop goes out in front of it: that song may be the tail itself, which
+    /// the player would otherwise take for the one it already plays, and not start again.
+    fn hold_apple(&mut self) {
+        let tail = self.stream_fade.tail() == Some(Service::Apple);
+        let held = &mut self.held.apple;
+        for request in std::mem::take(&mut self.apple.requests) {
+            if let AppleRequest::Player(PlayerCommand::LoadWindow(window)) = &request {
+                // Only the newest stop counts, whether it waits or goes out.
+                let stop = held.take();
+                if window.current.is_some() {
+                    self.apple.requests.extend(stop);
+                } else if tail {
+                    *held = Some(request);
+                    continue;
+                }
+            }
+            self.apple.requests.push(request);
+        }
+    }
+
+    /// True while a streaming song fades, so [`Router::advance_stream_fade`] is due every [`FADE_STEP_MS`].
+    pub fn stream_fading(&self) -> bool {
+        self.stream_fade.moving()
+    }
+
     /// Pauses once when the sleep timer's time has come. Music that is already paused stays paused.
     fn pause_for_sleep(&mut self, outbound: &mut Vec<Outbound>) {
         let Some(at) = self.sleep_at else { return };
@@ -1248,14 +1432,7 @@ impl Router {
             return;
         }
         self.sleep_at = None;
-        if matches!(
-            self.session.snapshot(),
-            QueueSnapshot::Open {
-                current: Some(_),
-                playing: true,
-                ..
-            }
-        ) {
+        if self.session.wants_to_play() {
             outbound.extend(self.relay(Inbound::Command(Command::TogglePlay)));
         }
     }
@@ -1551,6 +1728,11 @@ impl Router {
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         self.soundcloud.note_input(&input);
+        if let Input::Player(report) = &input {
+            let current = matches!(report, PlayerReport::Ended { entry } if self.session.is_visible_current(*entry));
+            self.stream_fade
+                .report(report, current, self.session.continues());
+        }
         // Clearing the queue also clears what was saved, and what was still waiting to come back.
         if self.mode == HostMode::Local
             && let Input::Command(command @ Command::ClearQueue) = &input
@@ -1610,6 +1792,13 @@ impl Router {
     }
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
+        self.stream_fade.command(command);
+        let applied = self.route_engine_command(command);
+        self.hold_apple();
+        applied
+    }
+
+    fn route_engine_command(&mut self, command: &PlayerCommand) -> bool {
         // A web player's song is on its way: the chosen device may have come or gone since it was last looked at.
         if self.prefs.output_device.is_some()
             && let PlayerCommand::LoadWindow(window) = command
@@ -1674,6 +1863,23 @@ impl Router {
     }
 
     fn apply_base_command(&mut self, command: &PlayerCommand) -> bool {
+        if let PlayerCommand::LoadWindow(window) = command {
+            // Its song is the tail and plays on: the window that would stop it waits until the fade is over.
+            if window.current.is_none() && self.stream_fade.tail() == Some(Service::Pc) {
+                self.held.pc = Some(command.clone());
+                return true;
+            }
+            // As in `hold_apple`: the song before is stopped first, also when it is the one that comes back.
+            if let Some(stop) = self.held.pc.take().filter(|_| window.current.is_some())
+                && !self.tell_base_engine(&stop)
+            {
+                return false;
+            }
+        }
+        self.tell_base_engine(command)
+    }
+
+    fn tell_base_engine(&mut self, command: &PlayerCommand) -> bool {
         let result = self
             .active_engine()
             .expect("embedded engine")
@@ -1764,6 +1970,8 @@ fn run_pump<S>(
     PumpStop::Capped
 }
 
+#[cfg(test)]
+mod blend_tests;
 #[cfg(test)]
 mod sound_tests;
 

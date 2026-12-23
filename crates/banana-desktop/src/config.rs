@@ -120,13 +120,19 @@ pub fn is_new_window_allowed(_uri: &str) -> bool {
 /// The SoundCloud home page, the target of the bare logo link.
 pub const SOUNDCLOUD_HOME: &str = "https://soundcloud.com/";
 
+/// Banana's terms and privacy policy, linked in Settings.
+const BANANA_DOCUMENTS: [&str; 2] = [
+    "https://github.com/banana-music/banana/blob/main/TERMS.md",
+    "https://github.com/banana-music/banana/blob/main/PRIVACY.md",
+];
+
 /// A link the page may open in the user's browser (never in a Banana window):
 /// the SoundCloud home page, a public track or playlist page in the exact
 /// canonical form the host uses, the page of one Apple Music song, or of one
-/// Spotify song, artist or album, in the exact form the page builds. Everything
-/// else returns `None`.
+/// Spotify song, artist or album, in the exact form the page builds, and
+/// Banana's own terms and privacy policy. Everything else returns `None`.
 pub fn external_link(uri: &str) -> Option<&str> {
-    if uri == SOUNDCLOUD_HOME || is_service_page(uri) {
+    if uri == SOUNDCLOUD_HOME || BANANA_DOCUMENTS.contains(&uri) || is_service_page(uri) {
         return Some(uri);
     }
     if banana_addon::canonical_soundcloud_user(uri).as_deref() == Some(uri) {
@@ -209,9 +215,18 @@ pub fn instance_id(
     override_dir: Option<&std::ffi::OsStr>,
     allow_override: bool,
 ) -> Cow<'static, str> {
+    match test_suffix(override_dir, allow_override) {
+        "" => Cow::Borrowed(app_id),
+        suffix => Cow::Owned(format!("{app_id}{suffix}")),
+    }
+}
+
+/// What a test run with its own data folder adds to the names Windows keeps once per user: the instance lock, an
+/// add-on's sandbox and the saved SoundCloud sign-in. Empty for everyone else, whose names must never change.
+pub fn test_suffix(override_dir: Option<&std::ffi::OsStr>, allow_override: bool) -> &'static str {
     match override_dir.map(Path::new) {
-        Some(dir) if allow_override && dir.is_absolute() => Cow::Owned(format!("{app_id}.Test")),
-        _ => Cow::Borrowed(app_id),
+        Some(dir) if allow_override && dir.is_absolute() => ".Test",
+        _ => "",
     }
 }
 

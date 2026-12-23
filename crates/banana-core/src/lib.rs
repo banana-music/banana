@@ -15,4 +15,5 @@ pub mod shuffle;
 pub mod sound;
 pub mod soundcloud;
 pub mod track;
+pub mod ttml;
 pub mod undo;

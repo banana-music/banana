@@ -102,11 +102,31 @@ fn keep_the_later_choice(command: &mut Command) {
     }
 }
 
+/// What a crossfade asks of the SoundCloud player, next to the [`PlayerCommand`]s. Gains are thousandths of the listener's
+/// volume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoundCloudFade {
+    /// How long before the end of a song the player of the next one is loaded.
+    PrepareAhead(u32),
+    /// Loads the player of a song that follows one of another player, or drops the one that was loaded.
+    Prepare(Option<Permalink>),
+    /// The song plays on as the tail, and the next command is for another one.
+    Tail,
+    Gain(u16),
+    TailGain(u16),
+    TailEnd,
+}
+
 #[derive(Default)]
 pub(super) struct SoundCloud {
     pub(super) enabled: bool,
     pub(super) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,
+    /// The steps of a crossfade for the player, for before the commands and for after them.
+    pub(super) lead: Vec<SoundCloudFade>,
+    pub(super) fade: Vec<SoundCloudFade>,
+    /// The crossfade length the player knows.
+    pub(super) fade_ms: Option<u32>,
     /// The link waiting for the shell's lookup, where it goes, and the play count when it was asked for.
     request: Option<(Permalink, SoundCloudPlacement, u64)>,
     /// A playlist link waiting for the shell to list it (see [`playlist`]), with the same two.
@@ -248,6 +268,16 @@ impl Router {
 
     pub fn take_soundcloud_commands(&mut self) -> Vec<PlayerCommand> {
         std::mem::take(&mut self.soundcloud.commands)
+    }
+
+    /// The steps of a crossfade for before the commands of [`Self::take_soundcloud_commands`].
+    pub fn take_soundcloud_lead(&mut self) -> Vec<SoundCloudFade> {
+        std::mem::take(&mut self.soundcloud.lead)
+    }
+
+    /// The steps of a crossfade for after those commands.
+    pub fn take_soundcloud_fade(&mut self) -> Vec<SoundCloudFade> {
+        std::mem::take(&mut self.soundcloud.fade)
     }
 
     pub fn report_soundcloud(&mut self, report: PlayerReport) -> Vec<Outbound> {
@@ -1094,6 +1124,122 @@ mod handoff_tests {
             .iter()
             .map(|view| view.entry.track.title.as_str())
             .collect()
+    }
+
+    /// A SoundCloud song playing from a link, with online lyrics on. Its length is not known yet.
+    fn playing_a_link() -> (Router, EntryId) {
+        let mut router = Router::new(HostMode::Local);
+        router.enable_soundcloud();
+        router.prefs.online_lyrics = true;
+        queue_link(&mut router, SoundCloudPlacement::Now);
+        router.take_soundcloud_commands();
+        let entry = router.soundcloud.active.expect("the link plays");
+        router.report_soundcloud(PlayerReport::Started { entry });
+        router.tick(250);
+        (router, entry)
+    }
+
+    fn length(entry: EntryId) -> PlayerReport {
+        PlayerReport::Duration {
+            entry,
+            duration_ms: 120_400,
+        }
+    }
+
+    #[test]
+    fn a_song_is_looked_up_once_when_its_length_arrives_and_the_page_gets_the_answer() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, LyricsText};
+        for open in [true, false] {
+            let (mut router, entry) = playing_a_link();
+            if open {
+                // Lyrics are open already: nothing is said before the length is there, least of all that there are none.
+                assert!(router.relay(Inbound::RequestLyrics { entry }).is_empty());
+            }
+            assert!(router.take_online_lyrics_request().is_none());
+            router.report_soundcloud(length(entry));
+            router.tick(500);
+            let request = router.take_online_lyrics_request().expect("a lookup");
+            assert_eq!((request.entry, request.duration_secs), (entry, 120));
+            assert_eq!(request.names.title, "Widget track");
+            assert_eq!(router.online_lyrics_wanted(), [entry]);
+            // The player may say the length again.
+            router.report_soundcloud(length(entry));
+            router.tick(750);
+            assert!(router.take_online_lyrics_request().is_none());
+            let found = Lyrics {
+                source: LyricsSource::Lrclib,
+                text: LyricsText::Plain(vec!["A made up line".into()]),
+            };
+            let told = router.finish_online_lyrics(entry, Ok(Some(found)));
+            let answered = matches!(told.as_slice(), [Outbound::Lyrics { entry: to, lyrics: Some(_), .. }] if *to == entry);
+            assert_eq!(answered, open);
+            router.tick(1_000);
+            assert!(router.take_online_lyrics_request().is_none());
+        }
+    }
+
+    #[test]
+    fn a_length_asks_for_nothing_with_online_lyrics_off_or_after_a_skip() {
+        let (mut router, entry) = playing_a_link();
+        router.prefs.online_lyrics = false;
+        router.online_lyrics_switched();
+        router.report_soundcloud(length(entry));
+        router.tick(500);
+        assert!(router.take_online_lyrics_request().is_none());
+        assert!(matches!(
+            router.relay(Inbound::RequestLyrics { entry }).as_slice(),
+            [Outbound::Lyrics {
+                lyrics: None,
+                online: None,
+                ..
+            }]
+        ));
+
+        let (mut router, skipped) = playing_a_link();
+        queue_link(&mut router, SoundCloudPlacement::Now);
+        router.take_soundcloud_commands();
+        router.report_soundcloud(length(skipped));
+        router.tick(500);
+        assert!(router.take_online_lyrics_request().is_none());
+        assert!(!router.online_lyrics_wanted().contains(&skipped));
+    }
+
+    #[test]
+    fn a_song_of_a_playlist_link_is_looked_up_without_the_playlists_name() {
+        let mut router = Router::new(HostMode::Local);
+        router.enable_soundcloud();
+        router.prefs.online_lyrics = true;
+        let song = |name: &str| banana_core::session::SoundCloudSong {
+            track: TrackMeta {
+                identity: TrackIdentity::SoundCloud(
+                    Permalink::parse(&format!("https://soundcloud.com/artist/{name}")).unwrap(),
+                ),
+                library_id: None,
+                title: name.to_owned().into(),
+                artist: "Artist".to_owned().into(),
+                album: Some("My playlist".to_owned().into()),
+                duration_ms: None,
+            },
+            thumbnail_url: None,
+        };
+        router.queue_resolved_link(Command::QueueSoundCloudPlaylist {
+            title: Some("My playlist".to_owned().into()),
+            songs: vec![song("first"), song("second")],
+            placement: SoundCloudPlacement::Now,
+        });
+        router.take_soundcloud_commands();
+        let entry = router.soundcloud.active.expect("the first song plays");
+        router.report_soundcloud(PlayerReport::Started { entry });
+        router.tick(250);
+        assert!(router.take_online_lyrics_request().is_none());
+        router.report_soundcloud(length(entry));
+        router.tick(500);
+        let request = router.take_online_lyrics_request().expect("a lookup");
+        assert_eq!((request.entry, request.names.album), (entry, None));
+        // The second song has no length yet, so it waits for its turn.
+        router.finish_online_lyrics(entry, Ok(None));
+        router.tick(750);
+        assert!(router.take_online_lyrics_request().is_none());
     }
 
     #[test]

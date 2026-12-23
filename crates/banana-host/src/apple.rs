@@ -82,6 +82,10 @@ pub enum AppleRequest {
     /// For the Apple engine. A `LoadWindow` carries only Apple slots: `current` when it is an Apple item, and the Apple
     /// items among `next` (other slots are `None`).
     Player(PlayerCommand),
+    /// How much of the listener's volume the Apple player gets, in thousandths. Less than all of it only during a fade.
+    Gain(u16),
+    /// The Apple song that follows the playing Apple song by itself, for the player to load early. `None` takes it back.
+    PrepareNext(Option<(EntryId, CatalogId)>),
     /// The output device the Apple player should use.
     Output(banana_playback::WebOutput),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
@@ -140,6 +144,13 @@ pub enum AppleRequest {
         request: u32,
         path: String,
     },
+    /// Read the lyrics of a queue entry's song. Replaces the request before it. The answer is one `Lyrics` event.
+    Lyrics {
+        entry: EntryId,
+        song: CatalogId,
+    },
+    /// Nobody waits for the lyrics any more: a question that is not sent yet stays unsent.
+    CancelLyrics,
     /// The Apple songs of the queue, the playing one first. Replaces the list before it. The answers carry `account`.
     QueueArt {
         account: u32,
@@ -257,6 +268,11 @@ pub enum AppleEvent {
     HiResArtFailed {
         request: u32,
     },
+    /// The answer to a `Lyrics` request. None when Apple has none or could not be asked.
+    Lyrics {
+        entry: EntryId,
+        lyrics: Option<banana_core::lyrics::LyricsText>,
+    },
     /// The covers of the queue entries of the last `QueueArt` request.
     QueueArt {
         account: u32,
@@ -356,6 +372,8 @@ pub(super) struct Apple {
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
     handed: HashSet<EntryId>,
     pub(super) requests: Vec<AppleRequest>,
+    /// The worker was asked for a song's lyrics and has not answered.
+    pub(super) lyrics_asked: bool,
     /// The equalizer curve the Apple engine has.
     equalizer: Steps,
     /// The queue's covers: what the worker and the page were told.
@@ -540,6 +558,7 @@ impl Router {
 
     /// Work for the Apple worker since the last call, in order.
     pub fn take_apple_requests(&mut self) -> Vec<AppleRequest> {
+        self.withdraw_apple_lyrics();
         std::mem::take(&mut self.apple.requests)
     }
 
@@ -601,6 +620,11 @@ impl Router {
 }
 
 impl Apple {
+    /// The route is on and the listener is signed in to Apple Music.
+    pub(super) fn connected(&self) -> bool {
+        self.enabled && matches!(self.state, Some((AppleState::Connected, _)))
+    }
+
     /// The SoundCloud route owns this window and keeps it from the base engine. The Apple engine still gets the Apple
     /// items coming up, with nothing current, so they are checked before they are promoted.
     pub(super) fn lookahead_only(&mut self, window: &PlayerWindow) {

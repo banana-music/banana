@@ -115,6 +115,7 @@ pub enum OpName {
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
+    ProviderRelated,
     ProviderLibrary,
     SetAddonEnabled,
     InstallAddon,
@@ -122,6 +123,9 @@ pub enum OpName {
     AddonAccount,
     OpenAddonSignIn,
     CheckAddonUpdates,
+    CheckForUpdate,
+    DismissUpdate,
+    OpenReleasePage,
     // Player
     PlayerReport,
     Authorized,
@@ -346,6 +350,11 @@ pub enum Inbound {
         list: LibraryList,
         cursor: Option<String>,
     },
+    /// Songs similar to one track, for an add-on whose hello listed `related`. Answered by `providerRelated`.
+    ProviderRelated {
+        source: String,
+        target: String,
+    },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
         id: String,
@@ -370,6 +379,12 @@ pub enum Inbound {
     },
     /// Debug builds only: look for newer releases of the installed official add-ons now.
     CheckAddonUpdates,
+    /// Ask now whether a newer Banana is released.
+    CheckForUpdate,
+    /// Put the notice about the newer version away for good.
+    DismissUpdate,
+    /// Open the release page of the newer version. The page sends no address: the host builds it.
+    OpenReleasePage,
 }
 
 impl fmt::Debug for Inbound {
@@ -517,6 +532,11 @@ impl fmt::Debug for Inbound {
                 .field("list", list)
                 .field("has_cursor", &cursor.is_some())
                 .finish(),
+            Self::ProviderRelated { source, target } => f
+                .debug_struct("ProviderRelated")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .finish(),
             Self::SetAddonEnabled { id, enabled } => f
                 .debug_struct("SetAddonEnabled")
                 .field("id", id)
@@ -535,6 +555,9 @@ impl fmt::Debug for Inbound {
                 f.debug_struct("OpenAddonSignIn").field("id", id).finish()
             }
             Self::CheckAddonUpdates => f.write_str("CheckAddonUpdates"),
+            Self::CheckForUpdate => f.write_str("CheckForUpdate"),
+            Self::DismissUpdate => f.write_str("DismissUpdate"),
+            Self::OpenReleasePage => f.write_str("OpenReleasePage"),
         }
     }
 }
@@ -612,6 +635,19 @@ pub enum AuthFailure {
     NetworkError,
     OriginMismatch,
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateState {
+    /// Not asked in this run.
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Available,
+    NoRelease,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -741,6 +777,15 @@ pub enum Outbound {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
     },
+    /// What is known about a newer Banana. Sent after `requestSettings` and whenever it changes, and only by a host that
+    /// can ask.
+    UpdateStatus {
+        state: UpdateState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        /// The listener already put the notice for `version` away.
+        dismissed: bool,
+    },
     /// Local songs whose lyrics hold what `lyricsSearch` asked for. `done` is false while lyrics are still being read;
     /// another answer then follows.
     LyricsMatches {
@@ -862,6 +907,15 @@ pub enum Outbound {
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
+    },
+    /// The answer to `providerRelated`: songs similar to the one asked about, which may be none. `failed` is true when
+    /// they could not be asked for. Their pictures follow in a `providerBrowseArt` with the same `query_id`, where
+    /// `index` 1 is the first of `tracks`.
+    ProviderRelated {
+        source: String,
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
     },
     Player(banana_core::player::PlayerCommand),
     Error {
@@ -2051,6 +2105,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
+                | ProviderRelated
                 | ProviderLibrary
                 | SetAddonEnabled
                 | InstallAddon
@@ -2058,6 +2113,9 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddonAccount
                 | OpenAddonSignIn
                 | CheckAddonUpdates
+                | CheckForUpdate
+                | DismissUpdate
+                | OpenReleasePage
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -2490,6 +2548,16 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 cursor,
             }
         }
+        ProviderRelated => {
+            let ProviderBrowsePayload { source, target } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderRelated {
+                source,
+                target: target.trim().to_owned(),
+            }
+        }
         SetAddonEnabled => {
             let AddonEnabledPayload { id, enabled } = parse(payload)?;
             if !banana_addon::is_addon_id(&id) {
@@ -2536,6 +2604,18 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::CheckAddonUpdates
+        }
+        CheckForUpdate | DismissUpdate | OpenReleasePage => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            match op {
+                CheckForUpdate => Inbound::CheckForUpdate,
+                DismissUpdate => Inbound::DismissUpdate,
+                _ => Inbound::OpenReleasePage,
+            }
         }
         AppleSignOut | AppleRetry => {
             match payload {

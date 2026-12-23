@@ -389,6 +389,71 @@ fn seek_flushes_audio_pause_holds_and_play_resumes() {
     );
 }
 
+/// The last song of a queue is loaded again at its end, and the seek bar goes there too.
+#[test]
+fn a_song_at_its_end_is_over_and_not_broken() {
+    let good = shared_fixtures().join("good");
+    for name in [
+        "tone.flac",
+        "tone.wav",
+        "tone.mp3",
+        "tone_aac.m4a",
+        "tone_alac.m4a",
+        "tone.ogg",
+        "tone.opus",
+    ] {
+        for position_ms in [1_000, 1_044, 5_000] {
+            let mut decoder = decode::Decoder::open(&good.join(name)).unwrap();
+            assert_eq!(decoder.seek(position_ms), Ok(()), "{name} {position_ms}");
+        }
+
+        let mut harness = Harness::new([(1, good.join(name)), (2, good.join("tone.wav"))]);
+        harness.load(1, slot(1), [Some(slot(2)), None], true);
+        harness.primed();
+        harness.advance(100);
+        harness.send(PlayerCommand::Seek { position_ms: 1_000 });
+        // The worker takes the seek when it gets to it, so the clock runs until the next song is heard.
+        let next = PlayerReport::Started {
+            entry: slot(2).entry,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !harness.reports.contains(&next) {
+            assert!(Instant::now() < deadline, "{name}: {:?}", harness.reports);
+            harness.advance(10);
+            harness.reports.extend(harness.engine.drain_reports());
+        }
+        assert!(
+            harness.reports.contains(&PlayerReport::Ended {
+                entry: slot(1).entry,
+            }),
+            "{name}: {:?}",
+            harness.reports
+        );
+
+        harness.send(PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(2),
+            current: Some(slot(1)),
+            next: [None, None],
+            playing: false,
+            position_ms: 1_000,
+        }));
+        harness.until(|reports| {
+            reports.contains(&PlayerReport::Accepted {
+                rev: WindowRev(2),
+                entry: slot(1).entry,
+            })
+        });
+        assert!(
+            !harness.reports.iter().any(|report| matches!(
+                report,
+                PlayerReport::Failed { .. } | PlayerReport::Rejected { .. }
+            )),
+            "{name}: {:?}",
+            harness.reports
+        );
+    }
+}
+
 #[test]
 fn gapless_handoff_and_resampler_duration_follow_output_frames() {
     let files = Fixtures::new();
@@ -529,6 +594,36 @@ fn cubic_volume_ramps_for_ten_milliseconds() {
     assert!((ramp[479] - 0.0625).abs() < 0.001);
     assert!((capture.0[1919] - 0.0625).abs() < 0.001);
     assert_eq!(worker::volume(100, true), 0.0);
+}
+
+#[test]
+fn a_blend_takes_its_share_of_the_volume_in_long_ramps_and_gives_all_of_it_back() {
+    let files = Fixtures::new();
+    let path = files.write("blend.wav", &wav(RATE, RATE, |_| 16384));
+    let mut harness = Harness::new([(1, path)]);
+    // Silent before the song comes, as for one that a blend moves on to.
+    harness.engine.set_gain(0);
+    harness.load(1, slot(1), [None, None], true);
+    harness.primed();
+    harness.advance(20);
+    harness.engine.set_gain(500);
+    harness.advance(60);
+    // The listener's own volume counts at the same time, and with its own short ramp.
+    harness.send(PlayerCommand::SetVolume {
+        percent: 50,
+        muted: false,
+    });
+    wait(|| harness.engine.controls.gain.load(Ordering::Acquire) == 0.125_f32.to_bits());
+    harness.advance(20);
+    harness.engine.set_gain(1_000);
+    harness.advance(60);
+    let capture = harness.clock.capture.lock().unwrap();
+    let at = |ms: usize| capture.0[ms * RATE as usize / 1_000];
+    assert_eq!(at(19), 0.0);
+    assert!((at(45) - 0.125).abs() < 0.02, "half of the way: {}", at(45));
+    assert!((at(79) - 0.25).abs() < 0.001);
+    assert!((at(99) - 0.03125).abs() < 0.001);
+    assert!((at(159) - 0.0625).abs() < 0.001);
 }
 
 #[test]

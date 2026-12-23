@@ -29,10 +29,12 @@ pub enum LyricsSource {
     Tags,
     /// LRCLIB, when the listener turned online lyrics on.
     Lrclib,
+    /// Apple Music, for one of its songs that LRCLIB has nothing for.
+    AppleMusic,
 }
 
 /// One line with the time it starts. An empty line is an instrumental gap.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricLine {
     pub at_ms: u32,
@@ -276,7 +278,7 @@ pub fn synced(lines: impl IntoIterator<Item = (u32, String)>) -> Option<LyricsTe
 }
 
 /// Plain lyrics: no blank lines at either end and never two in a row.
-fn plain_lines(lines: Vec<String>) -> Option<LyricsText> {
+pub(crate) fn plain_lines(lines: Vec<String>) -> Option<LyricsText> {
     let mut kept: Vec<String> = Vec::new();
     for line in lines {
         if !line.is_empty() || kept.last().is_some_and(|last| !last.is_empty()) {

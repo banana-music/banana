@@ -4,7 +4,7 @@ import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
-import {APPLE_EQ_RISK, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -12,6 +12,7 @@ import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
 import {activeTheme, themeNote, themeOptions} from '../themes.js';
+import {UPDATE, updateLine} from '../updates.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
@@ -36,8 +37,8 @@ export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {v
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
 /* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. The equalizer is
    locked while a streaming song is current that it does not reach: SoundCloud, an add-on with its own player, and Apple Music
-   when the listener said no to it. Normalization and crossfade count
-   for the next song from the PC, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
+   when the listener said no to it. Normalization counts for
+   the next song from the PC and crossfade for every change of songs, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
    a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
 const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
@@ -54,8 +55,14 @@ export function soundLockOf(k) {
  if (k === 'crossfade' || k === 'crossfadeSec') return crossfadeLock(k, lock);
  return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
 }
-/* The note a row adds while a streaming song plays, for a choice that counts from the next song from the PC. */
-const nextSongNote = k => NEXT_SONG_KEYS.includes(k) && (soundOf()?.lock || streamingNow()) && (k === 'gapless' || !lockOf(k)) ? NEXT_SONG_NOTE : '';
+/* The note a row adds while a streaming song plays, for a choice that counts from the next song from the PC. Crossfade says
+   for itself which songs it is for, and only an add-on's own player leaves it out. */
+function nextSongNote(k) {
+ const streaming = soundOf()?.lock || streamingNow();
+ if (!NEXT_SONG_KEYS.includes(k) || !streaming || (k !== 'gapless' && lockOf(k))) return '';
+ if (k === 'crossfade') return streaming === 'addon' ? CROSSFADE_ADDON_NOTE : '';
+ return k === 'crossfadeSec' ? '' : NEXT_SONG_NOTE;
+}
 /* Crossfade says its own reason. The length row is not locked while the switch is off; it is just not needed yet. */
 function crossfadeLock(k, lock) {
  const note = lock.reason === 'older' ? LATER_NOTE : CROSSFADE_NOTES[lock.reason] || '';
@@ -102,7 +109,7 @@ export const lockOf = k => {
  if (H.settings) {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
   // The host lists a key it cannot change on this PC; an older host does not send the startup state at all.
-  const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || (k === 'openAtStartup' && typeof H.settings.openAtStartup !== 'boolean');
+  const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || ((k === 'openAtStartup' || k === 'autoUpdate') && typeof H.settings[k] !== 'boolean');
   return cannot ? {value: false, note: UNAVAILABLE_NOTE} : null;
  }
  return {value: LOCKED[k], note: LOCK_NOTE};
@@ -184,9 +191,20 @@ function playFromHtml() {
  }).join('');
  return '<section class="sgroup" aria-labelledby="lbl-playFrom"><div class="scard playfrom"><div class="pfhead"><div class="lt" id="lbl-playFrom">Play songs from</div><div class="ld" id="dsc-playFrom">' + esc(PLAY_FROM_NOTE) + '</div></div><div role="radiogroup" class="pflist" aria-labelledby="lbl-playFrom" aria-describedby="dsc-playFrom">' + rows + '</div></div></section>';
 }
+// The host opens exactly these two pages of the repository (external_link in config.rs).
+const docLink = (file, name) => '<a class="btn ghost" href="https://github.com/banana-music/banana/blob/main/' + file + '" target="_blank" rel="noopener noreferrer">' + name + '</a>';
 function appVersionLabel() {
  const version = document.documentElement.getAttribute?.('data-app-version');
  return version ? 'Banana ' + version : 'Browser preview';
+}
+
+// The version, what the last check found, and the buttons for it where the host can ask.
+function versionRow() {
+ const asks = hasOp('checkForUpdate') && typeof H.settings?.autoUpdate === 'boolean' && !H.settings.locked?.includes('autoUpdate');
+ const open = asks && UPDATE.state === 'available' ? '<button class="btn ghost" data-act="openReleasePage">Open release page</button>' : '';
+ const check = asks ? '<button class="btn ghost" data-act="checkForUpdate"' + (UPDATE.state === 'checking' ? ' disabled' : '') + '>Check now</button>' : '';
+ const line = asks ? '<span role="status">' + esc(updateLine()) + '</span>' : '';
+ return row('version', 'Version', line, '<div class="verctl"><span class="val">' + esc(appVersionLabel()) + '</span>' + open + check + '</div>');
 }
 
 const NORMALIZATION_NOTE = 'Evens out loudness between songs. Track matches every song; Album keeps each album\'s dynamics.';
@@ -212,13 +230,13 @@ export function sectionHtml(id) {
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks.'),
    sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
-   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next' + (nextSongNote('crossfade') ? '.' : ', for songs from your folders.')),
+   sw('crossfade', 'Crossfade', crossfadeText(appleOn())),
    crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
   ]) + group('Lyrics', [
-   sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).')
+   sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).' + (appleOn() ? ' While you\'re signed in to Apple Music, Apple is asked about its songs that LRCLIB has no lyrics for.' : ''))
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', outputNote(), outputDevices()),
@@ -239,7 +257,7 @@ export function sectionHtml(id) {
    const demo = hs ? hs.mode === 'demo' : !(Lib.data && Lib.data.demo === false);
    const canRemove = !!hs && hasOp('removeFolder');
    const folders = hs ? hs.folders.map(path => ({path, gone: !!hs.missing?.includes(path)})) : st.folders;
-   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis.';
+   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus.';
    const addBtn = hs && hasOp('addFolder') ? '<button class="btn ghost" data-act="addFolder"' + (scanning ? ' disabled' : '') + '>Add folder</button>' : '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>';
    const rescanBtn = hs && hasOp('rescan') ? '<button class="btn ghost" data-act="rescan"' + (scanning ? ' disabled' : '') + '>Rescan now</button>' : '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>';
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.gone ? '<div class="ld">Not found. Its songs stay in your library until it is back.</div>' : f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
@@ -274,9 +292,10 @@ export function sectionHtml(id) {
    sw('openAtStartup', 'Open Banana when Windows starts', 'Launch when you sign in to Windows.'),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.')
   ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', ''),
-   row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),
-   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
+   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub for a newer version when Banana starts. Nothing is downloaded or installed.'),
+   versionRow(),
+   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
+   row('legal', 'Terms and privacy', 'Both open on GitHub, in your browser.', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
   ]);
  }
  return '';

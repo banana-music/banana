@@ -27,6 +27,7 @@ const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
 const { LINE_ORDERS, cleanDiscordPreview, discordPreviewState, lineOrderMenu, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
 const { closeMenu } = await import('../../ui/js/ui/menu.js');
+const { crossfadeText } = await import('../../ui/js/logic/sound.js');
 const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
@@ -475,7 +476,7 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.equal(controls(html, 'bitDepth').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(controls(html, 'resampler').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(valueOf('crossfadeSec'), 6);
-  assert.ok(html.includes('Fades the end of one song into the next, for songs from your folders. ' + LATER_NOTE));
+  assert.ok(html.includes(crossfadeText(false) + ' ' + LATER_NOTE));
   // Gapless is real in the native engine, but AAC and untagged MP3 files keep their encoder gap: the note says so.
   assert.ok(html.includes('No silence between tracks. ' + GAPLESS_NOTE));
   assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);
@@ -499,6 +500,16 @@ test('settings that work stay adjustable', () => {
   root.getAttribute = key => key === 'data-app-version' ? '1.2.3' : null;
   try { assert.match(sectionHtml('system'), /<span class="val">Banana 1\.2\.3<\/span>/); }
   finally { root.getAttribute = previous; }
+});
+
+test('Settings and setup link the terms and the privacy policy, at pages the host opens', () => {
+  const links = [...sectionHtml('system').matchAll(/<a [^>]*href="([^"]+)" target="_blank"[^>]*>([^<]+)</g)].map(m => [m[2], m[1]]);
+  const page = 'https://github.com/banana-music/banana/blob/main/';
+  assert.deepEqual(links, [['Terms of Service', page + 'TERMS.md'], ['Privacy Policy', page + 'PRIVACY.md']]);
+  const host = readFileSync(new URL('../../crates/banana-desktop/src/config.rs', import.meta.url), 'utf8');
+  for (const [, url] of links) assert.ok(host.includes('"' + url + '"'), url);
+  const setup = readFileSync(new URL('../../tools/windows/banana.iss', import.meta.url), 'utf8');
+  assert.ok(setup.includes('#define Docs "' + page + '"') && setup.includes('{#Docs}TERMS.md') && setup.includes('{#Docs}PRIVACY.md'));
 });
 
 test('every settings section renders labelled, inline-style-free controls', () => {

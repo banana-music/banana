@@ -420,8 +420,8 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Bounded retry with backoff and jitter for 429 and transient failures (at most two retries). Anything else, or
-    /// the last failed attempt, answers every waiter with a closed error code.
+    /// Bounded retry with backoff and jitter for 429 and transient failures (at most two retries, one for a timeout or a
+    /// refusal of the account). Anything else, or the last failed attempt, answers every waiter with a closed error code.
     pub(super) fn browse_retry_or_fail(
         &mut self,
         mut job: BrowseJob,
@@ -450,12 +450,13 @@ impl<P: HelperPort> Worker<P> {
         let max_attempts = self.browse.policy.max_attempts.max(1);
         // A read that already used the helper's whole request time gets one more try, not two: two further timeouts
         // would outlast the page's own wait for the answer.
-        let max_attempts = if *error == CatalogError::Timeout {
+        // A refusal can be a passing one too, but asking on would only be refused again: one more try.
+        let max_attempts = if *error == CatalogError::Timeout || is_refusal(error) {
             max_attempts.min(2)
         } else {
             max_attempts
         };
-        if browse_retryable(error) && job.attempt < max_attempts {
+        if (browse_retryable(error) || is_refusal(error)) && job.attempt < max_attempts {
             job.attempt += 1;
             job.in_flight = false;
             job.pending = None;
@@ -571,6 +572,11 @@ pub(super) fn browse_retryable(error: &CatalogError) -> bool {
             | CatalogError::TooManyInFlight
             | CatalogError::Busy
     )
+}
+
+/// Apple refused the token or the sign-in. It can do so in passing, as right after a restart of the helper.
+pub(super) fn is_refusal(error: &CatalogError) -> bool {
+    matches!(error, CatalogError::Unauthorized | CatalogError::Forbidden)
 }
 
 /// Maps a catalog failure to the closed code set the page sees. No raw helper text leaves the worker.

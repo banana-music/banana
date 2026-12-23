@@ -89,9 +89,19 @@ test("SoundCloud load delegates only to the official widget with autoplay off", 
   assert.equal(url.origin + url.pathname, "https://w.soundcloud.com/player/");
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     url: permalink, auto_play: "false", show_artwork: "false",
-    show_user: "false", single_active: "true",
+    show_user: "false", single_active: "false",
   });
   assert.equal(widget.frame.allow, "autoplay; encrypted-media; speaker-selection");
+});
+
+test("SoundCloud gets a fade in steps finer than one percent", () => {
+  const host = page();
+  host.send({ type: "load", loadId: 1, permalink, volume: 5 });
+  const [widget] = host.widgets;
+  widget.emit("READY");
+  host.send({ type: "volume", permille: 123 });
+  host.send({ type: "volume", permille: 350 });
+  assert.deepEqual(widget.calls, [["volume", 0.5], ["volume", 12.3], ["volume", 35]]);
 });
 
 test("SoundCloud applies muted volume before queued seek and latest transport", () => {
@@ -102,7 +112,7 @@ test("SoundCloud applies muted volume before queued seek and latest transport", 
   host.send({ type: "seek", positionMs: 10 });
   host.send({ type: "seek", positionMs: 20 });
   host.send({ type: "pause" });
-  host.send({ type: "volume", percent: 0 });
+  host.send({ type: "volume", permille: 0 });
   const [widget] = host.widgets;
   assert.deepEqual(widget.calls, []);
   widget.emit("READY");
@@ -184,11 +194,30 @@ test("SoundCloud removes old frames and suppresses stale callbacks", () => {
   assert.equal(host.widgets[1].frame.removed, true);
 });
 
+test("SoundCloud stays paused when the pause came before the sound had started", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "load", loadId: 1, permalink, volume: 30 });
+  const [widget] = host.widgets;
+  widget.emit("READY");
+  host.send({ type: "play" });
+  host.send({ type: "pause" });
+  const said = host.messages.length;
+  // The widget lost that pause and starts anyway.
+  widget.emit("PLAY");
+  assert.deepEqual(widget.calls.slice(1), [["play"], ["pause"], ["pause"]]);
+  assert.equal(host.messages.length, said, "the app is not told that it plays");
+  host.send({ type: "play" });
+  widget.emit("PLAY");
+  assert.deepEqual(widget.calls.slice(-1), [["play"]]);
+  assert.equal(host.messages[said].type, "play");
+});
+
 test("SoundCloud loads the next song's player ahead in silence and plays that song in it", () => {
   const host = page();
   host.ready();
   const next = "https://soundcloud.com/artist/next";
-  const load = (loadId, permalink) => host.send({ type: "load", loadId, permalink, volume: 30 });
+  const load = (loadId, permalink) => host.send({ type: "load", loadId, permalink, volume: 300 });
   load(1, "https://soundcloud.com/artist/first");
   host.widgets[0].emit("READY");
   host.send({ type: "prepare", permalink: next });
@@ -506,6 +535,76 @@ test("SoundCloud sends even the widest allowed playlist listing whole, under the
   small.widgets[0].emit("READY");
   assert.equal(small.messages.at(-1).members.length, 2);
 });
+test("SoundCloud plays the end of a song on behind the next one, in silence for the app, until it is ended", () => {
+  const host = page();
+  const next = "https://soundcloud.com/artist/next";
+  host.send({ type: "load", loadId: 1, permalink: "https://soundcloud.com/artist/one", volume: 800 });
+  const [first] = host.widgets;
+  first.emit("READY");
+  host.send({ type: "play" });
+  first.emit("PLAY");
+  host.send({ type: "prepare", permalink: next });
+  const second = host.widgets[1];
+  second.emit("READY");
+  host.send({ type: "tail" });
+  host.send({ type: "load", loadId: 2, permalink: next, volume: 0 });
+  host.send({ type: "play" });
+  assert.equal(first.frame.removed, undefined);
+  assert.ok(!first.calls.some(([name]) => name === "pause"));
+  assert.equal(new URL(first.frame.src).searchParams.get("single_active"), "false");
+  assert.deepEqual(second.calls, [["volume", 0], ["play"]]);
+  const before = host.messages.length;
+  first.emit("PLAY_PROGRESS", { currentPosition: 190_000 });
+  first.emit("PAUSE");
+  assert.equal(host.messages.length, before);
+  // Each player has its own level.
+  host.send({ type: "tailVolume", permille: 400 });
+  host.send({ type: "volume", permille: 300 });
+  assert.deepEqual(first.calls.at(-1), ["volume", 40]);
+  assert.deepEqual(second.calls.at(-1), ["volume", 30]);
+  host.send({ type: "tailEnd" });
+  assert.equal(first.frame.removed, true);
+  assert.equal(second.frame.removed, undefined);
+  host.send({ type: "tailVolume", permille: 400 });
+  host.send({ type: "tailEnd" });
+});
+
+test("SoundCloud never leaves the song before playing: its end, an error, another tail or a time limit removes it", () => {
+  const start = () => {
+    const host = page();
+    host.send({ type: "load", loadId: 1, permalink: "https://soundcloud.com/artist/one", volume: 800 });
+    host.widgets[0].emit("READY");
+    host.send({ type: "tail" });
+    host.send({ type: "load", loadId: 2, permalink: "https://soundcloud.com/artist/two", volume: 0 });
+    host.widgets[1].emit("READY");
+    return host;
+  };
+  const ends = [
+    host => host.widgets[0].emit("FINISH", { currentPosition: 207_561 }),
+    host => host.widgets[0].emit("ERROR"),
+    host => host.send({ type: "tail" }),
+    host => host.advance(20_000),
+  ];
+  for (const end of ends) {
+    const host = start();
+    const before = host.messages.length;
+    assert.equal(host.widgets[0].frame.removed, undefined);
+    end(host);
+    assert.equal(host.widgets[0].frame.removed, true);
+    assert.equal(host.widgets[1].frame.removed, undefined);
+    assert.equal(host.messages.length, before, "the app is told nothing");
+  }
+  // A song on this PC comes next: the player is emptied, and the tail still plays out.
+  const host = page();
+  host.send({ type: "load", loadId: 1, permalink, volume: 800 });
+  host.widgets[0].emit("READY");
+  host.send({ type: "tail" });
+  host.send({ type: "clear" });
+  assert.equal(host.widgets[0].frame.removed, undefined);
+  host.send({ type: "tailEnd" });
+  assert.equal(host.widgets[0].frame.removed, true);
+});
+
 test("SoundCloud hands the chosen output to the song frame only, and passes its answer on", () => {
   const host = page();
   host.ready();
@@ -523,4 +622,26 @@ test("SoundCloud hands the chosen output to the song frame only, and passes its 
   host.fromFrame(widget.frame, { banana: "outputStatus", seq: 2, ok: false });
   host.fromFrame(widget.frame, { banana: "outputStatus", seq: 3, ok: false });
   assert.deepEqual(host.messages.filter(m => m.type === "output"), [{ type: "output", seq: 3, ok: false }]);
+});
+
+test("SoundCloud moves both songs of a blend to a newly chosen output, and the current one answers for it", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "load", loadId: 1, permalink: "https://soundcloud.com/artist/one", volume: 800 });
+  const [first] = host.widgets;
+  first.emit("READY");
+  host.send({ type: "prepare", permalink: "https://soundcloud.com/artist/two" });
+  const second = host.widgets[1];
+  host.send({ type: "output", seq: 4, device: { name: "Speakers", nth: 0, of: 1 } });
+  assert.equal(first.frame.posted.length, 1);
+  assert.equal(second.frame.posted.length, 0, "the one that waits is told when its song comes");
+  host.send({ type: "tail" });
+  host.send({ type: "load", loadId: 2, permalink: "https://soundcloud.com/artist/two", volume: 0 });
+  assert.equal(second.frame.posted.length, 1);
+  host.send({ type: "output", seq: 5, device: { name: "Headphones", nth: 0, of: 1 } });
+  for (const widget of [first, second]) assert.equal(widget.frame.posted.at(-1)[0].target.seq, 5);
+  host.fromFrame(first.frame, { banana: "outputStatus", seq: 5, ok: false });
+  assert.equal(host.messages.filter(m => m.type === "output").length, 0);
+  host.fromFrame(second.frame, { banana: "outputStatus", seq: 5, ok: true });
+  assert.deepEqual(host.messages.filter(m => m.type === "output"), [{ type: "output", seq: 5, ok: true }]);
 });

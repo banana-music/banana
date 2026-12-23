@@ -74,6 +74,14 @@ pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const RESTART_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(15)];
 /// An add-on that ran this long since its last restart gets all its tries back.
 pub const RESTART_FORGET: Duration = Duration::from_secs(10 * 60);
+/// The pauses before the kept session is tried again after the service could not be reached or did not answer. After
+/// the last one it waits for the next run.
+pub const RESTORE_PAUSES: [Duration; 4] = [
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+];
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
@@ -353,6 +361,8 @@ enum Request {
     Collection(u32),
     /// A page of an artist's tracks, with the page's query id.
     ArtistTracks(u32),
+    /// The songs similar to one track, with the page's query id.
+    Related(u32),
     /// A page of the signed-in account's library, with the page's query id. The answer counts only while `epoch` is still the
     /// account's, so nothing of an account that was signed out reaches the page.
     Library {
@@ -380,6 +390,10 @@ struct Account {
     token: Option<AccountToken>,
     /// Set once the kept session was offered in this run, so a failing one is not sent again and again.
     restored: bool,
+    /// When to ask for the status again, which offers the kept session once more.
+    retry_at: Option<Instant>,
+    /// How many of [`RESTORE_PAUSES`] were used in this run.
+    retries: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -432,6 +446,7 @@ impl Account {
         self.view.needs = needs.map(|AccountNeed::Premium| "premium");
         if signed_in {
             self.end_wait();
+            self.retry_at = None;
             self.view.state = AccountState::SignedIn;
             self.view.display = display
                 .map(PlainText::sanitize)
@@ -476,6 +491,14 @@ impl Account {
         }
     }
 
+    /// The kept session could not be checked for want of an answer: plan another try, while any are left.
+    fn plan_restore(&mut self, now: Instant) {
+        if let Some(&pause) = RESTORE_PAUSES.get(self.retries) {
+            self.retries += 1;
+            self.retry_at = Some(now + pause);
+        }
+    }
+
     /// An `error` answer to `action`, or no answer in time.
     fn failed(&mut self, action: AccountAction) {
         match action {
@@ -508,6 +531,7 @@ impl Running {
                         | Request::Artist(_)
                         | Request::Collection(_)
                         | Request::ArtistTracks(_)
+                        | Request::Related(_)
                 )
             })
             .count()
@@ -627,6 +651,7 @@ impl Running {
             | Request::Artist(_)
             | Request::Collection(_)
             | Request::ArtistTracks(_)
+            | Request::Related(_)
             | Request::Library { .. } => false,
         })
     }
@@ -698,6 +723,15 @@ fn failed_artist(source: &str, query_id: u32, problem: Option<BrowseProblem>) ->
         collections: Vec::new(),
         failed: true,
         problem,
+    }
+}
+
+fn failed_related(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderRelated {
+        source: source.to_owned(),
+        query_id,
+        tracks: Vec::new(),
+        failed: true,
     }
 }
 
@@ -929,6 +963,7 @@ impl Addons {
                 | AddonRequest::Artist { .. }
                 | AddonRequest::Collection { .. }
                 | AddonRequest::ArtistTracks { .. }
+                | AddonRequest::Related { .. }
                 | AddonRequest::Library { .. }
         ) {
             self.up_to_date.clear();
@@ -966,6 +1001,11 @@ impl Addons {
                 list,
                 cursor,
             } => self.library(query_id, &source, list, cursor, now),
+            AddonRequest::Related {
+                query_id,
+                source,
+                target,
+            } => self.related(query_id, &source, target, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
@@ -1198,6 +1238,10 @@ impl Addons {
             AccountAction::SignOut
         };
         if let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) {
+            // What the user chose replaces a planned try of the kept session.
+            if let Some(account) = &mut running.account {
+                account.retry_at = None;
+            }
             if action == AccountAction::SignOut
                 && let Some(account) = running.account.as_mut().filter(|a| a.wait.is_some())
             {
@@ -1433,6 +1477,7 @@ impl Addons {
             };
             if running.hello_by.is_some_and(|by| now >= by) {
                 out.extend(self.stop_failed(&id, DID_NOT_START, now));
+                self.plan_restart(&id, now);
                 continue;
             }
             if running.process.exited() {
@@ -1473,6 +1518,9 @@ impl Addons {
                     Request::ArtistTracks(query_id) => {
                         out.push(failed_artist_tracks(&running.source, query_id));
                     }
+                    Request::Related(query_id) => {
+                        out.push(failed_related(&running.source, query_id));
+                    }
                     Request::Library { query_id, list, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_library(&running.source, query_id, list, why));
@@ -1482,7 +1530,9 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.failed(action);
-                            flag_kept_session(&mut self.sessions, account, action);
+                            if flag_kept_session(&mut self.sessions, account, action) {
+                                account.plan_restore(now);
+                            }
                         }
                     }
                     Request::Token { epoch, restore } => {
@@ -1490,6 +1540,9 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.token_failed(restore);
+                            if restore {
+                                account.plan_restore(now);
+                            }
                             let problem = account.view.problem;
                             // The add-on may still finish the check and keep the session. Settings says signed out, so
                             // the add-on is told to drop it.
@@ -1523,6 +1576,17 @@ impl Addons {
                         next_poll: now + SIGN_IN_POLL,
                         ..wait
                     });
+                    running.ask_account(AccountAction::Status, now);
+                }
+            }
+            let asking = running.asking_account();
+            if let Some(account) = &mut running.account
+                && !asking
+                && account.retry_at.is_some_and(|at| now >= at)
+            {
+                account.retry_at = None;
+                if account.view.state == AccountState::SignedOut && account.wait.is_none() {
+                    account.restored = false;
                     running.ask_account(AccountAction::Status, now);
                 }
             }
@@ -2144,7 +2208,9 @@ impl Addons {
             capabilities: Vec::new(),
             writer,
             process,
-            hello_by: Some(now + HELLO_TIMEOUT),
+            // Counted from here, after the process exists: checking its files and making its sandbox can take long on
+            // a busy PC, and none of that is the add-on's time.
+            hello_by: Some(Instant::now().max(now) + HELLO_TIMEOUT),
             next_id: 1,
             pending: BTreeMap::new(),
             late: BTreeSet::new(),
@@ -2165,19 +2231,25 @@ impl Addons {
             .and_then(|slot| slot.running.as_ref())
             .is_some_and(Running::ready);
         let out = self.stop_failed(id, problem, now);
-        if let Some(slot) = self.slots.get_mut(id) {
-            if slot
-                .restarted
-                .is_some_and(|at| now.saturating_duration_since(at) >= RESTART_FORGET)
-            {
-                slot.restarts = 0;
-            }
-            // One that never answered `hello` is only tried again when it is itself a restart.
-            if was_ready || slot.restarts > 0 {
-                slot.restart_at = RESTART_PAUSES.get(slot.restarts).map(|&pause| now + pause);
-            }
+        // One that ended before it answered `hello` is only tried again when it is itself a restart.
+        if was_ready || self.slots.get(id).is_some_and(|slot| slot.restarts > 0) {
+            self.plan_restart(id, now);
         }
         out
+    }
+
+    /// Plans the next new try of a stopped add-on, while any are left.
+    fn plan_restart(&mut self, id: &str, now: Instant) {
+        let Some(slot) = self.slots.get_mut(id) else {
+            return;
+        };
+        if slot
+            .restarted
+            .is_some_and(|at| now.saturating_duration_since(at) >= RESTART_FORGET)
+        {
+            slot.restarts = 0;
+        }
+        slot.restart_at = RESTART_PAUSES.get(slot.restarts).map(|&pause| now + pause);
     }
 
     /// Starts the add-ons whose pause is over. True when one was tried.
@@ -2483,6 +2555,35 @@ impl Addons {
         }
     }
 
+    /// Songs similar to one track, from an add-on that listed `related` in its hello. One that did not, or none at all,
+    /// fails the request at once.
+    fn related(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        target: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Related)
+            })
+        }) else {
+            return vec![failed_related(source, query_id)];
+        };
+        if running.searches_out() >= MAX_IN_FLIGHT {
+            return vec![failed_related(source, query_id)];
+        }
+        let message = |id| HostMessage::Related { id, target };
+        if running.send(Request::Related(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_related(source, query_id)]
+        }
+    }
+
     fn send_search(
         running: &mut Running,
         query_id: u32,
@@ -2683,6 +2784,23 @@ impl Addons {
             (Request::ArtistTracks(query_id), Reply::Error(_)) => {
                 out.push(failed_artist_tracks(&source, query_id));
             }
+            (Request::Related(query_id), Reply::Tracks(tracks)) => {
+                let tracks = listed::from_addon(&source, tracks, plays);
+                let message = fit_related(&source, query_id, &tracks);
+                // Numbered like a page of an artist's tracks: index 0 is left unused, the tracks follow.
+                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
+                out.push(message);
+                out.extend(browse_covers(
+                    self.covers.as_ref(),
+                    &source,
+                    query_id,
+                    &wanted,
+                    &self.sink,
+                ));
+            }
+            (Request::Related(query_id), Reply::Error(_)) => {
+                out.push(failed_related(&source, query_id));
+            }
             (
                 Request::Library {
                     query_id,
@@ -2771,12 +2889,16 @@ impl Addons {
                     }
                 }
             }
-            (Request::Account { action, epoch }, Reply::Error(_)) => {
+            (Request::Account { action, epoch }, Reply::Error(code)) => {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
                     account.failed(action);
-                    flag_kept_session(&mut self.sessions, account, action);
+                    if flag_kept_session(&mut self.sessions, account, action)
+                        && code == ErrorCode::Offline
+                    {
+                        account.plan_restore(now);
+                    }
                 }
             }
             (
@@ -2812,11 +2934,14 @@ impl Addons {
                     }
                 }
             }
-            (Request::Token { epoch, restore }, Reply::Error(_)) => {
+            (Request::Token { epoch, restore }, Reply::Error(code)) => {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
                     account.token_failed(restore);
+                    if restore && code == ErrorCode::Offline {
+                        account.plan_restore(now);
+                    }
                 }
             }
             // An answer of the wrong kind breaks the protocol.
@@ -2843,6 +2968,7 @@ impl Addons {
                     Some(Ok(Some(token))) if is_account_token(token.expose()) => {
                         if let Some(account) = &mut running.account {
                             account.view.state = AccountState::Checking;
+                            account.view.problem = None;
                         }
                         running.send_token(token, true, now);
                     }
@@ -2866,23 +2992,24 @@ impl Addons {
 }
 
 /// A first status check that failed leaves a kept session untried. The row says so, which is also what offers to
-/// forget it.
+/// forget it. True when that is what happened.
 fn flag_kept_session(
     sessions: &mut Option<Box<dyn SessionStore>>,
     account: &mut Account,
     action: AccountAction,
-) {
-    if action == AccountAction::Status
+) -> bool {
+    let untried = action == AccountAction::Status
         && account.window_ok
         && !account.restored
         && account.wait.is_none()
         && account.view.state == AccountState::SignedOut
         && sessions
             .as_mut()
-            .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)))
-    {
+            .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)));
+    if untried {
         account.view.problem = Some(SESSION_RESTORE_FAILED);
     }
+    untried
 }
 
 /// Gets the pictures of an artist or release page.
@@ -3065,6 +3192,21 @@ fn fit_artist(
 
 /// A page of an artist's tracks, with tracks left out from the end until the page message fits. The cursor is kept only
 /// when no track was left out, because the page after it would start past the ones that were never sent.
+fn fit_related(source: &str, query_id: u32, tracks: &[Listed]) -> Outbound {
+    let mut tracks = listed::for_page(tracks).tracks;
+    loop {
+        let message = Outbound::ProviderRelated {
+            source: source.to_owned(),
+            query_id,
+            tracks: tracks.clone(),
+            failed: false,
+        };
+        if banana_ipc::encode(&message).is_ok() || tracks.pop().is_none() {
+            return message;
+        }
+    }
+}
+
 fn fit_artist_tracks(
     source: String,
     query_id: u32,
@@ -3172,6 +3314,7 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
                 Some(failed_collection(&source, query_id, why))
             }
             Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
+            Request::Related(query_id) => Some(failed_related(&source, query_id)),
             Request::Library { query_id, list, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_library(&source, query_id, list, why))

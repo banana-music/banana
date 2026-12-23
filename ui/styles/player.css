@@ -104,6 +104,8 @@
 /* The small cloud mark starts a queue row's artist line, matching the 12px faint mark in search result rows. */
 .uprow .sclogo-row{display:inline-flex;vertical-align:-2px;padding:0;margin-right:5px;border-radius:0;color:var(--faint)}
 .uprow .scmark{display:block;width:12px;height:12px}
+/* A long uploader's link shortens beside the cloud mark instead of turning into "..." as a whole. */
+.uprow .sclogo-row+.textlink{max-width:calc(100% - 17px)}
 .uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
 .uprow .iconbtn svg{width:15px;height:15px}
 .uprow:hover .iconbtn,.uprow:focus-within .iconbtn,.uprow .iconbtn[aria-expanded="true"],.uprow.hv .iconbtn{opacity:1}

@@ -2281,6 +2281,38 @@ fn a_restore_only_fills_an_empty_session() {
     assert!(!s.shuffle);
 }
 
+/// The saved place of a queue that had played to its end is the end of its last song.
+#[test]
+fn a_song_restored_at_its_end_plays_from_the_start() {
+    let mut s = session();
+    let end = local_track(1).duration_ms.unwrap();
+    restore(&mut s, Some(1), end, &[]);
+    let effects = command(&mut s, Command::TogglePlay);
+    let sent: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Player(command) => Some(command),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            &PlayerCommand::Seek { position_ms: 0 },
+            &PlayerCommand::Play
+        ]
+    );
+    // A song that was only paused goes on where it was.
+    let mut s = session();
+    restore(&mut s, Some(1), end - 1, &[]);
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Seek { .. })))
+    );
+}
+
 #[test]
 fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
     let mut s = session();
@@ -3253,6 +3285,66 @@ fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
         titles(&s.queue.lane),
         ["one", "two", "three", "five", "six"]
     );
+}
+
+/// What the Play button and the media keys go by: (playing, starting).
+fn shown(s: &Session) -> (bool, bool) {
+    match s.snapshot() {
+        QueueSnapshot::Open {
+            playing,
+            play_pending,
+            ..
+        } => (playing, play_pending),
+        QueueSnapshot::Locked { .. } => panic!("open queue"),
+    }
+}
+
+#[test]
+fn a_soundcloud_song_says_that_it_is_starting_until_it_is_heard() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two"]);
+    assert_eq!(shown(&s), (false, true));
+    // A pause while it starts holds, also when the start is reported after it.
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Pause)))
+    );
+    assert_eq!(shown(&s), (false, false));
+    plays(&mut s);
+    assert_eq!(shown(&s), (false, false));
+
+    command(&mut s, Command::TogglePlay);
+    assert_eq!(shown(&s), (false, true));
+    plays(&mut s);
+    assert_eq!(shown(&s), (true, false));
+    // At its end it is not starting any more, and the next one is.
+    let entry = now_id(&s);
+    s.handle(Input::Player(PlayerReport::Ended { entry }));
+    assert_eq!(shown(&s), (false, false));
+    s.handle(Input::Tick { now_ms: 0 });
+    assert_eq!(shown(&s), (false, true));
+    fail(&mut s);
+    assert_eq!(shown(&s), (false, false));
+}
+
+#[test]
+fn a_pause_report_from_before_play_was_pressed_again_changes_nothing() {
+    let mut s = session();
+    restore(&mut s, Some(1), 4_000, &[]);
+    command(&mut s, Command::TogglePlay);
+    plays(&mut s);
+    let entry = now_id(&s);
+    let paused = |position_ms| Input::Player(PlayerReport::Paused { entry, position_ms });
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::TogglePlay);
+    assert!(s.handle(paused(5_000)).is_empty());
+    assert_eq!(shown(&s), (true, false));
+    // The answer to a pause that holds still says where the song stands.
+    command(&mut s, Command::TogglePlay);
+    s.handle(paused(6_000));
+    assert_eq!((shown(&s), s.position_ms), ((false, false), 6_000));
 }
 
 #[test]
