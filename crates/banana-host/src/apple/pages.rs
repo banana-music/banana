@@ -1,6 +1,7 @@
 //! Apple pages bounded for the page: credit lists, artist pages and browse pages cut to fit one IPC frame.
 
 use super::*;
+use banana_ipc::AppleBrowseCard;
 
 /// A song's credits as the page may see them: each id once, at most [`banana_ipc::MAX_APPLE_SONG_ARTISTS`], and a name only
 /// when it is not empty and within [`banana_ipc::MAX_APPLE_CREDIT_NAME_BYTES`].
@@ -151,6 +152,7 @@ pub(super) fn bounded_browse_items(
             }
             AppleBrowseItem::Shelf(mut shelf) => {
                 shelf.title = clip_text(&shelf.title, MAX_APPLE_CARD_TEXT_BYTES);
+                shelf.artist = shelf.artist.and_then(|card| bound_artist(*card));
                 shelf.items.truncate(if search {
                     MAX_APPLE_SEARCH_SHELF_ITEMS
                 } else {
@@ -169,6 +171,42 @@ pub(super) fn bounded_browse_items(
         .into_iter()
         .take(MAX_APPLE_BROWSE_ROWS)
         .map(|item| bound_item(search, singles, item))
+        .collect()
+}
+
+/// The artist a shelf title names, or none when the card is not one the page can open.
+fn bound_artist(card: AppleBrowseCard) -> Option<Box<AppleBrowseCard>> {
+    let reference = &card.reference;
+    if reference.provider != ResourceProvider::AppleMusic
+        || reference.namespace != ResourceNamespace::Catalog
+        || reference.kind != ResourceKind::Artist
+        || CatalogId::new(card.catalog_id.clone()?).is_err()
+    {
+        return None;
+    }
+    Some(Box::new(AppleBrowseCard {
+        title: clip_text(&card.title, banana_ipc::MAX_APPLE_CARD_TEXT_BYTES),
+        art_key: valid_browse_art_key(card.art_key),
+        reference: card.reference,
+        catalog_id: card.catalog_id,
+        subtitle: None,
+        track_count: None,
+        year: None,
+        can_add: false,
+        can_delete: false,
+        mix_line: None,
+    }))
+}
+
+/// The artists the shelf titles of a bounded page name.
+pub(super) fn shelf_artists(items: &[AppleBrowseItem]) -> Vec<CatalogId> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            AppleBrowseItem::Shelf(shelf) => shelf.artist.as_ref()?.catalog_id.clone(),
+            _ => None,
+        })
+        .filter_map(|id| CatalogId::new(id).ok())
         .collect()
 }
 

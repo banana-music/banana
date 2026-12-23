@@ -69,7 +69,7 @@ test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, neve
   assert.match(css, /\.shelfnav \.iconbtn\[aria-disabled="true"\]\{opacity:\.35;cursor:default\}/);
 });
 
-test('Home shelves: groups beyond the first two load on their own, scroll sideways, and cap at 8 extra groups and 20 list cards', () => {
+test('Home shelves: groups beyond the first two load on their own, scroll sideways, and cap at 12 extra groups and 20 list cards', () => {
   const real = globalThis.setTimeout;
   const waits = [];
   const capture = fn => {
@@ -86,7 +86,7 @@ test('Home shelves: groups beyond the first two load on their own, scroll sidewa
   capture(() => page(rec, 'recommendations', [group(0), group(1)], { next_cursor: 'c2' }));
   assert.equal(waits.length, 1, 'the first page of groups schedules one quiet follow');
   let pageNo = 1;
-  while (waits.length && pageNo < 8) {
+  while (waits.length && pageNo < 10) {
     const [, fire] = waits.shift();
     capture(() => fire());
     const sent = browses().slice(-1)[0];
@@ -96,16 +96,16 @@ test('Home shelves: groups beyond the first two load on their own, scroll sidewa
     pageNo++;
   }
   const entry = browse.colOf('recommendations');
-  assert.equal(entry.items.length, browse.HOME_GROUP_TARGET, 'following stops once ten groups are loaded');
+  assert.equal(entry.items.length, browse.HOME_GROUP_TARGET, 'following stops once fourteen groups are loaded');
   assert.equal(waits.length, 0, 'no further page is read on its own');
-  assert.equal(pageNo, 5, 'five pages of two groups');
+  assert.equal(pageNo, 7, 'seven pages of two groups');
   const shelves = homeShelves();
-  assert.equal(shelves.length, 1 + 8, 'Top picks plus at most eight more groups');
+  assert.equal(shelves.length, 1 + 12, 'Top picks plus at most twelve more groups');
   const html = view();
-  assert.equal((html.match(/<div class="shelf hs"/g) || []).length, 9);
-  assert.equal(shelves[0].items.length, 10, 'the wire keeps ten items of a group');
+  assert.equal((html.match(/<div class="shelf hs"/g) || []).length, 13);
+  assert.equal(shelves[0].items.length, 12, 'the wire keeps twelve items of a group');
   const top = /<section class="sec" aria-labelledby="ash0">.*?<\/section>/.exec(html)[0];
-  assert.equal((top.match(/<div class="card acard pick">/g) || []).length, 10, 'all ten are in the scrolling row, not only the first row');
+  assert.equal((top.match(/<div class="card acard pick">/g) || []).length, 12, 'all twelve are in the scrolling row, not only the first row');
   // Recently played is a plain list rather than a group: its row of cards stops at twenty, and See all has the rest.
   page(lastId('recent'), 'recent', Array.from({ length: 25 }, (_, n) => row(200 + n)));
   const recent = /<section class="sec" aria-labelledby="ash1">.*?<\/section>/.exec(view())[0];

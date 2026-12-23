@@ -53,6 +53,7 @@ pub(crate) enum ArtResource {
     Album,
     Playlist,
     Artist,
+    Station,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

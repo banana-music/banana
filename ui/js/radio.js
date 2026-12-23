@@ -398,6 +398,24 @@ function localAutoplayBatch(seedId, avoid) {
  return other.length ? other : localMix(seedId, opts);
 }
 
+/* One batch of similar songs after the song that plays. */
+function startBatch(cur, related, autoplay) {
+ if (cur && cur.sc) {
+  const status = relatedStatus('soundcloud');
+  if (status === 'ready') startRelatedRequest(S.cur.song, related ? 'related' : 'autoplay');
+  else if (autoplay && SC_NEEDS[status]) toast(SC_NEEDS[status]);
+ } else if (cur && cur.apple) {
+  startAppleRequest(S.cur.song, related ? 'related' : 'autoplay');
+ } else if (cur) {
+  const ids = localAutoplayBatch(S.cur.song, RADIO.removed);
+  if (ids.length) appendAutoplay(ids, related);
+ }
+}
+/* A station that gives no more songs ends while its last one plays, after onQueueSnapshot looked at that song. */
+export function autoplayAfterStation() {
+ if (S.cur && !RADIO.pending && canAutoplayNow(S.cur.key)) startBatch(curSong(), false, true);
+}
+
 /* Called by host.applySnapshot after S holds the new snapshot and before its player redraw. Detects a new current
    entry, tracks autoplay pick marks and recent Apple plays, cancels stale requests, and starts one batch when a new last
    entry starts play with Repeat off and Autoplay on. Manual clear or pause does not change the entry key, so it cannot
@@ -448,16 +466,7 @@ export function onQueueSnapshot(prev = {}) {
  const held = !newEntry && playing && RADIO.held && RADIO.held.key === nowKey ? RADIO.held : null;
  if (held) { related = held.related; RADIO.held = null; }
  if ((newEntry || held) && nowKey && playing && nothingNext() && S.repeat === 'off' && (autoplay || related)) {
-  if (cur && cur.sc) {
-   const status = relatedStatus('soundcloud');
-   if (status === 'ready') startRelatedRequest(S.cur.song, related ? 'related' : 'autoplay');
-   else if (autoplay && SC_NEEDS[status]) toast(SC_NEEDS[status]);
-  } else if (cur && cur.apple) {
-   startAppleRequest(S.cur.song, related ? 'related' : 'autoplay');
-  } else if (cur) {
-   const ids = localAutoplayBatch(S.cur.song, RADIO.removed);
-   if (ids.length) appendAutoplay(ids, related);
-  }
+  startBatch(cur, related, autoplay);
  }
  RADIO.lastKey = nowKey;
  RADIO.seenSnapshot = true;

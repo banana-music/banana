@@ -106,6 +106,8 @@
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
+- Open an artist from the picture and name above a More from shelf on Apple Music Home.
+- Play the stations Apple Music picks for you on Home. Banana adds more of the station's songs to Up next while it plays.
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.

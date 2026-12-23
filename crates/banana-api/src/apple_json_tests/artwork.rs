@@ -89,6 +89,7 @@ fn browse_artwork_fixtures_keep_valid_templates_and_drop_hostile_urls() {
             BrowseItem::LibraryAlbum(album) => album.artwork.as_ref(),
             BrowseItem::Playlist(playlist) => playlist.artwork.as_ref(),
             BrowseItem::LibraryPlaylist(playlist) => playlist.artwork.as_ref(),
+            BrowseItem::Station(station) => station.artwork.as_ref(),
         };
         if index % 2 == 0 {
             assert_eq!(

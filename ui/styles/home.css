@@ -13,6 +13,17 @@
 .applelock .applemark{display:block;flex:none;width:24px;height:24px}
 .applelock .amword{font-family:var(--ui);font-size:26px;line-height:1;font-weight:600}
 .applesrc .sechead h3{font-size:18px;font-weight:600;color:var(--text2)}
+/* A shelf title that names an artist: one button with the round picture beside two lines. */
+.sechead:has(.artisthead){align-items:center}
+.sechead h3:has(>.artisthead){min-width:0}
+.artisthead{display:flex;align-items:center;gap:12px;max-width:100%;text-align:left;font:inherit;color:var(--text2)}
+.artisthead .face{flex:none;width:44px;height:44px}
+.artisthead .face .art{display:block;width:100%;height:100%;border-radius:50%}
+.artisthead .words{min-width:0}
+.artisthead .by{display:block;font-size:13px;font-weight:500;line-height:18px}
+.artisthead .who{display:flex;align-items:center;gap:2px;line-height:24px;color:var(--text)}
+.artisthead .who svg{flex:none;width:16px;height:16px;color:var(--text2)}
+.artisthead:hover .who .ellipsis,.artisthead.hv .who .ellipsis{text-decoration:underline}
 .hero h3{font-size:48px;line-height:1.1;margin:7px 0 8px}
 .cardmore{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--scrim);color:var(--text);opacity:0;transition:opacity var(--t),background var(--t-fast)}
 .cardmore svg{width:18px;height:18px}

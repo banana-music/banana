@@ -121,11 +121,20 @@ impl Router {
                     request,
                     code: AppleMixFailure::AppleUnavailable,
                 });
+        let stations =
+            self.apple
+                .station_requests
+                .drain(..)
+                .map(|request| Outbound::AppleStationFailed {
+                    request,
+                    code: AppleMixFailure::AppleUnavailable,
+                });
         covers
             .into_iter()
             .chain(searches)
             .chain(artists)
             .chain(mixes)
+            .chain(stations)
             .chain(writes)
             .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
                 request,
