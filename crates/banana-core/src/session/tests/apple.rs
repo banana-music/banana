@@ -381,6 +381,20 @@ fn an_expired_sign_in_sets_the_apple_songs_aside_and_the_same_account_gets_them_
 }
 
 #[test]
+fn an_apple_song_that_was_passed_over_gets_a_turn_after_the_sign_in_is_back() {
+    let mut s = session();
+    collection(&mut s, "list", &["l0", "a1", "l2", "l3"]);
+    next(&mut s);
+    fails(&mut s, UnavailableReason::Restricted);
+    assert_eq!(shown(&s), "l2* | a1 l3");
+    event(&mut s, AccountEvent::AppleExpired);
+    event(&mut s, AccountEvent::AppleConfirmed);
+    assert_eq!(shown(&s), "l2* | a1 l3");
+    next(&mut s);
+    assert_eq!(shown(&s), "a1* | l3");
+}
+
+#[test]
 fn while_the_apple_songs_are_aside_the_others_can_be_used_and_no_apple_song_comes_in() {
     let mut s = mixed("a0");
     event(&mut s, AccountEvent::AppleExpired);

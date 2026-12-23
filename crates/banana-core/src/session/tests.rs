@@ -3798,6 +3798,31 @@ fn repeat_all_goes_round_past_a_song_that_fails_and_keeps_one_row_for_it() {
     }
 }
 
+/// A row that lost its mark would look like the next song and never get its turn.
+#[test]
+fn a_song_that_plays_after_it_failed_leaves_no_older_row() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    repeat(&mut s, RepeatMode::All);
+    let mut heard = Vec::new();
+    for turn in 0..6 {
+        if turn == 1 {
+            fails(&mut s, UnavailableReason::SoundCloudUnavailable);
+            assert_eq!(upcoming(&s)[0], "B");
+        }
+        plays(&mut s);
+        heard.push(playing(&s).to_owned());
+        let entry = now_id(&s);
+        s.handle(Input::Player(PlayerReport::Ended { entry }));
+        s.handle(Input::Tick { now_ms: 0 });
+        if heard.len() == 4 {
+            assert_eq!(upcoming(&s), ["A", "B", "C"], "only the next round");
+        }
+    }
+    assert_eq!(heard, ["A", "C", "A", "B", "C", "A"]);
+    assert!(s.queue.passed.is_empty());
+}
+
 /// Banana's own player opens the next file ahead of time. One it can't open has no turn: the one after it starts.
 #[test]
 fn a_file_the_player_went_past_keeps_its_row_and_is_named() {

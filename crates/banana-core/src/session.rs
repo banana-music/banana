@@ -1957,6 +1957,8 @@ impl Session {
         let warned = self.unavailable.remove(&entry.track.identity);
         self.foretold_missing = warned == Some(UnavailableReason::NotInStorefront);
         self.queue.passed.remove(&id);
+        // Its mark is gone from every row of the song, so a row that was passed over would look like one that waits.
+        self.drop_passed(&entry.track.identity);
         self.by_hand = None;
         if let Some(old) = self.queue.current.replace(entry) {
             self.history
@@ -2561,19 +2563,22 @@ impl Session {
 
     /// Keeps the song in Up next without another turn. One row for each song is enough, however often it comes round.
     fn pass_over(&mut self, entry: Entry) {
-        let older: Vec<EntryId> = self
+        self.drop_passed(&entry.track.identity);
+        self.queue.pass_over(entry);
+    }
+
+    /// Takes the rows of a song that were passed over out of Up next.
+    fn drop_passed(&mut self, identity: &TrackIdentity) {
+        let rows: Vec<EntryId> = self
             .queue
             .upcoming()
-            .filter(|item| {
-                self.queue.passed.contains(&item.id) && item.track.identity == entry.track.identity
-            })
+            .filter(|item| self.queue.passed.contains(&item.id) && item.track.identity == *identity)
             .map(|item| item.id)
             .collect();
-        for id in older {
+        for id in rows {
             self.queue.remove(id);
             self.queue.passed.remove(&id);
         }
-        self.queue.pass_over(entry);
     }
 
     fn reject(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {
