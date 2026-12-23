@@ -1118,7 +1118,7 @@ mod settings_wiring {
         let (core, worker, events) = start(Preferences::default(), Box::new(store.clone()));
         core.send(ui_frame(
             "setSetting",
-            json!({"key": "autoUpdate", "value": true}),
+            json!({"key": "syncPlaylists", "value": true}),
         ))
         .unwrap();
         assert!(matches!(

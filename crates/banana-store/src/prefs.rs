@@ -56,6 +56,14 @@ pub struct Preferences {
     pub discord_card: DiscordCard,
     /// Look up lyrics on LRCLIB for a song with none of its own. Off until the user turns it on.
     pub online_lyrics: bool,
+    /// Ask GitHub at launch whether a newer Banana is released. On until the user turns it off.
+    pub auto_update: bool,
+    /// The newest version whose notice the user put away.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dismissed_update: Option<String>,
     /// The user's local playlist genre labels, in oldest-first order.
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub playlist_genres: Vec<(String, String)>,
@@ -93,6 +101,8 @@ impl Default for Preferences {
             discord: false,
             discord_card: DiscordCard::default(),
             online_lyrics: false,
+            auto_update: true,
+            dismissed_update: None,
             playlist_genres: Vec::new(),
             apple_sign_out_owed: false,
             apple_signed_in: None,

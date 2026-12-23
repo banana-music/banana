@@ -24,7 +24,9 @@ npm and Cargo also use a `node_modules` or a `.cargo\config` that they find in a
 - A newer installer closes a running Banana and replaces the program. It leaves `%LOCALAPPDATA%\Banana` and the saved sign-ins alone, so everything Banana has saved stays.
 - Uninstalling closes Banana, then removes the program and its **Open Banana when Windows starts** entry. The listener's data stays. [PRIVACY.md](../PRIVACY.md#how-to-delete-this-information) lists how to delete it.
 
-Banana has no automatic updater.
+Banana has no automatic updater. It only says when a newer version is out: at launch (unless the switch in Settings is off) and on **Check now** it asks for the newest release of `banana-music/banana`, compares versions and offers to open the release page.
+
+For a release to be noticed, two things must agree. `version` in `[workspace.package]` of `Cargo.toml` is the number the installer and Settings show, and the release's tag must be `v` and that same number, such as `v0.2.0` (two to four numbers with dots, nothing after them). Publish it as a full release: drafts and pre-releases are ignored.
 
 ## The Apple helper
 

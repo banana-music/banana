@@ -9,7 +9,7 @@ use banana_core::{
 };
 use banana_host::{
     AppleEvent, AppleRequest, HostMode, LinkRequest, ListRequest, Listed, Listing, ResolvedLink,
-    ResolvedPlaylist, Router, StartupRegistration, resolve_link, resolve_playlist,
+    ResolvedPlaylist, Router, StartupRegistration, UpdateOutcome, resolve_link, resolve_playlist,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
@@ -30,7 +30,7 @@ use std::{
 };
 
 use crate::{
-    addons::{AddonEvent, Addons, EventSink, SignInWindowCommand},
+    addons::{AddonEvent, Addons, EventSink, SignInWindowCommand, install::Releases},
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
     discord_rpc::{
@@ -42,6 +42,7 @@ use crate::{
     listener::ListenerData,
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
+    update_check,
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -155,8 +156,26 @@ impl std::fmt::Debug for StartupControl {
     }
 }
 
+/// The way to ask GitHub about releases, and the way back into the core thread. Only the shell makes one, so tests ask
+/// nobody.
+pub struct UpdateChecker {
+    releases: Arc<dyn Releases>,
+    back: mpsc::Sender<CoreMsg>,
+}
+
+impl std::fmt::Debug for UpdateChecker {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UpdateChecker")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub enum CoreMsg {
+    Updates(UpdateChecker),
+    /// From the thread that asked about the newest release.
+    UpdateChecked(UpdateOutcome),
     Frame(Sender, Vec<u8>),
     /// The shell's open-at-sign-in control. Without one the setting stays locked.
     Startup(StartupControl),
@@ -258,6 +277,8 @@ pub enum CoreEvent {
     PickFolder {
         roots: Vec<String>,
     },
+    /// Open the release page of this version in the user's browser, on the main thread. Sent only after they asked.
+    OpenReleasePage(String),
     /// Open an add-on's sign-in link in the user's browser, on the main thread. Sent only after they asked.
     OpenSignIn(String),
     /// Open, bring forward or close the SoundCloud sign-in window on the main thread.
@@ -396,6 +417,14 @@ impl CoreHandle {
         self.tx
             .send(msg)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+
+    /// Lets the core ask about newer releases: once while the switch is on, and when the listener asks.
+    pub fn enable_update_check(&self, releases: Arc<dyn Releases>) -> io::Result<()> {
+        self.send(CoreMsg::Updates(UpdateChecker {
+            releases,
+            back: self.tx.clone(),
+        }))
     }
 
     pub fn activate(&self) -> io::Result<()> {
@@ -1067,6 +1096,7 @@ fn run(
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
+    let mut updates: Option<UpdateChecker> = None;
     let mut saving = None;
 
     loop {
@@ -1335,6 +1365,22 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::Updates(checker)) => {
+                router.enable_update_check();
+                updates = Some(checker);
+                // A page that asked for the settings before this hears that the switch works.
+                if !deliver(
+                    &mut sink,
+                    vec![Outbound::Settings(router.settings_snapshot())],
+                ) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::UpdateChecked(outcome)) => {
+                if !deliver(&mut sink, router.finish_update_check(outcome)) {
+                    break;
+                }
+            }
             Ok(CoreMsg::OnlineLyrics { entry, outcome }) => {
                 if !deliver(&mut sink, router.finish_online_lyrics(entry, outcome)) {
                     break;
@@ -1571,6 +1617,29 @@ fn run(
                     }
                 }
             }
+        }
+        // Asked on a thread of its own, so a slow answer holds nothing up.
+        if let Some(checker) = &updates
+            && router.take_update_check()
+        {
+            let releases = Arc::clone(&checker.releases);
+            let back = checker.back.clone();
+            let started = thread::Builder::new()
+                .name("banana-update-check".into())
+                .spawn(move || {
+                    let outcome = update_check::check(releases.as_ref(), env!("CARGO_PKG_VERSION"));
+                    let _ = back.send(CoreMsg::UpdateChecked(outcome));
+                });
+            if started.is_err()
+                && !deliver(&mut sink, router.finish_update_check(UpdateOutcome::Failed))
+            {
+                break;
+            }
+        }
+        if let Some(version) = router.take_release_page()
+            && !sink(CoreEvent::OpenReleasePage(version))
+        {
+            break;
         }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()

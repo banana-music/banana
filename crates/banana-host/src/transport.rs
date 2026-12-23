@@ -100,6 +100,7 @@ pub(super) fn write_message(
         | Outbound::AppleArtState { .. }
         | Outbound::SoundCloudPlaylist { .. }
         | Outbound::Addons { .. }
+        | Outbound::UpdateStatus { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }
         | Outbound::ProviderSearchArt { .. }

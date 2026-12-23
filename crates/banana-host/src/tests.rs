@@ -4,8 +4,8 @@ use banana_core::ids::EntryId;
 use banana_core::player::PlayerCommand;
 use banana_core::queue::Origin;
 use banana_core::session::{AccountEvent, Command, Input, QueueSnapshot, Session};
-use banana_host::{HostMode, Router};
-use banana_ipc::{Inbound, IpcError};
+use banana_host::{HostMode, Router, UpdateOutcome};
+use banana_ipc::{Inbound, IpcError, Outbound, UpdateState};
 use std::io::Cursor;
 
 mod wave5_local {
@@ -2756,7 +2756,7 @@ fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
         );
         assert!(router.take_prefs_to_save().is_some());
 
-        for key in ["autoUpdate", "volume"] {
+        for key in ["syncPlaylists", "volume"] {
             let bad = wire(
                 "ui",
                 54,
@@ -3460,4 +3460,43 @@ fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
     router.relay(Inbound::SleepAt { at: Some(1) });
     router.tick(1_000);
     assert!(!playing(&router), "a paused song stays paused");
+}
+
+#[test]
+fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
+    let found = |version: &str, dismissed| {
+        vec![Outbound::UpdateStatus {
+            state: UpdateState::Available,
+            version: Some(version.into()),
+            dismissed,
+        }]
+    };
+    let mut router = Router::new(HostMode::Demo);
+    // Without a shell that can ask, the switch is locked and nothing is queued.
+    assert!(!router.settings_snapshot().auto_update);
+    assert!(!router.take_update_check());
+    assert!(router.relay(Inbound::CheckForUpdate).is_empty());
+
+    router.enable_update_check();
+    assert!(router.settings_snapshot().auto_update);
+    assert!(router.take_update_check());
+    assert!(!router.take_update_check());
+    assert_eq!(
+        router.finish_update_check(UpdateOutcome::Newer("9.0.0".into())),
+        found("9.0.0", false)
+    );
+    router.relay(Inbound::OpenReleasePage);
+    assert_eq!(router.take_release_page().as_deref(), Some("9.0.0"));
+    assert_eq!(router.take_release_page(), None);
+    assert!(router.take_prefs_to_save().is_some());
+
+    // Check now asks again. The same version stays dismissed and a later one does not.
+    router.relay(Inbound::CheckForUpdate);
+    assert!(router.take_update_check());
+    for (version, dismissed) in [("9.0.0", true), ("9.1.0", false)] {
+        assert_eq!(
+            router.finish_update_check(UpdateOutcome::Newer(version.into())),
+            found(version, dismissed)
+        );
+    }
 }

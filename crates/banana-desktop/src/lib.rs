@@ -43,6 +43,7 @@ pub mod taskbar;
 pub mod themes;
 #[cfg(windows)]
 pub mod tray;
+pub mod update_check;
 #[cfg(windows)]
 pub mod window_mode;
 
