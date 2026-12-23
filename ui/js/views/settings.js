@@ -12,6 +12,7 @@ import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
 import {activeTheme, themeNote, themeOptions} from '../themes.js';
+import {UPDATE, updateLine} from '../updates.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
@@ -102,7 +103,7 @@ export const lockOf = k => {
  if (H.settings) {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
   // The host lists a key it cannot change on this PC; an older host does not send the startup state at all.
-  const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || (k === 'openAtStartup' && typeof H.settings.openAtStartup !== 'boolean');
+  const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || ((k === 'openAtStartup' || k === 'autoUpdate') && typeof H.settings[k] !== 'boolean');
   return cannot ? {value: false, note: UNAVAILABLE_NOTE} : null;
  }
  return {value: LOCKED[k], note: LOCK_NOTE};
@@ -184,9 +185,20 @@ function playFromHtml() {
  }).join('');
  return '<section class="sgroup" aria-labelledby="lbl-playFrom"><div class="scard playfrom"><div class="pfhead"><div class="lt" id="lbl-playFrom">Play songs from</div><div class="ld" id="dsc-playFrom">' + esc(PLAY_FROM_NOTE) + '</div></div><div role="radiogroup" class="pflist" aria-labelledby="lbl-playFrom" aria-describedby="dsc-playFrom">' + rows + '</div></div></section>';
 }
+// The host opens exactly these two pages of the repository (external_link in config.rs).
+const docLink = (file, name) => '<a class="btn ghost" href="https://github.com/banana-music/banana/blob/main/' + file + '" target="_blank" rel="noopener noreferrer">' + name + '</a>';
 function appVersionLabel() {
  const version = document.documentElement.getAttribute?.('data-app-version');
  return version ? 'Banana ' + version : 'Browser preview';
+}
+
+// The version, what the last check found, and the buttons for it where the host can ask.
+function versionRow() {
+ const asks = hasOp('checkForUpdate') && typeof H.settings?.autoUpdate === 'boolean' && !H.settings.locked?.includes('autoUpdate');
+ const open = asks && UPDATE.state === 'available' ? '<button class="btn ghost" data-act="openReleasePage">Open release page</button>' : '';
+ const check = asks ? '<button class="btn ghost" data-act="checkForUpdate"' + (UPDATE.state === 'checking' ? ' disabled' : '') + '>Check now</button>' : '';
+ const line = asks ? '<span role="status">' + esc(updateLine()) + '</span>' : '';
+ return row('version', 'Version', line, '<div class="verctl"><span class="val">' + esc(appVersionLabel()) + '</span>' + open + check + '</div>');
 }
 
 const NORMALIZATION_NOTE = 'Evens out loudness between songs. Track matches every song; Album keeps each album\'s dynamics.';
@@ -239,7 +251,7 @@ export function sectionHtml(id) {
    const demo = hs ? hs.mode === 'demo' : !(Lib.data && Lib.data.demo === false);
    const canRemove = !!hs && hasOp('removeFolder');
    const folders = hs ? hs.folders.map(path => ({path, gone: !!hs.missing?.includes(path)})) : st.folders;
-   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis.';
+   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus.';
    const addBtn = hs && hasOp('addFolder') ? '<button class="btn ghost" data-act="addFolder"' + (scanning ? ' disabled' : '') + '>Add folder</button>' : '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>';
    const rescanBtn = hs && hasOp('rescan') ? '<button class="btn ghost" data-act="rescan"' + (scanning ? ' disabled' : '') + '>Rescan now</button>' : '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>';
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.gone ? '<div class="ld">Not found. Its songs stay in your library until it is back.</div>' : f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
@@ -274,9 +286,10 @@ export function sectionHtml(id) {
    sw('openAtStartup', 'Open Banana when Windows starts', 'Launch when you sign in to Windows.'),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.')
   ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', ''),
-   row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),
-   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
+   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub for a newer version when Banana starts. Nothing is downloaded or installed.'),
+   versionRow(),
+   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
+   row('legal', 'Terms and privacy', 'Both open on GitHub, in your browser.', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
   ]);
  }
  return '';

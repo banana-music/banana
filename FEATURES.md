@@ -3,6 +3,7 @@
 ## Home and search
 - Browse genres on this PC and open the albums in each one.
 - Choose a service icon beside an artist in search results to open their page there.
+- Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
 - Jump back into music you played recently from Home.
 - Narrow results by type, artist, year or genre.
@@ -36,6 +37,7 @@
 
 ## Up next
 - Add songs to the end of the queue or choose Play next.
+- Autoplay also follows a SoundCloud song with similar ones when your SoundCloud add-on can name them. SoundCloud often has none for a song it only previews.
 - Choose Add only new when a playlist overlaps with what's playing or queued.
 - Clear the queue or remove individual songs.
 - Drag songs into order or move them with Alt and the arrow keys.
@@ -96,6 +98,7 @@
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
+- Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
@@ -161,13 +164,16 @@ Banana can't install this add-on because it has no published release. If you alr
 
 ## Windows and settings
 - Check the installed version in Settings under System.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub once at launch, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.
 - Go back and forward with Alt+Left and Alt+Right.
+- Keep a newer Banana when you open an older installer by mistake. Setup asks before it installs the older version.
 - Open Settings with Ctrl+comma. Changes save automatically.
 - Press ? for the keyboard shortcut list.
 - Quit Banana, reopen the window, pause or skip songs from the tray menu.
+- Read the Terms of Service and the Privacy Policy from Settings under System or from the installer. They open on GitHub.
 - Start Banana when you sign in to Windows by turning on the option under System. It's off by default.
 
 ## Discord

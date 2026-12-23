@@ -41,6 +41,7 @@ pub enum Sender {
 pub enum OpName {
     // Ui
     Search,
+    LyricsSearch,
     PlayNext,
     PlayNextRun,
     AddToEnd,
@@ -114,6 +115,7 @@ pub enum OpName {
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
+    ProviderRelated,
     ProviderLibrary,
     SetAddonEnabled,
     InstallAddon,
@@ -121,6 +123,9 @@ pub enum OpName {
     AddonAccount,
     OpenAddonSignIn,
     CheckAddonUpdates,
+    CheckForUpdate,
+    DismissUpdate,
+    OpenReleasePage,
     // Player
     PlayerReport,
     Authorized,
@@ -186,6 +191,10 @@ pub enum Inbound {
     SaveListenerData(ListenerPart),
     Command(banana_core::session::Command),
     Search {
+        query: String,
+    },
+    /// Find local songs by a line of their lyrics. Answered by `lyricsMatches`, once or more while they are read.
+    LyricsSearch {
         query: String,
     },
     AddSoundCloudLink(
@@ -341,6 +350,11 @@ pub enum Inbound {
         list: LibraryList,
         cursor: Option<String>,
     },
+    /// Songs similar to one track, for an add-on whose hello listed `related`. Answered by `providerRelated`.
+    ProviderRelated {
+        source: String,
+        target: String,
+    },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
         id: String,
@@ -365,6 +379,12 @@ pub enum Inbound {
     },
     /// Debug builds only: look for newer releases of the installed official add-ons now.
     CheckAddonUpdates,
+    /// Ask now whether a newer Banana is released.
+    CheckForUpdate,
+    /// Put the notice about the newer version away for good.
+    DismissUpdate,
+    /// Open the release page of the newer version. The page sends no address: the host builds it.
+    OpenReleasePage,
 }
 
 impl fmt::Debug for Inbound {
@@ -374,6 +394,10 @@ impl fmt::Debug for Inbound {
             Self::SaveListenerData(part) => part.fmt(f),
             Self::Search { query } => f
                 .debug_struct("Search")
+                .field("query_len", &query.len())
+                .finish(),
+            Self::LyricsSearch { query } => f
+                .debug_struct("LyricsSearch")
                 .field("query_len", &query.len())
                 .finish(),
             Self::AddSoundCloudLink(..) => f.write_str("AddSoundCloudLink"),
@@ -508,6 +532,11 @@ impl fmt::Debug for Inbound {
                 .field("list", list)
                 .field("has_cursor", &cursor.is_some())
                 .finish(),
+            Self::ProviderRelated { source, target } => f
+                .debug_struct("ProviderRelated")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .finish(),
             Self::SetAddonEnabled { id, enabled } => f
                 .debug_struct("SetAddonEnabled")
                 .field("id", id)
@@ -526,6 +555,9 @@ impl fmt::Debug for Inbound {
                 f.debug_struct("OpenAddonSignIn").field("id", id).finish()
             }
             Self::CheckAddonUpdates => f.write_str("CheckAddonUpdates"),
+            Self::CheckForUpdate => f.write_str("CheckForUpdate"),
+            Self::DismissUpdate => f.write_str("DismissUpdate"),
+            Self::OpenReleasePage => f.write_str("OpenReleasePage"),
         }
     }
 }
@@ -605,6 +637,19 @@ pub enum AuthFailure {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateState {
+    /// Not asked in this run.
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Available,
+    NoRelease,
+    Failed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrayActionWire {
@@ -652,6 +697,22 @@ pub enum IpcError {
 pub enum LyricsOnline {
     Searching,
     Unreachable,
+}
+
+/// One song found by its lyrics, with the line that holds the words. `Debug` prints no lyrics.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct LyricsMatch {
+    pub id: String,
+    pub line: String,
+}
+
+impl std::fmt::Debug for LyricsMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LyricsMatch")
+            .field("id", &self.id)
+            .field("line_len", &self.line.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -715,6 +776,22 @@ pub enum Outbound {
     SearchResults {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+    },
+    /// What is known about a newer Banana. Sent after `requestSettings` and whenever it changes, and only by a host that
+    /// can ask.
+    UpdateStatus {
+        state: UpdateState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        /// The listener already put the notice for `version` away.
+        dismissed: bool,
+    },
+    /// Local songs whose lyrics hold what `lyricsSearch` asked for. `done` is false while lyrics are still being read;
+    /// another answer then follows.
+    LyricsMatches {
+        query_id: u32,
+        songs: Vec<LyricsMatch>,
+        done: bool,
     },
     /// The installed add-ons for Settings. Sent only once there is at least one, so a Banana without add-ons sends
     /// nothing new.
@@ -830,6 +907,15 @@ pub enum Outbound {
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
+    },
+    /// The answer to `providerRelated`: songs similar to the one asked about, which may be none. `failed` is true when
+    /// they could not be asked for. Their pictures follow in a `providerBrowseArt` with the same `query_id`, where
+    /// `index` 1 is the first of `tracks`.
+    ProviderRelated {
+        source: String,
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
     },
     Player(banana_core::player::PlayerCommand),
     Error {
@@ -1658,6 +1744,9 @@ pub struct AppleBrowseSongRow {
     /// The song's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search song rows only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// The line of the lyrics the search matched, when Apple sent one. Search song rows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<banana_core::lyrics::LyricSnippet>,
 }
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog
@@ -1990,6 +2079,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WindowMode
                 | WatchLevels
                 | RequestLyrics
+                | LyricsSearch
                 | SleepAt
                 | AddFolder
                 | RemoveFolder
@@ -2015,6 +2105,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
+                | ProviderRelated
                 | ProviderLibrary
                 | SetAddonEnabled
                 | InstallAddon
@@ -2022,6 +2113,9 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddonAccount
                 | OpenAddonSignIn
                 | CheckAddonUpdates
+                | CheckForUpdate
+                | DismissUpdate
+                | OpenReleasePage
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -2286,6 +2380,13 @@ pub fn is_apple_path_id(s: &str) -> bool {
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
+        LyricsSearch => {
+            let SearchPayload { query } = parse(payload)?;
+            if query.len() > MAX_QUERY_BYTES {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::LyricsSearch { query }
+        }
         AddSoundCloudLink => {
             let SoundCloudLinkPayload {
                 permalink,
@@ -2447,6 +2548,16 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 cursor,
             }
         }
+        ProviderRelated => {
+            let ProviderBrowsePayload { source, target } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderRelated {
+                source,
+                target: target.trim().to_owned(),
+            }
+        }
         SetAddonEnabled => {
             let AddonEnabledPayload { id, enabled } = parse(payload)?;
             if !banana_addon::is_addon_id(&id) {
@@ -2493,6 +2604,18 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::CheckAddonUpdates
+        }
+        CheckForUpdate | DismissUpdate | OpenReleasePage => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            match op {
+                CheckForUpdate => Inbound::CheckForUpdate,
+                DismissUpdate => Inbound::DismissUpdate,
+                _ => Inbound::OpenReleasePage,
+            }
         }
         AppleSignOut | AppleRetry => {
             match payload {

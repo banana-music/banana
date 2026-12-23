@@ -631,7 +631,11 @@ fn a_catalog_search_asks_for_all_four_kinds_and_refuses_what_the_helper_would() 
             Some(&ParamValue::Text("his world".into()))
         );
         assert_eq!(params.get("limit"), Some(&ParamValue::Number(15.0)));
-        assert_eq!(params.len(), 3, "no offset: one page per kind");
+        assert_eq!(
+            params.get("with"),
+            Some(&ParamValue::Text("lyricHighlights,lyrics".into()))
+        );
+        assert_eq!(params.len(), 4, "no offset: one page per kind");
     }
     link.push(answer_ok(
         link.id_of(0),

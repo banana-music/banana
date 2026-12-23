@@ -67,6 +67,11 @@ pub struct GitHub(ureq::Agent);
 
 impl GitHub {
     pub fn new() -> Self {
+        Self::with_timeout(INSTALL_TIMEOUT)
+    }
+
+    /// Like [`GitHub::new`], with the longest a whole request may take.
+    pub fn with_timeout(longest: Duration) -> Self {
         Self(
             ureq::Agent::config_builder()
                 .https_only(true)
@@ -75,7 +80,7 @@ impl GitHub {
                 .max_response_header_size(32 * 1024)
                 .timeout_connect(Some(CONNECT_TIMEOUT))
                 .timeout_recv_response(Some(IDLE_TIMEOUT))
-                .timeout_global(Some(INSTALL_TIMEOUT))
+                .timeout_global(Some(longest))
                 .user_agent("Banana")
                 .build()
                 .new_agent(),

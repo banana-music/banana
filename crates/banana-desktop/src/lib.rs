@@ -23,6 +23,7 @@ mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
 pub mod listener;
+mod lyrics_index;
 mod lyrics_worker;
 #[cfg(windows)]
 pub mod media;
@@ -43,6 +44,7 @@ pub mod taskbar;
 pub mod themes;
 #[cfg(windows)]
 pub mod tray;
+pub mod update_check;
 #[cfg(windows)]
 pub mod window_mode;
 

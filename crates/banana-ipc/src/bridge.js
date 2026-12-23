@@ -6,17 +6,19 @@
     }
 
     const ops = [
-        "search", "addSoundCloudLink", "playNext", "playNextRun", "addToEnd", "insertBefore", "appendArtistTrack", "appendAutoplay", "playNow", "startCollection", "startList", "extendList", "resolveKeepQueue",
+        "search", "lyricsSearch", "addSoundCloudLink", "playNext", "playNextRun", "addToEnd", "insertBefore", "appendArtistTrack", "appendAutoplay", "playNow", "startCollection", "startList", "extendList", "resolveKeepQueue",
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
         "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleFavorite", "appleLibraryWrite", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
-        "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "providerLibrary", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates"
+        "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "providerRelated", "providerLibrary", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates",
+        "checkForUpdate", "dismissUpdate", "openReleasePage"
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "addFolder", "rescan", "clearArtCache", "requestThemes", "appleSignOut", "appleRetry", "checkAddonUpdates"
+        "requestSettings", "addFolder", "rescan", "clearArtCache", "requestThemes", "appleSignOut", "appleRetry", "checkAddonUpdates",
+        "checkForUpdate", "dismissUpdate", "openReleasePage"
     ]);
     const listeners = new Set();
     let nextId = 1;

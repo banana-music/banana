@@ -389,6 +389,71 @@ fn seek_flushes_audio_pause_holds_and_play_resumes() {
     );
 }
 
+/// The last song of a queue is loaded again at its end, and the seek bar goes there too.
+#[test]
+fn a_song_at_its_end_is_over_and_not_broken() {
+    let good = shared_fixtures().join("good");
+    for name in [
+        "tone.flac",
+        "tone.wav",
+        "tone.mp3",
+        "tone_aac.m4a",
+        "tone_alac.m4a",
+        "tone.ogg",
+        "tone.opus",
+    ] {
+        for position_ms in [1_000, 1_044, 5_000] {
+            let mut decoder = decode::Decoder::open(&good.join(name)).unwrap();
+            assert_eq!(decoder.seek(position_ms), Ok(()), "{name} {position_ms}");
+        }
+
+        let mut harness = Harness::new([(1, good.join(name)), (2, good.join("tone.wav"))]);
+        harness.load(1, slot(1), [Some(slot(2)), None], true);
+        harness.primed();
+        harness.advance(100);
+        harness.send(PlayerCommand::Seek { position_ms: 1_000 });
+        // The worker takes the seek when it gets to it, so the clock runs until the next song is heard.
+        let next = PlayerReport::Started {
+            entry: slot(2).entry,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !harness.reports.contains(&next) {
+            assert!(Instant::now() < deadline, "{name}: {:?}", harness.reports);
+            harness.advance(10);
+            harness.reports.extend(harness.engine.drain_reports());
+        }
+        assert!(
+            harness.reports.contains(&PlayerReport::Ended {
+                entry: slot(1).entry,
+            }),
+            "{name}: {:?}",
+            harness.reports
+        );
+
+        harness.send(PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(2),
+            current: Some(slot(1)),
+            next: [None, None],
+            playing: false,
+            position_ms: 1_000,
+        }));
+        harness.until(|reports| {
+            reports.contains(&PlayerReport::Accepted {
+                rev: WindowRev(2),
+                entry: slot(1).entry,
+            })
+        });
+        assert!(
+            !harness.reports.iter().any(|report| matches!(
+                report,
+                PlayerReport::Failed { .. } | PlayerReport::Rejected { .. }
+            )),
+            "{name}: {:?}",
+            harness.reports
+        );
+    }
+}
+
 #[test]
 fn gapless_handoff_and_resampler_duration_follow_output_frames() {
     let files = Fixtures::new();

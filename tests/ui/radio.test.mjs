@@ -21,7 +21,7 @@ const { resetProviderState } = await import('../../ui/js/providers.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { localMix, LOCAL_MIX_LIMIT, LOCAL_MIX_PER_ARTIST } = await import('../../ui/js/logic/mix.js');
 const { WIRE, cleanMix, cleanMixFailed, MIX_FAILURES } = await import('../../ui/js/logic/appleWire.js');
-const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, pickKind, AUTOPLAY_UNAVAILABLE_SC } = await import('../../ui/js/radio.js');
+const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, pickKind, SC_NEEDS, SC_NONE } = await import('../../ui/js/radio.js');
 const settings = await import('../../ui/js/views/settings.js');
 const { playLink, SC } = await import('../../ui/js/soundcloud.js');
 
@@ -39,6 +39,7 @@ const reset = () => {
  toastEl.hidden = true; toastEl.innerHTML = '';
  delete window.banana.appleMix;
  onBridge({ op: 'appleStatus', payload: { state: 'unavailable' } });
+ onBridge({ op: 'addons', payload: { addons: [] } });
  env.take();
 };
 const connected = () => onBridge({ op: 'appleStatus', payload: { state: 'connected' } });
@@ -393,22 +394,51 @@ test('Apple autoplay appends after its mix answer only when the queue is still e
  assert.deepEqual(env.take(), [], 'queue-empty guard drops the batch when something is already queued');
 });
 
-test('a SoundCloud last item with autoplay on stops quietly with the unavailable line, never sending addToEnd or appleMix', () => {
- reset(); store.settings.autoplay = true; env.take();
- const link = 'https://soundcloud.com/a/b';
- snapshot({ current: entry(801, { identity: { soundCloud: link }, title: 'Cloud Last', artist: 'Uploader', durationMs: 0 }) });
- const calls = env.take();
- assert.equal(calls.some(([op]) => op === 'addToEnd' || op === 'appendAutoplay' || op === 'appleMix'), false);
- assert.equal(autoplayNotice(), AUTOPLAY_UNAVAILABLE_SC);
- assert.ok(toastEl.innerHTML.includes('Autoplay isn&#39;t available for SoundCloud links.'));
- renderNP();
- assert.ok(npEl.innerHTML.includes('Autoplay isn&#39;t available for SoundCloud links.'));
- assert.doesNotMatch(npEl.innerHTML, /Nothing queued/);
- // The full-screen drawer says the same thing instead of the generic empty line.
- assert.ok(queueHtml().includes('Autoplay isn&#39;t available for SoundCloud links.'));
- assert.doesNotMatch(queueHtml(), /Nothing queued/);
- snapshot({ current: entry(801, { identity: { soundCloud: link }, title: 'Cloud Last', artist: 'Uploader', durationMs: 0 }), picks: [entry(802, { identity: { soundCloud: link + '2' }, title: 'More', artist: 'Uploader', durationMs: 1000 })] });
- assert.doesNotMatch(queueHtml(), /Autoplay isn/, 'a queued song replaces the notice');
+const scAddon = (state, capabilities = ['search', 'related']) => onBridge({ op: 'addons', payload: { addons: [{ id: 'soundcloud-web', name: 'SoundCloud (unofficial)', version: '0.4.0', source: 'soundcloud', state, capabilities, official: true }] } });
+const scLinkAt = n => 'https://soundcloud.com/a/song-' + n;
+const scEntry = (id, n, origin = 'pick') => entry(id, { identity: { soundCloud: scLinkAt(n) }, title: 'Cloud ' + n, artist: 'Uploader', durationMs: 1000 }, origin);
+const scAnswer = (request, ns) => onBridge({ op: 'providerRelated', payload: { source: 'soundcloud', query_id: request, failed: false, tracks: ns.map(n => ({ identity: { soundCloud: scLinkAt(n) }, title: 'Cloud ' + n, artist: 'Uploader', album: null, durationMs: 1000 })) } });
+
+test('a SoundCloud last item without an add-on that can name related songs says what is missing and asks for nothing', () => {
+ for (const [state, capabilities, need] of [['available', [], SC_NEEDS.missing], ['off', [], SC_NEEDS.off], ['on', ['search'], SC_NEEDS.old]]) {
+  reset(); store.settings.autoplay = true; scAddon(state, capabilities); env.take();
+  snapshot({ current: scEntry(801, 1) });
+  assert.deepEqual(env.take().filter(([op]) => op === 'providerRelated' || op === 'appendAutoplay'), []);
+  assert.equal(autoplayNotice(), need);
+  assert.ok(queueHtml().includes(need));
+  assert.doesNotMatch(queueHtml(), /Nothing queued/);
+  snapshot({ current: scEntry(801, 1), picks: [scEntry(802, 2)] });
+  assert.equal(autoplayNotice(), '', 'a queued song replaces the notice');
+ }
+});
+
+test('the add-on names related songs: queued and played ones are left out, and an empty answer says so', () => {
+ reset(); store.settings.autoplay = true; scAddon('on'); let next = 40;
+ window.banana.providerRelated = payload => { env.calls.push(['providerRelated', payload]); return ++next; };
+ env.take();
+ // The host shows the entry first and says that it plays a moment later.
+ snapshot({ current: scEntry(801, 1), playing: false });
+ assert.equal(env.take().some(([op]) => op === 'providerRelated'), false);
+ snapshot({ current: scEntry(801, 1) });
+ const asked = env.take().find(([op]) => op === 'providerRelated');
+ assert.deepEqual(asked[1], { source: 'soundcloud', ref: scLinkAt(1) });
+ scAnswer(RADIO.pending.id, [1, 2, 3, 2]);
+ assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity.soundCloud, p.related]), [['appendAutoplay', scLinkAt(2), undefined], ['appendAutoplay', scLinkAt(3), undefined]]);
+ snapshot({ current: scEntry(803, 3, 'auto') });
+ env.take();
+ scAnswer(RADIO.pending.id, [1, 3]);
+ assert.deepEqual(env.take(), []);
+ assert.equal(autoplayNotice(), SC_NONE);
+ // After a search pick the rows are tagged Related, found again by their link.
+ reset(); scAddon('on'); window.banana.providerRelated = () => 60; env.take();
+ RADIO.related = { song: 'sc.none', link: scLinkAt(5), until: performance.now() + 1000 };
+ snapshot({ current: scEntry(820, 5) });
+ env.take();
+ scAnswer(60, [6]);
+ assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity.soundCloud, p.related]), [['appendAutoplay', scLinkAt(6), true]], 'the host is told these are related songs');
+ snapshot({ current: scEntry(820, 5), tail: [scEntry(821, 6, 'related')] });
+ assert.equal(pickKind(821), 'related');
+ delete window.banana.providerRelated;
 });
 
 // ---------- item 51: what plays after the song the user picked ----------
@@ -579,9 +609,10 @@ test('a SoundCloud link picked in search plays on its own and nothing is invente
  A.playSong(sc.id, { key: 'search', ids: [sc.id, 'd101'], src: null, solo: true });
  const sent = env.take();
  assert.equal(sent.some(([op, p]) => op === 'playNext' || op === 'startList' || op === 'addToEnd' || op === 'appendAutoplay' || (p && p.track && p.track.identity && p.track.identity.local === 'd101')), false, 'the other result is not queued');
- assert.equal(RADIO.related, null, 'SoundCloud has no related songs to wait for');
+ assert.equal(RADIO.related.link, link, 'related songs are wished for by the link the pick plays by');
  snapshot({ current: entry(1041, { identity: { soundCloud: link }, title: 'Cloud', artist: 'Uploader', durationMs: 0 }) });
- assert.equal(env.take().some(([op]) => op === 'addToEnd' || op === 'appendAutoplay' || op === 'appleMix'), false);
+ assert.equal(env.take().some(([op]) => op === 'addToEnd' || op === 'appendAutoplay' || op === 'appleMix' || op === 'providerRelated'), false);
+ assert.equal(RADIO.related, null, 'the wish is used once');
  assert.equal(toastEl.hidden, true, 'no unavailable line when Autoplay is off');
  Lib.songs.delete(sc.id);
 });

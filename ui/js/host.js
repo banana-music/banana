@@ -1,4 +1,5 @@
 import {LIMITS, cleanLibrary} from './logic/clean.js';
+import {onUpdateStatus, renderUpdateNotice} from './updates.js';
 import {cleanSettings} from './logic/settingsModel.js';
 import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
@@ -25,7 +26,7 @@ import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
-import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
+import {onAppleMix, onAppleMixFailed, onProviderRelated, onRadioConnection, radioAddonsChanged} from './radio.js';
 import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
 import {onAppleLibraryWrite} from './appleLibraryWrites.js';
 import {onApplePlaylistGenreKey} from './browse/responses.js';
@@ -80,6 +81,18 @@ export function onResults(p) {
  const qid = field(p, 'queryId', 'query_id');
  if (qid !== L.query) return;
  L.results = ((p && p.tracks) || []).map(songFromMeta);
+ if (route.name === 'search') renderView({keepFocus: true});
+}
+const LYRIC_ANSWERS_KEPT = 12;
+export function onLyricsMatches(p) {
+ const asked = L.lyricsAsked;
+ if (!asked || field(p, 'queryId', 'query_id') !== asked.id || !Array.isArray(p.songs)) return;
+ const hits = new Map(p.songs.filter(x => typeof x?.id === 'string' && typeof x.line === 'string').map(x => [x.id, x.line]));
+ L.lyrics = {text: asked.text, hits, done: p.done !== false};
+ const answers = L.lyricsAnswers || (L.lyricsAnswers = new Map());
+ answers.delete(asked.text);
+ answers.set(asked.text, L.lyrics);
+ if (answers.size > LYRIC_ANSWERS_KEPT) answers.delete(answers.keys().next().value);
  if (route.name === 'search') renderView({keepFocus: true});
 }
 /* A host library replaces the embedded demo. Queue entries keep their songs by identity,
@@ -163,6 +176,7 @@ export function onSettings(p) {
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
+ renderUpdateNotice();
  // A switch between the demo and local music, or a scan that changed the library, means a new one: ask for it. A host
  // that sends no libraryRev is asked after every scan.
  if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
@@ -191,6 +205,7 @@ export function onBridge(m) {
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
+   case 'lyricsMatches': onLyricsMatches(m.payload); break;
    case 'library': if (m.payload && typeof m.payload === 'object' && Array.isArray(m.payload.songs)) { dropStaging(); libraryArrived(); applyLibrary(cleanLibrary(m.payload)); } break;
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;
@@ -201,7 +216,8 @@ export function onBridge(m) {
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
    case 'lyrics': onLyrics(m.payload); break;
-   case 'addons': onAddons(m.payload); break;
+   case 'addons': onAddons(m.payload); radioAddonsChanged(); break;
+   case 'updateStatus': onUpdateStatus(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
@@ -209,6 +225,7 @@ export function onBridge(m) {
    case 'providerBrowseArt': onProviderBrowseArt(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
+   case 'providerRelated': onProviderRelated(m.payload); break;
    case 'providerLibrary': onProviderLibrary(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',

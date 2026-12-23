@@ -438,6 +438,7 @@ fn browse_song_row(
         availability,
         art_key: None,
         year: None,
+        lyric: None,
     })
 }
 

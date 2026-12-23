@@ -380,6 +380,7 @@ function cleanShelf(s, search = false) {
  for (const it of (Array.isArray(s.items) ? s.items : []).slice(0, search ? 25 : MAX_SHELF_ITEMS)) {
   const x = record(it) ? (it.kind === 'song' ? cleanRow(it) : it.kind === 'card' ? cleanCard(it) : null) : null;
   if (search && x?.kind === 'song' && cleanYear(it.year) !== null) x.year = it.year;
+  if (search && x?.kind === 'song' && typeof it.lyric === 'string' && it.lyric) x.lyric = clip(it.lyric, MAX_ROW_TEXT);
   if (search && x?.kind === 'card') {
    if (x.ref.namespace !== 'catalog' || !isAppleId(it.catalogId)) continue;
    x.catalogId = it.catalogId;
