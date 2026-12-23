@@ -12,7 +12,7 @@ You need:
 - **Node.js 22.** CI uses 22.23.4. The root `package.json` has no dependencies, so `npm test` works without an install.
 - **The Microsoft Edge WebView2 runtime**, which the window uses to show the interface.
 
-Apple Music uses the packaged helper when the [Windows installer](docs/windows-installer.md) put it next to `banana.exe`. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
+Apple Music uses the packaged helper when the [Windows installer](docs/windows-installer.md) put it next to Banana's program. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
 
 ## Build and run
 

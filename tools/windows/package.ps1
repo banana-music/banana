@@ -25,6 +25,9 @@ $innoSha256 = 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4'
 # Checked against rceditSha256 in apps/apple-player/lib/pins.js before it runs.
 $rceditUrl = 'https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe'
 $bootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+# Cargo builds banana.exe, and the installer puts it in as this name. Discord's list of games has "banana/banana.exe" for
+# another app, which an installed banana.exe in the folder Banana matched.
+$program = 'BananaMusic.exe'
 
 function Step([string]$text) { Write-Host "==> $text" }
 function Invoke-Checked([string]$what, [scriptblock]$run) {
@@ -139,18 +142,18 @@ try {
     if (!$PSBoundParameters.ContainsKey('CargoHome') -or !(Test-Path -LiteralPath $CargoHome)) { $CargoHome = New-PrivateFolder $CargoHome }
     $removeCargoHome = !$PSBoundParameters.ContainsKey('CargoHome')
     $env:CARGO_HOME = $CargoHome
-    # crt-static: a clean Windows does not have Microsoft's C++ runtime files, so they become part of banana.exe.
+    # crt-static: a clean Windows does not have Microsoft's C++ runtime files, so they become part of the program.
     $env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', "--remap-path-prefix=$env:CARGO_HOME=/cargo", "--remap-path-prefix=$PWD=/banana", '-Clink-arg=/PDBALTPATH:banana.pdb') -join [char]31
     $env:BANANA_APPLE_HELPER_FILES = $list
     Assert-CleanParents
     # Without the old file and with a fixed folder, a Cargo setting elsewhere on this PC can't make an earlier build pass for this one.
     if (Test-Path target\release\banana.exe) { Remove-Item -Force target\release\banana.exe }
     Invoke-Checked 'The build' { cargo build --release --locked --target-dir target -p banana-desktop --bin banana }
-    $exe = Join-Path $stage 'banana.exe'
+    $exe = Join-Path $stage $program
     Copy-Item target\release\banana.exe $exe
 
-    Step 'Checking banana.exe'
-    if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw 'banana.exe has another version.' }
+    Step "Checking $program"
+    if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw "$program has another version." }
     $bytes = [IO.File]::ReadAllBytes($exe)
     $plain = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
     $private = @('[a-z]:[\\/]+Users[\\/]', [regex]::Escape($env:USERNAME), [regex]::Escape($PWD.Path))
@@ -158,12 +161,12 @@ try {
         foreach ($text in $plain, $plain.Replace("`0", '')) {
             # This address is public and meant to be in there, and its name may contain the account name.
             if ($tokenServer) { $text = $text.Replace($tokenServer, ' ') }
-            if ($text -match "(?i)$pattern") { throw "banana.exe contains a path or name from this PC ($pattern)." }
+            if ($text -match "(?i)$pattern") { throw "$program contains a path or name from this PC ($pattern)." }
         }
     }
-    if ($plain -match '(?i)(vcruntime|msvcp)140') { throw "banana.exe needs $($Matches[0]).dll, which a clean Windows does not have." }
+    if ($plain -match '(?i)(vcruntime|msvcp)140') { throw "$program needs $($Matches[0]).dll, which a clean Windows does not have." }
     if (!$env:BANANA_DISCORD_CLIENT_ID) { Write-Warning 'BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' }
-    if ($tokenServer -and !$plain.Contains($tokenServer)) { throw 'banana.exe does not contain the address of the backup token server.' }
+    if ($tokenServer -and !$plain.Contains($tokenServer)) { throw "$program does not contain the address of the backup token server." }
     Set-Signature $exe
 
     Step 'Collecting licences'
@@ -176,7 +179,7 @@ try {
     Copy-Item LICENSE, THIRD-PARTY-NOTICES.md, PRIVACY.md, TERMS.md $stage
 
     Step 'Packing the installer'
-    $arguments = @("/DVersion=$version", "/DAppName=$AppName", "/DStage=$stage", "/DBootstrapper=$bootstrapper", "/O$Output", '/Qp')
+    $arguments = @("/DVersion=$version", "/DProgram=$program", "/DAppName=$AppName", "/DStage=$stage", "/DBootstrapper=$bootstrapper", "/O$Output", '/Qp')
     if ($SignCommand) { $arguments += '/DSign', ('/Sbanana=' + $SignCommand.Replace('"', '$q')) }
     Invoke-Checked 'Inno Setup' { & $iscc @arguments "$PSScriptRoot\banana.iss" }
 
