@@ -226,8 +226,8 @@ function eqBandsRow() {
 function blockHtml() {
  const list = blockList();
  return group('Don\'t recommend', [
-  seg('blockFor', 'How long', 'For songs and artists you choose from a song\'s menu from now on. Banana leaves them out of Autoplay and mixes. You can still play them yourself.', [['1w', '1 week'], ['1m', '1 month'], ['3m', '3 months'], ['forever', 'Until I undo']]),
-  sw('blockSimilar', 'Fewer similar songs', 'Banana also picks fewer songs by the artists listed here, and fewer songs in the same genre. It knows the genre only of songs on this PC.'),
+  seg('blockFor', 'How long', 'Only for new choices.', [['1w', '1 week'], ['1m', '1 month'], ['3m', '3 months'], ['forever', 'Until I undo']]),
+  sw('blockSimilar', 'Fewer similar songs', 'Also picks fewer songs by these artists, and in the same genre for songs on this PC.'),
   ...list.map((e, i) => {
    const name = e.kind === 'song' ? e.title : e.artist;
    const what = e.kind === 'artist' ? 'Artist' : e.artist ? 'Song by ' + e.artist : 'Song';

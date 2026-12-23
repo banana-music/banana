@@ -49,7 +49,7 @@
 - See how many more songs follow when Up next is too long to show them all.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
-- Tell Banana not to recommend a song or an artist, from a song's menu or in Up next, for a week, a month, three months or until you undo it. Autoplay, related songs, Start radio and the Similar artists mix then leave it out, and Settings under Playback lists your choices with Undo. What you play or queue yourself still plays. A switch there, off at first, also picks fewer songs by the same artist and in the same genre.
+- Tell Banana not to recommend a song or an artist, from a song's menu or in Up next, for a week, a month, three months or until you undo it. Autoplay, related songs, Start radio, the Similar artists mix and Apple Music stations then leave it out, and Settings under Playback lists your choices with Undo. What you play or queue yourself still plays. A switch there, off at first, also picks fewer songs by the same artist and in the same genre.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
