@@ -101,6 +101,7 @@ pub(super) fn write_message(
         | Outbound::AppleArtState { .. }
         | Outbound::SoundCloudPlaylist { .. }
         | Outbound::Addons { .. }
+        | Outbound::UpdateStatus { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }
         | Outbound::ProviderSearchArt { .. }
@@ -108,6 +109,7 @@ pub(super) fn write_message(
         | Outbound::ProviderArtist { .. }
         | Outbound::ProviderCollection { .. }
         | Outbound::ProviderArtistTracks { .. }
+        | Outbound::ProviderRelated { .. }
         | Outbound::ProviderLibrary { .. }
         | Outbound::Error { .. } => UI,
     };

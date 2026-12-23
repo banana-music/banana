@@ -502,6 +502,16 @@ test('settings that work stay adjustable', () => {
   finally { root.getAttribute = previous; }
 });
 
+test('Settings and setup link the terms and the privacy policy, at pages the host opens', () => {
+  const links = [...sectionHtml('system').matchAll(/<a [^>]*href="([^"]+)" target="_blank"[^>]*>([^<]+)</g)].map(m => [m[2], m[1]]);
+  const page = 'https://github.com/banana-music/banana/blob/main/';
+  assert.deepEqual(links, [['Terms of Service', page + 'TERMS.md'], ['Privacy Policy', page + 'PRIVACY.md']]);
+  const host = readFileSync(new URL('../../crates/banana-desktop/src/config.rs', import.meta.url), 'utf8');
+  for (const [, url] of links) assert.ok(host.includes('"' + url + '"'), url);
+  const setup = readFileSync(new URL('../../tools/windows/banana.iss', import.meta.url), 'utf8');
+  assert.ok(setup.includes('#define Docs "' + page + '"') && setup.includes('{#Docs}TERMS.md') && setup.includes('{#Docs}PRIVACY.md'));
+});
+
 test('every settings section renders labelled, inline-style-free controls', () => {
   assert.deepEqual(SECTIONS.map(s => s[0]), ['accounts', 'playback', 'audio', 'library', 'appearance', 'shortcuts', 'integrations', 'system']);
   for (const [id] of SECTIONS) {

@@ -194,6 +194,25 @@ test("SoundCloud removes old frames and suppresses stale callbacks", () => {
   assert.equal(host.widgets[1].frame.removed, true);
 });
 
+test("SoundCloud stays paused when the pause came before the sound had started", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "load", loadId: 1, permalink, volume: 30 });
+  const [widget] = host.widgets;
+  widget.emit("READY");
+  host.send({ type: "play" });
+  host.send({ type: "pause" });
+  const said = host.messages.length;
+  // The widget lost that pause and starts anyway.
+  widget.emit("PLAY");
+  assert.deepEqual(widget.calls.slice(1), [["play"], ["pause"], ["pause"]]);
+  assert.equal(host.messages.length, said, "the app is not told that it plays");
+  host.send({ type: "play" });
+  widget.emit("PLAY");
+  assert.deepEqual(widget.calls.slice(-1), [["play"]]);
+  assert.equal(host.messages[said].type, "play");
+});
+
 test("SoundCloud loads the next song's player ahead in silence and plays that song in it", () => {
   const host = page();
   host.ready();

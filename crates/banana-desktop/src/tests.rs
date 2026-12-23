@@ -57,6 +57,8 @@ fn t_external_links_are_only_the_service_pages_banana_links_to() {
         "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
         "https://open.spotify.com/artist/4cOdK2wGLETKBW3PvgPWqT",
         "https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT",
+        "https://github.com/banana-music/banana/blob/main/TERMS.md",
+        "https://github.com/banana-music/banana/blob/main/PRIVACY.md",
     ] {
         assert_eq!(external_link(uri), Some(uri));
     }
@@ -81,6 +83,12 @@ fn t_external_links_are_only_the_service_pages_banana_links_to() {
         "https://open.spotify.com/playlist/4cOdK2wGLETKBW3PvgPWqT",
         "https://open.spotify.com.evil.test/track/4cOdK2wGLETKBW3PvgPWqT",
         "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+        "https://github.com/",
+        "https://github.com/banana-music/banana",
+        "https://github.com/banana-music/banana/blob/main/README.md",
+        "https://github.com/banana-music/banana/blob/main/TERMS.md?raw=true",
+        "https://github.com/someone/banana/blob/main/TERMS.md",
+        "http://github.com/banana-music/banana/blob/main/TERMS.md",
         HTTPS_ROOT,
         "https://soundcloud.com",
         "https://www.soundcloud.com/artist/track",
@@ -1118,7 +1126,7 @@ mod settings_wiring {
         let (core, worker, events) = start(Preferences::default(), Box::new(store.clone()));
         core.send(ui_frame(
             "setSetting",
-            json!({"key": "autoUpdate", "value": true}),
+            json!({"key": "syncPlaylists", "value": true}),
         ))
         .unwrap();
         assert!(matches!(

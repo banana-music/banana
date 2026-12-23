@@ -490,6 +490,24 @@ fn next_previous_pause_and_seek_during_a_blend_leave_one_song() {
 }
 
 #[test]
+fn a_pause_during_a_blend_ends_it_on_the_page_too() {
+    for songs in [["sc1", "sc2"], ["pc1", "sc2"], ["sc1", "pc2"]] {
+        let mut t = Test::new(&songs);
+        t.blend();
+        t.says(|entry| PlayerReport::Started { entry });
+        t.wait(500);
+        assert_eq!(t.current().2, Some(6_000), "{songs:?}");
+        t.input(Command::TogglePlay);
+        assert_eq!(t.current().1, songs[1]);
+        assert_eq!(t.current().2, None, "{songs:?}");
+        // Play goes on with the new song alone.
+        t.input(Command::TogglePlay);
+        t.wait(500);
+        assert_eq!(t.current().2, None, "{songs:?}");
+    }
+}
+
+#[test]
 fn the_sleep_timer_and_a_change_of_the_queue_during_a_blend() {
     let mut t = Test::new(&["sc1", "sc2", "sc3"]);
     t.blend();

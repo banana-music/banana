@@ -127,6 +127,41 @@ fn auto_advance_goes_apple_to_local_to_apple() {
 }
 
 #[test]
+fn the_sleep_timer_pauses_a_song_that_is_still_starting() {
+    let (mut router, _) = router();
+    found(&mut router, &[apple("1", "One"), apple("2", "Two")]);
+    play_now(&mut router, apple("1", "One"));
+    command(
+        &mut router,
+        Command::PlayNext {
+            track: apple("2", "Two"),
+        },
+    );
+    let one = apple_window(&mut router).current.unwrap().entry;
+    router.apple_event(AppleEvent::Report(PlayerReport::Started { entry: one }));
+    router.apple_event(AppleEvent::Report(PlayerReport::Ended { entry: one }));
+    router.tick(1_000);
+    let (current, playing, _) = open(&router);
+    let current = current.unwrap();
+    assert_eq!(title(&current), "Two");
+    assert!(!playing, "Two is not heard yet");
+    apple_players(&mut router);
+
+    router.relay(Inbound::SleepAt { at: Some(0) });
+    router.tick(1_250);
+    assert_eq!(apple_players(&mut router), [PlayerCommand::Pause]);
+    // A start that was on its way does not bring the music back.
+    router.apple_event(AppleEvent::Report(PlayerReport::Started {
+        entry: current.entry.id,
+    }));
+    assert!(!open(&router).1);
+
+    router.relay(Inbound::SleepAt { at: Some(0) });
+    router.tick(1_500);
+    assert!(apple_players(&mut router).is_empty(), "paused stays paused");
+}
+
+#[test]
 fn reports_count_only_for_items_the_apple_engine_was_given() {
     let (mut router, _) = router();
     found(&mut router, &[apple("1", "One")]);

@@ -562,10 +562,11 @@ impl StreamFade {
             step.soundcloud_tail = (self.sent_tail != gain).then_some(gain);
             self.sent_tail = gain;
         }
+        // A pause ends the blend for good, so the page must not wait for the rest of it.
         let fades_in = |entry| {
             self.song
                 .as_ref()
-                .is_some_and(|song| song.entry == entry && song.fade_in.is_some())
+                .is_some_and(|song| song.entry == entry && song.playing && song.fade_in.is_some())
         };
         step.mixed = self.mixing.take_if(|entry| !fades_in(*entry));
         step
