@@ -236,6 +236,11 @@ pub enum Input {
     Command(Command),
     Player(PlayerReport),
     Account(AccountEvent),
+    /// Apple keeps the song `from` under another id now.
+    SongMoved {
+        from: TrackIdentity,
+        to: TrackIdentity,
+    },
     Tick {
         now_ms: u64,
     },
@@ -582,6 +587,11 @@ impl Session {
             }
             Input::Tick { .. } => self.replaying_current = false,
             Input::Player(_) => {}
+            Input::SongMoved { from, to } => {
+                if self.account == AccountState::Active {
+                    self.song_moved(&from, &to, &mut changes);
+                }
+            }
             Input::RestorePaused {
                 current,
                 position_ms,
@@ -2380,6 +2390,50 @@ impl Session {
                     changes.state = true;
                 }
             }
+            changes.load();
+        }
+    }
+
+    /// Every row of the song takes its new id and is checked again. Its title, artist and library id stay the listener's.
+    fn song_moved(&mut self, from: &TrackIdentity, to: &TrackIdentity, changes: &mut Changes) {
+        let is_current =
+            (self.queue.current.as_ref()).is_some_and(|current| current.track.identity == *from);
+        // It plays after all: another id would only load it again.
+        if from == to || is_current && self.apple_started {
+            return;
+        }
+        let queue = &mut self.queue;
+        let mut moved = Vec::new();
+        for entry in (queue.current.iter_mut())
+            .chain(&mut queue.picks)
+            .chain(&mut queue.lane)
+            .chain(&mut queue.tail)
+            .filter(|entry| entry.track.identity == *from)
+        {
+            entry.track.identity = to.clone();
+            moved.push(entry.id);
+        }
+        for id in &moved {
+            self.slot_status.remove(id);
+            self.queue.passed.remove(id);
+        }
+        self.history.edit(|played| {
+            for entry in played {
+                if entry.track.identity == *from {
+                    entry.track.identity = to.clone();
+                }
+            }
+        });
+        for entry in &mut self.round.songs {
+            if entry.track.identity == *from {
+                entry.track.identity = to.clone();
+            }
+        }
+        self.unavailable.remove(from);
+        if is_current {
+            self.foretold_missing = false;
+        }
+        if !moved.is_empty() {
             changes.load();
         }
     }

@@ -13,7 +13,8 @@
 //! * W15: scrub seeks are sent at most four times a second, the last one always; a play, pause or volume that matches the
 //!   settled reported state is not sent.
 //! * Upcoming Apple items are confirmed by a catalog lookup (`Accepted`, or `Rejected`), through the catalog boundary. Only a
-//!   song the listener's storefront does not have is `NotInStorefront`; see [`CatalogAnswer`].
+//!   song that Apple has in another storefront but not in the listener's is `NotInStorefront`; see [`CatalogAnswer`]. A
+//!   current item that the player cannot find gets the same lookup before its second try.
 //! * `EngineRestarted` goes to the core only when the supervisor gives up (`Unavailable`), a restore could not resume the
 //!   music (the loss is older than the resume age limit), or the user retried after a failure. A restart that restored the
 //!   item is invisible to the core.
@@ -53,6 +54,8 @@ pub(crate) const END_FOLLOWS: Duration = Duration::from_millis(250);
 pub(crate) const LOAD_RETRY: Duration = Duration::from_millis(250);
 /// How long after a failure of the song whose turn it is the engine loads it once more.
 pub(crate) const FAILED_RETRY: Duration = Duration::from_secs(1);
+/// How long the second try waits for the catalog when the player did not find the song. The song may have another id by then.
+pub(crate) const CHECK_WAIT: Duration = Duration::from_secs(8);
 /// How long a first or restored play may stay pending before the engine gives up and reports it paused. Long enough for a
 /// cold MusicKit start, short enough that the page never shows Starting for ever.
 pub(crate) const START_DEADLINE: Duration = Duration::from_secs(30);
@@ -98,6 +101,13 @@ enum Lookup {
     Done,
 }
 
+/// The catalog check of a current item that the player did not find.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Check {
+    Asked,
+    Answered(CatalogAnswer),
+}
+
 /// When a song the helper never got is sent again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reload {
@@ -141,7 +151,8 @@ impl HelperPort for Commander {
 pub(crate) enum EngineOut {
     /// For the router.
     Event(AppleEvent),
-    /// Check that these upcoming Apple items are playable here; answer with [`AppleEngine::confirmed`].
+    /// Check that these Apple items are playable here: upcoming ones, or the current one after the player did not find it.
+    /// Answer with [`AppleEngine::confirmed`].
     Lookup {
         rev: WindowRev,
         items: Vec<(EntryId, String)>,
@@ -173,6 +184,7 @@ struct Current {
     needs_load: bool,
     /// The one load after a failure that the engine does by itself was used.
     retried: bool,
+    check: Option<Check>,
     position_ms: u32,
 }
 
@@ -275,8 +287,10 @@ pub(crate) enum CatalogAnswer {
     Playable,
     /// Apple lists the song but gives it no playback: withdrawn or not out yet, for example. That is not about the region.
     NotPlayable,
-    /// The listener's storefront does not have the song.
+    /// Apple has the song in another storefront, but not in the listener's.
     Missing,
+    /// Apple's catalog does not have the song under this id any more.
+    Gone,
     /// The answer holds something Banana could not read or did not ask for, which may be this song. The player finds out.
     Unclear,
 }
@@ -323,6 +337,14 @@ pub(crate) fn failure_reason(message: &str) -> UnavailableReason {
     } else {
         UnavailableReason::Unknown
     }
+}
+
+/// MusicKit says that Apple does not have the song under this id, so the catalog may know another one.
+fn not_found(message: &str) -> bool {
+    matches!(
+        failure_code(message),
+        "NOT_FOUND" | "CONTENT_UNAVAILABLE" | "CONTENT_EQUIVALENT"
+    )
 }
 
 /// The words of the player page's own closed list (`safeMessage`), for a failure MusicKit gave no reason code.
@@ -497,6 +519,7 @@ impl AppleEngine {
         }
         self.send_lookups(now, &mut out);
         self.retry_sign_out(now, helper, &mut out);
+        self.settle_check(helper, &mut out);
         if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
             self.send_load(now, helper, &mut out);
         }
@@ -759,6 +782,12 @@ impl AppleEngine {
     /// [`LOOKUP_TRIES`] times in all. A try that met a restarting helper does not count: Apple was never asked.
     pub(crate) fn lookup_failed(&mut self, now: Duration, entries: &[EntryId]) {
         let restarting = self.status == Some(Status::Recovering);
+        if let Some(current) = &mut self.current
+            && current.check.is_some()
+            && entries.contains(&current.entry)
+        {
+            current.check = Some(Check::Answered(CatalogAnswer::Unclear));
+        }
         for (entry, state) in &mut self.lookups {
             if let Lookup::Pending { tries } = *state
                 && entries.contains(entry)
@@ -787,6 +816,13 @@ impl AppleEngine {
         entry: EntryId,
         answer: CatalogAnswer,
     ) -> Vec<EngineOut> {
+        if let Some(current) = &mut self.current
+            && current.check.is_some()
+            && current.entry == entry
+        {
+            current.check = Some(Check::Answered(answer));
+            return Vec::new();
+        }
         let upcoming = self.next.iter().flatten().any(|(next, _)| *next == entry);
         if !upcoming {
             return Vec::new();
@@ -803,6 +839,10 @@ impl AppleEngine {
                 Some(rejected(UnavailableReason::NotInStorefront)),
                 Some("apple lookup: upcoming song not in this storefront"),
             ),
+            CatalogAnswer::Gone => (
+                Some(rejected(UnavailableReason::Unknown)),
+                Some("apple lookup: upcoming song not in the catalog any more"),
+            ),
             CatalogAnswer::NotPlayable => (
                 Some(rejected(UnavailableReason::Unknown)),
                 Some("apple lookup: upcoming song listed without playback"),
@@ -816,6 +856,39 @@ impl AppleEngine {
             .into_iter()
             .chain(report.map(|report| EngineOut::Event(AppleEvent::Report(report))))
             .collect()
+    }
+
+    /// The catalog answered about the current song that the player did not find: it is loaded once more, or it has failed.
+    /// A song with another id does not get here, because its new id came with a new window.
+    fn settle_check(&mut self, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        let Some(Check::Answered(answer)) = current.check else {
+            return;
+        };
+        current.check = None;
+        let entry = current.entry;
+        let reason = match answer {
+            CatalogAnswer::Playable | CatalogAnswer::Unclear => {
+                // The usual wait after a failure still counts. Without a second try the listener has paused it meanwhile, and
+                // Play loads it.
+                if let Some(Reload::At(at)) = &mut self.reload {
+                    *at -= CHECK_WAIT - FAILED_RETRY;
+                }
+                return;
+            }
+            CatalogAnswer::Missing => UnavailableReason::NotInStorefront,
+            CatalogAnswer::NotPlayable | CatalogAnswer::Gone => UnavailableReason::Unknown,
+        };
+        self.reload = None;
+        self.want_playing = false;
+        self.pending_since = None;
+        self.feed_target(helper);
+        out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Failed {
+            entry,
+            reason,
+        })));
     }
 
     /// A notice from the supervisor that is not a catalog reply.
@@ -970,15 +1043,20 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
-        self.next = window
+        let next = window
             .next
             .clone()
             .map(|slot| slot.and_then(|slot| catalog_id(&slot).map(|id| (slot.entry, id))));
+        let before = std::mem::replace(&mut self.next, next);
         self.next_rev = Some(window.rev);
         // Remember lookups only for what is still coming up, so this stays at two entries.
+        // An item that got another id is checked again.
         let next = self.next.clone();
-        self.lookups
-            .retain(|(entry, _)| next.iter().flatten().any(|(upcoming, _)| upcoming == entry));
+        self.lookups.retain(|(entry, _)| {
+            let still = |item: &&(EntryId, String)| item.0 == *entry;
+            let now = next.iter().flatten().find(still);
+            now.is_some() && now == before.iter().flatten().find(still)
+        });
         self.send_lookups(now, out);
         let Some(slot) = window.current.clone() else {
             if self.current.is_some() {
@@ -991,6 +1069,7 @@ impl AppleEngine {
         };
         if let Some(current) = &mut self.current
             && current.entry == slot.entry
+            && current.id == id
         {
             // The same item in a newer window: follow the play state, never reload or seek.
             current.rev = window.rev;
@@ -1019,6 +1098,7 @@ impl AppleEngine {
             replaying: false,
             needs_load: false,
             retried: false,
+            check: None,
             position_ms: window.position_ms,
         });
         self.pending_since = window.playing.then_some(now);
@@ -1134,6 +1214,7 @@ impl AppleEngine {
             replaying: false,
             needs_load: false,
             retried: false,
+            check: None,
             position_ms: 0,
         });
         self.pending_since = window.playing.then_some(now);
@@ -1187,6 +1268,7 @@ impl AppleEngine {
         current.accepted = false;
         current.needs_load = false;
         current.ended = false;
+        current.check = None;
         self.seek_settle =
             (current.position_ms > 0).then_some((current.position_ms, now + SEEK_SETTLE));
         let mut commands = vec![HelperCommand::SetQueue {
@@ -1822,12 +1904,21 @@ impl AppleEngine {
             played: current.started,
             again,
         });
+        let check = again && !current.started && not_found(message);
         current.started = false;
         current.needs_load = true;
         self.pending_seek = None;
+        if check {
+            current.check = Some(Check::Asked);
+            out.push(EngineOut::Lookup {
+                rev: current.rev,
+                items: vec![(entry, current.id.clone())],
+            });
+        }
         if again {
             current.retried = true;
-            self.reload = Some(Reload::At(now + FAILED_RETRY));
+            let wait = if check { CHECK_WAIT } else { FAILED_RETRY };
+            self.reload = Some(Reload::At(now + wait));
             // The time limit of a start runs on from the first try.
             self.pending_since.get_or_insert(now);
         } else {

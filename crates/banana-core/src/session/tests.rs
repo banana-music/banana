@@ -766,6 +766,47 @@ fn a_restricted_current_failure_stays_paused_on_the_same_entry_without_advancing
     );
 }
 
+#[test]
+fn a_song_with_a_new_id_keeps_its_rows_and_is_checked_again() {
+    let (old, new) = (track("B").identity, track("B2").identity);
+    let moved = || Input::SongMoved {
+        from: old.clone(),
+        to: new.clone(),
+    };
+    let mut s = session();
+    let rev = window(&start(&mut s, "list", &["A", "B", "C", "B"], 0)).rev;
+    let b = s.queue.lane[0].id;
+    s.handle(Input::Player(PlayerReport::Rejected {
+        rev,
+        entry: b,
+        reason: UnavailableReason::Unknown,
+    }));
+    let effects = s.handle(moved());
+    let next = window(&effects).next[0].clone().expect("next");
+    assert_eq!((next.entry, &next.track.identity), (b, &new));
+    assert_eq!(next.track.title.as_str(), "B");
+    assert_eq!(s.queue.lane[2].track.identity, new, "every row of the song");
+    assert_eq!(s.availability(&s.queue.lane[0]), Availability::Checking);
+    assert!(s.handle(moved()).is_empty(), "nothing left to change");
+
+    // The current song is loaded again, unless it plays after all.
+    for plays in [false, true] {
+        let mut s = session();
+        start(&mut s, "list", &["B", "A"], 0);
+        let entry = s.queue.current.as_ref().unwrap().id;
+        if plays {
+            s.handle(Input::Player(PlayerReport::Started { entry }));
+        }
+        let effects = s.handle(moved());
+        assert_eq!(effects.is_empty(), plays);
+        if !plays {
+            let window = window(&effects);
+            assert_eq!(window.current.as_ref().unwrap().track.identity, new);
+            assert!(window.playing);
+        }
+    }
+}
+
 /// The catalog check of an upcoming song can be wrong: at its turn the player decides.
 #[test]
 fn a_song_the_catalog_missed_loses_its_warning_when_it_plays_and_keeps_it_when_it_fails() {

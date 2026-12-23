@@ -64,6 +64,7 @@ fn a_failed_search_is_a_calm_failure_that_says_whether_to_ask_again() {
 #[test]
 fn upcoming_items_are_confirmed_or_rejected_by_a_catalog_lookup() {
     let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().elsewhere = vec!["a3"];
     rig.send(load(
         Some(slot(1, "a1")),
         [Some(slot(2, "a2")), Some(slot(3, "a3"))],
@@ -80,8 +81,11 @@ fn upcoming_items_are_confirmed_or_rejected_by_a_catalog_lookup() {
         matches!(events[0], AppleEvent::Tracks(tracks) if tracks.len() == 1),
         "the playable one fills the allowlist first: {events:?}"
     );
+    let reports: Vec<_> = (events.into_iter())
+        .filter(|event| matches!(event, AppleEvent::Report(_)))
+        .collect();
     assert_eq!(
-        events[1..],
+        reports,
         [
             &AppleEvent::Report(PlayerReport::Accepted {
                 rev: WindowRev(1),
@@ -97,7 +101,7 @@ fn upcoming_items_are_confirmed_or_rejected_by_a_catalog_lookup() {
     assert_eq!(rig.port.take(), ["setQueue", "play"]);
 }
 
-/// "Not in your region" is said only when the storefront's answer leaves the song out.
+/// "Not in your region" is said only when Apple has the song in another storefront.
 #[test]
 fn a_lookup_answer_that_is_not_about_the_region_does_not_say_so() {
     let item = |id: &str, plays: &str| {
@@ -118,9 +122,11 @@ fn a_lookup_answer_that_is_not_about_the_region_does_not_say_so() {
             Some(slot(1, "a1")),
             [Some(slot(3, "a3")), Some(slot(2, "a2"))],
         ));
-        // The answers go out in the order of the queue, so nothing about the first song comes after the second.
-        let accepted = |e: &&AppleEvent| matches!(e, AppleEvent::Report(PlayerReport::Accepted { entry, .. }) if *entry == EntryId::from_raw(2));
-        let out = rig.until(|seen| events(seen).iter().any(accepted));
+        let out = rig.until(|seen| {
+            logs(seen).iter().any(|line| {
+                line.ends_with("listed without playback") || line.contains("no clear answer")
+            })
+        });
         let said: Vec<_> = events(&out)
             .into_iter()
             .filter_map(|e| match e {

@@ -24,7 +24,7 @@
 //! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
 //! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), browse (`browse`, `browse_jobs`, `browse_pages`,
 //! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
-//! (`settle`).
+//! (`settle`, and `moved` for songs whose id Apple withdrew).
 
 use super::art_registry::{
     ART_COOLDOWN, ArtBinding, ArtDemand, ArtDemandReply, ArtFetched, ArtItem, ArtNamespace,
@@ -50,7 +50,7 @@ use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Ev
 use banana_apple::supervisor::Notice;
 use banana_core::account::AccountEvidence;
 use banana_core::ids::{CatalogId, EntryId, LibraryId, SourceId, StorefrontId, TrackIdentity};
-use banana_core::player::WindowRev;
+use banana_core::player::{PlayerCommand, PlayerWindow, WindowRev};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_host::{AppleAccount, AppleEvent, AppleRequest, QueueArtPlace, QueueArtRow};
 use banana_ipc::{
@@ -80,6 +80,7 @@ mod hires;
 mod lyrics;
 mod mix;
 mod motion;
+mod moved;
 mod page_art;
 mod playlist_counts;
 mod playlist_order;
@@ -354,6 +355,7 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_play_ready: Duration,
     artist_play_seeds: VecDeque<(CatalogId, ArtistRecordings, usize)>,
     lyrics: lyrics::Lyrics,
+    moved: moved::Moved,
     /// The motion headers of the last artist pages that went out, by artist.
     artist_motion: VecDeque<(CatalogId, apple_json::AppleArtistMotion)>,
     pub(crate) artist_policy: ArtistPolicy,
@@ -474,6 +476,7 @@ impl<P: HelperPort> Worker<P> {
             artist_play_ready: Duration::ZERO,
             artist_play_seeds: VecDeque::new(),
             lyrics: lyrics::Lyrics::default(),
+            moved: moved::Moved::default(),
             artist_motion: VecDeque::new(),
             artist_policy: ArtistPolicy::default(),
             hires_running: None,
@@ -614,6 +617,7 @@ impl<P: HelperPort> Worker<P> {
         self.settle_browse(out);
         self.drive_browse(out);
         self.drive_deferred_lookups(out);
+        self.drive_moved(out);
         self.drive_playlist_counts(out);
         self.drive_artist_play(out);
         self.drive_art_lookup(out);
@@ -644,6 +648,9 @@ impl<P: HelperPort> Worker<P> {
     fn request(&mut self, request: AppleRequest, out: &mut Vec<WorkerOut>) {
         match request {
             AppleRequest::Player(command) => {
+                if let PlayerCommand::LoadWindow(window) = &command {
+                    self.note_window(window, out);
+                }
                 let engine_out = self.engine.player(self.now(), command, &mut self.port);
                 self.engine_out(engine_out, out);
                 self.show_named(out);

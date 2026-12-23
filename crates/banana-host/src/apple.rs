@@ -300,6 +300,11 @@ pub enum AppleEvent {
     SongAlbums(Vec<(CatalogId, ResourceRef)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
+    /// Apple's catalog dropped the id `from` and has the same song as `track`.
+    SongMoved {
+        from: CatalogId,
+        track: Box<TrackMeta>,
+    },
     Account(AppleAccount),
     /// A play, pause or seek for the Apple item never reached the helper: busy, or the helper is not available now. The
     /// page shows a calm failure; nothing is retried by the page.

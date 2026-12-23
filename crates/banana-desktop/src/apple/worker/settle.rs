@@ -286,8 +286,15 @@ impl<P: HelperPort> Worker<P> {
                     )));
                     self.artist_links_for(looked_up, out);
                     for (entry, id) in items {
-                        let engine_out = self.engine.confirmed(rev, entry, answer(&id));
-                        self.engine_out(engine_out, out);
+                        match answer(&id) {
+                            CatalogAnswer::Playable => {
+                                let playable = CatalogAnswer::Playable;
+                                let engine_out = self.engine.confirmed(rev, entry, playable);
+                                self.engine_out(engine_out, out);
+                            }
+                            // Apple may have the song under another id.
+                            other => self.not_under_this_id(rev, entry, id, other, out),
+                        }
                     }
                 }
                 Some(Err(error)) => {

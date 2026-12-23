@@ -45,6 +45,7 @@ mod fake_catalog;
 mod favorites;
 mod hires;
 mod mix;
+mod moved;
 mod page_art;
 mod pagination;
 mod playback;
@@ -102,6 +103,11 @@ struct Answers {
     playable: Vec<&'static str>,
     /// Items a songs lookup answers with besides those.
     lookup_extra: Vec<Value>,
+    /// What Apple offers for an id that the storefront does not have, how often it was asked for, and the ids that other
+    /// storefronts have.
+    equivalents: Vec<Value>,
+    equivalents_sent: Vec<String>,
+    elsewhere: Vec<&'static str>,
     /// Library song ids, in API order, and the status of a library read when it fails.
     library: Vec<&'static str>,
     library_status: Option<u16>,

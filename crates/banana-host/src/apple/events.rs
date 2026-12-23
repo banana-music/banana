@@ -461,6 +461,14 @@ impl Router {
                 self.allow_apple_tracks(tracks);
                 Vec::new()
             }
+            AppleEvent::SongMoved { from, track } => {
+                let input = Input::SongMoved {
+                    from: TrackIdentity::Catalog(from),
+                    to: track.identity.clone(),
+                };
+                self.allow_apple_tracks([*track]);
+                self.apply(input).0
+            }
             AppleEvent::Account(account) => self.apple_account(account),
             AppleEvent::AccountRefreshed(evidence) => {
                 self.refresh_apple_evidence(evidence);

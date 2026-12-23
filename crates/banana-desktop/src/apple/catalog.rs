@@ -424,6 +424,24 @@ impl Catalog {
         self.songs_by_id(storefront, ids, false)
     }
 
+    /// The songs Apple offers in this storefront for a catalog id, also for one that its catalog no longer has
+    /// (`GET /v1/catalog/<storefront>/songs?filter[equivalents]=<id>`). One of them may be another version of the song.
+    pub fn equivalents(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+    ) -> Result<Pending<SongList>, CatalogError> {
+        if !is_catalog_song_id(id.as_str()) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, "songs")?;
+        let params = BTreeMap::from([(
+            "filter[equivalents]".to_owned(),
+            ParamValue::Text(id.as_str().to_owned()),
+        )]);
+        self.submit(path, params, apple_json::parse_songs)
+    }
+
     /// Like [`Catalog::songs`], asking Apple to include each song's artists, so the answer names them (`artist` of every
     /// song). Used to learn the artist of search results.
     pub fn songs_with_artists(
