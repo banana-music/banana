@@ -360,8 +360,9 @@ impl Router {
             .iter()
             .enumerate()
             .filter_map(|(place, id)| {
-                let auto = state.auto.contains(&(place as u32));
-                Some((self.local.track(id).cloned()?, auto))
+                let place = place as u32;
+                let marks = (state.auto.contains(&place), state.related.contains(&place));
+                Some((self.local.track(id).cloned()?, marks))
             })
             .collect();
         let mut current = state
@@ -373,9 +374,14 @@ impl Router {
             position_ms = 0;
             current = up_next.pop_front().map(|(track, _)| track);
         }
+        // The places move up when a saved song is gone.
         let auto = (0..)
             .zip(&up_next)
-            .filter_map(|(place, (_, auto))| auto.then_some(place))
+            .filter_map(|(place, (_, (auto, _)))| auto.then_some(place))
+            .collect();
+        let related = (0..)
+            .zip(&up_next)
+            .filter_map(|(place, (_, (_, related)))| related.then_some(place))
             .collect();
         let outbound = self
             .apply(Input::RestorePaused {
@@ -383,6 +389,7 @@ impl Router {
                 position_ms,
                 up_next: up_next.into_iter().map(|(track, _)| track).collect(),
                 auto,
+                related,
                 shuffle: state.shuffle,
                 repeat: state.repeat,
             })
@@ -1284,8 +1291,9 @@ impl Router {
                 track: self.prepare_track(track)?,
                 join,
             },
-            Command::AppendAutoplay { track } => Command::AppendAutoplay {
+            Command::AppendAutoplay { track, related } => Command::AppendAutoplay {
                 track: self.prepare_track(track)?,
+                related,
             },
             Command::AppendArtistTrack { track } => {
                 if !self.apple.enabled || !matches!(&track.identity, TrackIdentity::Catalog(_)) {

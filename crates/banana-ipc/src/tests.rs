@@ -907,6 +907,18 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
         .unwrap_err(),
         IpcError::Schema
     );
+    // A song Banana chose says whether it is a related one; without the field it is an Autoplay one.
+    for (payload, expected) in [
+        (json!({"track": track.clone()}), false),
+        (json!({"track": track.clone(), "related": true}), true),
+    ] {
+        match run("appendAutoplay", payload).unwrap().1 {
+            Inbound::Command(Command::AppendAutoplay { related, .. }) => {
+                assert_eq!(related, expected)
+            }
+            other => panic!("expected AppendAutoplay, got {other:?}"),
+        }
+    }
     // A page cannot choose the core origin: AddToEnd carries only a track.
     let mut with_origin = json!({"track": track, "origin": "queued"});
     assert_eq!(
@@ -2172,6 +2184,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleReason::SignInUnsupported, "signInUnsupported"),
         (AppleReason::SignInFailed, "signInFailed"),
         (AppleReason::SignOutFailed, "signOutFailed"),
+        (AppleReason::BackupSignIn, "backupSignIn"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
     }

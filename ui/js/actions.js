@@ -14,12 +14,12 @@ import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
-import {isAppleFavorite, sendLikes, sendUnlikes} from './appleFavorites.js';
+import {isFavoriteOnly, isHearted, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {appleRowRemovable, appleWritable, openApplePlaylistMenu, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
-import {libraryHeart, streamedLikeLabel} from './views/shared.js';
+import {heartLabel, streamedLikeLabel} from './views/shared.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
@@ -29,9 +29,8 @@ import {renderPlaylists} from './views/sidebar.js';
    PC, and offers Song info, copy, share and Open on SoundCloud, never library, local playlists or radio. */
 const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
 const addBlock = (items, block) => { if (!block.length) return; if (items.length) items.push('-'); items.push(...block); };
-const inAppleLibrary = opts => opts.appleRow?.entry.view === 'librarySongs';
-const likeItem = (id, library = false) => isLikedSong(id) || (library && isAppleFavorite(song(id)))
- ? {id: 'like', label: 'Unlike song', icon: icon('heart').replace('fill="none"', 'fill="currentColor"')}
+const likeItem = id => isHearted(id)
+ ? {id: 'like', label: isFavoriteOnly(id) ? 'Remove from Apple Music favorites' : 'Unlike song', icon: icon('heart').replace('fill="none"', 'fill="currentColor"')}
  : {id: 'like', label: 'Like song', icon: icon('heart')};
 export function songMenuItems(id, opts = {}) {
  const s = song(id);
@@ -67,7 +66,7 @@ export function songMenuItems(id, opts = {}) {
   // A catalog Apple song can be liked, in Banana and on Apple Music while it is connected (appleFavorites.js); an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
   if (!addon && (!apple || catalog)) {
-   items.push(likeItem(id, inAppleLibrary(opts)));
+   items.push(likeItem(id));
   }
   if (!apple && !addon && !isLocal()) {
    const inLib = store.library.has(id);
@@ -134,7 +133,7 @@ export function runSongPick(id, pick, opts = {}) {
   if (e.canReorder === false) return false;
   return movePlaylistTrack(e.id, e.index, e.index + (pick === 'plmoveup' ? -1 : 1)).ok;
  }
- if (pick === 'like') { toggleLike(id, {library: inAppleLibrary(opts)}); return true; }
+ if (pick === 'like') { toggleLike(id); return true; }
  if (pick === 'applePl') return appleWritable(id) && openApplePlaylistMenu([id], opts);
  if (pick === 'appleSave') return saveToAppleLibrary([id]);
  if (pick === 'appleUp' || pick === 'appleDown') return stepAppleRow(opts.appleRow, pick === 'appleUp' ? -1 : 1);
@@ -229,16 +228,17 @@ export function setLiked(id, on, {render = true} = {}) {
  if (render && route.name === 'liked' && !showsLikedLibrary(route)) renderView({keepFocus: true});
  return true;
 }
-/* `library`: the click was on a row of the Apple Music library, whose heart also shows a song that is only a favorite at Apple. */
-export function toggleLike(id, {library = false} = {}) {
+/* Undo of an unlike changes the lists on Liked songs. */
+const redrawLiked = () => { if (route.name === 'liked' && !showsLikedLibrary(route)) renderView({keepFocus: true}); };
+export function toggleLike(id) {
  const s = song(id);
  if (!s) return;
  const slot = likeSlot(s);
  if (!slot && (s.sc || addonSong(s))) return;
- if (library && !isLikedSong(id) && isAppleFavorite(s)) {
+ if (isFavoriteOnly(id)) {
   updateLikeControls(id, false);
-  const asked = sendUnlikes([id], {favoritesOnly: true});
-  if (!asked) { drawLibraryHearts(); toast('Nothing was changed. Apple Music is still busy with your last likes.'); }
+  const asked = sendUnlikes([id], {after: redrawLiked, favoritesOnly: true});
+  if (!asked) { drawHearts(); toast('Nothing was changed. Apple Music is still busy with your last likes.'); }
   // A request that could not leave has said so already.
   else if (asked.left) toast('Asking Apple Music to remove it from your favorites');
   return;
@@ -247,7 +247,9 @@ export function toggleLike(id, {library = false} = {}) {
  setLiked(id, on);
  if (!slot) return;
  // Apple Music's answer brings its own message.
- const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: () => { if (route.name === 'liked' && !showsLikedLibrary(route)) renderView({keepFocus: true}); }});
+ const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: redrawLiked});
+ // With too many likes waiting nothing was asked, so a favorite at Apple still fills the heart.
+ if (!on && !apple) drawHearts();
  toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
   : 'Removed from Liked songs' + (apple ? '. Asking Apple Music too.' : ''));
 }
@@ -265,12 +267,12 @@ function updateLikeControls(id, on) {
   popHeart(b, on);
  });
 }
-/* Puts the hearts of the Apple Music library rows right without drawing the rows again: all of them, or those of one song. */
-export function drawLibraryHearts(catalog = null) {
- for (const b of $$('.heart[data-library]' + (catalog ? '[data-like-key="' + CSS.escape('apple:' + catalog) + '"]' : ''))) {
+/* Puts the hearts of Apple songs right without drawing anything else again: all of them, or those of one song. */
+export function drawHearts(catalog = null) {
+ for (const b of $$(catalog ? '.heart[data-like-key="' + CSS.escape('apple:' + catalog) + '"]' : '.heart[data-like-key^="apple:"]')) {
   const s = song(b.dataset.id);
   if (!s) continue;
-  const {on, label} = libraryHeart(s);
+  const on = isHearted(s.id), label = heartLabel(s, on);
   if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
   if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
  }

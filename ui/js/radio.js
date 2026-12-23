@@ -256,7 +256,7 @@ function appendAutoplay(ids, related = false) {
   RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
   if (related) RADIO.expectRelated.add(id);
  }
- A.appendAutoplay(list);
+ A.appendAutoplay(list, related);
  if (!live) {
   markExpected(S.up, before);
   repaint();
@@ -318,8 +318,11 @@ export function onQueueSnapshot(prev = {}) {
  for (const key of [...RADIO.marks]) if (!upKeys.has(key)) { RADIO.marks.delete(key); RADIO.relatedMarks.delete(key); }
  const prevKeys = new Set(Array.isArray(prev.upKeys) ? prev.upKeys : []);
  markExpected(S.up, prevKeys);
- // The host knows which songs are Banana's, also after a restart and after the listener moves one.
- if (live) for (const e of S.up) if (e.auto) RADIO.marks.add(e.key); else RADIO.marks.delete(e.key);
+ // The host knows which songs are Banana's and why, also after a restart and after the listener moves one.
+ if (live) for (const e of S.up) {
+  if (e.auto || e.related) RADIO.marks.add(e.key); else RADIO.marks.delete(e.key);
+  if (e.related) RADIO.relatedMarks.add(e.key); else RADIO.relatedMarks.delete(e.key);
+ }
  if (newEntry) RADIO.removed = new Set([...RADIO.autos].filter(([key, id]) => !upKeys.has(key) && id !== S.cur.song).map(([, id]) => id));
  RADIO.autos = new Map(S.up.filter(e => RADIO.marks.has(e.key)).map(e => [e.key, e.song]));
 

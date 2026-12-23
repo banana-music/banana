@@ -13,10 +13,13 @@ export const STATE_LINES = {
  connected: 'Connected'
 };
 export const SETUP_NOTE = 'Save an Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
-/* A token that is missing, expired or invalid at startup leaves Apple Music in a status-only mode until Banana restarts,
+/* A stored token that has expired leaves Apple Music in a status-only mode until Banana restarts,
    so the card says what to do. Retry stays: once the player is live it works again. */
 export const TOKEN_RESTART_NOTE = 'Save a new Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
-export const TOKEN_RESTART_REASONS = ['tokenExpired', 'tokenInvalid'];
+export const TOKEN_RESTART_REASONS = ['tokenExpired'];
+/* No developer token from anywhere: Apple's site, the backup server and this PC. The listener can't fix that, and the host
+   tries again by itself. */
+export const NO_TOKEN_NOTE = 'Banana keeps trying by itself. Your other music still plays.';
 export const SIGNING_IN_NOTE = 'Finish signing in in the Apple Music window.';
 
 /* One calm sentence per reason, without the final full stop. */
@@ -24,9 +27,10 @@ export const REASON_LINES = {
  dataDirUnusable: 'Banana can\'t use the folder it keeps Apple Music data in',
  anotherInstance: 'Another copy of Banana is already running Apple Music',
  configureFailed: 'Apple Music couldn\'t finish starting up',
- tokenInvalid: 'The Apple Music developer token isn\'t valid',
+ tokenInvalid: 'Banana can\'t connect to Apple Music right now',
  tokenExpired: 'The Apple Music developer token has expired',
  tokenExpiring: 'The Apple Music setup expires soon and needs a new developer token',
+ backupSignIn: 'Banana is using its backup connection to Apple Music, so you need to sign in once more. Your earlier sign-in is kept',
  helperFailing: 'The Apple Music player keeps stopping',
  noComponents: 'This Apple Music player can\'t load protected playback',
  cdmTimeout: 'Protected playback took too long to get ready',
@@ -212,6 +216,7 @@ export function describeStatus(status, ready = {}) {
  if (st === 'unavailable' && reason) {
   d.line = reason;
   if (TOKEN_RESTART_REASONS.includes(status.reason)) d.note = TOKEN_RESTART_NOTE;
+  if (status.reason === 'tokenInvalid') d.note = NO_TOKEN_NOTE;
  } else if (reason) d.note = reason + '.';
  if (st === 'notSetUp') d.note = d.note ? d.note + ' ' + SETUP_NOTE : SETUP_NOTE;
  if (st === 'cdmUnavailable' || st === 'unavailable') d.actions.push({act: 'appleRetry', label: 'Retry', primary: false, disabled: !!ready.busy});

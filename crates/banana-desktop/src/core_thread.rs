@@ -741,6 +741,7 @@ impl PlaybackFile {
             saved.current != state.current
                 || saved.up_next != state.up_next
                 || saved.auto != state.auto
+                || saved.related != state.related
                 || saved.shuffle != state.shuffle
                 || saved.repeat != state.repeat
         });

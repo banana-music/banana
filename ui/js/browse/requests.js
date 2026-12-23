@@ -1,6 +1,5 @@
 // Request scheduling, sidebar refreshes and recovery when the host retires a reference.
 
-import {drawLibraryHearts} from '../actions.js';
 import {AP, appleConnected} from '../apple.js';
 import {live, send} from '../host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, sectionsFor, sidebarAppleRows} from '../logic/appleLibrary.js';
@@ -12,7 +11,7 @@ import {backStack, fwdStack, route, setRoute} from '../router.js';
 import {toast} from '../ui/toast.js';
 import {AB, HOME_FEEDS, SIDEBAR_VIEW, colKey, colOf, detailViewOf, homeOn, isSidebar, isStaleCode, likedLibraryOn, listPages, listRows, newEntry, purgeSongs, retire, sideItems, touch, viewOn} from './collections.js';
 import {relinkSaved, savedRowsFor} from './savedPlaylists.js';
-import {announceLoading, nearListEnd, repaintFor} from './pageUpdates.js';
+import {announceLoading, favoritesChanged, nearListEnd, repaintFor} from './pageUpdates.js';
 
 /* ---------- The sidebar's Apple Music playlists ----------
    While an account is connected and the host advertises the libraryPlaylists read, the page reads the account's library
@@ -390,7 +389,7 @@ export function fail(entry, mode, code) {
  entry.state = 'failed';
  entry.error = code === 'ambiguous' ? 'ambiguous' : entry.detail ? (isStaleCode(code) ? 'notFound' : code) : (isStaleCode(code) ? 'unavailable' : code);
  entry.staleTries = 0;
- if (entry.view === 'favorites') { AB.favorites = null; drawLibraryHearts(); }
+ if (entry.view === 'favorites') { AB.favorites = null; favoritesChanged(); }
  purgeSongs(oldSongs);
  for (const fn of after) if (typeof fn.fail === 'function') fn.fail(code);
  const actions = after.filter(fn => typeof fn.fail !== 'function');
