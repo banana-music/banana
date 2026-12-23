@@ -1,7 +1,7 @@
 import {plain, plainWords} from './searchText.js';
 /* Search field tags, local genre browsing and real-data suggestions.
-   Everything here is derived from fields Banana already has (local library metadata or Apple browse results).
-   There is no lyrics source in Banana, so a `lyrics:` tag is reported as unavailable instead of faking matches. */
+   Everything here is derived from fields Banana already has (local library metadata, Apple results and the lyrics
+   matches the host or Apple answer with). */
 export const FIELD_TAGS = [
  {field: 'artist', example: 'artist:"Daft Punk"'},
  {field: 'album', example: 'album:"Random Access Memories"'},
@@ -23,8 +23,8 @@ const unescapeValue = s => s.replace(/\\(.)/g, '$1');
 /* Parses `artist:`, `album:`, `title:`, `genre:`, `year:` and `lyrics:` tags anywhere in the query. Spaces may follow
    the colon, an unquoted value then runs to the next tag or the end of the input (a year is one word); without a space it
    ends at whitespace. Quoted values keep spaces and an unfinished quote takes the rest of the input. Unknown words with a colon stay ordinary
-   free text. A known tag with no value is stripped from the free text; any `lyrics:` tag, even empty, marks lyrics as
-   unavailable. `tags` keeps source offsets so an active filter chip can remove exactly its own token. */
+   free text. A known tag with no value is stripped from the free text; any `lyrics:` tag, even empty, searches lyrics
+   only. `tags` keeps source offsets so an active filter chip can remove exactly its own token. */
 export function parseSearchQuery(raw) {
  const text = String(raw ?? '');
  const tags = [], spans = [];
@@ -57,6 +57,30 @@ export function parseSearchQuery(raw) {
   fields: tags.filter(t => t.field !== 'lyrics'),
   lyrics
  };
+}
+
+/* The text to look for in lyrics: what a `lyrics:` tag says, or else the ordinary text once it is long enough to be a
+   line (three words, or four characters of a script written without spaces). Shorter text would match most songs. */
+export function lyricText(raw) {
+ const p = parseSearchQuery(raw);
+ if (p.lyrics) {
+  const value = p.tags.filter(t => t.field === 'lyrics').map(t => t.value).join(' ');
+  return plain(value).length >= 2 ? value : '';
+ }
+ return words(p.freeText).length >= 3 || unspaced(p.freeText) ? p.freeText : '';
+}
+const unspaced = text => !/\s/.test(text.trim()) && text.trim().length >= 4 && /[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]/.test(text);
+
+/* Apple picks its own matching line, which may share a single word with what was typed. Unless a lyrics: tag asks for
+   lyrics, the line must hold two different typed words; the last one may still be half typed. */
+export function lyricHolds(raw, line) {
+ const p = parseSearchQuery(raw);
+ if (p.lyrics) return true;
+ const joined = s => words(String(s ?? '').replace(/['\u2019]/g, ''));
+ if (unspaced(p.freeText)) return String(line ?? '').includes(p.freeText.trim());
+ const typed = joined(p.freeText), have = joined(line);
+ const held = typed.filter((t, i) => have.some(h => h === t || (i === typed.length - 1 && t.length >= 3 && h.startsWith(t))));
+ return new Set(held).size >= 2;
 }
 
 export function fieldTag(field, value) {
@@ -198,10 +222,11 @@ function suggestionRank(text, q, qWords) {
 }
 
 /* Apple Music is asked for the ordinary text and for the artist:, title: and album: values, which it can find songs by. A
-   year or a genre alone is no search text. The page filters the answer as it filters every other song. */
+   year or a genre alone is no search text. A lyrics: tag asks for its own words. The page filters the answer as it
+   filters every other song. */
 export function appleText(raw) {
  const p = parseSearchQuery(raw);
- if (p.lyrics) return '';
+ if (p.lyrics) return lyricText(raw);
  return [p.freeText, ...p.fields.filter(t => NAMED_FIELDS.includes(t.field)).map(t => t.value)].filter(Boolean).join(' ');
 }
 const NAMED_FIELDS = ['artist', 'title', 'album'];

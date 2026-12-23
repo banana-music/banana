@@ -185,6 +185,7 @@ fn duplicate_browse_occurrences_keep_their_positions_and_both_queue_in_order() {
             availability: AppleRowAvailability::Playable,
             art_key: None,
             year: None,
+            lyric: None,
         })
     };
     let items = vec![

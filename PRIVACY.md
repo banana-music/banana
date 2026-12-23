@@ -57,11 +57,23 @@ If you install an add-on, the add-on gets its own Windows AppContainer named `Ba
 
 Banana only reads your music files. It does not edit them.
 
+The first time you search for three or more words, for four or more characters of a language written without spaces such as Japanese, or with `lyrics:`, Banana reads the lyrics in your songs' tags and `.lrc` files so it can find a song by a line. It keeps them in memory until it closes. It does not write them to disk or to the log, and does not send them anywhere.
+
 While it saves settings, a library scan or artwork, Banana can write a temporary file ending in `.tmp` in its data folder.
 
-The last eight searches are kept only in the open window, for the **Recent searches** list in Search. They are gone when you quit, and you can remove one or clear them all there.
-
 When you use a Copy or Share command, Banana puts that text on the Windows clipboard, such as a title and artist, a link or a local file path. Deleting Banana's folder does not clear the clipboard.
+
+### What you type in Search
+
+Banana looks through your own songs, including their lyrics, on your PC. Other services get your words as you type, after a short pause, depending on the source picked at the start of the search box:
+
+- **All sources:** Apple Music, and each add-on you have turned on that offers search.
+- **Apple Music or one add-on:** only that one.
+- **On this computer:** nobody. Pick it before you type if the words should stay on your PC.
+
+Words after `lyrics:` go to Apple Music but not to add-ons. The source you picked stays until you change it or restart Banana. **Find lyrics online** has no effect on search, and searching by lyrics sends nothing to LRCLIB.
+
+The last eight searches are kept only in memory, for the **Recent searches** list in Search. They are gone when you quit, and you can remove one or clear them all there.
 
 ### Windows media controls
 
@@ -166,7 +178,7 @@ The Apple Music integration is on. When the helper is installed next to the app,
 
 Each time the helper starts, it loads Apple's music page and MusicKit and tests that web player token with Apple. Banana remembers in `prefs.json`, as a yes or no, whether somebody may be signed in. If an earlier version of Banana already started the helper, that is not known yet, so Banana starts the helper to find out. Once it knows that nobody is signed in, it does not start the helper until you press Sign in, and until then contacts neither Apple nor Google for it. If Apple ends your sign-in, Banana still starts the helper at each start, because the sign-in may still be there. To stop that, sign in and then sign out in Banana. Apple receives normal request information for these requests, such as your IP address and client details. The helper can also contact Google's Widevine component updater to download or update the playback component.
 
-When you search, browse, sign in to Apple Music, like an Apple Music song or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. Banana downloads Apple's pictures from Apple's `mzstatic.com` servers and keeps them in memory. Opening an Apple Music artist page that has a moving header also downloads a video playlist and clip from `mvod.itunes.apple.com`, which are dropped when you leave the page. If **Reduce animations** is on when you open the page, Banana asks only for the still picture. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
+When you search, browse, sign in to Apple Music, like an Apple Music song or play, Banana sends Apple the details needed for that request, including any Apple authorization, storefront, search terms, item IDs and page offsets. A search also asks Apple for the line of the lyrics that matched it, which Banana shows with the result and does not save. Banana downloads Apple's pictures from Apple's `mzstatic.com` servers and keeps them in memory. Opening an Apple Music artist page that has a moving header also downloads a video playlist and clip from `mvod.itunes.apple.com`, which are dropped when you leave the page. If **Reduce animations** is on when you open the page, Banana asks only for the still picture. Apple handles your Apple Music account and its data under its own privacy policy and Apple Music notice.
 
 While you are signed in, Banana also sends Apple the IDs of any Apple Music songs among the next two in Up next, to check that they can play, even if you then skip them. It tries a failed check up to two more times. Signing out of Apple Music stops these checks.
 

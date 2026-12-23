@@ -120,6 +120,11 @@ impl Router {
         }
     }
 
+    /// The newest search of local lyrics, once.
+    pub fn take_lyrics_search(&mut self) -> Option<(u32, String)> {
+        self.lyrics_search.take()
+    }
+
     /// The newest local song whose lyrics are to be read, once.
     pub fn take_lyrics_request(&mut self) -> Option<LyricsRequest> {
         self.lyrics_request.take()

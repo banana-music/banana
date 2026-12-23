@@ -1,10 +1,10 @@
 // Item 47 search discovery: field-tag parsing and filtering, real-data suggestions, local genre browsing,
-// honest lyrics unavailability, source-filter honesty and the page actions that drive them.
+// lyrics matches, source-filter honesty and the page actions that drive them.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 import {search} from '../../ui/js/logic/searchRanking.js';
-import {appleText, FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
+import {appleText, FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, lyricHolds, lyricText, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
 
 const env = installEnv();
 const {resultsHtml, viewSearch} = await import('../../ui/js/views/search.js');
@@ -36,7 +36,7 @@ test('field-tag queries parse quoted values, remove one tag and keep ordinary te
  assert.equal(spaced.lyrics, true);
  assert.equal(spaced.freeText, '');
  assert.deepEqual(spaced.tags, []);
- assert.equal(search(DISCOVERY_DATA, 'lyrics:', 'all').lyricsUnavailable, true);
+ assert.equal(search(DISCOVERY_DATA, 'lyrics:', 'all').top, null, 'an empty lyrics tag finds nothing');
  spaced = parseSearchQuery('Low Tide artist:');
  assert.equal(spaced.freeText, 'Low Tide', 'an empty field tag is stripped from the free text');
  assert.deepEqual(spaced.tags, []);
@@ -113,13 +113,41 @@ test('field filters narrow titles, artists, albums, genres and years and keep ta
  r = search(DISCOVERY_DATA, 'artist:daft', 'spotify');
  assert.equal(r.counts.songs + r.counts.artists + r.counts.albums + r.counts.playlists, 0, 'field filters never bypass the source filter');
  const lyrics = search(DISCOVERY_DATA, 'lyrics:dreams', 'all');
- assert.equal(lyrics.lyricsUnavailable, true);
- assert.equal(lyrics.top, null);
+ assert.equal(lyrics.top, null, 'a title alone is no lyrics match');
  assert.equal(lyrics.counts.songs, 0);
  const html = resultsHtml('lyrics:dreams', DISCOVERY_DATA, 6);
- assert.match(html, /Lyrics search isn't available yet/);
- assert.match(html, /No lyrics source is connected/);
+ assert.match(html, /No song here has those words in its lyrics/);
  assert.match(html, /data-act="findRemoveFilter"[^>]*aria-label="Remove lyrics filter dreams"/);
+});
+
+// Made-up songs and words.
+const LINES = {artists: [], albums: [], playlists: [], songs: [
+ {...S('full', 'Paper Boats Go Home', 'Ines Vale', 'Harbour', 0, 'local')},
+ {...S('line', 'Tin Roof', 'The Cardboard Owls', 'Weather', 0, 'local'), lyric: 'The paper boats go home at night'},
+ {...S('part', 'Boats', 'Marlo', 'Docks', 30, 'local')}
+]};
+
+test('text becomes a lyrics search from three words, or with a lyrics: tag', () => {
+ assert.equal(lyricText('paper boats'), '');
+ assert.equal(lyricText('paper boats go'), 'paper boats go');
+ assert.equal(lyricText('artist:owls paper boats go'), 'paper boats go');
+ assert.equal(lyricText('lyrics: boats'), 'boats');
+ assert.equal(lyricText('lyrics:'), '');
+ assert.equal(lyricText('genre:pop'), '');
+});
+
+test('a lyrics match comes after full title matches and before partial ones, and names its line', () => {
+ const r = search(LINES, 'paper boats go', 'all');
+ assert.deepEqual(r.songs.map(s => s.id), ['full', 'line', 'part']);
+ assert.equal(r.top.id, 'full');
+ assert.deepEqual(r.songs.map(s => !!s.lyricOnly), [false, true, false]);
+ const html = resultsHtml('paper boats go', LINES, 6);
+ assert.equal(html.match(/findLyric /g).length, 1);
+ assert.match(html, /The paper boats go home at night/);
+ const only = search({...LINES, songs: LINES.songs.slice(1)}, 'paper boats go', 'all');
+ assert.equal(only.top.id, 'line', 'it beats a song with only some of the words');
+ assert.deepEqual(search(LINES, 'lyrics:paper boats', 'all').songs.map(s => s.id), ['line']);
+ assert.deepEqual(search(LINES, 'paper boats go', 'apple').songs, [], 'the source filter still applies');
 });
 
 test('real-data suggestions, removable field chips and field help stay honest with the source filter', () => {
@@ -190,7 +218,7 @@ for (const expanded of [false, true]) {
   searchAction('findRemoveFilter', {dataset: {id: '0'}});
   assert.equal(env.el('#q').value, 'Low Tide');
   for (const [input, term, apple = term] of [
-   ['lyrics: hello', ''], ['lyrics:', ''], ['artist: Daft Punk', '', 'Daft Punk'], ['Low Tide artist:', 'Low Tide'],
+   ['lyrics: hello', '', 'hello'], ['lyrics:', ''], ['artist: Daft Punk', '', 'Daft Punk'], ['Low Tide artist:', 'Low Tide'],
    // Apple is also asked for the artist:, title: and album: values; the local engine gets the free text alone.
    ...FIELD_TAGS.map(t => [t.example, '', appleText(t.example)])
   ]) {
@@ -221,15 +249,50 @@ for (const expanded of [false, true]) {
    onSearchInput('genre:zephyr');
    assert.doesNotMatch(env.el('#view').innerHTML, /Zephyr editorial/, 'a genre alone is no search text, so the old catalog cards go');
   }
-  // Lyrics search is reported unavailable and sends no search or Apple request.
+  // A lyrics search asks for lyrics matches, on this PC and from Apple's catalog search: no title search.
   env.take();
   onSearchInput('lyrics:Low');
   t.mock.timers.tick(1000);
-  const calls = env.calls.filter(([op]) => op === 'search' || op === 'appleBrowse' || op === 'appleSearch');
-  assert.deepEqual(calls, [], 'lyrics search is not faked against another backend');
-  assert.match(env.el('#view').innerHTML, /Lyrics search isn't available yet/);
+  const calls = env.calls.filter(([op]) => op === 'search');
+  assert.deepEqual(calls, [], 'lyrics search is no title search');
+  const asked = env.calls.filter(([op]) => op === 'lyricsSearch');
+  assert.deepEqual(asked.map(([, p]) => p.query), ['Low']);
+  assert.match(env.el('#view').innerHTML, /Searching lyrics on this PC/);
+  // Another search replaces it before its answer; going Back asks again, once.
+  onSearchInput('lyrics:High');
+  t.mock.timers.tick(1000);
+  env.take();
+  viewSearch('lyrics:Low');
+  viewSearch('lyrics:Low');
+  assert.deepEqual(env.take().filter(([op]) => op === 'lyricsSearch').map(([, p]) => p.query), ['Low']);
   onSearchInput('');
   searchAction('findRecentClear', {dataset: {}});
   onBridge({op: 'appleStatus', payload: {state: 'signedOut'}});
  });
 }
+
+test('a lyrics answer is taken only for the newest request, and kept by its text', async () => {
+ const {L, onBridge} = await import('../../ui/js/host.js');
+ const reply = (queryId, id) => onBridge({op: 'lyricsMatches', payload: {queryId, done: true, songs: [{id, line: 'made up words'}]}});
+ L.lyricsAnswers = undefined;
+ L.lyricsAsked = {id: 71, text: 'made up words'};
+ reply(70, 'late');
+ assert.equal(L.lyricsAnswers, undefined);
+ reply(71, 'a');
+ L.lyricsAsked = {id: 72, text: 'other made up'};
+ reply(72, 'b');
+ assert.deepEqual([...L.lyricsAnswers.get('made up words').hits.keys()], ['a'], 'going Back finds the earlier songs');
+ assert.deepEqual([...L.lyrics.hits.keys()], ['b']);
+});
+
+test("Apple's matching line must hold two typed words, unless a lyrics: tag asks", () => {
+ const line = "Don't count the paper lanterns";
+ assert.equal(lyricHolds('lanterns over water', line), false, 'one shared word is too weak');
+ assert.equal(lyricHolds('lanterns lanterns water', line), false, 'the same word twice is one word');
+ assert.equal(lyricHolds('dont count them', line), true);
+ assert.equal(lyricHolds('the river pap', line), true, 'the last word may be half typed');
+ assert.equal(lyricHolds('pap river the', line), false, 'an earlier word may not');
+ assert.equal(lyricHolds('lyrics: lanterns', line), true);
+ assert.equal(lyricHolds('paper lantern night', undefined), false);
+ assert.equal(lyricText('\u304c\u3063\u3053\u3046'), '\u304c\u3063\u3053\u3046', 'voiced kana stay one word');
+});
