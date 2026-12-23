@@ -19,7 +19,7 @@ The code is in `crates/banana-addon` (manifest, discovery, saved choices, protoc
 - The folder name must equal the manifest's `id`. Loose files and folders without a manifest are ignored.
 - Banana reads at most 16 add-on folders, in name order. Any more are listed as invalid.
 - Banana never changes a file inside an add-on folder. It only adds a read permission for the add-on's own sandbox. Install, update and uninstall replace or delete the folder as a whole.
-- Folders whose names start with `.install-`, `.old-` or `.removed-` are Banana's own temporary folders. At the next start an `.old-` folder goes back when an update was cut off before the new one took its place. Any others left over are deleted.
+- Folders whose names start with `.install-`, `.old-` or `.removed-` are Banana's own temporary folders. At the next start an `.old-` folder goes back when an update was cut off before the new one took its place. Once the new one is in, the manifest of the old one is deleted first, so a copy that is still in use never comes back. Any others left over are deleted.
 
 ## Installing an official add-on
 

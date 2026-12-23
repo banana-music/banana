@@ -652,10 +652,19 @@ pub fn swap_in(addons_dir: &Path, id: &str, staged: &Path) -> io::Result<()> {
         return Err(error);
     }
     if let Some(old) = old {
-        // Left over on failure; removed at the next start.
-        let _ = fs::remove_dir_all(old);
+        discard(&old);
     }
     Ok(())
+}
+
+/// Deletes a folder that is done with. Its manifest goes first: Windows keeps a folder while a program has a file in it
+/// open, and without the manifest the rest is never put back as an add-on. The next start tries again.
+fn discard(folder: &Path) {
+    // Not through a link, which would delete the manifest of the folder it points to.
+    if fs::symlink_metadata(folder).is_ok_and(|found| found.is_dir()) {
+        let _ = fs::remove_file(folder.join(MANIFEST_FILE));
+    }
+    let _ = fs::remove_dir_all(folder);
 }
 
 /// Deletes `addons_dir\<id>`: moved aside first, so a half deleted folder is never read as an add-on. What updates left
@@ -665,21 +674,20 @@ pub fn remove_folder(addons_dir: &Path, id: &str) -> io::Result<()> {
     rename(&addons_dir.join(id), &removed)?;
     let _ = fs::remove_dir_all(removed);
     for (name, _) in set_aside(addons_dir).iter().filter(|(_, of)| of == id) {
-        let removed = addons_dir.join(unique(REMOVED_PREFIX, id));
-        if fs::rename(addons_dir.join(name), &removed).is_ok() {
-            let _ = fs::remove_dir_all(removed);
-        }
+        discard(&addons_dir.join(name));
     }
     Ok(())
 }
 
-/// The folders an update moved aside, newest first, each with the id of its add-on.
+/// The folders an update moved aside, newest first, each with the id of its add-on. One without a manifest is only what
+/// is left of a finished update, see [`discard`].
 fn set_aside(addons_dir: &Path) -> Vec<(String, String)> {
     let Ok(entries) = fs::read_dir(addons_dir) else {
         return Vec::new();
     };
     let mut found: Vec<(u128, String, String)> = entries
         .filter_map(Result::ok)
+        .filter(|entry| entry.path().join(MANIFEST_FILE).is_file())
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             // `<id>-<process>-<time>-<count>`, see `unique`. An id can hold dashes itself.

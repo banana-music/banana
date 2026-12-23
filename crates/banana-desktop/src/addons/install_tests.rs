@@ -1187,6 +1187,41 @@ fn an_update_cut_off_between_its_two_moves_loses_nothing() {
     assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
 }
 
+/// A program can keep a file of the old copy open after an update, so that copy cannot be deleted yet.
+#[test]
+fn an_old_copy_still_in_use_does_not_bring_a_removed_add_on_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("stuck-old", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let old = harness._scratch.0.join(format!(".old-{ID}-7-1a-0"));
+    std::fs::create_dir_all(old.join("bin")).unwrap();
+    std::fs::copy(
+        harness.folder(ID).join("addon.json"),
+        old.join("addon.json"),
+    )
+    .unwrap();
+    let held = old.join("bin").join("held.dll");
+    std::fs::write(&held, b"in use").unwrap();
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&held)
+        .unwrap();
+
+    harness.uninstall(ID);
+    assert!(held.exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
+    harness.addons.start(harness.now);
+    assert!(!harness.folder(ID).exists());
+    // Once nothing uses it any more, the next start deletes it.
+    drop(open);
+    harness.addons.start(harness.now);
+    assert!(harness.entries().is_empty(), "{:?}", harness.entries());
+}
+
 impl Harness {
     /// Runs an update check now and feeds its events until it is finished.
     fn check(&mut self, manual: bool) -> Vec<Outbound> {
