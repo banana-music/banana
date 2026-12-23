@@ -103,8 +103,8 @@ fn a_mix_request_reads_documented_artist_views_without_page_art_and_caps_similar
     assert!(views[1..].iter().all(|view| view == "top-songs"));
     assert_eq!(
         rig.sent().len(),
-        1 + views.len(),
-        "one storefront read, then only the mix's artist reads"
+        2 + views.len(),
+        "one storefront read, the mix's artist reads and one lookup of its songs' artists"
     );
 }
 

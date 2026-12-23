@@ -421,7 +421,7 @@ fn a_lookup_for_artists_that_fails_is_tried_once_more() {
 
 #[test]
 fn a_queued_song_whose_lookup_named_no_artist_is_asked_again_for_the_names() {
-    let mut rig = new_rig(&["101"]);
+    let mut rig = signed_in_rig(&["101"]);
     {
         let mut answers = rig.link.0.lock().unwrap();
         answers.lookup_artists = true;
