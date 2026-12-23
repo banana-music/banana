@@ -184,6 +184,36 @@ mod wave5_local {
         assert!(router.finish_lyrics(first, Some(lyrics), None).is_empty());
     }
 
+    #[test]
+    fn a_local_song_with_no_lyrics_is_read_again_when_the_page_asks_again() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, parse};
+        let (mut router, entry) = playing_without_lyrics(false);
+        let ask = |router: &mut Router| ui(router, "requestLyrics", json!({"entry": entry.get()}));
+        assert!(ask(&mut router).is_empty());
+        router.take_lyrics_request().expect("a first read");
+        assert_eq!(said(&router.finish_lyrics(entry, None, None)), Some(None));
+        // Nothing reads it again on its own.
+        router.tick(0);
+        assert!(router.take_lyrics_request().is_none());
+        // Its .lrc file has arrived, and the listener opens Lyrics again.
+        assert!(ask(&mut router).is_empty());
+        router.take_lyrics_request().expect("a second read");
+        let found = Lyrics {
+            source: LyricsSource::File,
+            text: parse("words of my own").unwrap(),
+        };
+        assert!(matches!(
+            router.finish_lyrics(entry, Some(found), None).as_slice(),
+            [Outbound::Lyrics {
+                lyrics: Some(_),
+                ..
+            }]
+        ));
+        // Lyrics that were found are answered from memory.
+        assert_eq!(ask(&mut router).len(), 1);
+        assert!(router.take_lyrics_request().is_none());
+    }
+
     /// A local song playing, with the listener's online lyrics switch as given, and no lyrics in its file.
     fn playing_without_lyrics(online: bool) -> (Router, banana_core::ids::EntryId) {
         let mut router = Router::with_local(fake(), catalog(3, "Tide"));

@@ -96,6 +96,7 @@ impl Router {
         self.keep_around(&around);
         self.lookups.asked = Some(entry);
         if matches!(self.lookups.stage(entry), None | Some(Stage::Failed))
+            || self.had_nothing(entry, &around.current.1)
             || self.length_arrived(entry, &around.current.1)
         {
             self.start(entry, &around.current.1);
@@ -374,6 +375,13 @@ impl Router {
         {
             self.lyrics_request = None;
         }
+    }
+
+    /// A local song found to have no lyrics. Its `.lrc` file may have been added since, so it is read again when the
+    /// page asks. The online worker keeps LRCLIB's answer, so nothing is sent twice.
+    fn had_nothing(&self, entry: EntryId, track: &TrackMeta) -> bool {
+        matches!(self.lookups.stage(entry), Some(Stage::Ready(None)))
+            && matches!(track.identity, TrackIdentity::Local(_))
     }
 
     /// The lookup of `entry` waited for the song's length, and now it is known.
