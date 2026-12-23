@@ -715,6 +715,22 @@ impl std::fmt::Debug for LyricsMatch {
     }
 }
 
+/// Why a picked folder was not added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderRefusal {
+    /// It is listed already, or lies inside a listed folder.
+    AlreadyListed,
+    /// A listed folder lies inside it.
+    ContainsListed,
+    /// It is a link, or no folder is there any more.
+    NotAFolder,
+    /// The list is full.
+    ListFull,
+    /// Its path cannot be used.
+    BadPath,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
@@ -744,6 +760,10 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// A folder the user picked was not added to the library. The page owns the wording.
+    FolderRefused {
+        reason: FolderRefusal,
+    },
     /// The answer to a `saveListenerData` document, once it is on disk or cannot be.
     ListenerSaved {
         save: u32,

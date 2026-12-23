@@ -1293,7 +1293,10 @@ mod desktop {
                             Ok(root) => {
                                 let _ = view.core.send(CoreMsg::RootAdded(root));
                             }
-                            Err(reason) => log(&format!("folder not added reason={reason:?}")),
+                            Err(reason) => {
+                                log(&format!("folder not added reason={reason:?}"));
+                                let _ = view.core.send(CoreMsg::RootRefused(reason));
+                            }
                         }
                     }
                     // Whatever the outcome, the core may accept the next request.

@@ -208,6 +208,8 @@ pub enum CoreMsg {
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
     RootAdded(String),
+    /// The picked folder was not added, and why.
+    RootRefused(crate::roots::RootError),
     /// A folder request from the page (see [`library_host::take_requests`]).
     Library(LibraryRequest),
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
@@ -1272,6 +1274,14 @@ fn run(
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
             Ok(CoreMsg::Listener(data)) => listener = Some(data),
+            Ok(CoreMsg::RootRefused(error)) => {
+                let message = Outbound::FolderRefused {
+                    reason: error.into(),
+                };
+                if !deliver(&mut sink, vec![message]) {
+                    break;
+                }
+            }
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
             Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
                 preview.picture.arrived(&address, path);
