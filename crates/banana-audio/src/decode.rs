@@ -13,7 +13,7 @@ use rubato::{
 use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::common::Limit;
-use symphonia::core::errors::Error;
+use symphonia::core::errors::{Error, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::FORMAT_ID_OGG;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType};
@@ -211,18 +211,21 @@ impl Decoder {
                 (SeekTo::Time { time, track_id }, None)
             }
         };
-        let result = self
-            .reader
-            .seek(SeekMode::Accurate, to)
-            .map_err(|_| DecodeFailed)?;
+        let target = match self.reader.seek(SeekMode::Accurate, to) {
+            Ok(result) => Some(result.required_ts),
+            // The last moment of the song or after it: nothing is left to play. The file itself is fine.
+            Err(Error::SeekError(SeekErrorKind::OutOfRange)) => None,
+            Err(Error::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => None,
+            Err(_) => return Err(DecodeFailed),
+        };
         self.codec.reset();
-        self.seek_target = Some(heard.unwrap_or(result.required_ts));
+        self.seek_target = target.map(|required| heard.unwrap_or(required));
         self.input.clear();
         self.resample = None;
         self.source_rate = None;
         self.first_packet = None;
         self.damage = 0.0;
-        self.eof = false;
+        self.eof = target.is_none();
         Ok(())
     }
 
@@ -262,10 +265,14 @@ impl Decoder {
         if self.source_rate.is_some() {
             return Ok(self.source_rate);
         }
-        if self.first_packet.is_none() {
+        if self.first_packet.is_none() && !self.eof {
             self.first_packet = self.decode_packet()?;
         }
-        Ok(self.first_packet.map(|(rate, _, _)| rate))
+        // At the end no packet is left to ask, and the output can stay as the file says.
+        Ok(match self.first_packet {
+            Some((rate, _, _)) => Some(rate),
+            None => self.rate.filter(|_| self.eof),
+        })
     }
 
     pub(crate) fn at_eof(&self) -> bool {
