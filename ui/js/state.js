@@ -239,7 +239,7 @@ export const DEFAULT_SETTINGS = {
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
  preferEmbedded: true, folders: [],
  theme: 'dark', themePack: '', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
- mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
+ mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, onlineLyrics: true, autoUpdate: true,
  syncPlaylists: 'launch', playFrom: 'apple', blockFor: '1w', blockSimilar: false
 };
 // Where a song found on several services plays from (Settings, Accounts). The same ids as the search sources.

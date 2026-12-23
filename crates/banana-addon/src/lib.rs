@@ -31,7 +31,7 @@ pub use catalog::{
     CATALOG, INDEX_ASSET, IndexError, MAX_INDEX_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILE_BYTES,
     MAX_PACKAGE_FILES, Official, PUBLIC_KEY, PackageFile, PackageIndex, SIGNATURE_ASSET,
     SIGNATURE_BYTES, SignatureCheck, asset_url, is_download_url, is_later_version, is_signed,
-    latest_release_url, official, open_index,
+    latest_release_tag, latest_release_url, official, open_index,
 };
 pub use discover::{
     Discovered, MAX_ADDONS, MAX_EXECUTABLE_BYTES, Problem, discover, executable_path,
