@@ -412,18 +412,23 @@ fn a_song_at_its_end_is_over_and_not_broken() {
         harness.primed();
         harness.advance(100);
         harness.send(PlayerCommand::Seek { position_ms: 1_000 });
-        harness.until(|reports| {
-            reports.contains(&PlayerReport::Ended {
+        // The worker takes the seek when it gets to it, so the clock runs until the next song is heard.
+        let next = PlayerReport::Started {
+            entry: slot(2).entry,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !harness.reports.contains(&next) {
+            assert!(Instant::now() < deadline, "{name}: {:?}", harness.reports);
+            harness.advance(10);
+            harness.reports.extend(harness.engine.drain_reports());
+        }
+        assert!(
+            harness.reports.contains(&PlayerReport::Ended {
                 entry: slot(1).entry,
-            })
-        });
-        harness.primed();
-        harness.advance(200);
-        harness.until(|reports| {
-            reports.contains(&PlayerReport::Started {
-                entry: slot(2).entry,
-            })
-        });
+            }),
+            "{name}: {:?}",
+            harness.reports
+        );
 
         harness.send(PlayerCommand::LoadWindow(PlayerWindow {
             rev: WindowRev(2),
