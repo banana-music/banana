@@ -5,6 +5,7 @@ import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {fmt, plural} from '../logic/util.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {pickSleepOption, sleepButtonLabel, sleepMenuItems, sleepStatus} from '../sleepTimer.js';
+import {createGtaMode, isGtaTrack} from '../gtaMode.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
 import {renderFullscreen, updateNowPlayingActions} from './fullscreen.js';
@@ -32,8 +33,44 @@ import {syncSling} from '../slingshot.js';
 let sonicBrand = null;
 let sonicMode = null;
 
+let gtaMode = null;
+let gtaBrand = null;
+let gtaWatch = null;
+let gtaWanted = false;
+
+/* Both brand easter eggs move the same layers, so one starts only after the other has left. GTA VI wins over Sonic. */
 function syncSonicBrand(track) {
- sonicMode?.set(S.playing && isSonicTrack(track && {title: track.title, album: albumTitle(track)}));
+ const info = track && {title: track.title, artist: artistName(track), album: albumTitle(track)};
+ // While the next song is still starting, a GTA logo that is already wanted stays; a pause or stop takes it away.
+ gtaWanted = !!((S.playing || (S.playPending && gtaWanted)) && isGtaTrack(info));
+ const sonicGone = !sonicMode || (sonicMode.state === 'off' && !sonicMode.busy);
+ sonicMode?.set(S.playing && !gtaWanted && (!gtaMode || gtaMode.phase === 'off') && isSonicTrack(info));
+ gtaMode?.set(gtaWanted && sonicGone);
+}
+
+export function mountGtaBrand() {
+ if (gtaMode) return;
+ const brand = $('.bn-brand');
+ if (!brand?.querySelector('.bn-brand__layer')) return;
+ gtaBrand = brand;
+ gtaMode = createGtaMode(brand, {assets: '/img/', reducedMotion: motionReduced});
+ // A Sonic song waiting behind the GTA logo starts once the logo has gone.
+ if (typeof MutationObserver === 'function') {
+  gtaWatch = new MutationObserver(() => { if (gtaMode?.phase === 'off') syncSonicBrand(curSong()); });
+  gtaWatch.observe(brand, {attributes: true, attributeFilter: ['data-gta']});
+ }
+ syncSonicBrand(curSong());
+}
+
+export function unmountGtaBrand() {
+ if (!gtaMode) return;
+ gtaWatch?.disconnect();
+ gtaMode.destroy();
+ // destroy() only stops the timers: put the normal logo back.
+ gtaBrand.dataset.gta = 'off';
+ $('.bn-gta', gtaBrand)?.classList.remove('is-sweeping');
+ gtaMode = gtaBrand = gtaWatch = null;
+ gtaWanted = false;
 }
 
 export function mountSonicBrand() {
@@ -41,7 +78,7 @@ export function mountSonicBrand() {
  const brand = $('.bn-brand');
  if (!brand?.querySelector('.bn-brand__layer')) return;
  sonicBrand = brand;
- sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced});
+ sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced, onSettle: () => syncSonicBrand(curSong())});
  // The blue copy uses the ring spin alone. Keep the normal equalizer on the original mark.
  const blueMark = $('.bn-brand__layer--blue .bn-np', sonicBrand);
  blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'brand-mark');
