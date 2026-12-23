@@ -137,6 +137,7 @@ impl<P: HelperPort> Worker<P> {
             limit,
             attempt: 1,
             search_fallback: None,
+            held: None,
             pending: None,
             in_flight: false,
             not_before: self.now(),
@@ -295,7 +296,8 @@ impl<P: HelperPort> Worker<P> {
                 DetailTarget::RecommendationGroup(_)
                 | DetailTarget::CatalogArtist(_)
                 | DetailTarget::SearchShelf(_)
-                | DetailTarget::Genre(_) => Err(CatalogError::InvalidRequest),
+                | DetailTarget::Genre(_)
+                | DetailTarget::Station(_) => Err(CatalogError::InvalidRequest),
             },
             BrowseCollectionKey::Search(term) => {
                 let storefront = self
@@ -336,12 +338,19 @@ impl<P: HelperPort> Worker<P> {
     /// Collects finished browse reads. A completion only counts while its generation, active request id and collection
     /// revision still match; a late answer after a timeout, refresh or account change is retired silently.
     pub(super) fn settle_browse(&mut self, out: &mut Vec<WorkerOut>) {
+        let now = self.now();
         let mut index = 0;
         while index < self.browse.jobs.len() {
-            let outcome = match &self.browse.jobs[index].pending {
-                Some(pending) => pending.try_result(),
-                None => None,
-            };
+            let job = &self.browse.jobs[index];
+            let outcome = job
+                .pending
+                .as_ref()
+                .and_then(BrowsePending::try_result)
+                .or_else(|| {
+                    // The page goes out without the artists when their read takes too long.
+                    let (_, until) = job.held.as_ref()?;
+                    (now >= *until).then(|| Ok(BrowseOutcome::Headings(Vec::new())))
+                });
             let Some(result) = outcome else {
                 index += 1;
                 continue;
@@ -392,6 +401,37 @@ impl<P: HelperPort> Worker<P> {
             self.browse.jobs.push(job);
             return;
         }
+        let result = if let Some((page, _)) = job.held.take() {
+            // The headings are an extra: whatever became of their read, the page goes out.
+            let artists = match result {
+                Ok(BrowseOutcome::Headings(artists)) => artists,
+                Ok(_) => Vec::new(),
+                Err(error) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple shelf artists failed: {}",
+                        error_name(&error)
+                    )));
+                    Vec::new()
+                }
+            };
+            Ok(BrowseOutcome::Recommendations(*page, artists))
+        } else {
+            match result {
+                Ok(BrowseOutcome::Recommendations(page, _)) => {
+                    let Some(pending) = self.read_shelf_artists(&page) else {
+                        let outcome = BrowseOutcome::Recommendations(page, Vec::new());
+                        self.browse_commit(job, outcome, out, now);
+                        return;
+                    };
+                    job.pending = Some(BrowsePending::Headings(pending));
+                    job.in_flight = true;
+                    job.held = Some((Box::new(page), now + SHELF_ARTIST_WAIT));
+                    self.browse.jobs.push(job);
+                    return;
+                }
+                result => result,
+            }
+        };
         // Apple answers "not found" for a view that has nothing in it: this artist has no singles.
         let result = match result {
             Err(CatalogError::NotFound)
@@ -418,6 +458,17 @@ impl<P: HelperPort> Worker<P> {
             }
             Ok(outcome) => self.browse_commit(job, outcome, out, now),
         }
+    }
+
+    /// Asks for the artists that the shelf titles of a page name. None when they name nothing, or it cannot be asked now.
+    fn read_shelf_artists(&self, page: &RecommendationsPage) -> Option<Pending<Vec<ShelfArtist>>> {
+        let mut ids: Vec<CatalogId> = Vec::new();
+        for id in page.groups.iter().filter_map(|g| g.title_content.as_ref()) {
+            if !ids.contains(id) && ids.len() < MAX_LOOKUP_IDS {
+                ids.push(id.clone());
+            }
+        }
+        self.catalog.artists(self.storefront.as_ref()?, &ids).ok()
     }
 
     /// Bounded retry with backoff and jitter for 429 and transient failures (at most two retries, one for a timeout or a
@@ -502,6 +553,9 @@ fn search_seed(term: &str) -> Option<&str> {
         .filter(|word| word.chars().filter(|ch| ch.is_alphanumeric()).count() >= 3)
         .max_by_key(|word| (word.chars().count(), *word))
 }
+
+/// How long a page of shelves waits for the artists its titles name.
+pub(crate) const SHELF_ARTIST_WAIT: Duration = Duration::from_secs(2);
 
 /// The smallest page a too large or filtered browse answer is asked for again in.
 pub(crate) const BROWSE_MIN_LIMIT: u8 = 5;

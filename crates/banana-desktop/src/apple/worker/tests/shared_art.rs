@@ -278,9 +278,9 @@ fn search_and_browse_first_keep_working_when_playback_takes_over_or_joins() {
     let out = rig.until(|seen| !arts(seen).is_empty() && browse_arts(seen).len() == visible);
     assert_eq!(arts(&out).len(), 1);
     assert!(
-        browse_arts(&out)
-            .iter()
-            .any(|(_, _, _, key, _, _)| key.as_str().ends_with("-25")),
+        browse_arts(&out).iter().any(|(_, _, _, key, _, _)| key
+            .as_str()
+            .ends_with(&format!("-{}", 2 * MAX_APPLE_SHELF_ITEMS + 5))),
         "the taken-over cover still reaches its browse card"
     );
 }

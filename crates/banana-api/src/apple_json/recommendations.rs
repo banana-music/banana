@@ -7,6 +7,9 @@ use super::*;
 pub struct RecommendationGroup {
     pub id: SourceId,
     pub title: PlainText,
+    /// What the title names, when Apple gives exactly one catalog id for it: the artist of a "More from" group, for one.
+    /// Apple does not say what kind of thing it is.
+    pub title_content: Option<CatalogId>,
     pub resource_types: Vec<String>,
     pub is_group_recommendation: Option<bool>,
     pub items: Vec<BrowseItem>,
@@ -104,6 +107,13 @@ pub(super) fn recommendation_group(
     let Some(title) = clean_required(title_obj, "stringForDisplay") else {
         return Ok(None);
     };
+    let title_content = match title_obj.get("contentIds").and_then(Value::as_array) {
+        Some(ids) if ids.len() == 1 => ids[0]
+            .as_str()
+            .filter(|id| is_catalog_song_id(id))
+            .and_then(|id| CatalogId::new(id).ok()),
+        _ => None,
+    };
     let Ok(types) = resource_types(attrs) else {
         return Ok(None);
     };
@@ -158,6 +168,7 @@ pub(super) fn recommendation_group(
     Ok(Some(RecommendationGroup {
         id: group_id,
         title,
+        title_content,
         resource_types: types,
         is_group_recommendation: is_group,
         items: contents,

@@ -27,6 +27,7 @@ import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatu
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onProviderRelated, onRadioConnection, radioAddonsChanged} from './radio.js';
+import {onAppleStation, onAppleStationFailed} from './appleStation.js';
 import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
 import {onAppleLibraryWrite} from './appleLibraryWrites.js';
 import {onApplePlaylistGenreKey} from './browse/responses.js';
@@ -263,6 +264,8 @@ export function onBridge(m) {
    case WIRE.out.artistMotion: if (onArtistMotion(m.payload)) renderView({keepFocus: true}); break;
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
+   case WIRE.out.station: onAppleStation(m.payload); break;
+   case WIRE.out.stationFailed: onAppleStationFailed(m.payload); break;
    case WIRE.out.favorite: onAppleFavorite(m.payload); break;
    case WIRE.out.libraryWrite: onAppleLibraryWrite(m.payload); onAppleUnlike(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;

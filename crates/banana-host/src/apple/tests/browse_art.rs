@@ -35,6 +35,18 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
         AppleBrowseItem::Shelf(AppleBrowseShelf {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d8"),
             title: "Shelf".into(),
+            artist: Some(Box::new(AppleBrowseCard {
+                reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Artist, "d10"),
+                title: "Made Up".into(),
+                subtitle: None,
+                track_count: None,
+                catalog_id: Some("5765".into()),
+                art_key: Some(key("b3c-4")),
+                year: None,
+                can_add: false,
+                can_delete: false,
+                mix_line: None,
+            })),
             items: vec![
                 AppleBrowseItem::Card(AppleBrowseCard {
                     reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Album, "d9"),
@@ -164,8 +176,13 @@ fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope(
             }
         }])
     );
-    // A card, a nested card and a nested row each forward for their own key and resource id.
-    for (art_key, resource_id) in [("b3c-1", "d7"), ("b3c-2", "d9"), ("b3c-3", "w1-60-1")] {
+    // A card, a nested card, a nested row and a shelf's artist each forward for their own key and resource id.
+    for (art_key, resource_id) in [
+        ("b3c-1", "d7"),
+        ("b3c-2", "d9"),
+        ("b3c-3", "w1-60-1"),
+        ("b3c-4", "d10"),
+    ] {
         let out = art(
             &mut router,
             1,
@@ -379,6 +396,7 @@ fn browse_art_binds_only_items_that_survive_frame_fitting() {
                 &format!("ds{shelf}"),
             ),
             title: quotes.clone(),
+            artist: None,
             items: nested,
         }));
     }

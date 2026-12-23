@@ -36,7 +36,15 @@ impl Router {
                             playlists.insert(card.reference.id.clone());
                         }
                     }
-                    AppleBrowseItem::Shelf(shelf) => collect(&shelf.items, keys, playlists),
+                    AppleBrowseItem::Shelf(shelf) => {
+                        if let Some(card) = &shelf.artist
+                            && let Some(key) = &card.art_key
+                        {
+                            keys.entry(key.clone())
+                                .or_insert_with(|| card.reference.id.clone());
+                        }
+                        collect(&shelf.items, keys, playlists);
+                    }
                 }
             }
         }
@@ -225,6 +233,13 @@ impl Router {
             .mix_requests
             .remove(at)
             .map(|(_, seed, artist)| (seed, artist))
+    }
+
+    /// Whether this question to a station still waits for its answer; it is over now.
+    pub(super) fn take_station_request(&mut self, request: u32) -> bool {
+        let waiting = &mut self.apple.station_requests;
+        let at = waiting.iter().position(|known| *known == request);
+        at.and_then(|at| waiting.remove(at)).is_some()
     }
 
     pub(super) fn allow_apple_artist(&mut self, artist: CatalogId) {
