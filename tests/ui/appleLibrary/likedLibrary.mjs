@@ -5,9 +5,11 @@ import {
   connectApple, onBridge, openLibrary, openLiked, store, read, renderView
 } from './fixture.mjs';
 const { selectionInfo, removeKind } = await import('../../../ui/js/batch.js');
-const { listenerDocument, song } = await import('../../../ui/js/state.js');
-const { toggleLike, songMenuItems } = await import('../../../ui/js/actions.js');
-const { resetFavorites, isAppleFavorite } = await import('../../../ui/js/appleFavorites.js');
+const { S, listenerDocument, song } = await import('../../../ui/js/state.js');
+const { likeCurrentShortcut, setLiked, toggleLike, songMenuItems } = await import('../../../ui/js/actions.js');
+const { heartBtn } = await import('../../../ui/js/views/shared.js');
+const { headHtml } = await import('../../../ui/js/player/fullscreen.js');
+const { FAV, FAVORITES_WAITING, resetFavorites, isAppleFavorite } = await import('../../../ui/js/appleFavorites.js');
 
 // ---------- Liked songs: the switch from Apple Music Favorites to the Apple Music library ----------
 
@@ -227,7 +229,7 @@ test('artists the host names later become links in the rows on screen', () => {
 
 // ---------- Hearts of songs that are only favorites at Apple ----------
 
-const heartOf = n => { const m = new RegExp('data-like-key="apple:c' + n + '" aria-pressed="(true|false)" aria-label="([^"]*)" data-library').exec(view()); return m && [m[1], m[2]]; };
+const heartOf = n => { const m = new RegExp('data-like-key="apple:c' + n + '" aria-pressed="(true|false)" aria-label="([^"]*)"').exec(view()); return m && [m[1], m[2]]; };
 const draw = () => renderView({ keepFocus: true });
 /* The library with songs 1 to 3, of which Apple has 1 and 2 as favorites. Gives what goes to Apple. */
 function libraryWithFavorites(open = openLikedLibrary) {
@@ -283,10 +285,9 @@ test('a click on a heart that only Apple filled removes that favorite, and any a
  ]) {
   const apple = libraryWithFavorites();
   favorites([1, 2], { total: 2 });
-  const sid = sidOf(1), row = { entry: browse.colOf('librarySongs'), item: browse.colOf('librarySongs').items[0] };
-  assert.ok(songMenuItems(sid, { appleRow: row }).some(i => i.label === 'Unlike song'), 'the menu of the row says the same as its heart');
-  assert.ok(songMenuItems(sid).some(i => i.label === 'Like song'), 'elsewhere the like in Banana counts');
-  toggleLike(sid, { library: true });
+  const sid = sidOf(1);
+  assert.ok(songMenuItems(sid).some(i => i.label === 'Remove from Apple Music favorites'), 'the menu says what the click does');
+  toggleLike(sid);
   assert.deepEqual(apple.sent, [{ action: 'unfavoriteSong', song: 'c1' }], 'the favorite, never the library');
   draw();
   assert.equal(heartOf(1)[0], 'false', 'empty at once');
@@ -314,21 +315,66 @@ test('a request that cannot leave keeps the heart, and a song liked in both plac
  favorites([1, 2], { total: 2 });
  const send = window.banana.appleLibraryWrite;
  window.banana.appleLibraryWrite = () => null;
- toggleLike(sidOf(2), { library: true });
+ toggleLike(sidOf(2));
  draw();
  assert.equal(heartOf(2)[0], 'true');
  assert.match(env.el('#toast').innerHTML, /Nothing was changed/);
  window.banana.appleLibraryWrite = send;
+ assert.ok(setLiked(sidOf(2), true));
+ assert.ok(songMenuItems(sidOf(2)).some(i => i.label === 'Unlike song'));
  toggleLike(sidOf(2));
- apple.liked('added');
- assert.ok(store.appleLikes.c2);
- resetFavorites();
- toggleLike(sidOf(2), { library: true });
  assert.deepEqual(apple.sent.at(-1), { action: 'unfavoriteSong', song: 'c2' });
  assert.equal(store.appleLikes.c2, undefined);
  apple.unliked('removed');
  assert.equal(isAppleFavorite(song(sidOf(2))), false);
  resetFavorites();
+ status('notInstalled');
+});
+
+test('an unlike that finds too many likes waiting leaves the heart of a favorite filled, as the next click removes the favorite', () => {
+ const apple = libraryWithFavorites();
+ favorites([1, 2], { total: 2 });
+ const id = sidOf(1);
+ setLiked(id, true);
+ const attrs = { 'aria-pressed': 'true' }, real = document.querySelectorAll;
+ const heart = { dataset: { id }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false }, getAttribute: k => attrs[k] ?? null, setAttribute: (k, v) => { attrs[k] = v; } };
+ document.querySelectorAll = sel => sel.startsWith('.heart[data-like-key') ? [heart] : [];
+ const group = { left: Infinity, jobs: [], ids: [], session: '' };
+ FAV.waiting = Array.from({ length: FAVORITES_WAITING }, (_, i) => ({ id: 'x' + i, catalog: 'x' + i, on: true, like: {}, group }));
+ try {
+  toggleLike(id);
+  assert.equal(setLiked(id, false), false, 'the like in Banana is gone');
+  assert.equal(attrs['aria-pressed'], 'true');
+  assert.match(attrs['aria-label'], /^Remove /);
+  assert.deepEqual(apple.sent, []);
+ } finally { document.querySelectorAll = real; resetFavorites(); status('signedOut'); }
+});
+
+test('the players, the L key and the menu of the Favorites list go by the same rule as the library', () => {
+ const apple = libraryWithFavorites();
+ const pressed = html => /aria-pressed="(true|false)"/.exec(html)[1], s = song(sidOf(1));
+ assert.equal(pressed(headHtml(s)), 'false', 'nothing is guessed before the favorites are known');
+ favorites([1, 2], { total: 2 });
+ assert.equal(pressed(headHtml(s)), 'true', 'full screen');
+ assert.match(heartBtn(s.id, 'cardheart'), /aria-pressed="true" aria-label="Remove Song 1 from your Apple Music favorites"/);
+ const was = S.cur;
+ S.cur = { song: s.id, key: 1 };
+ try { assert.equal(likeCurrentShortcut(), true); } finally { S.cur = was; }
+ assert.deepEqual(apple.sent, [{ action: 'unfavoriteSong', song: 'c1' }]);
+ assert.equal(pressed(headHtml(s)), 'false');
+ apple.unliked('refused');
+ assert.equal(pressed(headHtml(s)), 'true');
+ openLiked('apple');
+ const listed = browse.colOf('favorites').items.find(it => it.track.identity.catalog === 'c2').sid;
+ assert.ok(songMenuItems(listed).some(i => i.label === 'Remove from Apple Music favorites'));
+ toggleLike(listed);
+ assert.deepEqual(apple.sent.at(-1), { action: 'unfavoriteSong', song: 'c2' });
+ apple.unliked('removed');
+ env.el('#toast')._undo();
+ assert.deepEqual(apple.sent.at(-1), { song: 'c2' });
+ resetFavorites();
+ status('signedOut');
+ assert.equal(AB.favorites, null);
  status('notInstalled');
 });
 

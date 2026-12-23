@@ -1,6 +1,8 @@
 // Choose which part of the current view to redraw, announce loading and restore focus.
 
+import {drawHearts} from '../actions.js';
 import {appleArtistOf} from '../appleArtist.js';
+import {drawBar} from '../batch.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from '../logic/appleLibrary.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {sameRef} from '../logic/appleWire.js';
@@ -49,6 +51,8 @@ export const repaintFor = entry => {
  if (entry.state !== 'loading') AB.announced.delete(region);
  renderView({keepFocus: true});
 };
+/* Which songs are favorites at Apple is known, or no longer. The selection bar says Like or Unlike by the same rule. */
+export function favoritesChanged() { drawHearts(); drawBar(); }
 /* The end of the list on screen is close: the listener has scrolled there, or the list is shorter than the window. A filter shows
    few rows, and a sorted list puts new songs anywhere, so its end would stay close. Neither is a reason to read a whole library,
    so the button stays the way on then. */
