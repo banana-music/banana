@@ -303,8 +303,8 @@ impl<P: HelperPort> Worker<P> {
             play_excluded,
             motion: self.remember_motion(&page),
             banner: editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false).is_some(),
-            singles,
-            appears_on,
+            singles: singles.map(Box::new),
+            appears_on: appears_on.map(Box::new),
         }));
         self.remember_albums(&page.songs);
         self.remember_artists(&artist_pairs(&page.songs));

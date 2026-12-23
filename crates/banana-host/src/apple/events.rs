@@ -165,8 +165,8 @@ impl Router {
                         play_excluded,
                         motion,
                         banner,
-                        singles,
-                        appears_on,
+                        singles: singles.map(|one| *one),
+                        appears_on: appears_on.map(|one| *one),
                     },
                     cap,
                 )
