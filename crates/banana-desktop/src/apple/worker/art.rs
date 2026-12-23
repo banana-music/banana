@@ -269,7 +269,7 @@ impl<P: HelperPort> Worker<P> {
     pub(super) fn enqueue_art(&mut self, url: ArtworkUrl) -> bool {
         let source = art_source_key(&url);
         if self.art_running.contains(&source)
-            || self.art_in_flight.contains(&source)
+            || self.art_in_flight.contains_key(&source)
             || self
                 .art_queue
                 .iter()
@@ -347,7 +347,8 @@ impl<P: HelperPort> Worker<P> {
             out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
             return;
         }
-        if self.art_in_flight.contains(&source) {
+        if let Some(asked) = self.art_in_flight.get_mut(&source) {
+            *asked = entry;
             return;
         }
         // The same image is already downloading as a background cover: wait for that download instead of starting
@@ -360,7 +361,7 @@ impl<P: HelperPort> Worker<P> {
         // over, and the pages that show it get it from this fetch.
         self.art_queue
             .retain(|queued| art_source_key(queued) != source);
-        self.art_in_flight.insert(source.clone());
+        self.art_in_flight.insert(source.clone(), entry);
         let key = source.clone();
         let epoch = self.art.store.epoch();
         let art = Arc::clone(&self.art);
@@ -369,7 +370,6 @@ impl<P: HelperPort> Worker<P> {
         let started = self.spawn("apple-art", move || {
             let path = art.fetch(&url, epoch);
             let _ = tx.send(WorkerMsg::Art {
-                entry,
                 source,
                 epoch,
                 path,

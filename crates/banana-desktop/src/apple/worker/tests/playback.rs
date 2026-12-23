@@ -184,6 +184,51 @@ fn only_the_current_item_gets_art_and_each_image_is_fetched_once_at_a_time() {
     );
 }
 
+/// The player names a song it ran into by itself while the queue still has the one before it.
+#[test]
+fn a_song_the_player_ran_into_gets_its_cover_and_artists_once_it_is_current() {
+    let art = |song: &str| format!("https://is1-ssl.mzstatic.com/image/thumb/{song}/300x300bb.jpg");
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(1, Ordering::SeqCst);
+    rig.send(load(Some(slot(1, "a1")), [Some(slot(2, "a2")), None]));
+    rig.send(now_playing("a1", Some(&art("a1"))));
+    rig.until(|seen| !arts(seen).is_empty());
+    let next = CatalogId::new("a2").unwrap();
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::PrepareNext(Some(
+        (EntryId::from_raw(2), next.clone()),
+    ))]));
+    let mut out = rig.send(now_playing("a2", Some(&art("a2"))));
+    assert!(
+        events(&out).contains(&&AppleEvent::Report(PlayerReport::Ended {
+            entry: EntryId::from_raw(1)
+        }))
+    );
+    assert!(arts(&out).is_empty(), "the queue still has the first song");
+    out.extend(rig.send(load(Some(slot(2, "a2")), [None, None])));
+    assert_eq!(rig.worker.playing_artists, Some(next));
+    out.extend(rig.drain(Duration::from_millis(200)));
+    let arts = arts(&out);
+    assert_eq!(arts.len(), 1, "{out:?}");
+    assert_eq!(arts[0].0, EntryId::from_raw(2));
+    assert_eq!(rig.worker.art.store.address_of(&arts[0].1), Some(art("a2")));
+    assert_eq!(fetched(&rig), [art("a1"), art("a2")]);
+}
+
+/// Several versions of a song often share the cover of their single.
+#[test]
+fn a_cover_still_downloading_for_the_song_before_goes_to_the_one_that_plays_now() {
+    const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/single/300x300bb.jpg";
+    let mut rig = new_rig(&[]);
+    rig.send(load(Some(slot(1, "a1")), [None, None]));
+    rig.send(now_playing("a1", Some(ART)));
+    rig.send(load(Some(slot(2, "a2")), [None, None]));
+    rig.send(now_playing("a2", Some(ART)));
+    let out = rig.drain(Duration::from_millis(400));
+    let entries: Vec<_> = arts(&out).into_iter().map(|(entry, _)| entry).collect();
+    assert_eq!(entries, [EntryId::from_raw(2)]);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1);
+}
+
 /// A rate-limited storefront read does not orphan an upcoming item; the retry confirms it.
 #[test]
 fn an_upcoming_item_is_confirmed_after_a_rate_limited_storefront_read() {

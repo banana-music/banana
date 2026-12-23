@@ -302,9 +302,13 @@ fn a_cover_too_big_at_the_usual_side_is_tried_smaller_and_then_given_up() {
     let small = usual.replace("300x300", "200x200");
     assert_eq!(
         *rig.fetcher.urls.lock().unwrap(),
-        [usual.clone(), small],
+        [usual.clone(), small.clone()],
         "the usual side first"
     );
+    // Discord gets the address of the side that is held.
+    let held = rig.worker.bindings_for_tracks(&[track("101")]).remove(0);
+    let path = held.and_then(|binding| binding.path).expect("held");
+    assert_eq!(rig.worker.art.store.address_of(&path), Some(small));
     // The playing song never takes the small one for its own picture.
     assert_eq!(rig.worker.art.store.adopt(&source_key(&usual)), None);
 
@@ -569,7 +573,8 @@ fn a_playing_song_s_outdated_download_leaves_its_demanded_cover_to_be_fetched_ag
     let cover = known_songs(&mut rig, &["101".to_owned()]).remove(0);
     let source = source_key(&thumb_url("101", Art::Own));
     let epoch = rig.worker.art.store.epoch();
-    rig.worker.art_in_flight.insert(source.clone());
+    let playing = EntryId::from_raw(1);
+    rig.worker.art_in_flight.insert(source.clone(), playing);
     demand(
         &mut rig,
         1,
@@ -582,7 +587,6 @@ fn a_playing_song_s_outdated_download_leaves_its_demanded_cover_to_be_fetched_ag
     );
     rig.worker.art.store.clear_thumbs();
     rig.send(WorkerMsg::Art {
-        entry: EntryId::from_raw(1),
         source,
         epoch,
         path: None,

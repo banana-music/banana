@@ -129,7 +129,6 @@ pub(crate) enum WorkerMsg {
     /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
     /// while it ran.
     Art {
-        entry: EntryId,
         source: String,
         epoch: u64,
         path: Option<String>,
@@ -262,8 +261,10 @@ pub(crate) struct Worker<P: HelperPort> {
     diagnostics: Box<dyn FnMut() -> Vec<String> + Send>,
     logged_diagnostics: Vec<String>,
     art: Arc<ArtPipe>,
-    /// Canonical keys of the sources with an active foreground `apple-art` fetch.
-    art_in_flight: HashSet<String>,
+    /// Canonical keys of the sources with an active foreground `apple-art` fetch, with the playing item that asked last.
+    art_in_flight: HashMap<String, EntryId>,
+    /// The song the player named last and its picture, until that song is the current one.
+    named: Option<(String, Option<ArtworkUrl>)>,
     /// Background cover sources waiting for a free thread, oldest first.
     art_queue: VecDeque<ArtworkUrl>,
     /// Which cover belongs to which Apple item, and who needs it now.
@@ -432,7 +433,8 @@ impl<P: HelperPort> Worker<P> {
             art_lookup_failed: HashMap::new(),
             picture_pages: VecDeque::new(),
             art_turn: 0,
-            art_in_flight: HashSet::new(),
+            art_in_flight: HashMap::new(),
+            named: None,
             art_queue: VecDeque::new(),
             art_running: HashSet::new(),
             play_after_thumb: HashMap::new(),
@@ -529,12 +531,11 @@ impl<P: HelperPort> Worker<P> {
             WorkerMsg::SignInWhenReady => self.engine.sign_in_when_ready(self.now()),
             WorkerMsg::Notice(notice) => self.notice(notice, out),
             WorkerMsg::Art {
-                entry,
                 source,
                 epoch,
                 path,
             } => {
-                self.art_in_flight.remove(&source);
+                let asked = self.art_in_flight.remove(&source);
                 let current_epoch = self.art.store.epoch();
                 let current = self.engine.current_item().map(|(current, _)| current);
                 if epoch == current_epoch {
@@ -543,7 +544,7 @@ impl<P: HelperPort> Worker<P> {
                     let now = self.now();
                     self.art_registry.settle(&source, &fetched, now);
                     self.drive_art_demand(None, out);
-                    if let Some(path) = path.filter(|_| current == Some(entry)) {
+                    if let (Some(entry), Some(path)) = (asked.filter(|_| asked == current), path) {
                         out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                     }
                 } else {
@@ -645,6 +646,7 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::Player(command) => {
                 let engine_out = self.engine.player(self.now(), command, &mut self.port);
                 self.engine_out(engine_out, out);
+                self.show_named(out);
             }
             AppleRequest::Gain(gain) => {
                 self.engine.set_gain(self.now(), gain, &mut self.port);
