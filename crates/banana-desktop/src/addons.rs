@@ -95,6 +95,8 @@ const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
+/// The row `problem` of an Uninstall that could not move the add-on's folder, because something still uses it.
+const NOT_REMOVED: &str = "notRemoved";
 /// The row `problem` of an install that stopped because the data of the copy uninstalled before could not be deleted.
 const OLD_DATA_NOT_REMOVED: &str = "oldDataNotRemoved";
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
@@ -2050,10 +2052,14 @@ impl Addons {
         out
     }
 
-    /// Deletes the folder of an add-on that does not run. One that cannot be moved stays listed, turned off. Once it is
-    /// gone, `refresh` removes the sandbox.
+    /// Deletes the folder of an add-on that does not run. One that cannot be moved stays listed, turned off, and its row
+    /// says so. Once it is gone, `refresh` removes the sandbox.
     fn delete(&mut self, id: &str) -> Vec<Outbound> {
-        let _ = install::remove_folder(&self.dir, id);
+        if let Err(error) = install::remove_folder(&self.dir, id)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            self.install_problems.insert(id.to_owned(), NOT_REMOVED);
+        }
         self.refresh()
     }
 

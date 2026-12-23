@@ -1416,6 +1416,22 @@ fn a_sandbox_that_is_in_use_stays_on_the_saved_list_until_it_can_be_removed() {
 }
 
 #[test]
+fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
+    let mut harness = Harness::new("uninstall-in-use", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    let open = std::fs::File::open(harness.folder("a").join("bin").join("addon.exe")).unwrap();
+    let out = harness.uninstall("a");
+    assert_eq!(
+        state_of(&out, "a"),
+        Some((AddonState::Off, Some("notRemoved")))
+    );
+    drop(open);
+    let out = harness.uninstall("a");
+    assert_eq!(state_of(&out, "a"), None);
+    assert!(!harness.folder("a").exists());
+}
+
+#[test]
 fn quitting_during_an_uninstall_finishes_it() {
     let mut harness = Harness::new("quit-uninstall", &[("a", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);

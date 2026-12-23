@@ -418,6 +418,12 @@ test('a saved login that could not be removed is said on every installed row sta
  }
 });
 
+test('an add-on that could not be removed says so on its row, with Remove to try again', () => {
+ const row = rowOf(show([soundcloud({state: 'off', enabled: false, problem: 'notRemoved'})]), SC);
+ assert.match(row, /Couldn(?:'|&#39;)t remove it\. Try again\./);
+ assert.ok(menuItems(SC).includes('uninstall'));
+});
+
 test('Uninstall keeps its confirmation: Keep or Remove, and nothing is sent before Remove', () => {
  show([soundcloud(), spotify({state: 'available'})]);
  assert.equal(pickAddonMore(SC, 'uninstall', true), true);
