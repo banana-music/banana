@@ -181,6 +181,7 @@ Some fields came after the first add-ons were released. `BANANA_ADDON_FEATURES` 
 | `artists` | `artists` on a track, on each entry of `collections` and on `collection`: at most 20 of `{ "id", "name" }`, one for each credited artist. `id` is the `ref` of that artist's page. |
 | `releaseDate` | `releaseDate` on each entry of `collections` and on `collection`: `YYYY-MM-DD`, `YYYY-MM` or `YYYY`. |
 | `trackDates` | `releaseDate` and `uploadDate` on a track, in the same form (see [The day of a track](#the-day-of-a-track)). |
+| `appearsOn` | `appearsOn: true` on an entry of `collections` in an `artist` answer: a release of someone else that this artist is on. |
 
 `artist` stays the full credit as one text and is always required. A credit whose `id` or `name` fails its check, or a day that does not exist, is left out and the rest stays. SoundCloud credits are ignored, since the uploader's page follows from the permalink.
 
@@ -226,6 +227,8 @@ The fields of `artist` and of a `collections` entry are those of `catalogSearch`
 | `soundcloud` | the page's permalink | A profile `https://soundcloud.com/<user>` or a set `https://soundcloud.com/<user>/sets/<slug>`. |
 | `spotify` | `spotify:artist:<id>` or `spotify:album:<id>`; anything else is answered `notFound` without asking the add-on | `<id>` is exactly 22 letters and digits, and the permalink is `https://open.spotify.com/artist/<id>` or `https://open.spotify.com/album/<id>` with the same id. `artistPermalink` is the page of the first of `artists`. |
 | others | 1 to 500 printable ASCII characters without `<`, `>` or quotes | Any plain `https://` address. |
+
+An `artist` answer holds at most 50 releases of the artist's own, and 20 more with `appearsOn: true`. Put those last, because Banana leaves out releases from the end when a page is too long for one message. They get a shelf of their own, which names whose release each one is. Leave them out when `appearsOn` is not in `BANANA_ADDON_FEATURES`. Banana stops an add-on that sends the field in any other answer.
 
 Answer `error` with `offline`, `rateLimited` or `notFound` when that is the reason, because the page tells the user. When the reason is that nobody is signed in, answer `failed`: Banana already knows it from the `account` answers and says so.
 

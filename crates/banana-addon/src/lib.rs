@@ -22,10 +22,10 @@ mod tests;
 
 pub use browse::{
     AddonArtist, AddonCollection, AddonCollectionSummary, AddonCredit, BrowseKind, CollectionKind,
-    MAX_COLLECTIONS, MAX_CREDITS, MAX_CURSOR_BYTES, MAX_REF_BYTES, ProviderArtistView,
-    ProviderCollectionSummaryView, ProviderCollectionView, ProviderCredit, browse_ref,
-    canonical_soundcloud_set, canonical_soundcloud_user, is_browse_ref, is_cursor, to_artist_view,
-    to_collection_summary_view, to_collection_view, to_credits,
+    MAX_APPEARS_ON, MAX_COLLECTIONS, MAX_CREDITS, MAX_CURSOR_BYTES, MAX_REF_BYTES,
+    ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView, ProviderCredit,
+    browse_ref, canonical_soundcloud_set, canonical_soundcloud_user, is_browse_ref, is_cursor,
+    to_artist_view, to_collection_summary_view, to_collection_view, to_credits,
 };
 pub use catalog::{
     CATALOG, INDEX_ASSET, IndexError, MAX_INDEX_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILE_BYTES,

@@ -1296,7 +1296,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.

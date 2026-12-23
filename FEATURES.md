@@ -137,7 +137,7 @@
 ### Unofficial Spotify add-on
 Banana can't install this add-on because it has no published release. If you already have a copy, you need Spotify Premium.
 
-- Browse artist pages, albums, singles and EPs.
+- Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts, then choose Spotify under Play songs from.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
