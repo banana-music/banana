@@ -2287,7 +2287,11 @@ impl Addons {
             .collect();
         let mut tried = false;
         for id in due {
-            let wanted = self.enabled.pinned(&id).is_some() && !self.installing.contains(&id);
+            // Its files may be about to change. An install that works starts it; after one that fails, the try is still due.
+            if self.installing.contains(&id) {
+                continue;
+            }
+            let wanted = self.enabled.pinned(&id).is_some();
             let Some(slot) = self.slots.get_mut(&id) else {
                 continue;
             };
@@ -2299,6 +2303,13 @@ impl Addons {
             slot.restarted = Some(now);
             // Checked like any start: a program file that changed meanwhile does not run.
             self.try_start(&id, None, now);
+            // Windows can refuse a program for a moment, such as while a virus scanner holds it.
+            let refused = self.slots.get(&id).is_some_and(|slot| {
+                slot.running.is_none() && slot.state == SlotState::failed(DID_NOT_START)
+            });
+            if refused {
+                self.plan_restart(&id, now);
+            }
             tried = true;
         }
         tried

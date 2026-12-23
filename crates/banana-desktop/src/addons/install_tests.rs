@@ -763,6 +763,28 @@ fn a_failed_update_leaves_the_add_on_running_with_the_reason_on_it() {
 }
 
 #[test]
+fn an_add_on_that_crashed_during_a_failed_update_is_started_again() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("crash-in-update", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let slot = harness.addons.slots.get_mut(ID).unwrap();
+    slot.running.as_mut().unwrap().process.kill();
+    harness.addons.tick(harness.now);
+
+    set(&github, API, Answer::Offline);
+    harness.install(ID);
+    let due = harness.now + RESTART_PAUSES[0];
+    harness.addons.tick(due);
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+    harness.until(has_state(ID, AddonState::Failed));
+    harness.addons.tick(due);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn installs_run_one_at_a_time_and_the_switch_and_uninstall_wait() {
     let github = FakeGitHub::default();
     Release::new("0.2.0", b"first program").publish(&github);

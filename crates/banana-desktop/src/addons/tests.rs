@@ -112,6 +112,8 @@ struct Spy {
     stubborn: AtomicBool,
     /// Set to have Windows refuse to remove a sandbox.
     sandbox_in_use: AtomicBool,
+    /// Set to have Windows refuse to start a program.
+    no_launch: AtomicBool,
 }
 
 struct FakeLauncher {
@@ -173,6 +175,9 @@ impl Launcher for FakeLauncher {
             .behaviors
             .get(&found.id)
             .ok_or_else(|| io::Error::other("no fake"))?;
+        if self.spy.no_launch.load(Ordering::SeqCst) {
+            return Err(io::Error::other("refused"));
+        }
         let (mut from_banana, to_addon) = io::pipe()?;
         let (from_addon, mut to_banana) = io::pipe()?;
         let (stderr, mut err_out) = io::pipe()?;
@@ -3249,6 +3254,28 @@ fn an_add_on_whose_process_ends_is_started_again_twice_and_then_left_for_the_use
     let later = at + RESTART_PAUSES[0] + RESTART_FORGET;
     crash(&mut harness, later);
     restart(&mut harness, later, RESTART_PAUSES[0]);
+}
+
+#[test]
+fn a_restart_windows_refuses_leaves_the_second_one() {
+    let mut harness = Harness::new("restart-refused", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let slot = harness.addons.slots.get_mut("crasher").unwrap();
+    slot.running.as_mut().unwrap().process.kill();
+    harness.addons.tick(harness.now);
+
+    harness.spy.no_launch.store(true, Ordering::SeqCst);
+    let first = harness.now + RESTART_PAUSES[0];
+    let out = harness.addons.tick(first);
+    assert_eq!(
+        state_of(&out, "crasher"),
+        Some((AddonState::Failed, Some("didNotStart")))
+    );
+    harness.spy.no_launch.store(false, Ordering::SeqCst);
+    harness.addons.tick(first + RESTART_PAUSES[1]);
+    harness.until(has_state("crasher", AddonState::On));
 }
 
 #[test]
