@@ -3255,6 +3255,66 @@ fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
     );
 }
 
+/// What the Play button and the media keys go by: (playing, starting).
+fn shown(s: &Session) -> (bool, bool) {
+    match s.snapshot() {
+        QueueSnapshot::Open {
+            playing,
+            play_pending,
+            ..
+        } => (playing, play_pending),
+        QueueSnapshot::Locked { .. } => panic!("open queue"),
+    }
+}
+
+#[test]
+fn a_soundcloud_song_says_that_it_is_starting_until_it_is_heard() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two"]);
+    assert_eq!(shown(&s), (false, true));
+    // A pause while it starts holds, also when the start is reported after it.
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Pause)))
+    );
+    assert_eq!(shown(&s), (false, false));
+    plays(&mut s);
+    assert_eq!(shown(&s), (false, false));
+
+    command(&mut s, Command::TogglePlay);
+    assert_eq!(shown(&s), (false, true));
+    plays(&mut s);
+    assert_eq!(shown(&s), (true, false));
+    // At its end it is not starting any more, and the next one is.
+    let entry = now_id(&s);
+    s.handle(Input::Player(PlayerReport::Ended { entry }));
+    assert_eq!(shown(&s), (false, false));
+    s.handle(Input::Tick { now_ms: 0 });
+    assert_eq!(shown(&s), (false, true));
+    fail(&mut s);
+    assert_eq!(shown(&s), (false, false));
+}
+
+#[test]
+fn a_pause_report_from_before_play_was_pressed_again_changes_nothing() {
+    let mut s = session();
+    restore(&mut s, Some(1), 4_000, &[]);
+    command(&mut s, Command::TogglePlay);
+    plays(&mut s);
+    let entry = now_id(&s);
+    let paused = |position_ms| Input::Player(PlayerReport::Paused { entry, position_ms });
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::TogglePlay);
+    assert!(s.handle(paused(5_000)).is_empty());
+    assert_eq!(shown(&s), (true, false));
+    // The answer to a pause that holds still says where the song stands.
+    command(&mut s, Command::TogglePlay);
+    s.handle(paused(6_000));
+    assert_eq!((shown(&s), s.position_ms), ((false, false), 6_000));
+}
+
 #[test]
 fn soundcloud_failures_between_other_songs_do_not_add_up() {
     let mut s = session();
