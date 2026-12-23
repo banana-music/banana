@@ -420,7 +420,7 @@ test('the shared heart: one markup for every heart, the handoff pop and a six-do
   assert.deepEqual(users, ['ui/js/player/bar.js', 'ui/js/player/fullscreen.js', 'ui/js/player/mini.js', 'ui/js/views/appleArtist.js', 'ui/js/views/appleBrowse.js', 'ui/js/views/scArtist.js', 'ui/js/views/scCollection.js', 'ui/js/views/search.js', 'ui/js/views/shared.js']);
  // A click on any heart (a row, the bar, a search card) goes through one handler that animates every matching heart.
  assert.match(read('ui/js/actions.js'), /popHeart\(b, on\)/);
- assert.match(read('ui/js/main.js'), /case 'like': toggleLike\(id, \{library: b\.dataset\.library !== undefined\}\); break;/);
+ assert.match(read('ui/js/main.js'), /case 'like': toggleLike\(id\); break;/);
 });
 
 test('the play bar heart is the one like button for the current song; the Now playing panel has none', () => {
