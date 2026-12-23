@@ -212,25 +212,14 @@ impl<P: HelperPort> Worker<P> {
             }));
             return;
         }
-        let pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)> = tracks
-            .iter()
-            .filter_map(|track| match &track.identity {
-                TrackIdentity::Catalog(id) => self
-                    .artist_of
-                    .get(id)
-                    .map(|credits| (id.clone(), credits.clone())),
-                _ => None,
-            })
-            .collect();
+        let ids = catalog_ids(&tracks);
         out.push(WorkerOut::Event(AppleEvent::MixReady {
             request: job.request,
             tracks,
         }));
         // After the tracks so the page has made its songs before their credited artists arrive, letting a later
         // autoplay batch start from one of these Apple songs.
-        if !pairs.is_empty() {
-            self.tell_track_artists(pairs, out);
-        }
+        self.artist_links_for(ids, out);
     }
 
     pub(super) fn fail_mix(&mut self, error: &CatalogError, out: &mut Vec<WorkerOut>) {

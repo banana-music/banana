@@ -22,6 +22,22 @@ pub(super) const MAX_ARTIST_LINKS: usize = 4096;
 /// The pause before the one retry of a failed artist lookup.
 pub(super) const ARTIST_RETRY_PAUSE: Duration = Duration::from_secs(3);
 
+/// The catalog ids among these tracks.
+pub(super) fn catalog_ids<'a>(tracks: impl IntoIterator<Item = &'a TrackMeta>) -> Vec<CatalogId> {
+    tracks
+        .into_iter()
+        .filter_map(|track| match &track.identity {
+            TrackIdentity::Catalog(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether these are a song's full credits: a plain lookup gives the artists' ids without their names.
+fn all_named(credits: &[AppleArtistCredit]) -> bool {
+    !credits.is_empty() && credits.iter().all(|credit| credit.name.is_some())
+}
+
 /// The credited artists of each song that names any, as `(song, artists)` in Apple's order, each with its name when the
 /// answer carried one.
 pub(super) fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArtistCredit>)> {
@@ -285,11 +301,9 @@ impl<P: HelperPort> Worker<P> {
             singles,
         }));
         self.remember_albums(&page.songs);
-        let pairs = artist_pairs(&page.songs);
-        self.remember_artists(&pairs);
-        if !pairs.is_empty() {
-            self.tell_track_artists(pairs, out);
-        }
+        self.remember_artists(&artist_pairs(&page.songs));
+        // Apple's top songs come without their artists, so the whole list is asked for them at once.
+        self.artist_links_for(catalog_ids(page.songs.iter().map(|song| &song.track)), out);
         let pictures = self.artist_pictures(&page);
         self.tell_pictures(ArtPage::Artist { request }, pictures, out);
     }
@@ -310,25 +324,23 @@ impl<P: HelperPort> Worker<P> {
     pub(super) fn request_artist_refs(&mut self, songs: &[AppleSong]) {
         self.remember_albums(songs);
         self.remember_artists(&artist_pairs(songs));
-        let ids: Vec<CatalogId> = songs
-            .iter()
-            .filter(|song| song.artist.is_none())
-            .filter_map(|song| match &song.track.identity {
-                TrackIdentity::Catalog(id) => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        self.ask_artists(ids);
+        self.ask_artists(catalog_ids(songs.iter().map(|song| &song.track)));
     }
 
-    /// Looks up the first artist of catalog songs not known or asked yet, a chunk at a time.
+    /// Whether there is nothing left to ask about a song's artists: every one is named, or the lookup that names them
+    /// was already sent.
+    pub(super) fn artists_settled(&self, id: &CatalogId) -> bool {
+        self.artist_asked.contains(id) || self.artist_of.get(id).is_some_and(|c| all_named(c))
+    }
+
+    /// Looks up the artists of catalog songs that are not settled yet (see `artists_settled`), a chunk at a time.
     pub(super) fn ask_artists(&mut self, ids: Vec<CatalogId>) {
         let Some(storefront) = self.storefront.clone() else {
             return;
         };
         let mut ids: Vec<CatalogId> = ids
             .into_iter()
-            .filter(|id| !self.artist_of.contains_key(id) && !self.artist_asked.contains(id))
+            .filter(|id| !self.artists_settled(id))
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -420,7 +432,10 @@ impl<P: HelperPort> Worker<P> {
             self.artist_of.clear();
         }
         for (song, artist) in pairs {
-            self.artist_of.insert(song.clone(), artist.clone());
+            // A later plain lookup of the song must not take away the names already learned.
+            if all_named(artist) || !self.artist_of.get(song).is_some_and(|c| all_named(c)) {
+                self.artist_of.insert(song.clone(), artist.clone());
+            }
         }
     }
 
@@ -453,7 +468,7 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// The artist links of catalog songs the page already holds: the credits known so far go out now and the songs with
-    /// none are looked up. Used for browse rows and for songs that start playing or are about to, however they were queued.
+    /// names still missing are looked up. Used for browse rows and for songs that start playing or are about to, however they were queued.
     pub(super) fn artist_links_for(&mut self, ids: Vec<CatalogId>, out: &mut Vec<WorkerOut>) {
         if ids.is_empty() {
             return;
