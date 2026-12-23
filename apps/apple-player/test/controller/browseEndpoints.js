@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const P = require('../../lib/protocol');
-const { setup, configure, TOKEN } = require('./fixture');
+const { setup, configure, TOKEN, refused } = require('./fixture');
 
 test('browseRequest calls MusicKit with only the closed typed endpoints and no credential reaches the bridge', async () => {
   const apiCalls = [];
@@ -90,10 +90,43 @@ test('favoriteTracks says not found without a tagged playlist, and is empty when
 
   const empty = favorites(async (path) => {
     if (path === '/v1/me/library/playlists') return { data: { data: [{ id: 'p.fav', attributes: { tags: ['favorited'] } }] } };
-    throw Object.assign(new Error('none'), { status: 404 });
+    throw refused(404);
   });
   await configure(empty.ctl);
   await empty.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
   assert.deepEqual((await askFavorites(empty, 3)).payload, { ok: true, data: { data: [] } });
   assert.deepEqual((await askFavorites(empty, 4, { offset: 800 })).payload, { ok: true, data: { data: [] } }, 'a page behind the last song ends the list');
+});
+
+test('a read Apple refuses keeps its status, so the page can say why', async () => {
+  for (const status of [400, 401, 403, 404, 429, 500]) {
+    const t = setup({ api: { async music() { throw refused(status); } } });
+    await configure(t.ctl);
+    await t.ctl.handleCommand({ id: 5, op: 'browseRequest', payload: { shape: 'libraryAlbums' } });
+    assert.deepEqual(t.sent.at(-1), { op: 'apiResult', payload: { ok: false, code: 'api-failed', status }, replyTo: 5 });
+  }
+  const lost = setup({ api: { async music() { throw new TypeError('Failed to fetch'); } } });
+  await configure(lost.ctl);
+  await lost.ctl.handleCommand({ id: 6, op: 'browseRequest', payload: { shape: 'libraryAlbums' } });
+  assert.deepEqual(lost.sent.at(-1).payload, { ok: false, code: 'api-failed' }, 'a lost connection has none');
+});
+
+test('an empty library playlist is an empty page, and a deleted one is not found', async () => {
+  const PLAYLIST = '/v1/me/library/playlists/p.mine';
+  const read = async (playlist) => {
+    const paths = [];
+    const t = setup({ api: { async music(path) {
+      paths.push(path);
+      if (path !== PLAYLIST) throw refused(404);
+      return playlist();
+    } } });
+    await configure(t.ctl);
+    await t.ctl.handleCommand({ id: 7, op: 'browseRequest', payload: { shape: 'libraryPlaylistTracks', id: 'p.mine' } });
+    assert.deepEqual(paths, [PLAYLIST + '/tracks', PLAYLIST]);
+    return t.sent.at(-1).payload;
+  };
+  assert.deepEqual(await read(() => ({ data: { data: [{ id: 'p.mine' }] } })), { ok: true, data: { data: [] } });
+  assert.deepEqual(await read(() => { throw refused(404); }), { ok: false, code: 'api-failed', status: 404 });
+  assert.deepEqual(await read(() => { throw refused(429); }), { ok: false, code: 'api-failed', status: 429 }, 'nobody knows, so not "gone"');
+  assert.deepEqual(await read(() => { throw new TypeError('Failed to fetch'); }), { ok: false, code: 'api-failed' });
 });

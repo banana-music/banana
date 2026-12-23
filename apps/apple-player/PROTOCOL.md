@@ -16,7 +16,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | op | payload | notes |
 |---|---|---|
 | `configure` | `{developerToken?, appName?, appBuild?}` | Once per helper run. The helper uses the developer token of Apple's web player, then the backup token server's if it was started with one, and falls back to this one, so it may be missing. A JWT (max 4096 bytes), kept in memory only. Answered with `token` and then `authStatus`, or with `error{code:"no-token"}` when there is no token at all. To change the token, restart the helper. |
-| `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. |
+| `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. MusicKit opens none while it holds a sign-in, so one that Apple refused is dropped first, without a `signedOut`. |
 | `signOut` | `{}` | |
 | `setQueue` | `{ids:[1..300], startIndex?}` | Song ids, `[A-Za-z0-9._-]{1,64}`. Does not start playback. |
 | `play` `pause` `next` `previous` `getState` | `{}` | `getState` replies with `authStatus`, `state`, `nowPlaying`, `queue`, `time`. |
@@ -98,6 +98,11 @@ page looks again, and signing out forgets it. With no tagged playlist the answer
 playlist with no songs, and a page behind the last song, which Apple answers with 404, is an empty page. The host reads the
 whole list, 100 songs at a time and up to 2,000. When a page has no usable `next` link, it goes on behind the last entry until
 Apple's total or an empty page. This is undocumented and can stop working.
+
+### Empty playlists
+
+Apple answers 404 for the songs of a library playlist that has none, and for one that was deleted. After a 404 for `libraryPlaylistTracks`
+the helper reads `/v1/me/library/playlists/<id>` once: an empty page when it is there, status 404 when it is not.
 
 ### Writes
 

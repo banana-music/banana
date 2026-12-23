@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const P = require('../../lib/protocol');
-const { setup, configure } = require('./fixture');
+const { setup, configure, refused } = require('./fixture');
 
 test('transport commands map onto MusicKit', async () => {
   const t = setup();
@@ -74,7 +74,7 @@ test('a search that Apple refuses with the lyric line is read again without it',
   const asked = [];
   const t = setup({ api: { async music(path, params) {
     asked.push(params);
-    if (params.with) throw Object.assign(new Error('no'), { status: 400 });
+    if (params.with) throw refused(400);
     return { data: { results: {} } };
   } } });
   await configure(t.ctl);
