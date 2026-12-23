@@ -136,11 +136,13 @@ function createSonicMode(brand, opts) {
       base.style.opacity = want === 'on' ? '0' : '1';
       if (want === 'on') startSpins();
       step();
+      o.onSettle?.();
     }, () => { busy = false; });
   }
   return {
     set(on) { target = !!on; step(); },
     get state() { return state; },
+    get busy() { return busy; },
     destroy() { stopSpins(); anims.forEach(a => a.cancel()); streak.setAttribute('data-flying', '0'); },
   };
 }

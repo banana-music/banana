@@ -1,5 +1,5 @@
 import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
-import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
+import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn, appleSignInLine} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
@@ -157,7 +157,7 @@ function accountRowsHtml() {
   } else if (appleBusyLine()) {
    rows.push(waitingRow('apple', appleBusyLine()));
   } else {
-   rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
+   rows.push(accountRow('apple', appleSignInLine(), 'accountConnect', 'Connect'));
   }
  }
  // With add-ons, Spotify and SoundCloud follow their add-on: Install, then Connect. Without them they wait for a later update.

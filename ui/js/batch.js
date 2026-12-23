@@ -1,7 +1,7 @@
 import {drawAllRows} from './listRows.js';
 import {isSongPlayable} from './providers.js';
-import {addSongsToPlaylist, addedText, drawLibraryHearts, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
-import {isAppleFavorite, likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
+import {addSongsToPlaylist, addedText, drawHearts, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
+import {isHearted, likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {applePlaylistItems, appleWritable} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
@@ -34,11 +34,6 @@ export function selectionInfo() {
  const stable = [...unique].filter(id => !song(id)?.transient || song(id)?.apple || song(id)?.sc);
  return {ids, play, like: stable.filter(likeableSong), pl: stable.filter(playlistableSong), apple: stable.filter(appleWritable)};
 }
-/* Whether the hearts of the selected songs are filled: in the Apple Music library also for a song that is only a favorite at Apple. */
-function heartsOf() {
- const library = !sel.queue && selectedRows().some(row => row.querySelector?.('.heart[data-library]'));
- return id => isLikedSong(id) || (library && isAppleFavorite(song(id)));
-}
 /* What Remove means on this page, or null when it is not offered. */
 export function removeKind() {
  if (sel.queue) return 'queue';
@@ -64,7 +59,7 @@ export function drawBar() {
   return;
  }
  const k = selectionInfo(), rm = removeKind();
- const allLiked = k.like.length > 0 && k.like.every(heartsOf());
+ const allLiked = k.like.length > 0 && k.like.every(isHearted);
  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.sel : null;
  const text = countLabel(n) + (sel.queue ? ' in Up next' : '');
  const actionTitle = (label, eligible) => eligible && eligible < n ? label + ' (' + plural(eligible, 'song', 'songs') + ')' : label;
@@ -102,10 +97,10 @@ export function queueSelected() {
 export function likeSelected() {
  const k = selectionInfo();
  if (!k.like.length) return;
- const filled = heartsOf(), on = !k.like.every(filled), favoritesOnly = !on && !k.like.some(isLikedSong);
- const changed = k.like.filter(id => on ? !filled(id) && setLiked(id, true, {render: false}) : setLiked(id, false, {render: false}) || filled(id));
+ const on = !k.like.every(isHearted), favoritesOnly = !on && !k.like.some(isLikedSong);
+ const changed = k.like.filter(id => on ? !isHearted(id) && setLiked(id, true, {render: false}) : setLiked(id, false, {render: false}) || isHearted(id));
  // Apple's yes says nothing more, so this message keeps its Undo; a refusal has its own.
- const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); drawLibraryHearts(); drawBar(); };
+ const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); drawHearts(); drawBar(); };
  const asked = on ? sendLikes(changed, {quiet: true}) > 0 : sendUnlikes(changed, {after: redraw, favoritesOnly});
  redraw();
  if (favoritesOnly && asked && !asked.left) return;

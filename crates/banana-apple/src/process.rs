@@ -129,9 +129,25 @@ impl SpawnSpec {
 /// The arguments of a production helper start. There is deliberately no way to add the test switches
 /// (`--no-exit-on-stdin-close`, `BANANA_APPLE_MUTE`) from here.
 pub fn helper_args(spec: &SpawnSpec) -> Vec<OsString> {
+    args_with(spec, token_server())
+}
+
+fn args_with(spec: &SpawnSpec, server: Option<&str>) -> Vec<OsString> {
     let mut data = OsString::from("--data-dir=");
     data.push(&spec.data_dir);
-    vec![spec.app_dir.clone().into_os_string(), data]
+    let mut args = vec![spec.app_dir.clone().into_os_string(), data];
+    if let Some(server) = server {
+        args.push(OsString::from(format!("--token-server={server}")));
+    }
+    args
+}
+
+/// The backup token server of this build: `BANANA_APPLE_TOKEN_SERVER` at build time, such as `https://tokens.example.com`.
+/// Empty by default, and then the helper is never told of a server. The helper checks the address itself.
+pub fn token_server() -> Option<&'static str> {
+    option_env!("BANANA_APPLE_TOKEN_SERVER")
+        .map(str::trim)
+        .filter(|server| !server.is_empty())
 }
 
 /// Keeps only allowlisted variables from `parent`, under their canonical names.
@@ -671,7 +687,14 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, ["C:\\a\\app", "--data-dir=C:\\d"]);
+        let plain = ["C:\\a\\app", "--data-dir=C:\\d"];
+        // A build without a server address, which is the default, passes nothing about one.
+        assert_eq!(args_with(&spec, None), plain.map(OsString::from));
+        assert_eq!(
+            args_with(&spec, Some("https://tokens.example.test"))[2],
+            "--token-server=https://tokens.example.test"
+        );
+        assert_eq!(args.len(), 2 + usize::from(token_server().is_some()));
         assert!(!args.iter().any(|a| a.contains("no-exit-on-stdin-close")));
     }
 

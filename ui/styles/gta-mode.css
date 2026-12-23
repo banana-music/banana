@@ -1,0 +1,40 @@
+/* Banana GTA VI easter egg. Generated from the same source as the design board. */
+.bn-brand { position: relative; display: inline-flex; }
+.bn-gta { position: absolute; left: -2px; top: 50%; width: 141.35px; height: 26.28px; margin-top: -13.14px; pointer-events: none; opacity: 0; }
+.bn-gta__art { display: block; width: 100%; height: 100%; }
+.bn-gta__shine { position: absolute; inset: 0; overflow: hidden; -webkit-mask: url(/img/gta-logo-mask.svg) 0 0 / 100% 100% no-repeat; mask: url(/img/gta-logo-mask.svg) 0 0 / 100% 100% no-repeat; }
+.bn-gta__band { position: absolute; top: -4px; bottom: -4px; left: 0; width: 18px; background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.85) 50%, rgba(255,255,255,0) 100%); transform: translateX(-30px) skewX(-20deg); }
+.bn-gta__band::after { content: ""; position: absolute; top: 0; bottom: 0; left: -12px; width: 5px; background: rgba(255,255,255,.45); }
+.bn-gta.is-sweeping .bn-gta__band { animation: bn-gta-sweep 900ms cubic-bezier(.45,0,.25,1) both; }
+.bn-brand[data-gta="in"] > .bn-brand__layer { animation: bn-gta-wipe-away 3000ms cubic-bezier(.65,0,.35,1) both; }
+.bn-brand[data-gta="in"] > .bn-gta { opacity: 1; animation: bn-gta-wipe-in 3000ms cubic-bezier(.65,0,.35,1) both; }
+.bn-brand[data-gta="in"] .bn-gta__art { animation: bn-gta-color 3000ms ease-in-out 3000ms both; }
+.bn-brand[data-gta="on"] > .bn-brand__layer { visibility: hidden; }
+.bn-brand[data-gta="on"] > .bn-gta { opacity: 1; }
+.bn-brand[data-gta="out"] .bn-gta__art { animation: bn-gta-darken 600ms ease both; }
+.bn-brand[data-gta="out"] > .bn-gta { opacity: 1; animation: bn-gta-wipe-out 2000ms cubic-bezier(.65,0,.35,1) 600ms both; }
+.bn-brand[data-gta="out"] > .bn-brand__layer { animation: bn-gta-wipe-back 2000ms cubic-bezier(.65,0,.35,1) 600ms both; }
+.bn-brand[data-gta-rm="1"][data-gta="in"] > .bn-brand__layer, .bn-brand[data-gta-rm="1"][data-gta="out"] > .bn-gta { animation: bn-gta-fade-out 200ms ease both; }
+.bn-brand[data-gta-rm="1"][data-gta="in"] > .bn-gta, .bn-brand[data-gta-rm="1"][data-gta="out"] > .bn-brand__layer { animation: bn-gta-fade-in 200ms ease both; }
+.bn-brand[data-gta-rm="1"] .bn-gta__art { animation: none; }
+@keyframes bn-gta-wipe-away { from { clip-path: polygon(-4px -10px, 300px -10px, 300px 50px, -4px 50px); } to { clip-path: polygon(146px -10px, 300px -10px, 300px 50px, 146px 50px); } }
+@keyframes bn-gta-wipe-in { from { clip-path: polygon(-10px -10px, -2px -10px, -2px 50px, -10px 50px); } to { clip-path: polygon(-10px -10px, 148px -10px, 148px 50px, -10px 50px); } }
+@keyframes bn-gta-wipe-back { from { clip-path: polygon(-10px -10px, -4px -10px, -4px 50px, -10px 50px); } to { clip-path: polygon(-10px -10px, 146px -10px, 146px 50px, -10px 50px); } }
+@keyframes bn-gta-wipe-out { from { clip-path: polygon(-2px -10px, 300px -10px, 300px 50px, -2px 50px); } to { clip-path: polygon(148px -10px, 300px -10px, 300px 50px, 148px 50px); } }
+@keyframes bn-gta-color { from { filter: brightness(0); } to { filter: none; } }
+@keyframes bn-gta-darken { from { filter: none; } to { filter: brightness(0); } }
+@keyframes bn-gta-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes bn-gta-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bn-gta-sweep { from { transform: translateX(-30px) skewX(-20deg); } to { transform: translateX(160px) skewX(-20deg); } }
+
+/* Banana's own additions; everything above is the handoff with the mask url changed.
+   The Sonic copy of the brand stays out of the swap. */
+.bn-brand[data-gta] > .bn-brand__layer.bn-brand__layer--blue { animation: none !important; }
+/* motion.css stops every animation when motion is reduced; the handoff's 200 ms crossfade has to stay. */
+.reduce-motion .bn-brand[data-gta-rm="1"][data-gta="in"] > .bn-brand__layer:not(.bn-brand__layer--blue),
+.reduce-motion .bn-brand[data-gta-rm="1"][data-gta="out"] > .bn-gta { animation: bn-gta-fade-out 200ms ease both !important; }
+.reduce-motion .bn-brand[data-gta-rm="1"][data-gta="in"] > .bn-gta,
+.reduce-motion .bn-brand[data-gta-rm="1"][data-gta="out"] > .bn-brand__layer:not(.bn-brand__layer--blue) { animation: bn-gta-fade-in 200ms ease both !important; }
+/* Motion reduced in the middle of a wipe: show only the logo the swap is heading to. */
+.reduce-motion .bn-brand[data-gta-rm="0"][data-gta="in"] > .bn-brand__layer { visibility: hidden; }
+.reduce-motion .bn-brand[data-gta-rm="0"][data-gta="out"] > .bn-gta { opacity: 0; }

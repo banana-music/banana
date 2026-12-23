@@ -731,6 +731,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
     let actual: Vec<_> = operations.split('"').skip(1).step_by(2).collect();
     let variants = [
         OpName::Search,
+        OpName::LyricsSearch,
         OpName::AddSoundCloudLink,
         OpName::PlayNext,
         OpName::PlayNextRun,
@@ -907,6 +908,18 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
         .unwrap_err(),
         IpcError::Schema
     );
+    // A song Banana chose says whether it is a related one; without the field it is an Autoplay one.
+    for (payload, expected) in [
+        (json!({"track": track.clone()}), false),
+        (json!({"track": track.clone(), "related": true}), true),
+    ] {
+        match run("appendAutoplay", payload).unwrap().1 {
+            Inbound::Command(Command::AppendAutoplay { related, .. }) => {
+                assert_eq!(related, expected)
+            }
+            other => panic!("expected AppendAutoplay, got {other:?}"),
+        }
+    }
     // A page cannot choose the core origin: AddToEnd carries only a track.
     let mut with_origin = json!({"track": track, "origin": "queued"});
     assert_eq!(
@@ -2171,6 +2184,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleReason::SignInUnsupported, "signInUnsupported"),
         (AppleReason::SignInFailed, "signInFailed"),
         (AppleReason::SignOutFailed, "signOutFailed"),
+        (AppleReason::BackupSignIn, "backupSignIn"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
     }
@@ -2672,6 +2686,7 @@ fn search_contract_fixture_matches_the_wire_types() {
             availability: AppleRowAvailability::Playable,
             art_key: key(&format!("b9-{position}")),
             year: None,
+            lyric: None,
         })
     };
     let card = |kind,
@@ -3104,6 +3119,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new("b7-0"),
                 year: None,
+                lyric: None,
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
                 popular: false,
@@ -3114,6 +3130,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
                 year: None,
+                lyric: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Library, ResourceKind::Playlist, "d9"),
@@ -3343,6 +3360,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 availability: AppleRowAvailability::Playable,
                 art_key: AppleBrowseArtKey::new(format!("b7-{n}")),
                 year: Some(2999),
+                lyric: None,
             })
         })
         .collect();

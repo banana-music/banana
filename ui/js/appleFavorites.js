@@ -8,8 +8,8 @@
    Undo of a like removes nothing at Apple, because the favorite may be older than the click.
    Nothing here reads the saved list to find work: likes from before are never sent, and a like that is merely missing, after
    a sign-out, a lost library or a restart, never removes a favorite. Apple does not document the removal.
-   In the Apple Music library a heart is also filled for a song that is only a favorite at Apple (isAppleFavorite). A click on it
-   removes that favorite and nothing else; until Apple said yes, any other answer fills the heart again.
+   A heart is also filled for a song that is only a favorite at Apple (isFavoriteOnly), wherever it shows. A click on it removes
+   that favorite and nothing else; until Apple said yes, any other answer fills the heart again.
    Songs go one at a time, each once. The host checks once itself when Apple's answer does not come; Banana sends a song again
    only when the listener asks for it. */
 
@@ -18,7 +18,7 @@ import {appleConnected} from './apple.js';
 import {rereadLater} from './appleLibraryWrites.js';
 import {AB, colOf, likedLibraryOn, viewOn} from './browse/collections.js';
 import {pageRegion} from './browse/pageUpdates.js';
-import {drawLibraryHearts, setLiked} from './actions.js';
+import {drawHearts, setLiked} from './actions.js';
 import {hasOp, send} from './host.js';
 import {route} from './router.js';
 import {WIRE, cleanFavorite} from './logic/appleWire.js';
@@ -48,6 +48,11 @@ export function isAppleFavorite(s) {
  const catalog = s?.identity?.catalog;
  return !!AB.favorites?.has(catalog) && viewOn('favorites') && unlikesGoToApple(s) && ![FAV.sent, ...FAV.waiting].some(job => job && !job.on && job.catalog === catalog);
 }
+
+/* A favorite at Apple without a like in Banana. */
+export const isFavoriteOnly = id => !isLikedSong(id) && isAppleFavorite(song(id));
+/* What every heart, menu and shortcut goes by: liked in Banana, or known as a favorite at Apple. */
+export const isHearted = id => isLikedSong(id) || isAppleFavorite(song(id));
 
 /* Sends the likes just made with one click. Returns how many go to Apple Music. `quiet` leaves out the message that all went
    well, so the click's own message keeps its Undo. */
@@ -84,7 +89,7 @@ export function sendUnlikes(ids, {after = null, favoritesOnly = false} = {}) {
  group.left = group.jobs.length;
  FAV.waiting.push(...group.jobs);
  next();
- for (const job of group.jobs) drawLibraryHearts(job.catalog);
+ for (const job of group.jobs) drawHearts(job.catalog);
  return group;
 }
 /* Undo of an unlike: the likes come back in Banana, and Apple Music is asked only for the songs it was asked to remove. One
@@ -167,7 +172,7 @@ function done(job, result) {
   if (result === 'removed') AB.favorites.delete(job.catalog);
  }
  tally(job, result);
- drawLibraryHearts(job.catalog);
+ drawHearts(job.catalog);
 }
 function tally(job, result) {
  const g = job.group;

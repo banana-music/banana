@@ -11,7 +11,7 @@ impl<P: HelperPort> Worker<P> {
             return;
         };
         self.ask_artists(vec![id.clone()]);
-        if self.artist_of.contains_key(&id) || self.artist_asked.contains(&id) {
+        if self.artists_settled(&id) {
             self.playing_artists = None;
         }
     }

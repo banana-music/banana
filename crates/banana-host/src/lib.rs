@@ -135,6 +135,8 @@ pub struct Router {
     stream_fade: StreamFade,
     held: Held,
     lyrics_request: Option<LyricsRequest>,
+    /// The newest `lyricsSearch` the shell has not taken: its message id and text.
+    lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
 }
 
@@ -250,6 +252,7 @@ impl Router {
             stream_fade: StreamFade::default(),
             held: Held::default(),
             lyrics_request: None,
+            lyrics_search: None,
             lookups: lyrics::Lookups::default(),
         };
         router.apply_saved_volume();
@@ -372,8 +375,9 @@ impl Router {
             .iter()
             .enumerate()
             .filter_map(|(place, id)| {
-                let auto = state.auto.contains(&(place as u32));
-                Some((self.local.track(id).cloned()?, auto))
+                let place = place as u32;
+                let marks = (state.auto.contains(&place), state.related.contains(&place));
+                Some((self.local.track(id).cloned()?, marks))
             })
             .collect();
         let mut current = state
@@ -385,9 +389,14 @@ impl Router {
             position_ms = 0;
             current = up_next.pop_front().map(|(track, _)| track);
         }
+        // The places move up when a saved song is gone.
         let auto = (0..)
             .zip(&up_next)
-            .filter_map(|(place, (_, auto))| auto.then_some(place))
+            .filter_map(|(place, (_, (auto, _)))| auto.then_some(place))
+            .collect();
+        let related = (0..)
+            .zip(&up_next)
+            .filter_map(|(place, (_, (_, related)))| related.then_some(place))
             .collect();
         let outbound = self
             .apply(Input::RestorePaused {
@@ -395,6 +404,7 @@ impl Router {
                 position_ms,
                 up_next: up_next.into_iter().map(|(track, _)| track).collect(),
                 auto,
+                related,
                 shuffle: state.shuffle,
                 repeat: state.repeat,
             })
@@ -1101,6 +1111,10 @@ impl Router {
                 return self.queue_shell(ShellRequest::ClearArtCache);
             }
             Inbound::Search { query } if embedded => return vec![self.search(id, &query)],
+            Inbound::LyricsSearch { query } if embedded => {
+                self.lyrics_search = Some((id, query));
+                return Vec::new();
+            }
             Inbound::TrayAction(action) if embedded => match action {
                 TrayActionWire::PlayPause => (Input::Command(Command::TogglePlay), true),
                 TrayActionWire::Next => (Input::Command(Command::Next), true),
@@ -1132,6 +1146,7 @@ impl Router {
                 }
             },
             Inbound::Search { .. }
+            | Inbound::LyricsSearch { .. }
             | Inbound::AddSoundCloudLink(..)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }
@@ -1424,8 +1439,9 @@ impl Router {
                 track: self.prepare_track(track)?,
                 join,
             },
-            Command::AppendAutoplay { track } => Command::AppendAutoplay {
+            Command::AppendAutoplay { track, related } => Command::AppendAutoplay {
                 track: self.prepare_track(track)?,
+                related,
             },
             Command::AppendArtistTrack { track } => {
                 if !self.apple.enabled || !matches!(&track.identity, TrackIdentity::Catalog(_)) {

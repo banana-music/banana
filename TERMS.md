@@ -14,7 +14,7 @@ Banana's code is licensed under the Apache License, Version 2.0, in the [LICENSE
 
 Some features connect to music services or other tools. You need your own accounts and subscriptions where a service requires them. Your use of those services is governed by their own terms and privacy policies, not these terms. You are responsible for any fees, account limits or restrictions they set.
 
-Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
+Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. Banana can use a small server run by the Banana maintainer as a backup for Apple Music. It is there for Banana only, and it may be limited, changed or switched off at any time. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
 
 ## Your files and content
 
@@ -24,7 +24,7 @@ You agree not to use Banana to break the law or to interfere with a service or a
 
 ## Add-ons
 
-Add-ons are optional. Banana can list and install two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Their listings say SoundCloud is used at your own risk and Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
+Add-ons are optional. Banana lists two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Only SoundCloud has a published release that Banana can install today. Their listings say SoundCloud is used at your own risk and Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
 
 You can also copy other add-ons into Banana's add-ons folder. Banana does not install or vouch for those add-ons. Only use add-ons you trust. Add-ons may stop working if a service changes its rules or technology, and your use of an add-on and its service must follow that service's terms.
 

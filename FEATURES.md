@@ -3,6 +3,7 @@
 ## Home and search
 - Browse genres on this PC and open the albums in each one.
 - Choose a service icon beside an artist in search results to open their page there.
+- Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
 - Jump back into music you played recently from Home.
 - Narrow results by type, artist, year or genre.
@@ -18,7 +19,7 @@
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
-- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default.
+- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default. A song listed there under a slightly different name is found too, but never another version of it.
 - Follow each word as it's sung when LRCLIB has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
@@ -97,13 +98,14 @@
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
 - Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
+- Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
-- See which songs in your Apple Music library are favorites by their filled heart.
+- See which Apple Music songs are favorites by their filled heart, once Banana has read your favorites in Liked songs or Library.
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
@@ -124,6 +126,7 @@
 - Play or shuffle tracks from an artist page, album or playlist.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
+- View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
 - See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify
@@ -155,6 +158,7 @@ Banana can't install this add-on because it has no published release. If you alr
 - Press F for full screen Now playing or press it again to return.
 - Reduce animations in Settings under Appearance. This is off by default.
 - Switch from Banana yellow to accent colors from the current cover.
+- Watch the Banana logo change for matching GTA VI songs.
 - Watch the Banana logo change for matching Sonic the Hedgehog tracks.
 - Watch the full screen animation respond to the music during local playback.
 - Zoom the app in Settings under Appearance.

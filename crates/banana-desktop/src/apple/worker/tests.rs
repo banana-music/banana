@@ -746,6 +746,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
             artists: Vec::new(),
             album_id: None,
             year: None,
+            lyric: None,
         })
         .collect()
 }
@@ -847,6 +848,15 @@ fn pictures(out: &[WorkerOut]) -> Vec<(u32, ArtistArtKind, String, String)> {
 }
 
 /// Everything of artist pages and artist lookups in some output.
+/// [`artist_traffic`] without the songs' artists, which are looked up after the page and may arrive at any time.
+fn page_traffic(out: &[WorkerOut]) -> usize {
+    let songs_artists = events(out)
+        .into_iter()
+        .filter(|event| matches!(event, AppleEvent::TrackArtists(_)))
+        .count();
+    artist_traffic(out) - songs_artists
+}
+
 fn artist_traffic(out: &[WorkerOut]) -> usize {
     events(out)
         .into_iter()

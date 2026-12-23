@@ -41,6 +41,7 @@ pub enum Sender {
 pub enum OpName {
     // Ui
     Search,
+    LyricsSearch,
     PlayNext,
     PlayNextRun,
     AddToEnd,
@@ -186,6 +187,10 @@ pub enum Inbound {
     SaveListenerData(ListenerPart),
     Command(banana_core::session::Command),
     Search {
+        query: String,
+    },
+    /// Find local songs by a line of their lyrics. Answered by `lyricsMatches`, once or more while they are read.
+    LyricsSearch {
         query: String,
     },
     AddSoundCloudLink(
@@ -374,6 +379,10 @@ impl fmt::Debug for Inbound {
             Self::SaveListenerData(part) => part.fmt(f),
             Self::Search { query } => f
                 .debug_struct("Search")
+                .field("query_len", &query.len())
+                .finish(),
+            Self::LyricsSearch { query } => f
+                .debug_struct("LyricsSearch")
                 .field("query_len", &query.len())
                 .finish(),
             Self::AddSoundCloudLink(..) => f.write_str("AddSoundCloudLink"),
@@ -579,6 +588,8 @@ pub enum AppleReason {
     TokenExpired,
     /// With `connected` or `signedOut`: the developer token runs out within days and needs replacing.
     TokenExpiring,
+    /// With `signedOut`: the player uses the backup token server's token, which needs its own sign-in.
+    BackupSignIn,
     HelperFailing,
     // Protected playback
     NoComponents,
@@ -652,6 +663,22 @@ pub enum LyricsOnline {
     Unreachable,
 }
 
+/// One song found by its lyrics, with the line that holds the words. `Debug` prints no lyrics.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct LyricsMatch {
+    pub id: String,
+    pub line: String,
+}
+
+impl std::fmt::Debug for LyricsMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LyricsMatch")
+            .field("id", &self.id)
+            .field("line_len", &self.line.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
@@ -713,6 +740,13 @@ pub enum Outbound {
     SearchResults {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+    },
+    /// Local songs whose lyrics hold what `lyricsSearch` asked for. `done` is false while lyrics are still being read;
+    /// another answer then follows.
+    LyricsMatches {
+        query_id: u32,
+        songs: Vec<LyricsMatch>,
+        done: bool,
     },
     /// The installed add-ons for Settings. Sent only once there is at least one, so a Banana without add-ons sends
     /// nothing new.
@@ -1656,6 +1690,9 @@ pub struct AppleBrowseSongRow {
     /// The song's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search song rows only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// The line of the lyrics the search matched, when Apple sent one. Search song rows only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<banana_core::lyrics::LyricSnippet>,
 }
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog
@@ -1988,6 +2025,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WindowMode
                 | WatchLevels
                 | RequestLyrics
+                | LyricsSearch
                 | SleepAt
                 | AddFolder
                 | RemoveFolder
@@ -2284,6 +2322,13 @@ pub fn is_apple_path_id(s: &str) -> bool {
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
+        LyricsSearch => {
+            let SearchPayload { query } = parse(payload)?;
+            if query.len() > MAX_QUERY_BYTES {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::LyricsSearch { query }
+        }
         AddSoundCloudLink => {
             let SoundCloudLinkPayload {
                 permalink,
