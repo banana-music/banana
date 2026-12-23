@@ -101,13 +101,13 @@ test('song menu omits options that cannot work and keeps Apple local likes hones
  assert.equal(labels.includes('Go to album'), false, 'a search result has no album page');
  assert.equal(labels.includes('Go to artist'), false, 'without host artist ids there is no artist page');
  assert.equal(labels.some(l => l.startsWith('Add to ') && l !== 'Add to queue'), false, 'a transient Apple song is never added to a local playlist');
- assert.deepEqual(labelsOf(songMenuItems(id, { playable: false })), ['Like song', 'Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Share'], 'an unavailable row keeps likes and the info, copy and share actions');
+ assert.deepEqual(labelsOf(songMenuItems(id, { playable: false })), ['Like song', 'Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Share'], 'an unavailable row keeps likes and the info, copy and share actions');
  const upload = appleTrackId({ identity: { libraryUpload: 'i.upload' }, title: 'Upload', artist: 'U', album: null, durationMs: 0 });
  assert.equal(labelsOf(songMenuItems(upload)).includes('Like song'), false, 'an upload without a catalog id has no stable like');
  const sc = { id: 'sc.menu', transient: true, sc: { link: 'https://soundcloud.com/a/b' } };
  Lib.songs.set(sc.id, sc);
- assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'a SoundCloud item plays through the host link path, is liked on this PC, copies its real link, shares and opens its page, with no library write, playlist or radio');
- assert.deepEqual(labelsOf(songMenuItems(sc.id, { playable: false })), ['Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'an unavailable SoundCloud row keeps only what works');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Don\'t recommend this song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'a SoundCloud item plays through the host link path, is liked on this PC, copies its real link, shares and opens its page, with no library write, playlist or radio');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id, { playable: false })), ['Like song', 'Don\'t recommend this song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud'], 'an unavailable SoundCloud row keeps only what works');
  const playlist = { id: 'sc.set', transient: true, sc: { link: 'https://soundcloud.com/a/sets/b' } };
  Lib.songs.set(playlist.id, playlist);
  assert.equal(labelsOf(songMenuItems(playlist.id)).includes('Like song'), false, 'a playlist is not a song');
@@ -664,11 +664,11 @@ test('every working song and local playlist menu item carries a small icon, incl
  // Apple catalog song: Like and Unlike both have an icon, and the label/icon switch with state.
  const appleId = appleTrackId({ identity: { catalog: '7777' }, title: 'Icon Apple Hit', artist: 'Artist', album: 'Album', durationMs: 120000 });
  assert.equal(openSongContextMenu(appleId, { x: 100, y: 200 }), true);
- assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song like'), ['play', 'next', 'queue', 'like', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+ assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song like'), ['play', 'next', 'queue', 'like', 'blockSong', 'blockArtist', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
  assert.match(menu.innerHTML, /data-mi="like"[\s\S]*?Like song/);
  toggleLike(appleId);
  assert.equal(openSongContextMenu(appleId, { x: 100, y: 200 }), true);
- assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song unlike'), ['play', 'next', 'queue', 'like', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+ assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song unlike'), ['play', 'next', 'queue', 'like', 'blockSong', 'blockArtist', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
  assert.match(menu.innerHTML, /data-mi="like"[\s\S]*?Unlike song/);
  toggleLike(appleId);
  // Local playlist context menu items all carry icons and separators stay plain.
@@ -767,7 +767,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
   const a = makeRow(7, 'd101', false);
   assert.equal(openContextMenuFor(a.row, { x: 100, y: 140 }), true);
   let ids = assertMenuIcons(menu.innerHTML, 'available queue row');
-  assert.deepEqual(ids, ['play', 'remove']);
+  assert.deepEqual(ids, ['play', 'remove', 'blockSong', 'blockArtist']);
   assert.match(menu.innerHTML, /data-mi="play"[\s\S]*?Play now/);
   assert.match(menu.innerHTML, /data-mi="remove"[\s\S]*?Remove from queue/);
   assert.deepEqual(runQueuePick({ key: 7, song: 'd101' }, 'play'), true);
@@ -782,7 +782,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
   const u = makeRow(8, 'd102', true);
   assert.equal(openContextMenuFor(u.row, { x: 100, y: 140 }), true);
   ids = assertMenuIcons(menu.innerHTML, 'unavailable queue row');
-  assert.deepEqual(ids, ['skip', 'retry', 'remove']);
+  assert.deepEqual(ids, ['skip', 'retry', 'remove', 'blockSong', 'blockArtist']);
   assert.equal(menu.innerHTML.includes('data-mi="play"'), false, 'an unavailable queue row has no dead play item');
   menu._onPick('skip');
   assert.deepEqual(env.take().slice(-1), [['skipUnavailable', { entry: 8 }]]);
@@ -812,7 +812,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
    fire('click', { target: upBtn });
    assert.equal(menu.hidden, false);
    assert.equal(expanded, 'true');
-   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove']);
+   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove', 'blockSong', 'blockArtist']);
    assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
    fire('keydown', { target: upBtn, key: 'Escape' });
    assert.equal(menu.hidden, true);
@@ -842,7 +842,7 @@ test('Apple album and artist cards open working menus from their More buttons an
   };
   assert.equal(browseAct('appleMore', songMore), true);
   assert.equal(menu.hidden, false);
-  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'applePl', 'appleSave', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple song card More'), ['play', 'next', 'queue', 'like', 'applePl', 'appleSave', 'blockSong', 'blockArtist', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
   closeMenu();
   // Apple album card: right-click and the visible More button both offer Play, Shuffle, Add to queue and Open.
   const item = { kind: 'card', ref: ref('album', 'alctx'), title: 'Context Album', subtitle: 'Context Artist', genre: 'Rock', trackCount: 8, catalogId: 'ctxalbum' };

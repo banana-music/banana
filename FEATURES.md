@@ -49,6 +49,7 @@
 - See how many more songs follow when Up next is too long to show them all.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
+- Tell Banana not to recommend a song or an artist, from a song's menu or in Up next, for a week, a month, three months or until you undo it. Autoplay, related songs, Start radio and the Similar artists mix then leave it out, and Settings under Playback lists your choices with Undo. What you play or queue yourself still plays.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
@@ -139,7 +140,7 @@
 ### Unofficial Spotify add-on
 Banana can't install this add-on because it has no published release. If you already have a copy, you need Spotify Premium.
 
-- Browse artist pages, albums, singles and EPs.
+- Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts, then choose Spotify under Play songs from.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.

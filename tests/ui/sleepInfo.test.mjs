@@ -125,7 +125,7 @@ test('SoundCloud items expose their real canonical link in menus, the dialog and
  const m = info.songInfo(item.id, item);
  assert.equal(m.source, 'SoundCloud'); assert.equal(m.artists, 'Uploader'); assert.equal(m.year, ''); assert.equal(m.duration, ''); assert.equal(m.link.url, link);
  assert.match(m.copy.info, /Source: SoundCloud\nLink: https:\/\/soundcloud\.com\/artist\/cloud-song$/);
- assert.deepEqual(songMenuItems(item.id).filter(x => x !== '-').map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
+ assert.deepEqual(songMenuItems(item.id).filter(x => x !== '-').map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
  const row = { dataset: { song: item.id }, classList: { contains: () => false }, closest: sel => sel === '[data-song]' ? row : null };
  assert.equal(openContextMenuFor(row, { x: 20, y: 20 }), true, 'SoundCloud rows can open the info/copy/share menu');
  assert.doesNotMatch(menu.innerHTML, /data-mi="copyLink"/, 'Share is the one way to copy a song link');
