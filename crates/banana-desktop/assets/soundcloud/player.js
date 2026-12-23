@@ -185,6 +185,11 @@
     };
     bind(events.PLAY, () => {
       if (!player.ready) return;
+      // The widget loses a pause that comes before its sound has started, so it gets it again now.
+      if (player.paused) {
+        widget.pause();
+        return;
+      }
       clearTimeout(player.playTimeout);
       lastProgress = -Infinity;
       if (playlist) {
@@ -236,10 +241,12 @@
       case "play":
         clearTimeout(player.playTimeout);
         player.playTimeout = setTimeout(() => player.fail("widgetTimeout"), 12000);
+        player.paused = false;
         player.widget.play();
         break;
       case "pause":
         clearTimeout(player.playTimeout);
+        player.paused = true;
         player.widget.pause();
         break;
       case "seek": player.widget.seekTo(command.positionMs); break;

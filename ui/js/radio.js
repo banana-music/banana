@@ -5,29 +5,42 @@
    module keeps one pending mix request at a time, ignores late or foreign answers, drops queued and recently played
    Apple tracks, and starts the seed first. Autoplay only fires when a new last queue entry starts with Repeat off and the
    setting on: it checks the queue is still empty before appending through Add to queue (addToEnd), cancels on manual
-   pause, Clear, Repeat or entry change, marks the appended rows as Autoplay picks or related songs, and reports honestly that SoundCloud
-   links have no autoplay source. A batch that follows a new start leaves out the picks that start just removed, unless
-   there is nothing else. */
+   pause, Clear, Repeat or entry change, and marks the appended rows as Autoplay picks or related songs. A SoundCloud
+   song gets its related songs from an add-on that can name them (`providerRelated`), under the same rules; without such
+   an add-on Up next says what is missing. A batch that follows a new start leaves out the picks that start just removed,
+   unless there is nothing else. */
 
+import {relatedStatus, requestProviderRelated} from './addons.js';
 import {appleConnected, appleTrackId} from './apple.js';
 import {A, PLAY, live, send} from './host.js';
-import {APPLE_ID} from './logic/clean.js';
+import {APPLE_ID, scLink} from './logic/clean.js';
 import {WIRE, cleanMix, cleanMixFailed} from './logic/appleWire.js';
 import {localMix} from './logic/mix.js';
-import {Lib, S, curSong, song, store} from './state.js';
+import {Lib, S, curSong, scTrackLink, song, store} from './state.js';
 import {appleCredits} from './ui/links.js';
 import {toast} from './ui/toast.js';
 
 export const MIX_TIMEOUT_MS = 15000;
 export const APPLE_RECENT_MAX = 30;
-export const AUTOPLAY_UNAVAILABLE_SC = 'Autoplay isn\'t available for SoundCloud links.';
+/* What keeps a SoundCloud song from getting related songs, by the add-on's state. A starting add-on says nothing. */
+export const SC_NEEDS = {
+ missing: 'Autoplay for SoundCloud songs needs the SoundCloud add-on. You can install it in Settings.',
+ off: 'Turn on the SoundCloud add-on in Settings to get Autoplay for SoundCloud songs.',
+ old: 'Autoplay for SoundCloud songs needs a newer SoundCloud add-on.'
+};
+export const SC_NONE = 'SoundCloud has no similar songs for this one.';
+export const SC_FAILED = 'Banana couldn\'t get similar songs from SoundCloud.';
 
-/* pending: the one appleMix message we are waiting for, {id, mode: 'radio'|'autoplay', seedId, seedCatalog,
-   artistId, entryKey, timer}; recent: newest-first Apple catalog ids seen playing or queued by a mix; marks: entry keys
+/* pending: the one appleMix or providerRelated message we are waiting for, {id, mode: 'radio'|'autoplay'|'related',
+   seedId, entryKey, timer}, with seedCatalog and artistId for Apple and source for an add-on; recent: newest-first Apple
+   catalog ids seen playing or queued by a mix; recentLinks: the same for SoundCloud links; note: why the entry that plays
+   got nothing, {key, text}; marks: entry keys
    known to be autoplay picks; expect: song-id counts of autoplay commands waiting for the next snapshot to mark. */
 export const RADIO = {
  pending: null,
  recent: [],
+ recentLinks: [],
+ note: null,
  connected: false,
  lastKey: null,
  seenSnapshot: false,
@@ -40,6 +53,8 @@ export const RADIO = {
  // The song a search click started and the moment its wait for the first snapshot runs out, and the Up next rows that are
  // related songs (a subset of marks) with the song ids still waiting to be marked as such.
  related: null,
+ // A SoundCloud entry that is current but not playing yet, {key, related}: its batch is asked for once it plays.
+ held: null,
  relatedMarks: new Set(),
  expectRelated: new Set(),
  repaint: null
@@ -60,20 +75,24 @@ export function pickKind(key) {
  return RADIO.relatedMarks.has(key) ? 'related' : 'autoplay';
 }
 /* A song picked in search plays on its own; once it is the current song and nothing else is queued, related songs follow it
-   one time, whatever the Autoplay setting says. SoundCloud links have no related-song source, so nothing is asked for them. */
+   one time, whatever the Autoplay setting says. A SoundCloud pick plays by its link, so the link finds it again. */
 export function wantRelated(songId) {
  const s = song(songId);
- RADIO.related = s && !s.sc ? {song: songId, until: performance.now() + RELATED_WAIT_MS} : null;
+ RADIO.related = s ? {song: songId, link: scTrackLink(s), until: performance.now() + RELATED_WAIT_MS} : null;
 }
+
+/* An add-on came, went or changed: the Up next line may say something else now. */
+export function radioAddonsChanged() { repaint(); }
 
 /* Nothing is left to play after this song. Rows that could not play stay in Up next without another turn. */
 const nothingNext = () => !S.up.length || (!S.canNext && S.up.every(e => e.unavailable));
 
-/* Up next says why autoplay cannot continue for a last SoundCloud item instead of offering a source it does not have. */
+/* Up next says why autoplay cannot continue for a last SoundCloud item. */
 export function autoplayNotice() {
  if (!store.settings.autoplay || PLAY.bounded || S.repeat !== 'off' || !nothingNext() || !S.cur) return '';
  const s = curSong();
- return s && s.sc ? AUTOPLAY_UNAVAILABLE_SC : '';
+ if (!s || !s.sc) return '';
+ return SC_NEEDS[relatedStatus('soundcloud')] || (RADIO.note && RADIO.note.key === S.cur.key ? RADIO.note.text : '');
 }
 
 function catalogOf(s) {
@@ -99,6 +118,7 @@ export function cancelAutoplay() {
  RADIO.expect.clear();
  RADIO.expectRelated.clear();
  RADIO.related = null;
+ RADIO.held = null;
  const autoplay = dropPending('autoplay'), related = dropPending('related');
  return autoplay || related;
 }
@@ -107,7 +127,7 @@ export function cancelAutoplay() {
 export function onRadioConnection() {
  const connected = appleConnected();
  if (!connected) {
-  dropPending();
+  if (RADIO.pending && !RADIO.pending.source) dropPending();
   RADIO.recent = [];
   RADIO.expect.clear();
   RADIO.expectRelated.clear();
@@ -179,21 +199,79 @@ function queuedAppleCatalogs() {
  return out;
 }
 
+/* The one place a source's answer is filtered: no song without a key, none twice, none queued or just played. */
+function freshPicks(tracks, keyOf, blocked) {
+ const seen = new Set();
+ return tracks.filter(t => {
+  const key = keyOf(t);
+  if (!key || seen.has(key) || blocked(key, t)) return false;
+  seen.add(key);
+  return true;
+ });
+}
+
 /* Host answer is seed first; keep that seed even when it is the current song, then drop queued/recent duplicates and
    anything already seen in this answer. Autoplay drops the seed too, since the seed is the song already ending. */
 function mixTrackIds(tracks, mode, seedCatalog) {
- const blocked = queuedAppleCatalogs();
- const kept = [], seen = new Set();
- for (let i = 0; i < tracks.length; i++) {
-  const t = tracks[i];
-  const catalog = t && t.identity && typeof t.identity.catalog === 'string' ? t.identity.catalog : '';
-  if (!catalog || seen.has(catalog)) continue;
-  const seedLead = mode === 'radio' && i === 0 && catalog === seedCatalog;
-  if (!seedLead && blocked.has(catalog)) continue;
-  seen.add(catalog);
-  kept.push(t);
- }
- return kept.map(appleTrackId);
+ const queued = queuedAppleCatalogs();
+ const catalogKey = t => t && t.identity && typeof t.identity.catalog === 'string' ? t.identity.catalog : '';
+ const seedLead = (catalog, t) => mode === 'radio' && t === tracks[0] && catalog === seedCatalog;
+ return freshPicks(tracks, catalogKey, (catalog, t) => !seedLead(catalog, t) && queued.has(catalog)).map(appleTrackId);
+}
+
+const linkKey = t => scLink(t && t.identity && t.identity.soundCloud) || '';
+/* What a queued or removed pick is compared by: its SoundCloud link, or else its song id. */
+const pickKey = id => scTrackLink(song(id)) || id;
+
+/* An add-on's related songs as the host takes them. The host keeps its own copy of the rest of what the add-on said. */
+function relatedPicks(tracks) {
+ const queued = new Set(RADIO.recentLinks);
+ for (const id of [S.cur && S.cur.song, ...S.up.map(e => e.song)]) if (id) queued.add(pickKey(id));
+ return freshPicks(tracks, linkKey, link => queued.has(link)).map(t =>
+  ({identity: {soundCloud: linkKey(t)}, title: String(t.title ?? ''), artist: String(t.artist ?? ''), album: null, durationMs: null}));
+}
+
+/* One more row that the next snapshots should mark as Banana's, and as a related song after a search pick. */
+function expectPick(key, related) {
+ RADIO.expect.set(key, (RADIO.expect.get(key) || 0) + 1);
+ if (related) RADIO.expectRelated.add(key);
+}
+
+function setNote(text) {
+ RADIO.note = S.cur ? {key: S.cur.key, text} : null;
+ repaint();
+}
+
+function startRelatedRequest(seedId, mode) {
+ const link = scTrackLink(song(seedId));
+ if (!link || RADIO.pending) return false;
+ const rid = requestProviderRelated('soundcloud', link);
+ if (!Number.isSafeInteger(rid) || rid < 0) return false;
+ const pending = {id: rid, mode, source: 'soundcloud', seedId, avoid: RADIO.removed, entryKey: S.cur ? S.cur.key : null, timer: 0};
+ pending.timer = setTimeout(() => {
+  if (RADIO.pending !== pending) return;
+  RADIO.pending = null;
+  setNote(SC_FAILED);
+ }, MIX_TIMEOUT_MS);
+ RADIO.pending = pending;
+ return true;
+}
+
+/* The host's answer to providerRelated. Only the request this page is still waiting for is accepted. */
+export function onProviderRelated(p) {
+ const pending = RADIO.pending;
+ if (!pending || !pending.source || !p || p.query_id !== pending.id || p.source !== pending.source) return;
+ dropPending();
+ const related = pending.mode === 'related';
+ if (!canAutoplayNow(pending.entryKey, related)) return;
+ if (p.failed === true || !Array.isArray(p.tracks)) { setNote(SC_FAILED); return; }
+ const picks = relatedPicks(p.tracks);
+ if (!picks.length) { setNote(SC_NONE); return; }
+ const other = picks.filter(t => !pending.avoid.has(t.identity.soundCloud));
+ const list = (other.length ? other : picks).slice(0, 25);
+ // A SoundCloud row is known again by its link: its song id is made only when the host shows it.
+ for (const t of list) expectPick(t.identity.soundCloud, related);
+ A.appendRelated(list, related);
 }
 
 function mixFailureMessage(code) {
@@ -252,10 +330,7 @@ function appendAutoplay(ids, related = false) {
  const list = (Array.isArray(ids) ? ids : []).filter(id => id && song(id)).slice(0, 25);
  if (!list.length || !mayAdd(related) || S.repeat !== 'off' || !nothingNext() || !S.cur) return 0;
  const before = new Set(S.up.map(e => e.key));
- for (const id of list) {
-  RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
-  if (related) RADIO.expectRelated.add(id);
- }
+ for (const id of list) expectPick(id, related);
  A.appendAutoplay(list, related);
  if (!live) {
   markExpected(S.up, before);
@@ -266,11 +341,11 @@ function appendAutoplay(ids, related = false) {
 function markExpected(up, beforeKeys) {
  for (const e of up) {
   if (beforeKeys.has(e.key)) continue;
-  const left = RADIO.expect.get(e.song) || 0;
+  const pick = pickKey(e.song), left = RADIO.expect.get(pick) || 0;
   if (left <= 0) continue;
   RADIO.marks.add(e.key);
-  if (RADIO.expectRelated.has(e.song)) RADIO.relatedMarks.add(e.key);
-  if (left > 1) RADIO.expect.set(e.song, left - 1); else { RADIO.expect.delete(e.song); RADIO.expectRelated.delete(e.song); }
+  if (RADIO.expectRelated.has(pick)) RADIO.relatedMarks.add(e.key);
+  if (left > 1) RADIO.expect.set(pick, left - 1); else { RADIO.expect.delete(pick); RADIO.expectRelated.delete(pick); }
  }
 }
 
@@ -313,6 +388,10 @@ export function onQueueSnapshot(prev = {}) {
  const catalog = catalogOf(cur);
  const newEntry = !!nowKey && nowKey !== RADIO.lastKey;
  if (newEntry && catalog) rememberAppleCatalog(catalog);
+ const link = cur && cur.sc ? scTrackLink(cur) : null;
+ if (newEntry && link) {
+  RADIO.recentLinks = [link, ...RADIO.recentLinks.filter(other => other !== link)].slice(0, APPLE_RECENT_MAX);
+ }
 
  const upKeys = new Set(S.up.map(e => e.key));
  for (const key of [...RADIO.marks]) if (!upKeys.has(key)) { RADIO.marks.delete(key); RADIO.relatedMarks.delete(key); }
@@ -323,8 +402,11 @@ export function onQueueSnapshot(prev = {}) {
   if (e.auto || e.related) RADIO.marks.add(e.key); else RADIO.marks.delete(e.key);
   if (e.related) RADIO.relatedMarks.add(e.key); else RADIO.relatedMarks.delete(e.key);
  }
- if (newEntry) RADIO.removed = new Set([...RADIO.autos].filter(([key, id]) => !upKeys.has(key) && id !== S.cur.song).map(([, id]) => id));
- RADIO.autos = new Map(S.up.filter(e => RADIO.marks.has(e.key)).map(e => [e.key, e.song]));
+ if (newEntry) {
+  const playing = pickKey(S.cur.song);
+  RADIO.removed = new Set([...RADIO.autos].filter(([key, pick]) => !upKeys.has(key) && pick !== playing).map(([, pick]) => pick));
+ }
+ RADIO.autos = new Map(S.up.filter(e => RADIO.marks.has(e.key)).map(e => [e.key, pickKey(e.song)]));
 
  if (RADIO.pending) {
   const p = RADIO.pending;
@@ -337,12 +419,19 @@ export function onQueueSnapshot(prev = {}) {
  let related = false;
  if (RADIO.related) {
   if (performance.now() > RADIO.related.until) RADIO.related = null;
-  else if (newEntry && S.cur && S.cur.song === RADIO.related.song) { RADIO.related = null; related = true; }
+  else if (newEntry && S.cur && (S.cur.song === RADIO.related.song || (link && link === RADIO.related.link))) { RADIO.related = null; related = true; }
  }
  const autoplay = store.settings.autoplay && !PLAY.bounded;
- if (newEntry && nowKey && (S.playing || S.playPending) && nothingNext() && S.repeat === 'off' && (autoplay || related)) {
+ // The host shows a SoundCloud entry before its player says that it plays.
+ const playing = !!(S.playing || S.playPending);
+ if (newEntry) RADIO.held = cur && cur.sc && !playing ? {key: nowKey, related} : null;
+ const held = !newEntry && playing && RADIO.held && RADIO.held.key === nowKey ? RADIO.held : null;
+ if (held) { related = held.related; RADIO.held = null; }
+ if ((newEntry || held) && nowKey && playing && nothingNext() && S.repeat === 'off' && (autoplay || related)) {
   if (cur && cur.sc) {
-   if (autoplay) toast(AUTOPLAY_UNAVAILABLE_SC);
+   const status = relatedStatus('soundcloud');
+   if (status === 'ready') startRelatedRequest(S.cur.song, related ? 'related' : 'autoplay');
+   else if (autoplay && SC_NEEDS[status]) toast(SC_NEEDS[status]);
   } else if (cur && cur.apple) {
    startAppleRequest(S.cur.song, related ? 'related' : 'autoplay');
   } else if (cur) {
@@ -357,6 +446,8 @@ export function onQueueSnapshot(prev = {}) {
 export function resetRadioState() {
  dropPending();
  RADIO.recent = [];
+ RADIO.recentLinks = [];
+ RADIO.note = null;
  RADIO.connected = false;
  RADIO.lastKey = null;
  RADIO.seenSnapshot = false;
@@ -365,6 +456,7 @@ export function resetRadioState() {
  RADIO.autos = new Map();
  RADIO.removed = new Set();
  RADIO.related = null;
+ RADIO.held = null;
  RADIO.relatedMarks.clear();
  RADIO.expectRelated.clear();
 }

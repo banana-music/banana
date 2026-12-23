@@ -64,7 +64,8 @@ pub(super) fn page_pictures(
             tracks,
             ..
         } => (tracks.len(), 0),
-        Outbound::ProviderArtistTracks { tracks, .. } => (tracks.len(), 0),
+        Outbound::ProviderArtistTracks { tracks, .. }
+        | Outbound::ProviderRelated { tracks, .. } => (tracks.len(), 0),
         _ => return Vec::new(),
     };
     let tracks = tracks.iter().take(track_count);
