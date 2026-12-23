@@ -285,6 +285,6 @@ mod size_tests {
         let _ = fs::remove_dir_all(&root);
 
         saved.expect("the cache of the largest scan is saved");
-        println!("cache bytes: {}", size.expect("cache file"));
+        assert!(size.expect("cache file") > 32 * 1024 * 1024);
     }
 }
