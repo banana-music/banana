@@ -147,7 +147,7 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
         BrowseRequest::Recommendations(page) if page.offset == 0 && shelves > 0 => {
             let data: Vec<Value> = (0..shelves)
                 .map(|shelf| {
-                    let items: Vec<Value> = (0..10)
+                    let items: Vec<Value> = (0..MAX_APPLE_SHELF_ITEMS)
                         .map(|item| {
                             with_browse_art(
                                 json!({
@@ -441,6 +441,11 @@ impl HelperLink for Link {
                             a.browse_artist_art,
                             a.browse_shelves,
                         );
+                        if let Some(groups) = &a.groups
+                            && matches!(request, BrowseRequest::Recommendations(page) if page.offset == 0)
+                        {
+                            data = json!({"data": groups});
+                        }
                         if let BrowseRequest::LibraryPlaylistTracks { id, page } = request
                             && id == "p.mine"
                         {
@@ -503,6 +508,20 @@ impl HelperLink for Link {
                     let reply = a.lyrics_replies.pop_front().expect("a scripted answer");
                     a.inbox.push_back(match reply {
                         Ok(data) => answer(id, None, data),
+                        Err(status) => answer(id, Some(status), Value::Null),
+                    });
+                }
+                return Ok(id);
+            }
+            Command::StationTracks { id: station } => {
+                a.stations_sent.push(station.clone());
+                if !a.station_silent {
+                    let reply = a.station_replies.pop_front().expect("a scripted answer");
+                    a.inbox.push_back(match reply {
+                        Ok(ids) => {
+                            let songs: Vec<Value> = ids.into_iter().map(song).collect();
+                            answer(id, None, json!({"data": songs}))
+                        }
                         Err(status) => answer(id, Some(status), Value::Null),
                     });
                 }
@@ -591,6 +610,18 @@ impl HelperLink for Link {
                 item["attributes"]["inFavorites"] = json!(kept);
             }
             a.inbox.push_back(answer(id, None, json!({"data": [item]})));
+            return Ok(id);
+        }
+        if path == "/v1/catalog/us/artists" {
+            let Some(ParamValue::Text(ids)) = params.get("ids") else {
+                panic!("the read names its artists");
+            };
+            a.shelf_artists_sent.push(ids.clone());
+            if !a.shelf_artists_silent {
+                let data = json!({"data": a.shelf_artists});
+                let status = a.shelf_artists_status;
+                a.inbox.push_back(answer(id, status, data));
+            }
             return Ok(id);
         }
         if let Some(playlist) = path.strip_prefix("/v1/me/library/playlists/") {

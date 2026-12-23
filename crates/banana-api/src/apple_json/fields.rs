@@ -143,6 +143,11 @@ pub fn is_apple_resource_id(s: &str) -> bool {
         && s.bytes().any(|b| b.is_ascii_alphanumeric())
 }
 
+/// An id of an Apple Music station. Every one starts with `ra.`.
+pub fn is_station_id(s: &str) -> bool {
+    s.starts_with("ra.") && is_apple_resource_id(s)
+}
+
 pub(super) fn clean_required(attrs: &Map<String, Value>, key: &str) -> Option<PlainText> {
     match text_field(attrs, key) {
         Field::Value(s) => {

@@ -22,7 +22,7 @@
 //!
 //! This file keeps the messages, the limits and policies, the [`Worker`] state and its request and poll loop. The rest
 //! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
-//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), browse (`browse`, `browse_jobs`, `browse_pages`,
+//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), stations (`station`), browse (`browse`, `browse_jobs`, `browse_pages`,
 //! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
 //! (`settle`).
 
@@ -37,9 +37,10 @@ use super::catalog::{
 use super::engine::{AppleEngine, CatalogAnswer, EngineOut, HelperPort};
 use crate::art::{ArtKind, MemoryArt, SMALL_COVER_SUFFIX};
 use banana_api::apple_json::{
-    self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack, GenresPage,
-    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylist, LibraryPlaylistsPage, LibrarySong,
-    LibrarySongsPage, RecommendationsPage, SearchPage, SongList, TrackPage,
+    self, AppleArtist, AppleSimilarArtist as ShelfArtist, AppleSong, ArtworkTemplate, BrowseItem,
+    BrowsePage, BrowseTrack, GenresPage, LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylist,
+    LibraryPlaylistsPage, LibrarySong, LibrarySongsPage, RecommendationsPage, SearchPage, SongList,
+    TrackPage,
 };
 
 use banana_apple::art::{
@@ -60,8 +61,8 @@ use banana_ipc::{
     AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtPage, ArtRecord, ArtSlot,
     ArtStatus, ArtTokenText, ArtVisibility, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
     MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS,
-    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding,
-    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, MAX_APPLE_STATION_TRACKS, PageArtBinding,
+    QueueArtBinding, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -86,6 +87,7 @@ mod playlist_order;
 mod queue_art;
 mod refresh;
 mod settle;
+mod station;
 mod storefront;
 mod writes;
 
@@ -303,6 +305,8 @@ pub(crate) struct Worker<P: HelperPort> {
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// The one Similar artists mix being built, cleared with the account.
     mix: Option<MixJob>,
+    /// The one station that is asked for its next songs, cleared with the account.
+    station: Option<station::StationJob>,
     /// Likes and library changes waiting for their turn, oldest first; cleared with the account.
     writes: VecDeque<QueuedWrite>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
@@ -440,6 +444,7 @@ impl<P: HelperPort> Worker<P> {
             waiting: Vec::new(),
             queued_artist_extras: VecDeque::new(),
             mix: None,
+            station: None,
             writes: VecDeque::new(),
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
@@ -610,6 +615,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_deferred_lookups(out);
         self.drive_playlist_counts(out);
         self.drive_artist_play(out);
+        self.drive_station(out);
         self.drive_art_lookup(out);
         self.drive_art_demand(None, out);
         self.tell_art_states(out);
@@ -723,6 +729,9 @@ impl<P: HelperPort> Worker<P> {
                         out,
                     );
                 }
+            }
+            AppleRequest::Station { request, station } => {
+                self.start_station(request, &station, out);
             }
             AppleRequest::Favorite { request, song } => {
                 self.queue_write(request, Write::Favorite(song), out);

@@ -134,8 +134,8 @@ export const LIBRARY_FOLLOW_MAX_PAGES = 8;
 const AUTO_FOLLOW_VIEWS = new Set(['librarySongs', 'libraryAlbums', 'libraryArtists', 'libraryPlaylists', 'favorites']);
 /* Home reads Apple's recommendation groups two at a time. It quietly follows the host's verified cursor until this many groups
    are loaded or this many pages were read, so Home can show more than Top picks and one or two groups. */
-export const HOME_GROUP_TARGET = 10;
-export const HOME_FOLLOW_MAX_PAGES = 5;
+export const HOME_GROUP_TARGET = 14;
+export const HOME_FOLLOW_MAX_PAGES = 7;
 
 // One retained search page lets typing rerank immediately. Retire only the old
 // request, keeping its displayed songs alive until the replacement is adopted.
