@@ -165,6 +165,27 @@ test('Spotify signs in in its own window, with no address or code on show; Open 
  assert.deepEqual(sentOps(), [['addonAccount', {id: SP, action: 'signOut'}]]);
 });
 
+test('a Spotify add-on that Banana did not install says so in every state and signs in through the browser', () => {
+ for (const state of ['on', 'starting', 'off', 'changed', 'failed', 'invalid']) {
+  const row = rowOf(show([spotify({state, unverified: true})]), SP);
+  assert.match(row, /Spotify <span class="addonver">Not from Banana</, state);
+  assert.doesNotMatch(rowOf(show([spotify({state})]), SP), /Not from Banana/, state);
+ }
+ // Banana opens no window for it, so the row must hold the link, or the user would wait for nothing.
+ const url = 'https://accounts.spotify.com/pair?code=ABCD';
+ const row = rowOf(show([spotify({unverified: true, account: {state: 'signingIn', url, code: 'ABCD-1234'}})]), SP);
+ assert.equal(statusOf(row), 'Finish in your browser.');
+ assert.match(row, /addonurl/);
+ assert.match(row, /Your code: <strong class="addoncode">ABCD-1234</);
+ assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.equal(openAddonSignIn(SP, true), true);
+ assert.deepEqual(sentOps(), [['openAddonSignIn', {id: SP}]]);
+ // The same for one with an id of its own.
+ const other = rowOf(show([manual({source: 'spotify', capabilities: ['account'], account: {state: 'signingIn', url, code: 'ABCD-1234'}})]), 'my-addon');
+ assert.equal(statusOf(other), 'Finish in your browser.');
+ assert.match(other, /Open link/);
+});
+
 test('another add-on that signs in through the browser shows the link and code', () => {
  const url = 'https://accounts.example.com/pair?code=ABCD&x=%20';
  const row = rowOf(show([soundcloud({capabilities: ['account'], account: {state: 'signingIn', url, code: 'ABCD-1234'}})]), SC);

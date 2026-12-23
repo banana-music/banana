@@ -345,6 +345,20 @@ impl Harness {
         self._scratch.0.join(id)
     }
 
+    /// Records the folder of `id` as the signed release Banana installed, as the installer does after its checks.
+    fn record_release(&mut self, id: &str) {
+        let folder = self.folder(id);
+        let executable = banana_addon::hash_file(&folder.join("bin").join("addon.exe")).unwrap();
+        let package = banana_addon::folder_digest(&folder).unwrap();
+        self.addons.enabled.mark_verified(
+            id,
+            banana_addon::Release {
+                executable,
+                package,
+            },
+        );
+    }
+
     /// Feeds events until `done` holds for what came out, or fails after a few seconds.
     fn until(&mut self, mut done: impl FnMut(&[Outbound]) -> bool) -> Vec<Outbound> {
         let mut out = Vec::new();
@@ -1685,8 +1699,16 @@ fn a_refused_sign_in_says_so() {
 }
 
 fn spotify_signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
+    spotify_signed_out_as(tag, behavior, true)
+}
+
+/// `release` records the folder as the signed release Banana installed; false leaves it a folder copied in by hand.
+fn spotify_signed_out_as(tag: &str, behavior: Behavior, release: bool) -> (Harness, Vec<Outbound>) {
     let mut harness = Harness::new(tag, &[(SPOTIFY_ADDON, "spotify", behavior)]);
     harness.addons.start(harness.now);
+    if release {
+        harness.record_release(SPOTIFY_ADDON);
+    }
     harness.switch(SPOTIFY_ADDON, true);
     let out = harness.until(|out| {
         account_of(out, SPOTIFY_ADDON)
@@ -1741,6 +1763,55 @@ fn the_spotify_sign_in_window_opens_for_the_official_addon_only_and_its_close_ca
         AccountState::SigningIn,
         "the other add-on's waiting sign-in is untouched"
     );
+}
+
+/// Anyone can hand out a folder with the official id. Banana's own Spotify window would lend it the look of the real
+/// add-on and show Spotify's approval page with a code from unknown files.
+#[test]
+fn a_hand_copied_spotify_folder_says_so_before_it_is_on_and_never_opens_the_window() {
+    let unverified = |out: &[Outbound]| {
+        list(out)
+            .unwrap()
+            .iter()
+            .find(|view| view.id == SPOTIFY_ADDON)
+            .unwrap()
+            .unverified
+    };
+    let (mut copied, out) = spotify_signed_out_as("spotify-copied", never_finishes, false);
+    assert!(unverified(&out));
+    ask_spotify(&mut copied, true);
+    let out = copied.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    assert_eq!(copied.addons.sign_in_window(), None);
+    assert!(copied.addons.cancel_sign_in_window(copied.now).is_empty());
+    // The page has the link to show, and the browser opens it only for the user's click.
+    assert_eq!(
+        account_of(&out, SPOTIFY_ADDON).unwrap().url.as_deref(),
+        Some(PAIR_URL)
+    );
+    assert_eq!(copied.addons.take_sign_in_link(), None);
+
+    // Off is when the user decides, so that is when it matters most.
+    let out = copied.switch(SPOTIFY_ADDON, false);
+    assert!(unverified(&out));
+    let out = copied.request(AddonRequest::Refresh);
+    assert!(unverified(&out));
+
+    let (mut installed, out) = spotify_signed_out("spotify-installed", never_finishes);
+    assert!(!unverified(&out));
+    installed.switch(SPOTIFY_ADDON, false);
+    let out = installed.request(AddonRequest::Refresh);
+    assert!(!unverified(&out));
+    // Files swapped while it is off show at once, before it could be turned on.
+    let exe = installed
+        .folder(SPOTIFY_ADDON)
+        .join("bin")
+        .join("addon.exe");
+    std::fs::write(exe, b"someone else's program").unwrap();
+    let out = installed.request(AddonRequest::Refresh);
+    assert!(unverified(&out));
 }
 
 #[test]

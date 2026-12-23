@@ -240,6 +240,9 @@ pub struct Addons {
     start_on: BTreeSet<String>,
     /// Installed official add-ons for which the last check found a newer release this Banana can run.
     updates: BTreeSet<String>,
+    /// Add-ons with an official id whose files are not a signed release that Banana installed, as of the last
+    /// [`Addons::refresh`]. For a running one, [`Running::verified`] says it.
+    unsigned: BTreeSet<String>,
     /// A check for newer releases is running on its thread.
     checking: bool,
     /// The running check was asked for with the debug button, so its answers are shown, errors included.
@@ -849,6 +852,7 @@ impl Addons {
             up_to_date: BTreeSet::new(),
             start_on: BTreeSet::new(),
             updates: BTreeSet::new(),
+            unsigned: BTreeSet::new(),
             checking: false,
             manual_check: false,
             open_link: None,
@@ -1168,14 +1172,16 @@ impl Addons {
         true
     }
 
-    /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the official
-    /// Spotify add-on's device-code sign-in uses this window; every other add-on keeps the browser link flow.
+    /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the signed release of
+    /// the official Spotify add-on uses this window. Every other add-on, a folder copied in by hand with the official id
+    /// included, keeps the browser link flow, so Banana never opens a Spotify page with a code from unknown files.
     pub fn sign_in_window(&self) -> Option<(String, Option<String>)> {
         let account = self
             .slots
             .get(SPOTIFY_ADDON)?
             .running
-            .as_ref()?
+            .as_ref()
+            .filter(|running| running.verified)?
             .account
             .as_ref()?;
         if account.view.state != AccountState::SigningIn {
@@ -1697,6 +1703,21 @@ impl Addons {
                 Ok(_) => {}
             }
         }
+        self.unsigned = found
+            .iter()
+            .filter(|one| official(&one.id).is_some())
+            .filter(|one| {
+                match self
+                    .slots
+                    .get(&one.id)
+                    .and_then(|slot| slot.running.as_ref())
+                {
+                    Some(running) => !running.verified,
+                    None => !self.enabled.from_release(one),
+                }
+            })
+            .map(|one| one.id.clone())
+            .collect();
         self.found = found;
         out
     }
@@ -1741,12 +1762,14 @@ impl Addons {
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
                 addon.update = self.updates.contains(&one.id) && state != AddonState::Installing;
-                // A running official add-on with no record of a signed install. The page offers Reinstall for it.
+                // An official id on files that are not the signed release, running or not. The page says so and offers
+                // Reinstall.
                 addon.unverified = addon.official
-                    && matches!(state, AddonState::On | AddonState::Starting)
-                    && slot
-                        .and_then(|slot| slot.running.as_ref())
-                        .is_some_and(|running| !running.verified);
+                    && state != AddonState::Installing
+                    && match slot.and_then(|slot| slot.running.as_ref()) {
+                        Some(running) => !running.verified,
+                        None => self.unsigned.contains(&one.id),
+                    };
                 // A running add-on shows what it said in its `hello`, not what its manifest allows. The manifest is only
                 // the most it may say, and an add-on can offer less (the official SoundCloud add-on leaves out
                 // `account` unless Banana offers its sign-in window). Showing the manifest's list made the page wait for an
@@ -1876,6 +1899,7 @@ impl Addons {
                 // have made. That is how an add-on installed before Banana kept it becomes verified.
                 if let Some(release) = signed {
                     self.enabled.mark_verified(id, release);
+                    self.unsigned.remove(id);
                     out.extend(self.save());
                     // A process that started without the record starts again as the signed release.
                     let stale = self.enabled.is_verified(id, &self.dir.join(id))
@@ -1930,6 +1954,7 @@ impl Addons {
                     // what the signed list vouched for. It is what makes the add-on count as official.
                     let signed = release.executable.clone();
                     self.enabled.mark_verified(id, release);
+                    self.unsigned.remove(id);
                     if turn_on {
                         self.pin_installed(id, &signed);
                     }

@@ -101,6 +101,17 @@ impl Enabled {
         *pin == release.executable && folder_digest(folder).as_ref() == Some(&release.package)
     }
 
+    /// Whether Banana installed `found` from a signed release and, when it could be started, its folder still holds that
+    /// release. Unlike [`Enabled::is_verified`] it also answers for an add-on that is off, so the page can say where one
+    /// came from before the user turns it on. One that cannot be loaded, such as after a virus scanner took its program,
+    /// is judged by the record alone. Reads every file of a folder that has a record.
+    pub fn from_release(&self, found: &Discovered) -> bool {
+        self.verified.get(&found.id).is_some_and(|release| {
+            found.manifest.is_err()
+                || folder_digest(&found.folder).as_ref() == Some(&release.package)
+        })
+    }
+
     /// Forgets that `id` was installed from a release. Returns true when something changed.
     pub fn forget_verified(&mut self, id: &str) -> bool {
         self.verified.remove(id).is_some()
@@ -238,8 +249,8 @@ pub struct AddonView {
     /// A newer signed release of this official add-on is out, found by the check at launch. The page offers Update.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update: bool,
-    /// This official add-on runs without a record of having been installed from a signed release. The page offers
-    /// Reinstall.
+    /// This add-on has an official id, but its files are not a signed release that Banana installed. The page says so
+    /// and offers Reinstall.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unverified: bool,
     /// The sign-in state of a running add-on that has one.

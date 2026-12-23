@@ -471,7 +471,8 @@ function sourceInfo(sourceId) {
 /* ---------- Accounts rows ----------
    Spotify and SoundCloud each get one row in Settings > Accounts that follows their add-on: one short status line, and one
    main button in the same place for whatever comes next (Install, Connect, Update, Turn on...). Everything else sits in a
-   small More menu. A hand-copied add-on gets a plain row of its own, marked "Not from Banana". */
+   small More menu. A hand-copied add-on gets a plain row of its own, marked "Not from Banana". One copied in under an
+   official id keeps the service's row, because it takes that add-on's place, with the same mark. */
 const ROW_SOURCES = ['spotify', 'soundcloud'];
 const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
 const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
@@ -525,15 +526,19 @@ function moreItems(addon, extra = []) {
  return items;
 }
 
+// Whether the add-on's files are not a signed release that Banana installed: another id, or an official one on files
+// from somewhere else (`unverified`).
+const notFromBanana = addon => !!addon && (addon.official === false || addon.unverified === true);
+
 function signingInPart(addon, label) {
  const account = addon.account;
  const lines = [];
  let status;
- // Banana opens a sign-in window of its own for Spotify, for an add-on whose account says so (`window`), and for one that
- // gives neither an address nor a code. The
- // row then says only that, with Cancel and no address, code or Open link (the host opens the system browser itself if the
- // window fails). Any other add-on signs in through the browser, so the address, code and Open link are shown.
- const inWindow = addon.source === 'spotify' || account.window === true || (!account.url && !account.code);
+ // Banana opens a sign-in window of its own for the Spotify add-on it installed, for an add-on whose account says so
+ // (`window`), and for one that gives neither an address nor a code. The row then says only that, with Cancel and no
+ // address, code or Open link (the host opens the system browser itself if the window fails). Any other add-on, a
+ // hand-copied Spotify one included, signs in through the browser, so the address, code and Open link are shown.
+ const inWindow = (addon.id === OFFICIAL_ID.spotify && !notFromBanana(addon)) || account.window === true || (!account.url && !account.code);
  if (inWindow) {
   status = 'Finish in the ' + label + ' window.';
  } else {
@@ -646,6 +651,7 @@ function rowModel(addon, label) {
  return model;
 }
 
+// `manual` is a row of its own, for an add-on that is not one of the services.
 function rowHtml(addon, label, manual = false) {
  const model = rowModel(addon, label);
  const id = addon ? addon.id : OFFICIAL_ID[label.toLowerCase()];
@@ -653,7 +659,7 @@ function rowHtml(addon, label, manual = false) {
  // hand-copied add-on has only its own.
  const risk = manual ? (addon && addon.disclaimer) || '' : RISK_FALLBACK[label.toLowerCase()] || '';
  const noticeText = addon ? addonNoticeText(addon) : '';
- const tag = manual ? ' <span class="addonver">Not from Banana</span>' : '';
+ const tag = notFromBanana(addon) ? ' <span class="addonver">Not from Banana</span>' : '';
  const more = model.menu.length
   ? '<button class="btn ghost addonmore" data-act="addonMore" data-addon="' + esc(id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc('More for ' + label) + '">' + icon('more', 2).replace('<svg', '<svg width="18" height="18"') + '</button>'
   : '';

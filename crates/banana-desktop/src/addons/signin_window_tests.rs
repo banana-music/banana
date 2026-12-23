@@ -133,16 +133,7 @@ fn started_as(
     harness.addons.sessions = Some(Box::new(sessions.clone()));
     harness.addons.start(harness.now);
     if release {
-        let folder = harness.folder(id);
-        let executable = banana_addon::hash_file(&folder.join("bin").join("addon.exe")).unwrap();
-        let package = banana_addon::folder_digest(&folder).unwrap();
-        harness.addons.enabled.mark_verified(
-            id,
-            banana_addon::Release {
-                executable,
-                package,
-            },
-        );
+        harness.record_release(id);
     }
     harness.switch(id, true);
     harness
