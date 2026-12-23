@@ -454,6 +454,41 @@
       send('time', p);
     }
 
+    // The song the host wants behind the playing one: { id, given }. MusicKit loads it early and runs into it by itself, so
+    // there is never more than this one, and the host takes it back when its queue changes.
+    var wanted = null;
+    var giving = false;
+    function dropNext() {
+      var queue = music.queue;
+      if (queue && typeof queue.clearAfterCurrent === 'function') queue.clearAfterCurrent();
+      // MusicKit may already hold the start of that song behind the end of this one.
+      var player = music._mediaItemPlayback;
+      if (player && typeof player.clearNextManifest === 'function') player.clearNextManifest();
+    }
+    // Not in line with the player commands: MusicKit asks Apple about the song first, and a pause must not wait for that.
+    // `true` clears what follows the playing song, so MusicKit never has two. One that is no longer wanted when it arrives
+    // is taken out again.
+    async function giveNext() {
+      if (giving) return;
+      giving = true;
+      try {
+        while (wanted && !wanted.given) {
+          var next = wanted;
+          try {
+            forceRestrictionsOff();
+            await music.playNext({ songs: [next.id] }, true);
+            if (next === wanted) next.given = true;
+            else dropNext();
+          } catch (_) {
+            // Nothing is lost: the host loads the song when its turn comes, as it does without this.
+            if (next === wanted) wanted = null;
+          }
+        }
+      } finally {
+        giving = false;
+      }
+    }
+
     function attach() {
       var on = function (name, fn) {
         music.addEventListener(name, fn);
@@ -750,6 +785,7 @@
             // nor close it for a newer queue that failed.
             var seq = ++queueSeq;
             staleQueue = true;
+            wanted = null;
             // Force the flag off right before every load, even after a reset or a new stored answer.
             forceRestrictionsOff();
             await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
@@ -770,6 +806,14 @@
             }
             if (equalizer) equalizer.wake();
             await music.play();
+            return;
+          case 'prepareNext':
+            if (!needMusic(id)) return;
+            if (staleQueue) return;
+            if (wanted) dropNext();
+            wanted = p.id === null ? null : { id: p.id, given: false };
+            await giveNext();
+            sendQueue();
             return;
           case 'pause':
             if (!needMusic(id)) return;

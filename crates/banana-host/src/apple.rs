@@ -84,6 +84,8 @@ pub enum AppleRequest {
     Player(PlayerCommand),
     /// How much of the listener's volume the Apple player gets, in thousandths. Less than all of it only during a fade.
     Gain(u16),
+    /// The Apple song that follows the playing Apple song by itself, for the player to load early. `None` takes it back.
+    PrepareNext(Option<(EntryId, CatalogId)>),
     /// The output device the Apple player should use.
     Output(banana_playback::WebOutput),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.

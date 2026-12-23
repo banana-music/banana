@@ -20,6 +20,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `signOut` | `{}` | |
 | `setQueue` | `{ids:[1..300], startIndex?}` | Song ids, `[A-Za-z0-9._-]{1,64}`. Does not start playback. |
 | `play` `pause` `next` `previous` `getState` | `{}` | `getState` replies with `authStatus`, `state`, `nowPlaying`, `queue`, `time`. |
+| `prepareNext` | `{id}` | The song that follows the playing one by itself, or `null` to take it back. Goes into MusicKit's own queue behind the playing song, so MusicKit loads it early and runs into it. Answered with `queue`. |
 | `seek` | `{s}` | 0 to 86400 seconds. |
 | `volume` | `{level}` | 0 to 1. |
 | `output` | `{seq, device}` | The output device to play on. `device` is null for the Windows default, else `{name, nth, of}`: the device's Windows name, and which of the `of` devices with that name it is. Handled by the page itself (`web/output.js`), also before `configure`. Answered with `outputStatus`. |

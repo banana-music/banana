@@ -1271,6 +1271,9 @@ impl Router {
         if let Some(link) = self.stream_fade.prepare(now_ms, length, next.as_ref()) {
             self.soundcloud.lead.push(SoundCloudFade::Prepare(link));
         }
+        if let Some(ahead) = self.stream_fade.prepare_apple(now_ms, next.as_ref()) {
+            self.apple.requests.push(AppleRequest::PrepareNext(ahead));
+        }
         if let Some(blend) = self.stream_fade.begin(now_ms, length, next.as_ref()) {
             outbound = self.blend(blend);
         }

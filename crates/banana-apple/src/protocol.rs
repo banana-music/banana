@@ -372,6 +372,10 @@ pub enum Command {
         ids: Vec<String>,
         start_index: Option<u32>,
     },
+    /// The song that follows the playing one by itself, for MusicKit to load early, or `None` to take it back.
+    PrepareNext {
+        id: Option<String>,
+    },
     Play,
     Pause,
     Next,
@@ -593,6 +597,7 @@ impl Command {
             Self::Authorize => "authorize",
             Self::SignOut => "signOut",
             Self::SetQueue { .. } => "setQueue",
+            Self::PrepareNext { .. } => "prepareNext",
             Self::Play => "play",
             Self::Pause => "pause",
             Self::Next => "next",
@@ -643,6 +648,7 @@ impl Command {
                     && ids.iter().all(|id| valid_id(id))
                     && start_index.is_none_or(|i| usize::try_from(i).is_ok_and(|i| i < ids.len()))
             }
+            Self::PrepareNext { id } => id.as_deref().is_none_or(valid_id),
             Self::Seek { seconds } => seconds.is_finite() && (0.0..=MAX_SECONDS).contains(seconds),
             Self::Volume { level } => level.is_finite() && (0.0..=1.0).contains(level),
             Self::Output(output) => output.device.as_ref().is_none_or(|device| {
@@ -750,6 +756,11 @@ impl Command {
                 if let Some(i) = start_index {
                     out.extend_from_slice(format!(",\"startIndex\":{i}").as_bytes());
                 }
+                out.push(b'}');
+            }
+            Self::PrepareNext { id } => {
+                out.extend_from_slice(b"{\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::Seek { seconds } => {

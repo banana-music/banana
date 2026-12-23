@@ -244,6 +244,16 @@ fn every_command_encodes_with_its_exact_wire_shape() {
             },
             r#"{"v":1,"id":7,"op":"setQueue","payload":{"ids":["1"]}}"#,
         ),
+        (
+            Command::PrepareNext {
+                id: Some("2".into()),
+            },
+            r#"{"v":1,"id":7,"op":"prepareNext","payload":{"id":"2"}}"#,
+        ),
+        (
+            Command::PrepareNext { id: None },
+            r#"{"v":1,"id":7,"op":"prepareNext","payload":{"id":null}}"#,
+        ),
         (Command::Play, r#"{"v":1,"id":7,"op":"play","payload":{}}"#),
         (
             Command::Pause,
