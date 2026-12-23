@@ -102,7 +102,7 @@
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
-- See which songs in your Apple Music library are favorites by their filled heart.
+- See which Apple Music songs are favorites by their filled heart, once Banana has read your favorites in Liked songs or Library.
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
