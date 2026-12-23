@@ -103,6 +103,7 @@ pub(super) fn write_message(
         | Outbound::AppleArtPage { .. }
         | Outbound::AppleArtState { .. }
         | Outbound::SoundCloudPlaylist { .. }
+        | Outbound::SoundCloudCover { .. }
         | Outbound::Addons { .. }
         | Outbound::UpdateStatus { .. }
         | Outbound::ProviderSearchResults { .. }

@@ -733,6 +733,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Search,
         OpName::LyricsSearch,
         OpName::AddSoundCloudLink,
+        OpName::SoundCloudCover,
         OpName::PlayNext,
         OpName::PlayNextRun,
         OpName::AddToEnd,

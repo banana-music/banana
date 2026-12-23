@@ -49,6 +49,8 @@ pub enum OpName {
     AppendArtistTrack,
     AppendAutoplay,
     AddSoundCloudLink,
+    /// The cover of one liked SoundCloud song, by its public link. The answer is a `soundCloudCover` message.
+    SoundCloudCover,
     PlayNow,
     StartCollection,
     StartList,
@@ -202,6 +204,10 @@ pub enum Inbound {
         banana_core::soundcloud::Permalink,
         banana_core::session::SoundCloudPlacement,
     ),
+    /// The page shows a liked SoundCloud song without a cover. The link is checked by the host.
+    SoundCloudCover {
+        link: String,
+    },
     PlayerReport(banana_core::player::PlayerReport),
     Authorized {
         music_user_token: banana_core::secret::Secret,
@@ -407,6 +413,7 @@ impl fmt::Debug for Inbound {
                 .field("query_len", &query.len())
                 .finish(),
             Self::AddSoundCloudLink(..) => f.write_str("AddSoundCloudLink"),
+            Self::SoundCloudCover { .. } => f.write_str("SoundCloudCover"),
             Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
             Self::Authorized { music_user_token } => f
                 .debug_struct("Authorized")
@@ -948,6 +955,11 @@ pub enum Outbound {
     Error {
         code: IpcError,
     }, // serialize the variant name only
+    /// The answer to `soundCloudCover`: the local art path of the song's cover, or null when it gets none.
+    SoundCloudCover {
+        link: String,
+        art_url: Option<String>,
+    },
     /// How a SoundCloud playlist link ended: `queued` songs joined Up next, in playlist order, each credited to its own
     /// uploader. `total` is the playlist's song count as SoundCloud gave it. `skipped` names at most
     /// [`MAX_SOUNDCLOUD_SKIPPED`] songs that were left out, with the reason; `omitted` counts the others left out.
@@ -2100,6 +2112,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppendArtistTrack
                 | AppendAutoplay
                 | AddSoundCloudLink
+                | SoundCloudCover
                 | PlayNow
                 | StartCollection
                 | StartList
@@ -2216,6 +2229,12 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T, IpcError> {
 #[serde(deny_unknown_fields)]
 struct SearchPayload {
     query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SoundCloudCoverPayload {
+    link: String,
 }
 
 #[derive(Deserialize)]
@@ -2450,6 +2469,13 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 return Err(IpcError::Bounds);
             }
             Inbound::LyricsSearch { query }
+        }
+        SoundCloudCover => {
+            let SoundCloudCoverPayload { link } = parse(payload)?;
+            if link.len() > 512 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SoundCloudCover { link }
         }
         AddSoundCloudLink => {
             let SoundCloudLinkPayload {

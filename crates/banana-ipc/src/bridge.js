@@ -6,7 +6,7 @@
     }
 
     const ops = [
-        "search", "lyricsSearch", "addSoundCloudLink", "playNext", "playNextRun", "addToEnd", "insertBefore", "appendArtistTrack", "appendAutoplay", "playNow", "startCollection", "startList", "extendList", "resolveKeepQueue",
+        "search", "lyricsSearch", "addSoundCloudLink", "soundCloudCover", "playNext", "playNextRun", "addToEnd", "insertBefore", "appendArtistTrack", "appendAutoplay", "playNow", "startCollection", "startList", "extendList", "resolveKeepQueue",
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",

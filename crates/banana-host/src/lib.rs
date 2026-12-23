@@ -950,6 +950,9 @@ impl Router {
                     .queue_listed_link(&permalink, placement)
                     .unwrap_or_else(|| self.soundcloud.request_link(permalink, placement));
             }
+            Inbound::SoundCloudCover { link } if embedded => {
+                return self.want_soundcloud_row_cover(link);
+            }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
                 // A page that has just loaded missed every status sent before, and a refused helper sends no second one.
@@ -1173,6 +1176,7 @@ impl Router {
             Inbound::Search { .. }
             | Inbound::LyricsSearch { .. }
             | Inbound::AddSoundCloudLink(..)
+            | Inbound::SoundCloudCover { .. }
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }
             | Inbound::Rescan
