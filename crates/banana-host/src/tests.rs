@@ -528,6 +528,57 @@ mod wave5_local {
     }
 
     #[test]
+    fn long_lyrics_lose_the_times_of_their_words_before_any_line() {
+        use banana_core::lyrics::{LyricLine, LyricWord, Lyrics, LyricsSource, LyricsText};
+        let song = |count: u32| {
+            let line = |n: u32| LyricLine {
+                at_ms: 10_000 + n * 2_000,
+                text: "made up words that say nothing much at all here".into(),
+                words: (0..10)
+                    .map(|w| LyricWord {
+                        from: w * 4,
+                        at_ms: 10_000 + n * 2_000 + w * 200,
+                        end_ms: Some(10_190 + n * 2_000 + w * 200),
+                    })
+                    .collect(),
+            };
+            LyricsText::Synced((0..count).map(line).collect())
+        };
+        // Lines sent, and whether they have word times: a usual song, a long one, and one too long even without them.
+        for (count, all, timed) in [(60, true, true), (200, true, false), (2_000, false, false)] {
+            let (mut router, entry) = playing_without_lyrics(false);
+            ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+            router.take_lyrics_request().expect("a read");
+            let found = Lyrics {
+                source: LyricsSource::Tags,
+                text: song(count),
+            };
+            let reply = router.finish_lyrics(entry, Some(found), None);
+            let [
+                message @ Outbound::Lyrics {
+                    lyrics:
+                        Some(Lyrics {
+                            text: LyricsText::Synced(sent),
+                            ..
+                        }),
+                    ..
+                },
+            ] = reply.as_slice()
+            else {
+                panic!("lyrics: {reply:?}");
+            };
+            assert_eq!(sent.len() == count as usize, all, "{count}");
+            assert!(!sent.is_empty());
+            assert!(
+                sent.iter().all(|line| line.words.is_empty() != timed),
+                "{count}"
+            );
+            let frame = banana_ipc::encode(message).expect("it fits");
+            assert!(frame.len() - 4 <= banana_ipc::MAX_FRAME_BYTES);
+        }
+    }
+
+    #[test]
     fn a_demo_song_has_no_lyrics_to_read() {
         let mut router = Router::new(HostMode::Demo);
         let library = ui(&mut router, "requestLibrary", json!({}));
