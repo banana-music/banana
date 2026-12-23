@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 
 const ID: &str = "soundcloud-web";
 const REPO: &str = "banana-music/banana-soundcloud";
-const API: &str = "https://api.github.com/repos/banana-music/banana-soundcloud/releases/latest";
+const LATEST: &str = "https://github.com/banana-music/banana-soundcloud/releases/latest";
+const RELEASES: &str = "https://github.com/banana-music/banana-soundcloud/releases";
 const EXE: &str = "banana-soundcloud.exe";
 
 /// Stands in for the release signature: the list's hash, twice, to have a signature's length.
@@ -136,15 +137,9 @@ impl Release {
             self.files()
                 .map(|(name, _, bytes)| (name.to_owned(), bytes)),
         );
-        let assets: Vec<Value> = served
-            .iter()
-            .map(|(name, _)| json!({"name": name, "browser_download_url": asset(&self.tag, name), "size": 1}))
-            .collect();
-        let listing =
-            serde_json::to_vec(&json!({"tag_name": self.tag, "draft": false, "assets": assets}))
-                .unwrap();
         let mut answers = github.answers.lock().unwrap();
-        answers.insert(API.into(), Answer::Body(200, listing));
+        let tagged = format!("{RELEASES}/tag/{}", self.tag);
+        answers.insert(LATEST.into(), Answer::Redirect(tagged));
         for (name, bytes) in served {
             answers.insert(asset(&self.tag, &name), Answer::Body(200, bytes));
         }
@@ -247,7 +242,7 @@ fn installing_an_official_add_on_turns_it_on() {
     assert_eq!(
         *github.asked.lock().unwrap(),
         [
-            API.to_owned(),
+            LATEST.to_owned(),
             asset("v0.2.0", "banana-addon.json"),
             asset("v0.2.0", "banana-addon.json.sig"),
             asset("v0.2.0", EXE),
@@ -472,58 +467,55 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
         (
             "no release yet",
             "notPublished",
-            Box::new(|github| set(github, API, Answer::Body(404, Vec::new()))),
+            Box::new(|github| set(github, LATEST, Answer::Redirect(RELEASES.into()))),
         ),
         (
-            "rate limited",
-            "downloadFailed",
-            Box::new(|github| set(github, API, Answer::Body(403, Vec::new()))),
+            "no repository",
+            "notPublished",
+            Box::new(|github| set(github, LATEST, Answer::Body(404, Vec::new()))),
+        ),
+        (
+            "too many requests",
+            "rateLimited",
+            Box::new(|github| set(github, LATEST, Answer::Body(429, Vec::new()))),
+        ),
+        (
+            "not allowed",
+            "refused",
+            Box::new(|github| set(github, LATEST, Answer::Body(403, Vec::new()))),
         ),
         (
             "offline",
-            "downloadFailed",
-            Box::new(|github| set(github, API, Answer::Offline)),
+            "unreachable",
+            Box::new(|github| set(github, LATEST, Answer::Offline)),
         ),
         (
             "moved repository",
             "downloadFailed",
             Box::new(|github| {
-                set(
-                    github,
-                    API,
-                    Answer::Redirect("https://api.github.com/repositories/1".into()),
-                );
+                let elsewhere = "https://github.com/someone/else/releases/tag/v0.2.0";
+                set(github, LATEST, Answer::Redirect(elsewhere.into()));
             }),
         ),
         (
-            "listing that is not a release",
+            "a page instead of a redirect",
             "downloadFailed",
-            Box::new(|github| set(github, API, Answer::Body(200, b"<html>".to_vec()))),
+            Box::new(|github| set(github, LATEST, Answer::Body(200, b"<html>".to_vec()))),
+        ),
+        (
+            "a tag that is not one",
+            "badPackage",
+            Box::new(|github| {
+                let odd = format!("{RELEASES}/tag/v0.2.0/../../../evil");
+                set(github, LATEST, Answer::Redirect(odd));
+            }),
         ),
         (
             "no file list",
             "badPackage",
             Box::new(|github| {
-                let listing = json!({"tag_name": "v0.2.0", "assets": []});
-                set(
-                    github,
-                    API,
-                    Answer::Body(200, serde_json::to_vec(&listing).unwrap()),
-                );
-            }),
-        ),
-        (
-            "file listed somewhere else",
-            "badPackage",
-            Box::new(|github| {
-                let listing = json!({"tag_name": "v0.2.0", "assets": [
-                    {"name": "banana-addon.json", "browser_download_url": "https://github.com/someone/else/x"}
-                ]});
-                set(
-                    github,
-                    API,
-                    Answer::Body(200, serde_json::to_vec(&listing).unwrap()),
-                );
+                let list = asset("v0.2.0", "banana-addon.json");
+                set(github, &list, Answer::Body(404, Vec::new()));
             }),
         ),
         (
@@ -603,10 +595,18 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
         ),
         (
             "listed asset missing",
-            "downloadFailed",
+            "badPackage",
             Box::new({
                 let exe = exe.clone();
                 move |github| set(github, &exe, Answer::Body(404, Vec::new()))
+            }),
+        ),
+        (
+            "too many requests for a file",
+            "rateLimited",
+            Box::new({
+                let exe = exe.clone();
+                move |github| set(github, &exe, Answer::Body(429, Vec::new()))
             }),
         ),
         (
@@ -749,11 +749,11 @@ fn a_failed_update_leaves_the_add_on_running_with_the_reason_on_it() {
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
-    set(&github, API, Answer::Offline);
+    set(&github, LATEST, Answer::Offline);
     let out = harness.installed(ID);
     assert_eq!(
         state_of(&out, ID),
-        Some((AddonState::On, Some("downloadFailed")))
+        Some((AddonState::On, Some("unreachable")))
     );
     assert_eq!(harness.exe().as_deref(), Some(&b"first program"[..]));
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
@@ -773,7 +773,7 @@ fn an_add_on_that_crashed_during_a_failed_update_is_started_again() {
     slot.running.as_mut().unwrap().process.kill();
     harness.addons.tick(harness.now);
 
-    set(&github, API, Answer::Offline);
+    set(&github, LATEST, Answer::Offline);
     harness.install(ID);
     let due = harness.now + RESTART_PAUSES[0];
     harness.addons.tick(due);
@@ -1239,10 +1239,10 @@ impl Harness {
     }
 }
 
-/// The addresses a check asks for: the listing, the file list and its signature, and the manifest. Never a program.
+/// The addresses a check asks for: where the newest release is, the file list and its signature, and the manifest. Never a program.
 fn check_asks(tag: &str) -> Vec<String> {
     vec![
-        API.to_owned(),
+        LATEST.to_owned(),
         asset(tag, "banana-addon.json"),
         asset(tag, "banana-addon.json.sig"),
         asset(tag, "addon.json"),
@@ -1383,10 +1383,11 @@ fn a_check_that_cannot_reach_github_says_nothing() {
     for answer in [
         Answer::Offline,
         Answer::Body(403, Vec::new()),
+        Answer::Body(429, Vec::new()),
         Answer::Body(200, b"<html>".to_vec()),
         Answer::Stall,
     ] {
-        set(&github, API, answer);
+        set(&github, LATEST, answer);
         let out = harness.check(false);
         assert!(list(&out).is_none(), "{out:?}");
         let views = harness.addons.views();
@@ -1405,11 +1406,11 @@ fn only_the_debug_check_reports_what_it_found() {
 
     let out = harness.check(true);
     assert_eq!(view_of(&out, ID).notice, Some("upToDate"));
-    set(&github, API, Answer::Body(403, Vec::new()));
+    set(&github, LATEST, Answer::Body(429, Vec::new()));
     let out = harness.check(true);
     assert_eq!(
         state_of(&out, ID),
-        Some((AddonState::On, Some("downloadFailed")))
+        Some((AddonState::On, Some("rateLimited")))
     );
 }
 

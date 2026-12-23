@@ -329,6 +329,9 @@ test('an add-on that is off or changed gets Turn on', () => {
 test('Install that ends with a problem says what happened and can be tried again', () => {
  const texts = {
   notPublished: 'Not available yet.',
+  unreachable: 'Couldn&#39;t reach GitHub. Check your connection and try again.',
+  rateLimited: 'GitHub is limiting requests. Try again later.',
+  refused: 'GitHub or your network refused the request. Try again later.',
   downloadFailed: 'Couldn&#39;t download. Check your connection and try again.',
   badSignature: 'Couldn&#39;t verify the download. Nothing was installed.',
   badPackage: 'The download was incomplete. Nothing was installed.',

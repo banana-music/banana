@@ -80,6 +80,7 @@ impl Lrclib {
             .timeout_global(Some(TIMEOUT))
             .https_only(https_only)
             .tls_config(crate::windows_roots())
+            .proxy(crate::system_proxy())
             .max_redirects(0)
             .max_redirects_will_error(false)
             .max_response_header_size(16 * 1024)

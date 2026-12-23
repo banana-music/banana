@@ -16,5 +16,9 @@ serde_json.workspace = true
 ureq = { version = "=3.6.0", default-features = false, features = ["platform-verifier", "rustls"] }
 url = "2.5"
 
+[target.'cfg(windows)'.dependencies]
+# Already in the lock file; reads the proxy set in Windows.
+winreg = "0.56"
+
 [lints]
 workspace = true

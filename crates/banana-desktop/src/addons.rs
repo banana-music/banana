@@ -12,6 +12,7 @@
 //! Official add-ons are installed and updated by [`install`], one at a time on a thread of its own; the supervisor moves
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
+use crate::diag_log::DiagLog;
 use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
     AddonCollection, AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG,
@@ -804,7 +805,7 @@ impl Addons {
             launcher,
             sink,
         )
-        .with_installer(Installer::github())
+        .with_installer(Installer::github_logging_to(DiagLog::new(data_dir)))
     }
 
     /// Where official add-ons are installed from.
