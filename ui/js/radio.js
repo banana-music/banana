@@ -111,9 +111,17 @@ function thinSimilar() {
  return s => store.settings.blockSimilar === true && similarToBlocked(store.blocked, s, blockFacts(s), Date.now()) && n++ % SIMILAR_KEEP !== 0;
 }
 
+/* The songs of a station's answer that Banana may queue: Apple picks them, so the same rule as for a mix applies. */
+export function stationPicks(tracks) {
+ const thinned = thinSimilar();
+ return tracks.filter(t => { const s = song(appleTrackId(t)); return !blocked(s) && !thinned(s); });
+}
+/* The zone of a row that came with a station's list, also after a restart of Banana. */
+const STATION_ROW = /^[lt]:[^:]*:station:/;
+
 /* Picks already waiting in Up next leave it when their song or artist is blocked. The listener's own rows stay. */
 export function dropBlockedPicks() {
- const keys = S.up.filter(e => RADIO.marks.has(e.key) && blocked(song(e.song))).map(e => e.key);
+ const keys = S.up.filter(e => (RADIO.marks.has(e.key) || STATION_ROW.test(e.zone)) && blocked(song(e.song))).map(e => e.key);
  if (!keys.length) return 0;
  // The caller says what happened; the queue's own "removed" message would cover it.
  if (live) quiet(1, keys.length === 1 ? 'removed' : 'removedMany', '');
