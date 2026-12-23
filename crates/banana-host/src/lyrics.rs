@@ -196,6 +196,10 @@ impl Router {
         let stage = match found {
             Ok(None) => {
                 if let Some(song) = self.apple_song(&around, entry) {
+                    // The worker keeps only the newest question, so a song that waited there is looked up again later.
+                    self.lookups
+                        .songs
+                        .retain(|(_, stage)| !matches!(stage, Stage::AskedApple));
                     self.apple
                         .requests
                         .push(AppleRequest::Lyrics { entry, song });

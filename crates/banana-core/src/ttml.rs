@@ -76,7 +76,10 @@ pub fn parse(text: &str) -> Option<LyricsText> {
                 }
             }
             // The end of a part of the song: a gap between plain lines.
-            Token::Close("div") if lines.iter().all(|(begin, _)| begin.is_none()) => {
+            Token::Close("div")
+                if lines.len() < MAX_LYRIC_LINES
+                    && lines.iter().all(|(begin, _)| begin.is_none()) =>
+            {
                 lines.push((None, LyricLine::default()));
             }
             Token::Open { .. } | Token::Close(_) => {}
@@ -407,6 +410,13 @@ mod tests {
         );
         assert_eq!((lines[1].at_ms, lines[1].words.len()), (62_250, 1));
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn empty_parts_count_as_lines_too() {
+        let parts = |count: usize| song(&format!("{}<p>made up</p>", "<div></div>".repeat(count)));
+        assert!(parse(&parts(100)).is_some());
+        assert_eq!(parse(&parts(MAX_LYRIC_LINES)), None);
     }
 
     #[test]
