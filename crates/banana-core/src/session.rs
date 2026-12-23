@@ -1901,6 +1901,12 @@ impl Session {
             .is_some_and(|entry| self.unavailable.contains_key(&entry.track.identity))
     }
 
+    /// Whether a song plays or is on its way to: a streamed one counts from Play on, before it is heard and before
+    /// [`Session::snapshot`] calls it playing.
+    pub fn wants_to_play(&self) -> bool {
+        self.account == AccountState::Active && self.playing && self.queue.current.is_some()
+    }
+
     fn current_is_external(&self) -> bool {
         self.queue
             .current

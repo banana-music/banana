@@ -1248,14 +1248,7 @@ impl Router {
             return;
         }
         self.sleep_at = None;
-        if matches!(
-            self.session.snapshot(),
-            QueueSnapshot::Open {
-                current: Some(_),
-                playing: true,
-                ..
-            }
-        ) {
+        if self.session.wants_to_play() {
             outbound.extend(self.relay(Inbound::Command(Command::TogglePlay)));
         }
     }
