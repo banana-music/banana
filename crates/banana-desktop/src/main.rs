@@ -746,6 +746,7 @@ mod desktop {
             test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
+        let name_suffix = config::test_suffix(test_dir.as_deref(), cfg!(feature = "cdp-test"));
         match guard.acquire(&instance) {
             Ok(InstanceOutcome::Primary) => {}
             Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
@@ -1012,9 +1013,13 @@ mod desktop {
         let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
         let mut addons = Some(Box::new(
-            Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
-                .with_covers(Covers::new(addon_art))
-                .with_sessions(Box::new(CredentialSessions::new(&app_dir))),
+            Addons::new(
+                &app_dir,
+                Box::new(SandboxLauncher { name_suffix }),
+                view.core.addon_sink(),
+            )
+            .with_covers(Covers::new(addon_art))
+            .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix))),
         ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);

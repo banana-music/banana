@@ -1193,6 +1193,15 @@ fn shell_requests_become_library_requests_in_order() {
 
 #[test]
 fn the_test_picker_override_needs_a_cdp_test_build_and_an_absolute_path() {
+    // The same rule gives a test run its own names, and leaves the released ones alone.
+    let dir = std::env::temp_dir();
+    let suffix = |allow| crate::config::test_suffix(Some(dir.as_os_str()), allow);
+    assert_eq!((suffix(true), suffix(false)), (".Test", ""));
+    assert_eq!(crate::config::test_suffix(None, true), "");
+    assert_eq!(
+        crate::addons::launch::container_name("soundcloud-web"),
+        "Banana.Addon.soundcloud-web"
+    );
     let absolute = std::env::temp_dir();
     let value = absolute.as_os_str();
     assert_eq!(test_pick_folder(Some(value), true), Some(absolute.clone()));

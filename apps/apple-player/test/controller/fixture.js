@@ -1,6 +1,13 @@
 'use strict';
 const { createController } = require('../../web/controller');
 
+// A read Apple refused, as MusicKit's own responseError makes it: a reason, and the response in `data`. It has no `status`.
+const REASONS = { 400: 'REQUEST_ERROR', 401: 'UNAUTHORIZED_ERROR', 403: 'ACCESS_DENIED', 404: 'NOT_FOUND', 429: 'QUOTA_EXCEEDED', 500: 'SERVER_ERROR' };
+function refused(status) {
+  const reason = REASONS[status] || 'NETWORK_ERROR';
+  return Object.assign(new Error(String(status)), { name: reason, reason, isMKError: true, data: { ok: false, status } });
+}
+
 function setup(overrides = {}, extraDeps = {}) {
   const sent = [];
   const calls = [];
@@ -40,7 +47,7 @@ function setup(overrides = {}, extraDeps = {}) {
     api: {
       async music(path, params) {
         calls.push(['api', path, params]);
-        if (path.includes('fail')) throw Object.assign(new Error('forbidden'), { status: 403 });
+        if (path.includes('fail')) throw refused(403);
         return { data: { data: [{ id: '1' }] } };
       },
     },
@@ -92,4 +99,4 @@ function slowSeek(extra = {}) {
   return { t, log, gate };
 }
 
-module.exports = { setup, configure, TOKEN, deferred, flush, slowSeek };
+module.exports = { refused, setup, configure, TOKEN, deferred, flush, slowSeek };

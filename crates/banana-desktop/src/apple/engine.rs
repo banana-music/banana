@@ -217,6 +217,8 @@ pub(crate) struct AppleEngine {
     /// The player's last "signed out" answered the listener's own Sign out, so on any token nobody is signed in. Until the
     /// next sign-in.
     signed_out_asked: bool,
+    /// Apple refused the sign-in that the helper still reports, so the card offers Sign in. Until the next sign-in.
+    sign_in_refused: bool,
     /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
     signing_in: Option<(u32, Duration)>,
     /// A sign out the helper has not answered yet.
@@ -556,10 +558,26 @@ impl AppleEngine {
     }
 
     /// The helper's word on the account, once it gave one.
-    /// Not told is an unasked "signed out" on the backup token: the usual sign-in may well be there.
+    /// Not told is an unasked "signed out" on the backup token, or a sign-in Apple refused: it may well be there next time.
     pub(crate) fn signed_in(&self) -> Option<bool> {
-        self.signed_in
-            .filter(|&signed_in| signed_in || !self.backup_token || self.signed_out_asked)
+        self.signed_in.filter(|&signed_in| {
+            signed_in || self.signed_out_asked || !(self.backup_token || self.sign_in_refused)
+        })
+    }
+
+    /// Apple refuses the sign-in and keeps doing so. This is no sign-out: the account's songs are set aside, nothing is
+    /// remembered for the next start, and the card offers Sign in.
+    pub(crate) fn sign_in_refused(&mut self) -> Vec<EngineOut> {
+        if self.signed_in != Some(true) {
+            return Vec::new();
+        }
+        self.signed_in = Some(false);
+        self.sign_in_refused = true;
+        vec![
+            EngineOut::Log("apple sign in: refused by Apple"),
+            EngineOut::Event(AppleEvent::Account(AppleAccount::Expired)),
+            EngineOut::Event(self.status_event()),
+        ]
     }
 
     fn send_waiting_sign_in(
@@ -1265,7 +1283,10 @@ impl AppleEngine {
         // Taken first: the answer to a sign out ends what the engine owes.
         let signing_out = self.owes_sign_out() || self.answers_sign_out(reply_to);
         match auth.state {
-            AuthState::SignedIn => self.signed_out_asked = false,
+            AuthState::SignedIn => {
+                self.signed_out_asked = false;
+                self.sign_in_refused = false;
+            }
             AuthState::SignedOut if self.answers_sign_out(reply_to) => self.signed_out_asked = true,
             _ => {}
         }
@@ -1616,6 +1637,7 @@ impl AppleEngine {
             // evidence, and a later signed out report from the helper is no change, so nothing is wiped.
             if self.signed_in == Some(true) {
                 self.signed_in = Some(false);
+                self.sign_in_refused = true;
                 out.push(EngineOut::Event(self.status_event()));
             }
         }
