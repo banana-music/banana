@@ -250,3 +250,19 @@ test('Liked songs reads every Apple favorite by itself, and a song that two page
  assert.equal(list.items.length, total - 1);
  router.setRoute({ name: 'home' });
 });
+
+test('a list that Apple refuses says why, and only a lost connection is called offline', () => {
+ for (const [code, line] of [
+  ['expired', 'Reconnect Apple Music in Settings.'],
+  ['forbidden', 'Apple Music refused this library read with the current sign in.'],
+  ['busy', 'Apple Music is busy. Try again in a moment.'],
+  ['offline', 'You&#39;re offline.']
+ ]) {
+  connectApple({ ...ALL, libraryAlbums: true });
+  openLibrary('albums');
+  failed(lastId('libraryAlbums'), 'libraryAlbums', code);
+  const html = view();
+  assert.ok(html.includes(line), code + ': ' + html.slice(0, 400));
+  assert.equal(html.includes('You&#39;re offline'), code === 'offline', code);
+ }
+});

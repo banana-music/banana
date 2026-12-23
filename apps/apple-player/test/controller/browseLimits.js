@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const P = require('../../lib/protocol');
-const { setup, configure } = require('./fixture');
+const { setup, configure, refused } = require('./fixture');
 
 test('browseRequest refuses an unexpected shape, raw path, extra field or out-of-limit page inside the helper', async () => {
   const apiCalls = [];
@@ -49,7 +49,7 @@ test('a browseRequest answer over the size cap is a small refusal and an API fai
   assert.equal(P.encodeEvent(refusal.op, refusal.payload, refusal.replyTo).ok, true);
   assert.ok(Buffer.byteLength(JSON.stringify(refusal)) < 400);
 
-  const failing = setup({ api: { async music() { throw Object.assign(new Error('forbidden'), { status: 403 }); } } });
+  const failing = setup({ api: { async music() { throw refused(403); } } });
   await configure(failing.ctl);
   failing.sent.length = 0;
   await failing.ctl.handleCommand({ id: 21, op: 'browseRequest', payload: { shape: 'librarySongs', limit: 25, offset: 0 } });

@@ -88,6 +88,11 @@ playlist with no songs, and a page behind the last song, which Apple answers wit
 whole list, 100 songs at a time and up to 2,000. When a page has no usable `next` link, it goes on behind the last entry until
 Apple's total or an empty page. This is undocumented and can stop working.
 
+### Empty playlists
+
+Apple answers 404 for the songs of a library playlist that has none, and for one that was deleted. After a 404 for `libraryPlaylistTracks`
+the helper reads `/v1/me/library/playlists/<id>` once: an empty page when it is there, status 404 when it is not.
+
 ### Writes
 
 Everything above only reads. A write is a command of its own with checked fields; there is no command that takes a method, a body or a

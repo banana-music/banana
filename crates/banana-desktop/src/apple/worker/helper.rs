@@ -50,6 +50,7 @@ impl<P: HelperPort> Worker<P> {
         // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
         self.evidence_retries = 0;
         self.evidence_retry_at = None;
+        self.sign_in_refused = false;
         self.evidence_since = self.now();
         self.refresh.new_sign_in();
         self.artist_play = None;

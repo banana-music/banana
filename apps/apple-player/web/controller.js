@@ -560,6 +560,17 @@
       return null;
     }
 
+    // Apple gives the same 404 for the songs of an empty playlist and of a deleted one. Only the playlist itself tells.
+    async function playlistExists(playlist) {
+      try {
+        await music.api.music('/v1/me/library/playlists/' + playlist, {});
+        return true;
+      } catch (e) {
+        if (failedStatus(e) === 404) return false;
+        throw e;
+      }
+    }
+
     // A page of the favorite songs, in the order Apple keeps the playlist. The first page looks the playlist up again.
     async function sendFavoriteTracks(id, params) {
       try {
@@ -578,13 +589,14 @@
         return;
       }
       // Apple answers 404 for the songs of a playlist that has none, and for a page behind its last song.
-      await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, undefined, true);
+      await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, undefined, function () { return true; });
     }
 
     // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
-    // and they are not asked for again in this run.
+    // and they are not asked for again in this run. `isEmpty` is asked when Apple answers 404: true means the list is there
+    // and has nothing in it.
     var optionalRefused = {};
-    async function sendApiRead(id, path, params, optional, emptyOn404) {
+    async function sendApiRead(id, path, params, optional, isEmpty) {
       try {
         if (!editorialReads) params = withoutEditorial(params);
         var options = readOptions(path, params);
@@ -599,7 +611,7 @@
             res = await read(Object.assign({}, params, optional));
             withExtra = true;
           } catch (e) {
-            if (!e || (e.status !== 400 && e.status !== 403)) throw e;
+            if ([400, 403].indexOf(failedStatus(e)) === -1) throw e;
             res = await read(params);
             optionalRefused[extra] = true;
           }
@@ -623,13 +635,19 @@
           send('apiResult', okResult, id);
         }
       } catch (e) {
-        if (emptyOn404 && failedStatus(e) === 404) {
-          send('apiResult', { ok: true, data: { data: [] } }, id);
-          return;
+        if (isEmpty && failedStatus(e) === 404) {
+          try {
+            if (await isEmpty()) {
+              send('apiResult', { ok: true, data: { data: [] } }, id);
+              return;
+            }
+          } catch (other) {
+            e = other;
+          }
         }
-        var status = e && typeof e.status === 'number' ? e.status : undefined;
+        var status = failedStatus(e);
         var out = { ok: false, code: 'api-failed' };
-        if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
+        if (status !== undefined) out.status = status;
         send('apiResult', out, id);
       }
     }
@@ -833,7 +851,8 @@
             }
             // Apple's popular-song value (meta.popularity on each track), which its web player asks for on album pages.
             var extra = p.shape === 'catalogAlbumTracks' ? { 'meta[albums:tracks]': 'popularity' } : undefined;
-            await sendApiRead(id, browse.path, browse.params, extra);
+            var isEmpty = p.shape === 'libraryPlaylistTracks' ? function () { return playlistExists(p.id); } : undefined;
+            await sendApiRead(id, browse.path, browse.params, extra, isEmpty);
             return;
           }
           case 'favoriteAdd':
