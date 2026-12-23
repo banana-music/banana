@@ -370,7 +370,7 @@ fn timestamp(tag: &str) -> Option<u32> {
     (total <= MAX_TIME_MS).then_some(total)
 }
 
-/// One line of words: word-level time tags such as `<00:12.50>` removed, control characters dropped, runs of space
+/// One line of words: word-level time tags such as `<00:12.50>` or `[00:12.50]` removed, control characters dropped, runs of space
 /// joined and the length capped.
 fn clean(line: &str) -> String {
     let mut out = String::new();
@@ -378,8 +378,8 @@ fn clean(line: &str) -> String {
     let mut space = false;
     let mut rest = cut_bytes(line, MAX_INPUT_LINE_BYTES);
     while let Some(c) = rest.chars().next() {
-        if c == '<'
-            && let Some((tag, after)) = rest[1..].split_once('>')
+        if (c == '<' || c == '[')
+            && let Some((tag, after)) = rest[1..].split_once(if c == '<' { '>' } else { ']' })
             && timestamp(tag.trim()).is_some()
         {
             rest = after;
@@ -630,6 +630,18 @@ mod tests {
             let (bytes, _, _) = encoding_rs::WINDOWS_1252.encode(file);
             assert_eq!(decode(&bytes), file);
         }
+    }
+
+    #[test]
+    fn time_codes_inside_a_line_are_not_words() {
+        let lines = timed(
+            "[00:01.00]Paper [00:01.50]boats [00:02.00]go[00:02.40]\n[00:03.00][Chorus] at [2 am]",
+        );
+        assert_eq!(
+            lines,
+            [at(1_000, "Paper boats go"), at(3_000, "[Chorus] at [2 am]")]
+        );
+        assert_eq!(plain("Paper [00:01.50]boats"), ["Paper boats"]);
     }
 
     #[test]
