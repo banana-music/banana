@@ -16,6 +16,8 @@ members = [
     "crates/banana-apple",
     "crates/banana-addon",
 ]
+# Changed copies of published crates (see vendor/README.md). Workspace lints, tests and formatting leave them alone.
+exclude = ["vendor/lofty", "vendor/symphonia-metadata"]
 
 [workspace.package]
 version = "0.1.0"
@@ -64,6 +66,13 @@ missing_debug_implementations = "warn"
 dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
+
+# Nested chapter tags are skipped: Symphonia's own fix, and the same change made to Lofty. Symphonia also gets a limit
+# on chains of tables of contents. None of this is in a release yet.
+# See vendor/README.md.
+[patch.crates-io]
+lofty = { path = "vendor/lofty" }
+symphonia-metadata = { path = "vendor/symphonia-metadata" }
 
 [profile.release]
 debug = false
