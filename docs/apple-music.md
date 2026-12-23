@@ -66,13 +66,27 @@ Every Apple Music request needs a developer token. The helper uses the one that 
 - **The web player's origin.** Apple answers 401 to this token unless the request says it comes from `https://music.apple.com`. The helper sets `Origin` and `Referer` to that on the hidden player's own requests to `api.music.apple.com`, `amp-api.music.apple.com` and `*.itunes.apple.com`. The sign in window keeps its real origin.
 - **Checking it.** The helper asks `https://api.music.apple.com/v1/test` whether Apple accepts the token. A catalog read cannot tell, because Apple's caches answer popular reads with 200 even for a broken token.
 - **Renewing it.** After a 401 or 403 the helper runs that test again. If Apple refuses the token, the host restarts the helper once when the music is idle or between tracks, and after ten minutes at the latest. The new helper reads a fresh token. It does the same shortly before the token expires. A second refusal within an hour does not cause another restart.
-- **The fallback.** If the web token is missing or refused, or takes longer than 12 seconds to find, the helper uses the token stored in Windows Credential Manager. The owner mints one with `apps/apple-player/scripts/mint-token.mjs` and pipes it into the `banana-musickit-token` binary, and the private key that signs it never reaches Banana. With neither token, the Apple card says that the developer token isn't valid. The log line `apple token:` says which one is in use.
+- **The fallback.** If the web token is missing or refused, or takes longer than 12 seconds to find (a backup token server is asked after 8, see below), the helper uses the token stored in Windows Credential Manager. The owner mints one with `apps/apple-player/scripts/mint-token.mjs` and pipes it into the `banana-musickit-token` binary, and the private key that signs it never reaches Banana. With no token at all, the Apple card says that Banana can't connect to Apple Music right now, and Banana tries again by itself. The log line `apple token:` says which one is in use.
 
 ### Signing in
 
 MusicKit files the listener's sign in under the issuer of the developer token. Renewing the web token keeps the issuer, so the listener stays signed in. A stored token from another issuer has its own sign in: the card shows Sign in, and the listener signs in once for it. The first sign in stays where it is and works again as soon as the web token does. Settings and local music are not affected. Sign out ends both.
 
+A backup token server's token also has its own issuer. While the helper uses it, the card says why Sign in is offered, and a signed-out player only sets the Apple Music songs aside, as an expired sign in does.
+
 Signing out also takes the Apple Music songs out of the queue, the history and Undo. Songs of other sources stay in their order. If an Apple Music song was current, the next one left takes its place, paused. The same happens when another account signs in, or one that Banana cannot confirm as the same. When the sign in expires, the Apple Music songs are set aside in the same way and come back only when the same account is confirmed. `crates/banana-core/src/session/apple.rs` does this.
+
+### The backup token server
+
+A build can be given the address of a small server that signs developer tokens with the owner's own Apple key. Set `BANANA_APPLE_TOKEN_SERVER` when building, for example `https://tokens.example.com`. It is empty by default, and then nothing here applies and no server is contacted. The server is in [`apps/apple-token-server`](../apps/apple-token-server/README.md). It answers `GET /v1/token` with `{"token": "...", "expiresAt": <Unix seconds>}`.
+
+The address is fixed in the build, so use a name on a domain you own and not the host's own address, such as `*.workers.dev`. The name can then be pointed at another server later, and every installed Banana follows without an update.
+
+- **When it is asked.** Only when the web token is missing, refused or not found within 8 seconds. It gets 4 seconds, and Apple's token test 3 more. A 429, a 503, no answer or a token that does not check out all lead to the stored token. After a 429 or 503 the same helper run waits as long as `Retry-After` says. If the server has nothing to give and the web token is still on its way, the web token gets the rest of its 12 seconds. So a server that is switched off or has no key yet costs a listener nothing. With no token at all, the host tries again later as it does today.
+- **What is checked.** An ES256 token with a key id, a ten character team as issuer, at least two hours left, and not refused by Apple's token test.
+- **Differences.** The player keeps its real `Origin` and `Referer`. Artist logos, banners and motion videos need the web player's token, so artist pages show without them. The listener signs in once more, because MusicKit files a sign in under the token's issuer.
+- **Switching.** A helper run keeps the token it started with. The web token is tried first at every start, so Banana returns to it on the next start or renewal, and the sign in made with it is still there. After Apple refuses a token, a build with a server waits for a gap between songs, for up to about an hour, instead of ten minutes. The song that is playing ends normally. If the new token is the server's, the Apple Music songs after it wait for the sign in.
+- **Storage.** The token is kept in memory only.
 
 ### Logos, banners and motion videos
 

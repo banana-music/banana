@@ -3,7 +3,7 @@ import {applyAppleCredits, dropAppleArtists, forgetArtistLinks} from './appleArt
 import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
 import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
-import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, STATE_LINES, describeStatus} from './logic/appleText.js';
+import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, STATE_LINES, describeStatus, reasonLine} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
 import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
@@ -41,6 +41,8 @@ export const appleConnected = () => AP.status !== null && AP.status.state === 'c
 /* Connect is only for a player that says nobody is signed in. Until then the line says where the player stands. */
 export const appleStarting = () => !!AP.status && (AP.status.state === 'starting' || AP.status.state === 'recovering');
 export const appleBusyLine = () => !AP.status || AP.status.state === 'signedOut' || AP.status.state === 'connected' ? null : STATE_LINES[AP.status.state];
+/* The row beside Connect. On the backup token it says why a listener who was signed in has to do it again. */
+export const appleSignInLine = () => AP.status && AP.status.reason === 'backupSignIn' ? reasonLine('backupSignIn') + '.' : 'Not connected';
 export const isApple = id => !!(song(id) && song(id).apple);
 export const appleCurrent = () => { const s = curSong(); return !!(s && s.apple); };
 export const signInReady = () => !!AP.status && AP.status.state === 'signedOut' && u32(AP.status.click) && AP.sent !== AP.status.click;

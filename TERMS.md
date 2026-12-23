@@ -14,7 +14,7 @@ Banana's code is licensed under the Apache License, Version 2.0, in the [LICENSE
 
 Some features connect to music services or other tools. You need your own accounts and subscriptions where a service requires them. Your use of those services is governed by their own terms and privacy policies, not these terms. You are responsible for any fees, account limits or restrictions they set.
 
-Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
+Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. Banana can use a small server run by the Banana maintainer as a backup for Apple Music. It is there for Banana only, and it may be limited, changed or switched off at any time. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
 
 ## Your files and content
 
