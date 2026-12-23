@@ -49,8 +49,8 @@ pub const CATALOG: &[Official] = &[
         name: "Spotify (unofficial)",
         source: "spotify",
         disclaimer: "Unofficial. Needs Premium.",
-        // No release yet. 0.0.0 lets its first release through; raise this once that release exists.
-        min_version: "0.0.0",
+        // 0.1.0 is the first public release (2026-12-23).
+        min_version: "0.1.0",
     },
 ];
 
