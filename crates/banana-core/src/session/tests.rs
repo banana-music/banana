@@ -2281,6 +2281,38 @@ fn a_restore_only_fills_an_empty_session() {
     assert!(!s.shuffle);
 }
 
+/// The saved place of a queue that had played to its end is the end of its last song.
+#[test]
+fn a_song_restored_at_its_end_plays_from_the_start() {
+    let mut s = session();
+    let end = local_track(1).duration_ms.unwrap();
+    restore(&mut s, Some(1), end, &[]);
+    let effects = command(&mut s, Command::TogglePlay);
+    let sent: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Player(command) => Some(command),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            &PlayerCommand::Seek { position_ms: 0 },
+            &PlayerCommand::Play
+        ]
+    );
+    // A song that was only paused goes on where it was.
+    let mut s = session();
+    restore(&mut s, Some(1), end - 1, &[]);
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Seek { .. })))
+    );
+}
+
 #[test]
 fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
     let mut s = session();
