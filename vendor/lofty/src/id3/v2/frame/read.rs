@@ -67,6 +67,13 @@ impl ParsedFrame<'static> {
 			return Ok(Self::Skip);
 		}
 
+		// Unpacking a compressed frame has no size limit, so it is skipped before anything is unpacked.
+		if flags.compression {
+			log::warn!("Skipping a compressed '{}' frame", id.as_str());
+			skip_frame(Some(id), reader, size)?;
+			return Ok(Self::Skip);
+		}
+
 		if !parse_options.read_cover_art && id == ATTACHED_PICTURE_ID {
 			skip_frame(Some(id), reader, size)?;
 			return Ok(Self::Skip);

@@ -169,6 +169,9 @@ where
 	Ok(tag)
 }
 
+// Chapters are frames of the tag themselves, so this bounds what all of them hold together.
+const MAX_FRAMES_IN_CHAPTER: u32 = 100;
+
 pub(super) fn read_all_frames_into_list(
 	reader: &mut dyn Read,
 	version: Id3v2Version,
@@ -178,8 +181,22 @@ pub(super) fn read_all_frames_into_list(
 	nested: bool,
 ) -> Result<FrameList<'static>, FrameParseError> {
 	let mut list = FrameList::default();
+	let max_frames = if nested {
+		MAX_FRAMES_IN_CHAPTER
+	} else {
+		crate::id3::v2::frame::list::MAX_FRAMES as u32
+	};
+	let mut frames = 0;
 
 	loop {
+		if frames == max_frames {
+			log::warn!("Ignoring the frames after the first {max_frames}");
+			// Whatever follows belongs to this list, so it is read past.
+			std::io::copy(reader, &mut std::io::sink())?;
+			break;
+		}
+		frames += 1;
+
 		match ParsedFrame::read(reader, version, flags, parse_options, nested)? {
 			ParsedFrame::Next(frame) => {
 				let frame_value_is_empty = frame.is_empty();

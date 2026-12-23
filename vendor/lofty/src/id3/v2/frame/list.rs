@@ -8,6 +8,9 @@ use crate::util::iter::VecExtractIfExt;
 use std::borrow::Cow;
 use std::ops::Deref;
 
+// Each new frame is compared with every one before it, so the time grows with the square of their number.
+pub(crate) const MAX_FRAMES: usize = 2_000;
+
 /// A list of ID3v2 [`Frame`]s that handles deduplication
 ///
 /// This is the backing storage for [`Id3v2Tag`], [`ChapterFrame`], and [`ChapterTableOfContentsFrame`].
@@ -238,6 +241,12 @@ impl<'a> FrameList<'a> {
 	/// assert!(replaced.is_some());
 	/// ```
 	pub fn insert(&mut self, frame: Frame<'a>) -> Option<Frame<'a>> {
+		// Several tags in one file are merged into one list, so the limit on reading a tag holds here too.
+		// A frame for a full list is dropped.
+		if self.0.len() >= MAX_FRAMES {
+			return None;
+		}
+
 		// Some frames can only appear once in a tag, handle them separately
 		const ONE_PER_TAG: [&str; 11] = [
 			"MCDI", "ETCO", "MLLT", "SYTC", "RVRB", "PCNT", "RBUF", "POSS", "OWNE", "SEEK", "ASPI",

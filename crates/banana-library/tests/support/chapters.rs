@@ -135,6 +135,70 @@ pub fn chained_contents(links: usize) -> Vec<u8> {
     tag(3, 0, &body)
 }
 
+/// A compressed title and then an ordinary artist, in ID3v2.3 or 2.4.
+pub fn compressed_title(version: u8) -> Vec<u8> {
+    let content = b"\0Packed title";
+    let (size, format) = if version == 4 {
+        (seven_bits(content.len()), 0x09)
+    } else {
+        (u32::try_from(content.len()).unwrap().to_be_bytes(), 0x80)
+    };
+    let data = [&size[..], &zlib(content)].concat();
+    let title = [header(version, b"TIT2", data.len(), format), data].concat();
+    let artist = frame(version, b"TPE1", b"\0Good artist");
+    tag(version, 0, &[title, artist].concat())
+}
+
+/// Small frames that are all different.
+fn fillers(numbers: std::ops::Range<u32>) -> Vec<u8> {
+    numbers
+        .flat_map(|number| {
+            frame(
+                3,
+                b"PRIV",
+                &[&b"test\0"[..], &number.to_be_bytes()].concat(),
+            )
+        })
+        .collect()
+}
+
+/// A title, then far more frames than a song has, then an artist, spread over `tags` tags.
+pub fn too_many_frames(tags: u32) -> Vec<Vec<u8>> {
+    let each = 3_000 / tags;
+    (0..tags)
+        .map(|number| {
+            let mut body = if number == 0 { title(3) } else { Vec::new() };
+            body.extend(fillers(number * each..(number + 1) * each));
+            if number + 1 == tags {
+                body.extend(frame(3, b"TPE1", b"\0Late artist"));
+            }
+            tag(3, 0, &body)
+        })
+        .collect()
+}
+
+/// Writes the test WAV into `path` with each of `tags` as a chunk of its own.
+pub fn write_wav(tones: &Path, path: &Path, tags: &[Vec<u8>]) {
+    let mut wav = fs::read(tones.join("tone.wav")).unwrap();
+    for tag in tags {
+        wav.resize(wav.len().next_multiple_of(2), 0);
+        wav.extend_from_slice(b"id3 ");
+        wav.extend_from_slice(&u32::try_from(tag.len()).unwrap().to_le_bytes());
+        wav.extend_from_slice(tag);
+    }
+    wav.resize(wav.len().next_multiple_of(2), 0);
+    let riff = u32::try_from(wav.len() - 8).unwrap();
+    wav[4..8].copy_from_slice(&riff.to_le_bytes());
+    fs::write(path, wav).unwrap();
+}
+
+/// One chapter holding more frames than a chapter has, and only then the title and artist.
+pub fn crowded_chapter() -> Vec<u8> {
+    let chapter = frame(3, CHAP, &[CHAPTER, &fillers(0..500)].concat());
+    let artist = frame(3, b"TPE1", b"\0Good artist");
+    tag(3, 0, &[chapter, title(3), artist].concat())
+}
+
 /// Tags whose chapter frames or tables of contents sit inside each other, written the ways ID3v2 allows.
 pub fn nested_tags() -> Vec<(&'static str, Vec<u8>)> {
     let plain = |version, kinds: &[&[u8; 4]]| {
@@ -163,6 +227,7 @@ pub fn nested_tags() -> Vec<(&'static str, Vec<u8>)> {
         ("chapters", plain(3, &[CHAP])),
         ("contents", plain(3, &[CTOC])),
         ("chained", chained_contents(DEEP)),
+        ("chained-long", chained_contents(100_000)),
         ("mixed", plain(3, &[CHAP, CTOC])),
         ("chapters-four", plain(4, &[CHAP])),
         ("contents-four", plain(4, &[CTOC, CHAP])),
@@ -190,21 +255,16 @@ pub fn write_songs(tones: &Path, folder: &Path, name: &str, tag: &[u8]) -> [Stri
     };
     let mp3 = [tag, &mp3[own..]].concat();
 
-    // In a WAV file the tag is a chunk of its own.
-    let mut wav = read("tone.wav");
-    wav.resize(wav.len().next_multiple_of(2), 0);
-    wav.extend_from_slice(b"id3 ");
-    wav.extend_from_slice(&u32::try_from(tag.len()).unwrap().to_le_bytes());
-    wav.extend_from_slice(tag);
-    wav.resize(wav.len().next_multiple_of(2), 0);
-    let riff = u32::try_from(wav.len() - 8).unwrap();
-    wav[4..8].copy_from_slice(&riff.to_le_bytes());
-
     let flac = [tag, &read("untagged.flac")].concat();
 
-    [("mp3", mp3), ("wav", wav), ("flac", flac)].map(|(extension, bytes)| {
+    // In a WAV file the tag is a chunk of its own.
+    let wav = format!("{name}.wav");
+    write_wav(tones, &folder.join(&wav), &[tag.to_vec()]);
+
+    let [mp3, flac] = [("mp3", mp3), ("flac", flac)].map(|(extension, bytes)| {
         let file = format!("{name}.{extension}");
         fs::write(folder.join(&file), bytes).unwrap();
         file
-    })
+    });
+    [mp3, wav, flac]
 }
