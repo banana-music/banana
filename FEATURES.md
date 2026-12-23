@@ -37,6 +37,7 @@
 
 ## Up next
 - Add songs to the end of the queue or choose Play next.
+- Autoplay also follows a SoundCloud song with similar ones when your SoundCloud add-on can name them. SoundCloud often has none for a song it only previews.
 - Choose Add only new when a playlist overlaps with what's playing or queued.
 - Clear the queue or remove individual songs.
 - Drag songs into order or move them with Alt and the arrow keys.
