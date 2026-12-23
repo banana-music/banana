@@ -3,7 +3,7 @@
 //! has to be on both sides, whatever it says, so a live take, a remix or a cover never gets another version's words. Only
 //! notes that say nothing about the version are left out: a named guest, a remaster, a producer, "Official Video".
 
-use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use std::collections::BTreeSet;
 
 /// How far the lengths may be apart, in seconds. LRCLIB allows the same for its exact lookup.
@@ -169,7 +169,10 @@ fn fold(text: &str) -> String {
         }
     }
     out.truncate(out.trim_end().len());
-    out
+    // Japanese and Korean letters are put together again: LRCLIB finds nothing for a title with them taken apart.
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(&out)
+        .into_owned()
 }
 
 /// The title before its first bracket or dash, and each part in brackets or after a dash.
@@ -590,5 +593,9 @@ mod tests {
             ),
             ("vapor ao vivo em recife".into(), "mc bule".into())
         );
+        // Composed letters stay composed.
+        for name in ["\u{30d6}\u{30fc}\u{30ac}", "\u{c8fc}\u{c804}\u{c790}"] {
+            assert_eq!(query(name, name), (name.into(), name.into()));
+        }
     }
 }
