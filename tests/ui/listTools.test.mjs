@@ -86,7 +86,7 @@ test('library headers sort honestly in both directions and keep the choice per l
  loadLocal();
  let page = html();
  assert.match(page, /class="listq" type="search" data-list-filter="library"/);
- assert.match(page, /<span class="listcount" role="status" aria-live="polite">3 songs<\/span>/);
+ assert.match(page, /<span class="listcount sr" role="status" aria-live="polite">3 songs<\/span>/);
  for (const field of ['title', 'artist', 'album', 'time']) assert.match(page, new RegExp('data-act="listSort" data-list="library" data-sort="' + field + '"'));
  assert.doesNotMatch(page, /data-sort="date"|data-sort="added"/, 'no dead date sorts are offered');
  assert.equal((page.match(/aria-sort="/g) || []).length, 3, 'title/artist, album and time headers carry aria-sort');
@@ -147,7 +147,7 @@ test('playlist pages get their own filter and sort, and filtered play-all follow
  onListFilterInput({ dataset: { listFilter: 'playlist:pl.1' }, value: 'beta', selectionStart: 4, selectionEnd: 4 });
  assert.equal(listQueryOf('playlist:pl.1'), 'beta');
  assert.deepEqual(rowIds(html()), ['s3'], 'Beta matches the artist column');
- assert.match(html(), /Showing 1 of 3 songs/);
+ assert.match(html(), /class="listcount" role="status" aria-live="polite">Showing 1 of 3 songs/);
  assert.deepEqual(ctxs.get('playlist:pl.1').ids, ['s3'], 'the playlist playback context follows the filtered order');
  assert.match(html(), /data-act="listClearFilter" data-list="playlist:pl\.1"[^>]*aria-label="Clear filter for Mix one songs"/);
  listToolsAction('listClearFilter', { dataset: { list: 'playlist:pl.1' } });
@@ -253,7 +253,7 @@ test('filter input shows an empty state, clears with its button or Escape, and n
  assert.equal(listQueryOf('library'), '', 'Escape clears the filter');
  assert.deepEqual(rowIds(html()), ['s1', 's2', 's3']);
  assert.doesNotMatch(html(), /data-act="listClearFilter"/);
- assert.match(html(), /<span class="listcount" role="status" aria-live="polite">3 songs<\/span>/);
+ assert.match(html(), /<span class="listcount sr" role="status" aria-live="polite">3 songs<\/span>/);
 
  setListQuery('library', 'zulu');
  renderView({ keepFocus: true });

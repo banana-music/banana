@@ -487,7 +487,7 @@ export function viewAppleList(r) {
    acts = '<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(W.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(W.shuffleLoaded) + '</button></div>';
   }
   const noun = allSongs ? 'song' : isAlbums ? 'album' : 'item';
-  const count = loaded && entry.items.length ? plural(entry.items.length, noun, noun + 's') + (isPartial(entry) ? ' shown' : '') : '';
+  const count = loaded && entry.items.length ? plural(entry.items.length, noun, noun + 's') + (entry.cursor || entry.total !== entry.items.length ? ' shown' : '') : '';
   const meta = [r.sub, count].filter(Boolean).map(esc).join(' · ');
   html = '<div class="pagehead"><div><div class="eyebrow">' + esc(eyebrow) + '</div><h1>' + esc(title) + '</h1>' + (meta ? '<div class="meta">' + meta + '</div>' : '') + '</div>' + acts + '</div>';
  }
