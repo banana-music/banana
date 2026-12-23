@@ -102,7 +102,7 @@ export function appleLibraryBody(route) {
  let out;
  // The hearts of the rows also show Apple's favorites, so that list is read once, behind the first songs.
  if (sec === 'songs') ensureCol('favorites');
- if (sec === 'songs') out = appleTableHtml(e, sectionLabel(sec), L.provider + ' ' + sectionLabel(sec));
+ if (sec === 'songs') out = appleTableHtml(e, sectionLabel(sec), L.provider + ' ' + sectionLabel(sec), {counted: true});
  else if (sec === 'playlists') out = '<div class="plcards">' + e.items.map((it, i) => applePlaylistCard(it, e, 'i' + i)).join('') + '</div>';
  else out = appleGridHtml(e);
  return out + appleMoreHtml(e, sectionLabel(sec));
@@ -138,5 +138,5 @@ export function appleFavoritesBody(skip) {
  if (state === 'failed') return failureHtml([entry], L.favoritesFailed);
  if (state === 'empty') return '<p class="scmsg">' + esc(L.favoritesEmpty) + '</p>';
  const shown = !skip || entry.items.some(it => it.kind === 'song' && !skip(it));
- return (shown ? appleTableHtml(entry, L.favorites, L.favorites, {hearts: false, skip}) : '<p class="scmsg">' + esc(L.favoritesAllAbove) + '</p>') + appleMoreHtml(entry, L.favorites);
+ return (shown ? appleTableHtml(entry, L.favorites, L.favorites, {hearts: false, skip, counted: !skip}) : '<p class="scmsg">' + esc(L.favoritesAllAbove) + '</p>') + appleMoreHtml(entry, L.favorites);
 }

@@ -193,7 +193,7 @@ test('an album page links its artist, lists its songs and says when some are mis
  let html = viewSpotifyAlbum(ALBUM);
  assert.match(html, new RegExp('class="byline" data-act="go" data-route="spotifyArtist" data-id="' + BAND + '"'));
  assert.match(html, /<div class="kind">Album<\/div><h1>First<\/h1>/);
- assert.match(html, /17 May 2024 · 2 songs, 7 min/);
+ assert.match(html, /17 May 2024 · 7 min/);
  assert.equal(html.match(/data-act="playRow"/g).length, 2);
  // The rows name no artist while every song is by the album's own.
  assert.doesNotMatch(html, /class="tt covers"/);

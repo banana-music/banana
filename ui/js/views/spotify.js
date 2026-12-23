@@ -166,11 +166,11 @@ export function viewSpotifyAlbum(id) {
  const more = '<button class="roundbtn" data-act="spotifyAlbumMore" data-id="' + id + '" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(title) + '">' + icon('more') + '</button>';
  // The rows name their artists only when the album has more than its own, as on a compilation or with guests.
  const mixed = ids.some(sid => Lib.songs.get(sid).artistName !== artist);
- const table = ids.length ? trackTable(ids, ctx, {covers: mixed, album: false, likes: false, label: title + ' songs'}) : '<div class="empty"><p role="status">Spotify lists no songs you can play here.</p></div>';
- // The length is of the songs shown, so it is left out when they are not all.
- const foot = [dayText(col), count && !partial ? count + ', ' + fmtTotal(totalMs(ids)) : count].filter(Boolean).map(esc).join(' · ');
+ const table = ids.length ? trackTable(ids, ctx, {covers: mixed, album: false, likes: false, label: title + ' songs', counted: true}) : '<div class="empty"><p role="status">Spotify lists no songs you can play here.</p></div>';
+ // The length is of the songs shown, so it is left out when they are not all. The count and a bare year are in the chips.
+ const date = dayText(col), foot = [date === yearOf(col) ? '' : date, ids.length && !partial ? fmtTotal(totalMs(ids)) : ''].filter(Boolean).map(esc).join(' · ');
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(title) + '</h1>' + byline +
   '<div class="chips">' + chips + '</div><div class="colacts">' + play + '<span class="spacer"></span>' + more + '</div></div></div>' + table +
   (partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + total + ' songs.</p>' : '') +
-  '<div class="albfoot">' + foot + '</div>';
+  (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }
