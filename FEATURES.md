@@ -19,7 +19,7 @@
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
-- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default. A song listed there under a slightly different name is found too, but never another version of it.
+- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's on by default, and you can turn it off there. A song listed there under a slightly different name is found too, but never another version of it.
 - See Apple Music's own lyrics for its songs when LRCLIB has none. This uses the same switch and needs you to be signed in to Apple Music.
 - Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.

@@ -20,8 +20,8 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 - Banana runs on your device and has no user accounts. A build can have the address of one small server, which only hands out a token for Apple Music when Apple's own can't be used. It uses your IP address to limit how often it can be asked ([details](#backup-token-server)). Banana has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. That includes your likes, playlists and play counts, so they are there the next time you open Banana.
-- Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics if you turn them on (and Apple, for Apple Music songs LRCLIB doesn't have), GitHub to see whether a newer Banana is out and for optional add-ons, and services you reach through an installed add-on.
-- Discord sharing and online lyrics are off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
+- Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics unless you turn that off (and Apple, for Apple Music songs LRCLIB doesn't have), GitHub to see whether a newer Banana is out and for optional add-ons, and services you reach through an installed add-on.
+- Discord sharing is off by default. Online lyrics are on by default: Banana sends the title, artist, album and length of songs you play to LRCLIB, and asks Apple about Apple Music songs while you are signed in ([details and how to turn it off](#online-lyrics-lrclib)). Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
 
@@ -81,7 +81,7 @@ Banana passes the current track's title, artist, album, duration and playback st
 
 ### Online lyrics (LRCLIB)
 
-**Find lyrics online** in Settings is off by default. When it is on, Banana asks [LRCLIB](https://lrclib.net) about every song you play that has no lyrics of its own, as soon as it starts, and about the next song in Up next, also while lyrics are closed. It sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. If LRCLIB doesn't know the song by those names, Banana searches there once more with just the title and the first artist. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
+**Find lyrics online** is on by default. You can turn it off in Settings, under Playback. While it is on, Banana asks [LRCLIB](https://lrclib.net) about every song you play that has no lyrics of its own, as soon as it starts, and about the next song in Up next, also while lyrics are closed. It sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. If LRCLIB doesn't know the song by those names, Banana searches there once more with just the title and the first artist. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
 
 Turning the switch off drops every lookup that is still waiting; a request already on its way cannot be taken back. A song skipped before its request goes out is not sent. Nothing is looked up while a restored queue is paused and lyrics are closed.
 
