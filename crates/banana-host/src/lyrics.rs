@@ -436,7 +436,7 @@ impl Router {
         }
     }
 
-    /// Queues a lookup when the listener asked for online lyrics and the song is named well enough.
+    /// Queues a lookup when online lyrics are on and the song is named well enough.
     fn look_up(&mut self, entry: EntryId, names: SongNames, duration_ms: Option<u32>) {
         // A length that is not known yet is no reason to give up; one that LRCLIB does not take is.
         let duration_secs = duration_ms.map(|ms| ms.saturating_add(500) / 1_000);

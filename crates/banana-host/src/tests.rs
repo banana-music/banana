@@ -2749,7 +2749,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                                 "memberName": "song", "whenPaused": "show", "cover": true,
                                 "bananaButton": true, "songButton": true, "openSongIn": "match",
                                 "liveLyrics": false},
-                "onlineLyrics": false,
+                "onlineLyrics": true,
                 "autoUpdate": false,
                 "volume": 70,
                 "muted": false,
