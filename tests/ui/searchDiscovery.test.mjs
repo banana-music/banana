@@ -116,7 +116,7 @@ test('field filters narrow titles, artists, albums, genres and years and keep ta
  assert.equal(lyrics.top, null, 'a title alone is no lyrics match');
  assert.equal(lyrics.counts.songs, 0);
  const html = resultsHtml('lyrics:dreams', DISCOVERY_DATA, 6);
- assert.match(html, /No song here has those words in its lyrics/);
+ assert.match(html, /No matching line was found/);
  assert.match(html, /data-act="findRemoveFilter"[^>]*aria-label="Remove lyrics filter dreams"/);
 });
 
@@ -134,6 +134,18 @@ test('text becomes a lyrics search from three words, or with a lyrics: tag', () 
  assert.equal(lyricText('lyrics: boats'), 'boats');
  assert.equal(lyricText('lyrics:'), '');
  assert.equal(lyricText('genre:pop'), '');
+});
+
+test('a lyrics: value runs to the next tag with or without a space after the colon', () => {
+ const read = raw => { const p = parseSearchQuery(raw); return [p.freeText, p.tags.map(x => [x.field, x.value])]; };
+ assert.deepEqual(read('lyrics:paper boats'), ['', [['lyrics', 'paper boats']]]);
+ assert.deepEqual(read('LYRICS:paper boats artist:Owls'), ['', [['lyrics', 'paper boats'], ['artist', 'Owls']]]);
+ assert.deepEqual(read('artist:Owls lyrics:paper boats'), ['', [['artist', 'Owls'], ['lyrics', 'paper boats']]]);
+ assert.deepEqual(read('lyrics:"paper boats" owls'), ['owls', [['lyrics', 'paper boats']]]);
+ assert.deepEqual(read('artist:paper boats'), ['boats', [['artist', 'paper']]], 'other tags still end at the space');
+ assert.equal(lyricText('lyrics:paper boats'), 'paper boats');
+ assert.equal(appleText('lyrics:paper boats'), 'paper boats');
+ assert.equal(removeFieldTag('lyrics:paper boats artist:Owls', 0), 'artist:Owls');
 });
 
 test('a lyrics match comes after full title matches and before partial ones, and names its line', () => {
