@@ -11,6 +11,7 @@ use crate::machine::{Action, Input, Machine, Policy, Status, UserTransport};
 use crate::process::{HelperProcess, STDERR_PREFIX, SendError, Sink, SpawnError, SpawnSpec, Wire};
 use crate::protocol::{Command, ErrorCode, Event, ProtocolError, Received, RestoreTarget};
 use banana_core::secret::Secret;
+use banana_core::sound::same_level;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
