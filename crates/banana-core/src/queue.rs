@@ -17,9 +17,11 @@ pub enum Origin {
     Pick,
     /// Added with Add to queue: plays after every pick and the collection lane.
     Queued,
-    /// Added by Banana itself: Autoplay, or related songs after a search pick. Waits with the Add to queue entries and
-    /// leaves when the listener starts something else. Moving it by hand makes it `Queued`.
+    /// Added by Autoplay. Waits with the Add to queue entries and leaves when the listener starts something else. Moving
+    /// it by hand makes it `Queued`.
     Auto,
+    /// A related song Banana added after a search pick. It behaves as `Auto`; only its mark on the page differs.
+    Related,
     /// A public link picked from SoundCloud.
     SoundCloud {
         #[serde(
@@ -49,6 +51,13 @@ pub enum Origin {
         position: u32,
         lane_seq: u64,
     },
+}
+
+impl Origin {
+    /// Whether Banana added the song itself, for Autoplay or as a related song.
+    pub fn is_banana(&self) -> bool {
+        matches!(self, Self::Auto | Self::Related)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,7 +127,10 @@ pub struct QueueState {
 impl Entry {
     pub(crate) fn group(&self) -> Group {
         match self.origin {
-            Origin::SoundCloud { queued: true, .. } | Origin::Queued | Origin::Auto => Group::Tail,
+            Origin::SoundCloud { queued: true, .. }
+            | Origin::Queued
+            | Origin::Auto
+            | Origin::Related => Group::Tail,
             Origin::Pick | Origin::SoundCloud { .. } => Group::Picks,
             Origin::Source { .. } => Group::Lane,
             Origin::Inserted { group, .. } => group,
@@ -127,14 +139,22 @@ impl Entry {
 
     pub(crate) fn source(&self) -> Option<&SourceRef> {
         match &self.origin {
-            Origin::Pick | Origin::Queued | Origin::Auto | Origin::SoundCloud { .. } => None,
+            Origin::Pick
+            | Origin::Queued
+            | Origin::Auto
+            | Origin::Related
+            | Origin::SoundCloud { .. } => None,
             Origin::Source { source, .. } | Origin::Inserted { source, .. } => Some(source),
         }
     }
 
     pub(crate) fn lane_seq(&self) -> u64 {
         match self.origin {
-            Origin::Pick | Origin::Queued | Origin::Auto | Origin::SoundCloud { .. } => 0,
+            Origin::Pick
+            | Origin::Queued
+            | Origin::Auto
+            | Origin::Related
+            | Origin::SoundCloud { .. } => 0,
             Origin::Source { lane_seq, .. } | Origin::Inserted { lane_seq, .. } => lane_seq,
         }
     }
@@ -166,7 +186,7 @@ impl QueueState {
 
     /// The upcoming entries the listener chose, without the ones Banana added.
     pub(crate) fn chosen(&self) -> impl Iterator<Item = &Entry> {
-        self.upcoming().filter(|entry| entry.origin != Origin::Auto)
+        self.upcoming().filter(|entry| !entry.origin.is_banana())
     }
 
     pub(crate) fn find(&self, id: EntryId) -> Option<(Group, usize)> {

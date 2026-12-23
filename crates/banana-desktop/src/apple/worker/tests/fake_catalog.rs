@@ -381,6 +381,11 @@ fn artist_of(id: &str) -> Value {
     json!({"artists": {"data": [{"id": format!("a{id}"), "type": "artists"}]}})
 }
 
+/// The relationship of an answer that names the artist of song `id` in full.
+fn named_artist_of(id: &str) -> Value {
+    json!({"artists": {"data": [{"id": format!("a{id}"), "type": "artists", "attributes": {"name": "Loathe"}}]}})
+}
+
 /// The relationship of a song credited to two artists, as `include=artists` returns it: each artist with its name, in
 /// credit order, plus entries the parser must skip (the first artist again, and a resource of another type).
 fn duo_of(id: &str) -> Value {
@@ -657,7 +662,7 @@ impl HelperLink for Link {
                             json!({"url": url, "width": 3000, "height": 3000});
                     }
                     if a.search_artists {
-                        item["relationships"] = artist_of(id);
+                        item["relationships"] = named_artist_of(id);
                     }
                     item
                 })

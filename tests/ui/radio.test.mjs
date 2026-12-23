@@ -21,7 +21,7 @@ const { resetProviderState } = await import('../../ui/js/providers.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { localMix, LOCAL_MIX_LIMIT, LOCAL_MIX_PER_ARTIST } = await import('../../ui/js/logic/mix.js');
 const { WIRE, cleanMix, cleanMixFailed, MIX_FAILURES } = await import('../../ui/js/logic/appleWire.js');
-const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, AUTOPLAY_UNAVAILABLE_SC } = await import('../../ui/js/radio.js');
+const { RADIO, resetRadioState, autoplayNotice, isAutoplayPick, pickKind, AUTOPLAY_UNAVAILABLE_SC } = await import('../../ui/js/radio.js');
 const settings = await import('../../ui/js/views/settings.js');
 const { playLink, SC } = await import('../../ui/js/soundcloud.js');
 
@@ -435,7 +435,7 @@ test('a song picked in search plays on its own, then related songs follow, even 
  assert.ok(related.length >= 1 && related.every(([op]) => op === 'appendAutoplay'), 'related songs are appended after it');
  assert.equal(related.some(([, p]) => p.track.identity.local === pick), false, 'not the picked song again');
  // They are tagged as related, not as Autoplay, because the setting is off.
- snapshot({ current: localEntry(1001, 2), tail: related.map(([, p], i) => entry(1100 + i, p.track, 'auto')) });
+ snapshot({ current: localEntry(1001, 2), tail: related.map(([, p], i) => entry(1100 + i, p.track, 'related')) });
  assert.deepEqual(env.take(), [], 'no second batch for the same song');
  renderNP();
  // Related songs carry the "Related" chip, not Autoplay's sparkle or tooltip row class.
@@ -446,6 +446,16 @@ test('a song picked in search plays on its own, then related songs follow, even 
  // The wish is used once: the next song to start does not ask again.
  snapshot({ current: localEntry(1002, 3) });
  assert.deepEqual(env.take(), [], 'with Autoplay off nothing else is added');
+});
+
+test('after a restart the host keeps related songs apart from Autoplay ones', () => {
+ reset(); libraryOf(6);
+ // A first snapshot with both kinds already in Up next, as a restored queue arrives: the page marked nothing itself.
+ snapshot({ current: localEntry(1020, 1), tail: [localEntry(1021, 2, 'related'), localEntry(1022, 3, 'auto')] });
+ assert.deepEqual(S.up.map(e => pickKind(e.key)), ['related', 'autoplay']);
+ // Moving a row by hand makes it the listener's own, and it loses its mark.
+ snapshot({ current: localEntry(1020, 1), tail: [localEntry(1021, 2, 'queued'), localEntry(1022, 3, 'auto')] });
+ assert.deepEqual(S.up.map(e => pickKind(e.key)), ['', 'autoplay']);
 });
 
 test('related songs wait for an empty queue and stop when playback changes', () => {

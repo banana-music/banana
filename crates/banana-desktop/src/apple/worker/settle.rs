@@ -278,26 +278,14 @@ impl<P: HelperPort> Worker<P> {
                     };
                     // The playable ones may be queued from the page as well: the router learns them first.
                     self.remember_albums(&list.songs);
-                    let pairs = artist_pairs(&list.songs);
-                    self.remember_artists(&pairs);
-                    // A plain lookup names no artists for most songs: those are asked below, so a queued song links to its
-                    // artist whichever way it got into the queue.
-                    let unnamed: Vec<CatalogId> = list
-                        .songs
-                        .iter()
-                        .filter(|song| song.artists.is_empty())
-                        .filter_map(|song| match &song.track.identity {
-                            TrackIdentity::Catalog(id) => Some(id.clone()),
-                            _ => None,
-                        })
-                        .collect();
+                    self.remember_artists(&artist_pairs(&list.songs));
+                    // A plain lookup gives the artists without their names: those are asked below, so a queued song
+                    // links to every artist whichever way it got into the queue.
+                    let looked_up = catalog_ids(list.songs.iter().map(|song| &song.track));
                     out.push(WorkerOut::Event(AppleEvent::Tracks(
                         list.songs.into_iter().map(|song| song.track).collect(),
                     )));
-                    if !pairs.is_empty() {
-                        self.tell_track_artists(pairs, out);
-                    }
-                    self.artist_links_for(unnamed, out);
+                    self.artist_links_for(looked_up, out);
                     for (entry, id) in items {
                         let engine_out = self.engine.confirmed(rev, entry, answer(&id));
                         self.engine_out(engine_out, out);

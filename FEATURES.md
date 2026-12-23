@@ -123,6 +123,7 @@
 - Play or shuffle tracks from an artist page, album or playlist.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
+- View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
 - See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify
