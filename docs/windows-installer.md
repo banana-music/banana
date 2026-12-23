@@ -69,6 +69,18 @@ The script signs in a fixed order. The helper gets its name and icon first, then
 
 `-AppName "Banana Test"` changes the folder under `Programs`, the shortcuts, the uninstall entry and the file name. The program inside stays the same: `banana.exe` still uses the normal data folder and closes itself if another Banana is running. On a PC where you use Banana, test in Windows Sandbox, or with a build whose window class, instance name and data folder are renamed.
 
+## The checksum file
+
+The README tells people to compare the download with `SHA256SUMS.txt`, and `package.ps1` doesn't make that file. Write it from the exact installer that was tested, then add both to the release:
+
+```
+$setup = Get-Item target\installer\Banana-Setup-0.1.0.exe
+$hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+Set-Content "$($setup.DirectoryName)\SHA256SUMS.txt" "$hash  $($setup.Name)`n" -Encoding ascii -NoNewline
+```
+
+Before you publish, download the installer from the draft release and compare its hash with the file. If the installer is built again, test it again and write a new checksum file.
+
 ## Licence texts
 
 `package.ps1` includes the licence texts of every crate linked into `banana.exe`. If a new crate ships without one, the script stops and names it. Add the text to `tools/windows/licenses/` and to `EXTRA` in `licenses.mjs`.
