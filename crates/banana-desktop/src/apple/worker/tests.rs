@@ -746,6 +746,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
             artists: Vec::new(),
             album_id: None,
             year: None,
+            lyric: None,
         })
         .collect()
 }

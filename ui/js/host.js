@@ -83,6 +83,18 @@ export function onResults(p) {
  L.results = ((p && p.tracks) || []).map(songFromMeta);
  if (route.name === 'search') renderView({keepFocus: true});
 }
+const LYRIC_ANSWERS_KEPT = 12;
+export function onLyricsMatches(p) {
+ const asked = L.lyricsAsked;
+ if (!asked || field(p, 'queryId', 'query_id') !== asked.id || !Array.isArray(p.songs)) return;
+ const hits = new Map(p.songs.filter(x => typeof x?.id === 'string' && typeof x.line === 'string').map(x => [x.id, x.line]));
+ L.lyrics = {text: asked.text, hits, done: p.done !== false};
+ const answers = L.lyricsAnswers || (L.lyricsAnswers = new Map());
+ answers.delete(asked.text);
+ answers.set(asked.text, L.lyrics);
+ if (answers.size > LYRIC_ANSWERS_KEPT) answers.delete(answers.keys().next().value);
+ if (route.name === 'search') renderView({keepFocus: true});
+}
 /* A host library replaces the embedded demo. Queue entries keep their songs by identity,
    the current page stays if its album, artist or playlist still exists, otherwise Home. */
 export function applyLibrary(data) {
@@ -193,6 +205,7 @@ export function onBridge(m) {
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
+   case 'lyricsMatches': onLyricsMatches(m.payload); break;
    case 'library': if (m.payload && typeof m.payload === 'object' && Array.isArray(m.payload.songs)) { dropStaging(); libraryArrived(); applyLibrary(cleanLibrary(m.payload)); } break;
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;

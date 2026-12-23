@@ -3,6 +3,7 @@
 mod art;
 mod cache;
 mod lyrics;
+mod lyrics_search;
 mod media;
 mod snapshot;
 #[cfg(test)]
@@ -12,6 +13,7 @@ pub use art::{ArtFile, ArtIndex};
 pub use banana_ipc::{LocalLibrary, Skipped};
 pub use cache::{CacheError, ScanCache};
 pub use lyrics::{read_lyrics, read_names};
+pub use lyrics_search::{LyricStamp, LyricWords, MAX_SHOWN_CHARS, fold_words, lyric_stamp};
 
 /// What one scan is asked to do beyond reading the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,18 @@ pub struct PathIndex(BTreeMap<String, PathBuf>);
 impl PathIndex {
     pub fn get(&self, id: &LocalId) -> Option<&Path> {
         self.0.get(id.as_str()).map(PathBuf::as_path)
+    }
+
+    /// The file of the song with this id.
+    pub fn path(&self, id: &str) -> Option<&Path> {
+        self.0.get(id).map(PathBuf::as_path)
+    }
+
+    /// Every song's id and file.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.0
+            .iter()
+            .map(|(id, path)| (id.as_str(), path.as_path()))
     }
 
     pub fn len(&self) -> usize {

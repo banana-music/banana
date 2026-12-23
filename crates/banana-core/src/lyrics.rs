@@ -69,6 +69,38 @@ pub struct Lyrics {
     pub text: LyricsText,
 }
 
+/// The most characters kept of a line a catalog search matched.
+pub const MAX_SNIPPET_CHARS: usize = 160;
+
+/// The line of a song's lyrics that a catalog search matched. `Debug` prints none of it, so it cannot reach a log.
+#[derive(Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct LyricSnippet(String);
+
+impl LyricSnippet {
+    /// The text on one line and cut to [`MAX_SNIPPET_CHARS`]; None when nothing is left.
+    pub fn new(text: &str) -> Option<Self> {
+        let line: String = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_SNIPPET_CHARS)
+            .collect();
+        (!line.is_empty()).then_some(Self(line))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for LyricSnippet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LyricSnippet")
+    }
+}
+
 /// What a song is called, for looking its lyrics up online. `Debug` prints none of it, so it cannot reach a log.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SongNames {
