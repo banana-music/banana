@@ -87,8 +87,8 @@ export function favoritesState({appleOn, connected, enabled, entry, supported = 
 }
 
 /* What an Apple Music album or playlist header may say. Only values that are really known: the supplied title and
-   subtitle, the loaded songs and the provider. Totals and completion wording wait for a wire that distinguishes
-   exhaustion from host trimming and the UI list cap, so the song count is always marked as what is shown. */
+   subtitle, the loaded songs and the provider. The song count says "shown" when the list is known to hold more than
+   that: a next page is offered, or Apple's total is higher. */
 export function detailMeta(route, entry) {
  const ref = route && route.ref;
  const kind = ref && ref.kind === 'album' ? W.kindAlbum : ref && ref.kind === 'playlist' ? W.kindPlaylist : W.kindCollection;
@@ -103,7 +103,8 @@ export function detailMeta(route, entry) {
  const songs = done ? entry.items.filter(it => it.kind === 'song') : [];
  const n = songs.length;
  const chips = [];
- if (n) chips.push(plural(n, 'song', 'songs') + ' shown');
+ const partial = done && (!!entry.cursor || entry.total > entry.items.length);
+ if (n) chips.push(plural(n, 'song', 'songs') + (partial ? ' shown' : ''));
  if (genre) chips.push(genre);
  return {kind, title, byline, chips, genre, footer: '', partial: done, count: n};
 }

@@ -62,7 +62,7 @@ export function viewLibrary(r) {
   const buttons = sec === 'songs' && appleConnected() ? appleListActionButtons(colOf('librarySongs'), false, L.librarySongs) : '';
   if (buttons) acts = '<div class="acts">' + buttons + '</div>';
  }
- else body = ids.length ? trackTable(ids, {key: 'library', ids, src: {kind: 'library', id: 'library', title: 'Library'}}, {label: 'Library'}) : '<div class="empty"><p>' + esc(empty) + '</p></div>';
+ else body = ids.length ? trackTable(ids, {key: 'library', ids, src: {kind: 'library', id: 'library', title: 'Library'}}, {label: 'Library', counted: true}) : '<div class="empty"><p>' + esc(empty) + '</p></div>';
  return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + acts + '</div>' +
   (apple && sections.length ? sectionTabsHtml(sec, sections) : '') + body;
 }
@@ -97,7 +97,7 @@ export function viewLiked(r) {
  const inLibrary = filter === 'apple' && likedLibraryOn(r);
  if (withApple && !inLibrary) ensureLiked(filter);
  const metaFor = n => plural(n, 'song', 'songs') + (n ? ' · ' + fmtTotal(totalMs(local)) : '');
- const localTable = (label) => trackTable(local, {key: 'liked:pc', ids: local, src: {kind: 'liked', id: 'liked', title: 'Liked songs'}}, {label});
+ const localTable = (label) => trackTable(local, {key: 'liked:pc', ids: local, src: {kind: 'liked', id: 'liked', title: 'Liked songs'}}, {label, counted: filter === 'pc'});
  const localActs = (group) => group
   ? '<button class="linkbtn" data-act="playCtx" data-ctx="liked:pc" data-fk="liked:g:pc:play">Play all</button><button class="linkbtn" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:g:pc:shuffle">Shuffle</button>'
   : '<button class="btn primary" data-act="playCtx" data-ctx="liked:pc" data-fk="liked:top:play">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:top:shuffle">' + icon('shuffle') + 'Shuffle</button>';
@@ -110,7 +110,7 @@ export function viewLiked(r) {
   body = appleLibraryBody(LIBRARY_SONGS);
   acts = appleListActionButtons(colOf('librarySongs'), false, L.librarySongs);
  } else if (filter === 'soundcloud') {
-  body = scLikesBody();
+  body = scLikesBody(true);
   meta = scLikesMeta();
   acts = scLikesActs();
  } else if (filter === 'apple') {

@@ -102,7 +102,7 @@ export const songFilterText = (title, artist, album, owner) => [title, normalize
 export function songListHtml(key, label, rows, owner, opts) {
  if (!rows.length) return trackRowsHtml(rows, owner);
  const info = arrangeListFor(key, rows, {textOf: ({s}) => songFilterText(s.title, s.artistName, s.albumName, owner)});
- return listToolbarHtml(key, label, info) + (info.items.length ? trackRowsHtml(info.items, owner, 1, opts) : listEmptyHtml(key, info.query, label));
+ return listToolbarHtml(key, label, info, false, opts?.counted) + (info.items.length ? trackRowsHtml(info.items, owner, 1, opts) : listEmptyHtml(key, info.query, label));
 }
 
 /* The rows of a list of songs that comes a page at a time (every track of an artist, or every song of a release). */
@@ -183,7 +183,7 @@ export function viewScCollection(rawRef) {
  // The length is of the songs shown, so it is left out when they are not all.
  const partial = totalCount > tracks.length;
  const totalDur = tracks.reduce((sum, s) => sum + (s.durationMs || 0), 0);
- const foot = [col.releaseYear || '', totalCount ? plural(totalCount, 'song', 'songs') + (totalDur && !partial ? ', ' + fmtTotal(totalDur) : '') : ''].filter(Boolean).map(esc).join(' · ');
+ const foot = totalDur && !partial ? esc(fmtTotal(totalDur)) : '';
  const shown = feed
   ? pagedFootHtml({feed, count: tracks.length, have: feedRows.length, total: totalCount, ref, unit: 'songs'})
   : partial && tracks.length ? '<p class="scmsg">Showing ' + tracks.length + ' of ' + totalCount + ' songs.</p>' : '';
@@ -191,6 +191,6 @@ export function viewScCollection(rawRef) {
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  songListHtml(key, col.title, rows, null) + shown +
+  songListHtml(key, col.title, rows, null, {counted: totalCount > 0}) + shown +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }

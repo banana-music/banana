@@ -55,7 +55,7 @@ export function scLikesActs(group = false) {
   ? '<button class="linkbtn"' + attrs(false) + '>Play all</button><button class="linkbtn"' + attrs(true) + '>Shuffle</button>'
   : '<button class="btn primary"' + attrs(false) + '>' + icon('play') + 'Play all</button><button class="btn ghost"' + attrs(true) + '>' + icon('shuffle') + 'Shuffle</button>';
 }
-export function scLikesBody() {
+export function scLikesBody(counted = false) {
  const stand = standIn(skeletonRows(5));
  if (stand) return stand;
  ensureScList('likes');
@@ -65,7 +65,7 @@ export function scLikesBody() {
  const rows = scItems('likes').map(({item, art, at}) => ({s: registerBrowseTrack(item, art), at})).filter(row => row.s);
  const foot = footHtml('likes', rows.length, 'songs');
  if (!rows.length) return foot || '<p class="scmsg">' + esc(T.noLikes) + '</p>';
- return songListHtml(SC_LIKES_KEY, 'SoundCloud liked songs', rows, null, {hearts: false}) + foot;
+ return songListHtml(SC_LIKES_KEY, 'SoundCloud liked songs', rows, null, {hearts: false, counted}) + foot;
 }
 
 /* ---------- Library: playlists and followed artists ---------- */
