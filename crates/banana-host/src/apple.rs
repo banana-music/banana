@@ -145,6 +145,8 @@ pub enum AppleRequest {
         entry: EntryId,
         song: CatalogId,
     },
+    /// Nobody waits for the lyrics any more: a question that is not sent yet stays unsent.
+    CancelLyrics,
     /// The Apple songs of the queue, the playing one first. Replaces the list before it. The answers carry `account`.
     QueueArt {
         account: u32,
@@ -366,6 +368,8 @@ pub(super) struct Apple {
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
     handed: HashSet<EntryId>,
     pub(super) requests: Vec<AppleRequest>,
+    /// The worker was asked for a song's lyrics and has not answered.
+    pub(super) lyrics_asked: bool,
     /// The equalizer curve the Apple engine has.
     equalizer: Steps,
     /// The queue's covers: what the worker and the page were told.
@@ -550,6 +554,7 @@ impl Router {
 
     /// Work for the Apple worker since the last call, in order.
     pub fn take_apple_requests(&mut self) -> Vec<AppleRequest> {
+        self.withdraw_apple_lyrics();
         std::mem::take(&mut self.apple.requests)
     }
 

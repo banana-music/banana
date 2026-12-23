@@ -28,6 +28,11 @@ struct Job {
 }
 
 impl Lyrics {
+    /// Drops the song that is waited for. A read that is not sent yet is not sent.
+    pub(super) fn cancel(&mut self) {
+        self.job = None;
+    }
+
     /// What the old account asked for is answered with nothing, so the host does not wait for it.
     pub(super) fn forget_account(&mut self) {
         self.kept.clear();

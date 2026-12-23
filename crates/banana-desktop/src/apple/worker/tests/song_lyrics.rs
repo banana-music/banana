@@ -117,6 +117,23 @@ fn nothing_is_sent_without_a_sign_in_and_a_sign_out_answers_what_waits() {
 }
 
 #[test]
+fn a_question_taken_back_while_it_waits_is_never_sent() {
+    let mut rig = signed_in_rig(&[]);
+    script(&rig, [Ok(json!({"ttml": TTML}))]);
+    let storefront = rig.worker.storefront.take();
+    rig.send(ask(1, "901"));
+    let mut out = Vec::new();
+    rig.worker.poll(&mut out);
+    assert!(sent(&rig).is_empty(), "it waits for the storefront");
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::CancelLyrics]));
+    rig.worker.storefront = storefront;
+    rig.worker.poll(&mut out);
+    assert!(sent(&rig).is_empty() && answers(&out).is_empty());
+    // The next question goes out as usual.
+    assert!(lyrics(&mut rig, 2, "902").0.is_some());
+}
+
+#[test]
 fn a_newer_song_takes_the_place_of_the_one_before() {
     let mut rig = signed_in_rig(&[]);
     rig.link.0.lock().unwrap().lyrics_silent = true;

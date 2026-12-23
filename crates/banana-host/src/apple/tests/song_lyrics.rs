@@ -162,6 +162,52 @@ fn turning_the_switch_off_forgets_apples_lyrics_and_ends_the_search() {
 }
 
 #[test]
+fn a_question_nobody_waits_for_is_taken_back() {
+    let taken_back = |router: &mut Router| {
+        let requests = router.take_apple_requests();
+        assert!(
+            !requests
+                .iter()
+                .any(|request| matches!(request, AppleRequest::Lyrics { .. }))
+        );
+        requests
+            .iter()
+            .filter(|request| matches!(request, AppleRequest::CancelLyrics))
+            .count()
+    };
+    // The worker may have the question already, or not yet.
+    for handed_over in [true, false] {
+        for skip in [true, false] {
+            let (mut router, first) = playing();
+            router.take_online_lyrics_request().expect("a lookup");
+            router.finish_online_lyrics(first, Ok(None));
+            if handed_over {
+                assert_eq!(asked(&mut router).len(), 1);
+                assert_eq!(taken_back(&mut router), 0, "still waited for");
+            }
+            if skip {
+                command(&mut router, Command::Next);
+            } else {
+                switch(&mut router, SettingKey::OnlineLyrics, false);
+            }
+            assert_eq!(taken_back(&mut router), 1, "{handed_over} {skip}");
+            assert_eq!(taken_back(&mut router), 0, "once");
+        }
+    }
+    // An answer ends the question, so there is nothing to take back.
+    let (mut router, first) = playing();
+    router.take_online_lyrics_request().expect("a lookup");
+    router.finish_online_lyrics(first, Ok(None));
+    assert_eq!(asked(&mut router).len(), 1);
+    router.apple_event(AppleEvent::Lyrics {
+        entry: first,
+        lyrics: None,
+    });
+    switch(&mut router, SettingKey::OnlineLyrics, false);
+    assert_eq!(taken_back(&mut router), 0);
+}
+
+#[test]
 fn apples_lyrics_never_reach_the_discord_card() {
     let (mut router, first) = playing();
     router.enable_discord();

@@ -721,6 +721,7 @@ impl<P: HelperPort> Worker<P> {
                 self.library_write(request, write, out);
             }
             AppleRequest::Lyrics { entry, song } => self.song_lyrics(entry, song),
+            AppleRequest::CancelLyrics => self.lyrics.cancel(),
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();

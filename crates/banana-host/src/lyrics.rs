@@ -203,6 +203,7 @@ impl Router {
                     self.apple
                         .requests
                         .push(AppleRequest::Lyrics { entry, song });
+                    self.apple.lyrics_asked = true;
                     // The page already knows that Banana is looking.
                     self.lookups.set(entry, Stage::AskedApple);
                     return Vec::new();
@@ -244,12 +245,37 @@ impl Router {
         if !matches!(self.lookups.stage(entry), Some(Stage::AskedApple)) {
             return Vec::new();
         }
+        self.apple.lyrics_asked = false;
         let lyrics = lyrics.map(|text| Lyrics {
             source: LyricsSource::AppleMusic,
             text,
         });
         self.lookups.set(entry, Stage::Ready(lyrics));
         self.answer_and_go_on(entry)
+    }
+
+    /// Takes the question at Apple back once its song was skipped or online lyrics were turned off. It can wait there for
+    /// the store's country or for room, and must not go out after that.
+    pub(super) fn withdraw_apple_lyrics(&mut self) {
+        if !self.apple.lyrics_asked {
+            return;
+        }
+        if let Some(around) = self.around() {
+            self.keep_around(&around);
+            if self
+                .lookups
+                .songs
+                .iter()
+                .any(|(_, stage)| matches!(stage, Stage::AskedApple))
+            {
+                return;
+            }
+        }
+        self.apple.lyrics_asked = false;
+        self.apple
+            .requests
+            .retain(|request| !matches!(request, AppleRequest::Lyrics { .. }));
+        self.apple.requests.push(AppleRequest::CancelLyrics);
     }
 
     /// Looks up the current song, and after it the next one. Called on every tick and after every answer.
