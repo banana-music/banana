@@ -109,6 +109,18 @@ fn save_then_load_round_trips() {
 }
 
 #[test]
+fn online_lyrics_are_on_unless_the_file_says_off() {
+    let load = |bytes: &[u8]| {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(bytes).expect("write works");
+        load_prefs(&backend).0
+    };
+    assert!(Preferences::default().online_lyrics);
+    assert!(load(br#"{"schema":1,"volume":33}"#).online_lyrics);
+    assert!(!load(br#"{"schema":1,"onlineLyrics":false}"#).online_lyrics);
+}
+
+#[test]
 fn an_older_file_keeps_its_discord_switch_and_gets_the_cards_defaults() {
     let load = |bytes: &[u8]| {
         let mut backend = MemoryPrefsBackend::default();
