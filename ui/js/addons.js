@@ -78,6 +78,10 @@ const ACCOUNT_PROBLEM_TEXT = {
  signOutFailed: 'Sign-out did not work. Try again.',
  sessionRestoreFailed: 'The saved SoundCloud sign-in could not be restored.'
 };
+// A service that needs Premium does not say why it turned an account away, so the row names the likely reason.
+const accountProblemText = account => account.problem === 'signInFailed' && account.needsPremium
+ ? 'Sign-in did not work. Check that your account has Premium, then try again.'
+ : ACCOUNT_PROBLEM_TEXT[account.problem];
 
 // `canCheck` is true only when the host is a debug build, which has the manual update button.
 export const ADDONS = {list: [], canCheck: false};
@@ -627,11 +631,11 @@ function rowModel(addon, label) {
  } else if (account.state === 'signedIn') {
   model.status = account.display ? 'Connected as ' + account.display : 'Connected';
   // A Disconnect that did not work leaves the account connected; the row says so and keeps Disconnect to try again.
-  if (account.problem) model.lines.push('<div class="ld">' + esc(ACCOUNT_PROBLEM_TEXT[account.problem]) + '</div>');
+  if (account.problem) model.lines.push('<div class="ld">' + esc(accountProblemText(account)) + '</div>');
   accountMain = canAct ? rowBtn('addonSignOut', 'Disconnect', id) : '';
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
  } else {
-  model.status = account.problem ? ACCOUNT_PROBLEM_TEXT[account.problem] : 'Not connected';
+  model.status = account.problem ? accountProblemText(account) : 'Not connected';
   accountMain = rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct});
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
   if (canAct && canForgetSession(addon)) {

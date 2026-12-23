@@ -278,6 +278,9 @@ test('a sign-in that did not work says so and keeps Connect', () => {
  const row = rowOf(show([spotify({account: {state: 'signedOut', problem: 'signInFailed'}})]), SP);
  assert.equal(statusOf(row), 'Sign-in did not work. Try again.');
  assert.equal(buttons(row)[0][1], 'Connect');
+ // Spotify turns away an account without Premium, so trying again with the same one would not help.
+ const premium = rowOf(show([spotify({account: {state: 'signedOut', needs: 'premium', problem: 'signInFailed'}})]), SP);
+ assert.equal(statusOf(premium), 'Sign-in did not work. Check that your account has Premium, then try again.');
 });
 
 test('an update shows Update as the main button, and Connect moves to the More menu', () => {
