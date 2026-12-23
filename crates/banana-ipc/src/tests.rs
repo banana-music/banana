@@ -2328,6 +2328,12 @@ fn apple_outbound_messages_have_exact_json() {
             kind: ResourceKind::Artist,
             id: "d9".to_owned(),
         }),
+        appears_on: Some(ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace: ResourceNamespace::Catalog,
+            kind: ResourceKind::Artist,
+            id: "d11".to_owned(),
+        }),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -2356,7 +2362,8 @@ fn apple_outbound_messages_have_exact_json() {
             "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
             "similar": [{"id": "77", "name": "Other"}],
             "years": [{"id": "301", "year": 2018}],
-            "singles": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d9"}}})
+            "singles": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d9"},
+            "appearsOn": {"provider": "appleMusic", "namespace": "catalog", "kind": "artist", "id": "d11"}}})
     );
     for (kind, wire) in [
         (ArtistArtKind::Artist, "artist"),
