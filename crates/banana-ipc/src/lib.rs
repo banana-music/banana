@@ -123,6 +123,9 @@ pub enum OpName {
     AddonAccount,
     OpenAddonSignIn,
     CheckAddonUpdates,
+    CheckForUpdate,
+    DismissUpdate,
+    OpenReleasePage,
     // Player
     PlayerReport,
     Authorized,
@@ -376,6 +379,12 @@ pub enum Inbound {
     },
     /// Debug builds only: look for newer releases of the installed official add-ons now.
     CheckAddonUpdates,
+    /// Ask now whether a newer Banana is released.
+    CheckForUpdate,
+    /// Put the notice about the newer version away for good.
+    DismissUpdate,
+    /// Open the release page of the newer version. The page sends no address: the host builds it.
+    OpenReleasePage,
 }
 
 impl fmt::Debug for Inbound {
@@ -546,6 +555,9 @@ impl fmt::Debug for Inbound {
                 f.debug_struct("OpenAddonSignIn").field("id", id).finish()
             }
             Self::CheckAddonUpdates => f.write_str("CheckAddonUpdates"),
+            Self::CheckForUpdate => f.write_str("CheckForUpdate"),
+            Self::DismissUpdate => f.write_str("DismissUpdate"),
+            Self::OpenReleasePage => f.write_str("OpenReleasePage"),
         }
     }
 }
@@ -623,6 +635,19 @@ pub enum AuthFailure {
     NetworkError,
     OriginMismatch,
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateState {
+    /// Not asked in this run.
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Available,
+    NoRelease,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -751,6 +776,15 @@ pub enum Outbound {
     SearchResults {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+    },
+    /// What is known about a newer Banana. Sent after `requestSettings` and whenever it changes, and only by a host that
+    /// can ask.
+    UpdateStatus {
+        state: UpdateState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        /// The listener already put the notice for `version` away.
+        dismissed: bool,
     },
     /// Local songs whose lyrics hold what `lyricsSearch` asked for. `done` is false while lyrics are still being read;
     /// another answer then follows.
@@ -2079,6 +2113,9 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AddonAccount
                 | OpenAddonSignIn
                 | CheckAddonUpdates
+                | CheckForUpdate
+                | DismissUpdate
+                | OpenReleasePage
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -2567,6 +2604,18 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::CheckAddonUpdates
+        }
+        CheckForUpdate | DismissUpdate | OpenReleasePage => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            match op {
+                CheckForUpdate => Inbound::CheckForUpdate,
+                DismissUpdate => Inbound::DismissUpdate,
+                _ => Inbound::OpenReleasePage,
+            }
         }
         AppleSignOut | AppleRetry => {
             match payload {

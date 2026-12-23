@@ -1,4 +1,5 @@
 import {LIMITS, cleanLibrary} from './logic/clean.js';
+import {onUpdateStatus, renderUpdateNotice} from './updates.js';
 import {cleanSettings} from './logic/settingsModel.js';
 import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
@@ -175,6 +176,7 @@ export function onSettings(p) {
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
+ renderUpdateNotice();
  // A switch between the demo and local music, or a scan that changed the library, means a new one: ask for it. A host
  // that sends no libraryRev is asked after every scan.
  if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
@@ -215,6 +217,7 @@ export function onBridge(m) {
    case 'audioLevels': onAudioLevels(m.payload); break;
    case 'lyrics': onLyrics(m.payload); break;
    case 'addons': onAddons(m.payload); radioAddonsChanged(); break;
+   case 'updateStatus': onUpdateStatus(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
