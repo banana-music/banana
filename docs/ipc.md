@@ -85,6 +85,8 @@ A `snapshot` carries `crossfade_ms` while the current local song fades in over t
 
 ## Lyrics
 
+`lyricsSearch {query}` asks for local songs whose lyrics hold the query's words in a row, the last one possibly half typed. The answer is `lyricsMatches {queryId, songs, done}`: at most 30 `{id, line}`, where `line` is the line of the lyrics that matched. Lyrics are first read when this message first arrives, so `done` is false and more answers follow until every song has been read.
+
 `requestLyrics {entry}` asks for the lyrics of the queue entry that is playing. A request for any other entry is dropped. The answer is `lyrics {entry, lyrics, online?}`, where `lyrics` is null when Banana has none. Otherwise it names its source (`file`, `tags` or `lrclib`) and holds either `synced`, a list of `{atMs, text, words?}`, or `plain`, a list of lines. `words` is there only when the time of each word is known: `{from, atMs, endMs?}` in order, where `from` is the word's place in `text` in UTF-16 units.
 
 For a local song the app reads the lyrics on a thread of their own, from the file's tags or a `.lrc` file beside it. Synced lyrics win over plain ones. Banana never writes to either file. The limits (file size, line count and line length) are constants in `crates/banana-core/src/lyrics.rs`.

@@ -66,6 +66,7 @@ pub(super) fn write_message(
         | Outbound::Notice(_)
         | Outbound::Prompt(_)
         | Outbound::SearchResults { .. }
+        | Outbound::LyricsMatches { .. }
         | Outbound::Library(_)
         | Outbound::LibraryBegin { .. }
         | Outbound::LibraryPage { .. }
