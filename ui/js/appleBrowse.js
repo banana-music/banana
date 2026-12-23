@@ -1,6 +1,7 @@
 // Browse entry point for the host, views and event handlers. Keep the public names here so callers can use one module.
 
 import {A} from './host.js';
+import {playStation} from './appleStation.js';
 import {isSavedAppleId} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {closeMenu} from './ui/menu.js';
@@ -112,6 +113,8 @@ export function browseAct(act, el) {
    const it = x.item;
    if (it.kind === 'song') {
     if (it.availability === 'playable') A.playSong(it.sid);
+   } else if (it.kind === 'card' && it.ref.kind === 'station') {
+    playStation(it);
    } else if (it.kind === 'card' && (it.ref.kind === 'album' || it.ref.kind === 'playlist')) {
     actCollection(it.ref, it.title, {}, cardOrigin(x.entry, it));
    }

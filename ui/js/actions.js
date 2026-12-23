@@ -14,6 +14,7 @@ import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
+import {blockMenuItems, runBlockPick} from './dontRecommend.js';
 import {isFavoriteOnly, isHearted, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {appleRowRemovable, appleWritable, openApplePlaylistMenu, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
@@ -84,6 +85,7 @@ export function songMenuItems(id, opts = {}) {
   if (s.artistId || (apple && appleCredits(s).length > 0) || spotifyCredits(s).length > 0) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
   if (nav.length) items.push('-', ...nav);
  }
+ addBlock(items, blockMenuItems(id, icon));
  const edit = opts.playlistEdit;
  if (edit) {
   const editItems = [];
@@ -113,6 +115,7 @@ export function songMenuItems(id, opts = {}) {
 export function runSongPick(id, pick, opts = {}) {
  const s = song(id);
  if (!s) return false;
+ if (runBlockPick(id, pick)) return true;
  if (pick === 'radio') { if (opts.playable === false) return false; return startRadio(id); }
  if (s.sc && (pick === 'play' || pick === 'next' || pick === 'queue')) {
   const link = scLink(s.sc.link);

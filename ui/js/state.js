@@ -2,6 +2,7 @@ import {DEMO} from './demo.js';
 import {namesArtist} from './logic/artistCredits.js';
 import {APPLE_ID, LOCAL_ID, identKey, scLink} from './logic/clean.js';
 import {accountId, keepKeys, listenerSaver, madeUpId} from './logic/listenerData.js';
+import {readBlocks} from './logic/blocks.js';
 import {cleanListSort, persistentListSort} from './logic/listTools.js';
 import {cleanPlaylistFolders} from './logic/playlistEditing.js';
 import {cleanPlaylistGenres} from './logic/playlistGenres.js';
@@ -239,7 +240,7 @@ export const DEFAULT_SETTINGS = {
  preferEmbedded: true, folders: [],
  theme: 'dark', themePack: '', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
- syncPlaylists: 'launch', playFrom: 'apple'
+ syncPlaylists: 'launch', playFrom: 'apple', blockFor: '1w'
 };
 // Where a song found on several services plays from (Settings, Accounts). The same ids as the search sources.
 export const PLAY_FROM = ['apple', 'spotify', 'soundcloud', 'local'];
@@ -263,6 +264,7 @@ export const store = (() => {
   appleLikes: readAppleLikes(s.appleLikes),
   scLikes: readScLikes(s.scLikes),
   follows: new Set(Array.isArray(s.follows) ? s.follows : []),
+  blocked: readBlocks(s.blocked),
   recent: Array.isArray(s.recent) ? ids(s.recent) : seed.recent.slice(),
   plays: s.plays && typeof s.plays === 'object' ? s.plays : {...seed.plays},
   songPlays: s.songPlays && typeof s.songPlays === 'object' ? counts(s.songPlays) : {},
@@ -299,7 +301,7 @@ export function connectListenerSaver(send, tell) {
 export function listenerDocument(keep) {
  return {
   settings: store.settings, library: [...store.library].filter(keep), likes: [...store.likes].filter(keep),
-  appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows],
+  appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows], blocked: store.blocked,
   recent: store.recent.filter(keep).slice(0, 50), plays: store.plays, songPlays: keepKeys(store.songPlays, keep),
   plPlayed: keepKeys(store.plPlayed, keep),
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),

@@ -17,6 +17,7 @@ import {creditSegments} from '../logic/artistCredits.js';
 import {appleCredits, appleLink, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listCountText, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 import {appleGenreRowHtml, appleGenreSkeletonHtml} from './genreTiles.js';
+import {personCover} from './appleArtist.js';
 import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
@@ -94,6 +95,10 @@ export function appleCard(it, entry, fk, pick = null) {
  if (it.kind === 'song') {
   return '<div class="card acard' + cls + '"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + art() + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + words() + '</div>';
  }
+ // A station has no page and no list of songs: the card has one action, Play.
+ if (it.ref.kind === 'station') {
+  return '<div class="card acard' + cls + '"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + art() + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + words('', '') + '</div>';
+ }
  // A tall card's words let the pointer through to the card, so a mix's full text is the card's own hover text there.
  const tip = pick && it.mixLine ? ' title="' + esc(it.mixLine) + '"' : '';
  return '<div class="card acard' + cls + '"><button class="open"' + tip + ' data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + art() + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + words('', it.mixLine ? mixLineHtml(it.mixLine) : undefined) + '</div>';
@@ -154,11 +159,24 @@ const shelfId = n => 'ash' + n;
    whenever there is more than that first row. */
 export const HOME_SHELF_ITEMS = 20;
 /* Recommendation groups shown below Top picks, Recently played, Most played and Heavy rotation. */
-export const HOME_MORE_SHELVES = 8;
-function shelfHtml(n, key, title, items, entry, see, line) {
+export const HOME_MORE_SHELVES = 12;
+/* The heading of a shelf whose title names an artist, as one button that opens the artist: the round picture, the name, and the
+   rest of Apple's title ("More from") in a smaller line above it. The title comes in the account's language, so the name is
+   looked for in it; a title without the name is Apple talking about something else and stays plain. */
+function artistHead(title, artist, key) {
+ // Lower case can make a few letters longer, and then a place in it is not one in the title.
+ const low = title.toLowerCase(), exact = title.indexOf(artist.title);
+ const at = exact < 0 && low.length === title.length ? low.indexOf(artist.title.toLowerCase()) : exact;
+ if (at < 0) return esc(title);
+ const name = title.slice(at, at + artist.title.length), rest = (title.slice(0, at).trim() + ' ' + title.slice(at + name.length).trim()).trim();
+ return '<button class="artisthead" data-act="go" data-route="appleArtist" data-id="' + esc(artist.catalogId) + '" data-fk="who:' + esc(key) + '" data-hv>' +
+  '<span class="face">' + artHtml({cover: personCover(artist.catalogId), art: artist.art, token: artist.artToken}) + '</span>' +
+  '<span class="words">' + (rest ? '<span class="by">' + esc(rest) + '</span> ' : '') + '<span class="who"><span class="ellipsis">' + esc(name) + '</span>' + icon('right', 2) + '</span></span></button>';
+}
+function shelfHtml(n, key, title, items, entry, see, line, artist) {
  const pick = key === 'tp' ? {line} : null, cols = pick ? pickCols() : shelfCols;
  const id = shelfId(n), preview = items.slice(0, HOME_SHELF_ITEMS);
- let head = '<h3 id="' + id + '">' + esc(title) + '</h3>';
+ let head = '<h3 id="' + id + '">' + (artist ? artistHead(title, artist, key) : esc(title)) + '</h3>';
  let end = '';
  if (see) {
   const x = reg({see});
@@ -214,7 +232,8 @@ export function homeShelves() {
  const rec = colOf('recommendations'), recent = colOf('recent');
  const out = [], shown = new Set();
  const groups = rec && rec.state === 'done' ? rec.items.filter(usable) : [];
- const top = groups.find(g => !isHistory(g));
+ // The tall cards at the top are for playlists and albums, not for stations.
+ const top = groups.find(g => !isHistory(g) && !g.items.every(it => it.kind === 'card' && it.ref.kind === 'station'));
  const heavy = groups.find(g => g !== top && isHeavyRotation(g));
  const mark = items => {
   for (const it of items.slice(0, HOME_SHELF_ITEMS)) for (const k of previewKeys(it)) shown.add(k);
@@ -224,7 +243,7 @@ export function homeShelves() {
   const more = g.items.filter(supported).length > Math.min(items.length, key === 'tp' ? pickCols() : shelfCols);
   const owner = {key: rec.key, view: rec.view, detail: null, kind: 'shelf', shelfTitle: g.title, ref: g.ref};
   const see = more && viewOn('recommendations') ? {view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref), owner} : null;
-  out.push({key, title, items, entry: rec, see, ...(key === 'tp' ? {line: pickLine(g.title)} : {})});
+  out.push({key, title, items, entry: rec, see, ...(key === 'tp' ? {line: pickLine(g.title)} : g.artist ? {artist: g.artist} : {})});
   mark(items);
   return true;
  }
@@ -312,7 +331,7 @@ export function appleHomeHtml() {
  slot('recommendations', 'tp', W.topPicks);
  slot('recent', 'rp', W.recent);
  slot('charts', 'charts', W.mostPlayed);
- for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp' && s.key !== 'charts') body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see);
+ for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp' && s.key !== 'charts') body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see, undefined, s.artist);
  const genreBrowse = appleGenreBrowseHtml('h3', 'home');
  body += genreBrowse;
  if (loading.length) announceLoading('home');

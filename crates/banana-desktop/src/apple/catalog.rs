@@ -27,10 +27,10 @@
 //! [`CatalogError::Stopped`] and drops the link.
 
 use banana_api::apple_json::{
-    self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryAlbumsPage,
-    LibraryArtistsPage, LibraryPlaylistDetails, LibraryPlaylistsPage, LibrarySongsPage,
-    PlaylistEntry, PlaylistOrderPage, RecommendationsPage, SearchPage, SongList, TrackPage,
-    is_catalog_song_id, is_storefront_code,
+    self, AppleArtist, AppleJsonError, AppleSimilarArtist, BrowsePage, GenresPage,
+    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistDetails, LibraryPlaylistsPage,
+    LibrarySongsPage, PlaylistEntry, PlaylistOrderPage, RecommendationsPage, SearchPage, SongList,
+    TrackPage, is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::machine::Status;
 use banana_apple::protocol::{
@@ -453,6 +453,40 @@ impl Catalog {
                     .and_then(banana_core::ttml::parse))
             },
         )
+    }
+
+    /// The next songs of a station. Apple counts them as handed out, so this is only asked for songs that will be queued, and
+    /// never a second time after a failure.
+    pub fn station_tracks(&self, station: &SourceId) -> Result<Pending<SongList>, CatalogError> {
+        self.submit_command(
+            Command::StationTracks {
+                id: station.as_str().to_owned(),
+            },
+            apple_json::parse_songs,
+        )
+    }
+
+    /// The name and picture of several artists (`GET /v1/catalog/<storefront>/artists?ids=...`). An id that is no artist of
+    /// the storefront is missing from the answer.
+    pub fn artists(
+        &self,
+        storefront: &StorefrontId,
+        ids: &[CatalogId],
+    ) -> Result<Pending<Vec<AppleSimilarArtist>>, CatalogError> {
+        if ids.is_empty()
+            || ids.len() > MAX_LOOKUP_IDS
+            || !ids.iter().all(|id| is_catalog_song_id(id.as_str()))
+        {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let joined = ids
+            .iter()
+            .map(CatalogId::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        let path = catalog_path(storefront, "artists")?;
+        let params = BTreeMap::from([("ids".to_owned(), ParamValue::Text(joined))]);
+        self.submit(path, params, apple_json::parse_artists)
     }
 
     /// Adds one song to the listener's Apple Music favorites (`POST /v1/me/favorites`). Only ever for a click on a heart.

@@ -15,8 +15,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', station: 'appleStation', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', station: 'appleStation', stationFailed: 'appleStationFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -197,7 +197,13 @@ export function cleanArtistFailed(p) {
                                                  the host already named; both are checked again by the host
      appleMix {request, tracks}                  the answer: request is the id of the appleMix message, tracks are plain
                                                  catalog track metadata, seed song first, at most 25
-     appleMixFailed {request, code}              code is one of MIX_FAILURES; an unknown code ends the request as unavailable */
+     appleMixFailed {request, code}              code is one of MIX_FAILURES; an unknown code ends the request as unavailable
+
+   The next songs of a station (added to the contract). The answers have the shape of a mix, so cleanMix and cleanMixFailed
+   read them too:
+     appleStation {station}                      the reference of a station card; the host takes only one it gave the page
+     appleStation {request, tracks}              request is the id of that message, tracks the songs in Apple's order, at most 10
+     appleStationFailed {request, code}          code is one of MIX_FAILURES */
 export const MIX_FAILURES = ['appleUnavailable', 'appleBusy', 'notFound', 'notListed', 'empty'];
 export function cleanMix(p) {
  if (!record(p) || !u32(p.request) || !Array.isArray(p.tracks)) return null;
@@ -266,9 +272,9 @@ const ARTIST_SHELF_VIEWS = ['artistSingles', 'artistAppearsOn'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
 export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
 export const REF_NAMESPACES = ['catalog', 'library'];
-export const REF_KINDS = ['album', 'playlist', 'artist', 'shelf', 'genre'];
+export const REF_KINDS = ['album', 'playlist', 'artist', 'shelf', 'genre', 'station'];
 export const MAX_BROWSE_ROWS = 25;
-export const MAX_SHELF_ITEMS = 10;
+export const MAX_SHELF_ITEMS = 12;
 export const MAX_HANDLE_BYTES = 64;
 export const MAX_CARD_TEXT = 512;
 export const MAX_ROW_TEXT = 256;
@@ -391,7 +397,11 @@ function cleanShelf(s, search = false) {
   }
   if (x) items.push(x);
  }
- return {kind: 'shelf', ref, title: clip(s.title, MAX_CARD_TEXT).trim(), items};
+ const shelf = {kind: 'shelf', ref, title: clip(s.title, MAX_CARD_TEXT).trim(), items};
+ // The artist the title names, once Apple's answer confirmed it. The page opens it by Apple's own id.
+ const artist = search || !record(s.artist) ? null : cleanCard(s.artist);
+ if (artist && artist.ref.kind === 'artist' && artist.ref.namespace === 'catalog' && isAppleId(s.artist.catalogId)) shelf.artist = {...artist, catalogId: s.artist.catalogId};
+ return shelf;
 }
 export function cleanBrowseItems(list) {
  const out = [];

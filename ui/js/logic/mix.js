@@ -46,10 +46,11 @@ const shuffleInPlace = (list, rng) => {
 
 /* Returns song ids with the seed first (unless includeSeed is false), at most max tracks, each artist capped at perArtist.
    Songs is a Map or array of songs; albums is a Map/array/object keyed by id or albumOf(id); artists likewise holds {name}; likes is a Set/array;
-   plays is the real per-song count object; recent is the newest-first recent-play list. */
+   blocked(song) keeps a song out; plays is the real per-song count object; recent is the newest-first recent-play list. */
 export function localMix(seedId, opts = {}) {
  const songs = toMap(opts.songs);
  const seed = songs.get(seedId);
+ const blocked = typeof opts.blocked === 'function' ? opts.blocked : () => false;
  if (!seed || seed.sc || seed.apple || seed.identity?.addon || seed.unplayable) return [];
  const artistKey = artistKeyIn(toMap(opts.artists));
  const albumMap = typeof opts.albumOf === 'function' ? null : toMap(opts.albums);
@@ -67,7 +68,7 @@ export function localMix(seedId, opts = {}) {
  const seedGenre = genreOf(seed) || norm(seed.genre);
  const groups = new Map();
  for (const s of songs.values()) {
-  if (!s || typeof s.id !== 'string' || s.id === seed.id || s.sc || s.apple || s.identity?.addon || s.unplayable) continue;
+  if (!s || typeof s.id !== 'string' || s.id === seed.id || s.sc || s.apple || s.identity?.addon || s.unplayable || blocked(s)) continue;
   const sameArtist = !!(seed.artistId && s.artistId && artistKey(s) === artistKey(seed));
   const candidateGenre = genreOf(s) || norm(s.genre);
   const sameGenre = !!(seedGenre && candidateGenre === seedGenre);

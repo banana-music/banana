@@ -104,6 +104,7 @@ fn browse_page_is_bounded_before_it_reaches_the_page() {
     items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
         reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d2"),
         title: "Shelf".into(),
+        artist: None,
         items: (0..20)
             .map(|n| {
                 browse_song_row(
@@ -187,6 +188,7 @@ fn a_trimmed_browse_page_clears_its_cursor_so_load_more_cannot_skip_rows_or_loop
                 &format!("d{shelf}"),
             ),
             title: quotes.clone(),
+            artist: None,
             items: cards,
         }));
     }
@@ -307,6 +309,7 @@ fn nested_recommendation_shelves_with_quote_heavy_text_stay_inside_one_encoded_f
                 &format!("d{shelf}"),
             ),
             title: quotes.clone(),
+            artist: None,
             items: nested,
         }));
     }

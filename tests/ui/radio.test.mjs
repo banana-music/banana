@@ -628,3 +628,104 @@ test('local radio skips unplayable songs and a seed that cannot play', () => {
  assert.deepEqual(localMix('opus', { songs, albums, rng: () => 0.5 }), []);
  assert.deepEqual(localMix('seed', { songs, albums, includeSeed: false, rng: () => 0.5 }), ['good']);
 });
+// ---------- Don't recommend ----------
+
+const { isBlocked, blockEntry, readBlocks, addBlockEntry } = await import('../../ui/js/logic/blocks.js');
+const { blockList, untilWords, unblock } = await import('../../ui/js/dontRecommend.js');
+const { queueMenuItems, queueMenuTarget, runQueuePick } = await import('../../ui/js/rowMenus.js');
+const DAY = 86400000;
+const unblockAll = () => { store.blocked = []; store.settings.blockFor = '1w'; };
+
+test('a blocked song or artist is known by its ids and names until its time is over', () => {
+ const song1 = { id: 'x1', apple: true, identity: { catalog: '111' }, title: 'One', artistName: 'Ana', appleArtists: [{ id: 'art9', name: 'Ana' }] };
+ const entry = blockEntry('song', song1, {}, '1w', 1000);
+ assert.equal(entry.until, 1000 + 7 * DAY);
+ const same = { id: 'l.0000000000000001', title: ' one ', artistName: 'ANA' };
+ assert.equal(isBlocked([entry], same, {}, 2000), true, 'the same song from another source');
+ assert.equal(isBlocked([entry], { ...same, title: 'Two' }, {}, 2000), false);
+ assert.equal(isBlocked([entry], same, {}, 1000 + 7 * DAY), false, 'over after a week');
+
+ const artist = blockEntry('artist', song1, {}, 'forever', 1000);
+ assert.equal(artist.until, 0);
+ for (const s of [
+  { title: 'Other', artistName: 'Ana' },
+  { title: 'Other', artistName: 'Ben feat. Ana' },
+  { title: 'Other', artistName: 'Ben (ft. Cy & Ana)' },
+  { title: 'Other', artistName: 'Renamed', appleArtists: [{ id: 'art9', name: 'Renamed' }] }
+ ]) assert.equal(isBlocked([artist], s, {}, 1e15), true, s.artistName);
+ assert.equal(isBlocked([artist], { title: 'Other', artistName: 'Anabel' }, {}, 2000), false);
+ assert.equal(isBlocked([artist], { title: 'Other', performer: 'Dee', artistName: 'Dee' }, { albumArtist: 'Various Artists' }, 2000), false);
+
+ assert.deepEqual(readBlocks(JSON.parse(JSON.stringify([entry, artist, { kind: 'x' }, null, { ...entry, keys: [] }]))), [entry, artist]);
+ assert.deepEqual(addBlockEntry([entry, artist], { ...artist, until: 5 }, 1000 + 8 * DAY).map(e => e.id), [artist.id], 'entries that ran out go');
+});
+
+test('local radio and local autoplay leave blocked songs and artists out, and the seed the listener asked for stays', () => {
+ reset(); unblockAll();
+ assert.equal(runSongPick('d101', 'radio'), true);
+ const all = eachSong(env.take()).map(([, p]) => p.track.identity.catalog);
+ const other = all[1];
+ assert.equal(runSongPick(other, 'blockSong'), true);
+ assert.match(toastEl.innerHTML, /won&#39;t pick|won't pick/);
+ env.take();
+ runSongPick('d101', 'radio');
+ const after = eachSong(env.take()).map(([, p]) => p.track.identity.catalog);
+ assert.equal(after[0], 'd101');
+ assert.equal(after.includes(other), false);
+ assert.ok(songMenuItems(other).some(x => x.label === 'Recommend this song again'));
+
+ runSongPick('d101', 'blockArtist');
+ env.take();
+ runSongPick('d101', 'radio');
+ const seedArtist = song('d101').artistId;
+ const rest = eachSong(env.take()).map(([, p]) => p.track.identity.catalog);
+ assert.equal(rest[0], 'd101', 'what the listener starts always plays');
+ assert.equal(rest.slice(1).some(id => song(id).artistId === seedArtist), false);
+ unblockAll();
+});
+
+test('the Apple mix leaves a blocked artist out, and Settings lists the choice with Undo', () => {
+ reset(); unblockAll();
+ connected();
+ loadLibrary({ ...DEMO, local: true });
+ const seed = appleSong('9001', 'Seed');
+ const unwanted = appleSong('9300', 'Unwanted');
+ song(unwanted).artistName = 'Nope';
+ song(unwanted).appleArtists = [{ id: 'art2', name: 'Nope' }];
+ store.settings.blockFor = 'forever';
+ assert.equal(runSongPick(unwanted, 'blockArtist'), true);
+ setAppleMix(() => 71);
+ env.take();
+ runSongPick(seed, 'radio');
+ env.take();
+ const track = (catalog, title, artist) => ({ identity: { catalog }, title, artist, album: 'Album', durationMs: 1000, libraryId: null });
+ onBridge({ op: 'appleMix', payload: { request: 71, tracks: [track('9001', 'Seed', 'The Band'), track('9301', 'Also unwanted', 'Nope'), track('9302', 'Wanted', 'The Band')] } });
+ assert.deepEqual(eachSong(env.take()).map(([, p]) => p.track.identity.catalog), ['9001', '9302']);
+
+ const html = settings.sectionHtml('playback');
+ assert.match(html, /data-set="blockFor"/);
+ assert.match(html, /Nope<\/div><div class="ld">Artist .* until you undo it/);
+ assert.equal(blockList().length, 1);
+ assert.equal(unblock(blockList()[0].id), true);
+ assert.equal(blockList().length, 0);
+ assert.equal(untilWords({ until: Date.UTC(2027, 0, 5, 12) }, new Date(Date.UTC(2026, 11, 29, 12))), 'until Jan 5, 2027');
+ unblockAll();
+});
+
+test('blocking a waiting Autoplay pick from Up next takes it out and leaves the listener\'s own rows', () => {
+ reset(); unblockAll();
+ loadLibrary({ ...DEMO, local: true });
+ const lane = [localEntry(2, 2), localEntry(3, 3)];
+ snapshot({ current: localEntry(1, 1), picks: [], lane: [], tail: lane });
+ RADIO.marks.add(2);
+ env.take();
+ const row = S.up.find(e => e.key === 2);
+ // What a right-click on the row hands to the menu, which names the song differently from the queue's own entry.
+ const el = { dataset: { key: '2', song: row.song }, closest: sel => sel === '.uprow' ? el : null, querySelector: () => el };
+ const target = queueMenuTarget(el);
+ assert.ok(queueMenuItems(target).some(x => x.id === 'blockArtist'));
+ assert.equal(runQueuePick(target, 'blockArtist'), true);
+ const sent = env.take().filter(([op]) => op === 'remove' || op === 'removeMany');
+ assert.deepEqual(sent, [['remove', { entry: 2 }]]);
+ unblockAll();
+});

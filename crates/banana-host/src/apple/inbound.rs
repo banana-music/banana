@@ -181,6 +181,24 @@ impl Router {
                 });
                 Vec::new()
             }
+            Inbound::AppleStation { station } => {
+                // The worker knows which references are stations, and answers for one it did not hand out.
+                if !matches!(self.apple.state, Some((AppleState::Connected, _))) {
+                    return Some(vec![Outbound::AppleStationFailed {
+                        request: id,
+                        code: AppleMixFailure::AppleUnavailable,
+                    }]);
+                }
+                self.apple.station_requests.push_back(id);
+                while self.apple.station_requests.len() > APPLE_STATION_REQUESTS {
+                    self.apple.station_requests.pop_front();
+                }
+                self.apple.requests.push(AppleRequest::Station {
+                    request: id,
+                    station: station.clone(),
+                });
+                Vec::new()
+            }
             Inbound::AppleFavorite { song } => {
                 if let Some(result) = self.write_refused([song.as_str()]) {
                     return Some(vec![Outbound::AppleFavorite {

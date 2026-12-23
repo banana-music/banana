@@ -6,4 +6,5 @@ import './appleHome/account.mjs';
 import './appleHome/layout.mjs';
 import './appleHome/covers.mjs';
 import './appleHome/discovery.mjs';
+import './appleHome/stations.mjs';
 import './appleHome/teardown.mjs';

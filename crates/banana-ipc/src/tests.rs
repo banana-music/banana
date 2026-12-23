@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -789,6 +789,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtistPlay,
         OpName::AppleArtistMotion,
         OpName::AppleMix,
+        OpName::AppleStation,
         OpName::AppleFavorite,
         OpName::AppleLibraryWrite,
         OpName::AppleBrowse,
@@ -1891,6 +1892,30 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             IpcError::NotAllowed
         );
     }
+    let station = |provider: &str, namespace: &str, kind: &str, id: &str| json!({"station": {"provider": provider, "namespace": namespace, "kind": kind, "id": id}});
+    let good = station("appleMusic", "catalog", "station", "d12");
+    assert!(matches!(
+        decode(&request("ui", "appleStation", good.clone()), Sender::Ui),
+        Ok((7, Inbound::AppleStation { station })) if station.id == "d12"
+    ));
+    assert_eq!(
+        decode(&request("player", "appleStation", good), Sender::Player).unwrap_err(),
+        IpcError::NotAllowed
+    );
+    for bad in [
+        json!({}),
+        station("onThisPc", "catalog", "station", "d12"),
+        station("appleMusic", "library", "station", "d12"),
+        station("appleMusic", "catalog", "playlist", "d12"),
+        // A handle, never Apple's own id.
+        station("appleMusic", "catalog", "station", "ra.978194965"),
+        station("appleMusic", "catalog", "station", ""),
+    ] {
+        assert!(
+            decode(&request("ui", "appleStation", bad.clone()), Sender::Ui).is_err(),
+            "{bad}"
+        );
+    }
     assert!(matches!(
         decode(&request("ui", "appleFavorite", json!({"song": "9001"})), Sender::Ui),
         Ok((7, Inbound::AppleFavorite { song })) if song.as_str() == "9001"
@@ -2250,6 +2275,22 @@ fn apple_outbound_messages_have_exact_json() {
             json!({"op": "appleMixFailed", "payload": {"request": 4, "code": wire}})
         );
     }
+    assert_eq!(
+        serde_json::to_value(Outbound::AppleStation {
+            request: 5,
+            tracks: Vec::new(),
+        })
+        .unwrap(),
+        json!({"op": "appleStation", "payload": {"request": 5, "tracks": []}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::AppleStationFailed {
+            request: 5,
+            code: AppleMixFailure::Empty,
+        })
+        .unwrap(),
+        json!({"op": "appleStationFailed", "payload": {"request": 5, "code": "empty"}})
+    );
     for (result, wire) in [
         (AppleFavoriteResult::Added, "added"),
         (AppleFavoriteResult::Removed, "removed"),
@@ -2737,6 +2778,7 @@ fn search_contract_fixture_matches_the_wire_types() {
         AppleBrowseItem::Shelf(AppleBrowseShelf {
             reference: reference(ResourceKind::Shelf, handle),
             title: title.into(),
+            artist: None,
             items,
         })
     };

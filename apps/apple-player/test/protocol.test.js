@@ -20,6 +20,7 @@ test('every START-HERE command parses with a valid payload', () => {
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
     songLyrics: { storefront: 'br', id: '1440857781' },
+    stationTracks: { id: 'ra.q-MD4-a_1' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
     favoriteRemove: { type: 'songs', id: '1440857781' },
     playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
@@ -144,6 +145,14 @@ test('a new playlist order is a whole, bounded list', () => {
     { id: '..' }, { id: 'p.a/tracks' }, { entries: [] }, { entries: ['i.1'] }, { entries: 'i.1' }, { entries: ['i.1', '../x'] }, { entries: ['i.1', 7] },
     { entries: Array(501).fill('i.1') }, { videos: [3] }, { videos: [-1] }, { videos: [1, 1] }, { videos: [2, 0] }, { videos: ['1'] }, { videos: [0.5] }, { videos: null }, { mode: 'all' },
   ]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
+});
+
+test('stationTracks takes one station id and nothing else', () => {
+  const line = (payload) => P.parseCommand(JSON.stringify({ v: 1, id: 3, op: 'stationTracks', payload }));
+  assert.deepEqual(line({ id: 'ra.u-12ab' }).payload, { id: 'ra.u-12ab' });
+  for (const bad of [{}, { id: '' }, { id: 'pl.123' }, { id: 'xra.1' }, { id: 'ra.../me' }, { id: 'ra.1/x' }, { id: 'ra.1?limit=9' }, { id: 7 }, { id: 'ra.' + 'a'.repeat(126) }, { id: 'ra.1', limit: 50 }]) {
+    assert.equal(line(bad).code, 'bad-payload', JSON.stringify(bad));
+  }
 });
 
 test('songLyrics takes one country and one song id and nothing else', () => {

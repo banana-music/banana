@@ -28,6 +28,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `apiRequest` | `{path, params?}` | Legacy catalog reads: storefront, song search, songs lookup and the library fingerprint. Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. A search's `with: lyricHighlights...` is an undocumented extra: if Apple answers 400 or 403, the read is made again without it and it is not asked for again in that run. |
 | `browseRequest` | `{shape, id?, storefront?, genre?, limit?, offset?, language?}` | Closed Home/Library GET list. The helper builds the only path and query the shape allows, then calls `music.api.music(path, params)`. Reply is `apiResult` with `replyTo` set to the command id. See below. |
 | `songLyrics` | `{storefront, id}` | Reads the lyrics of one catalog song. See below. |
+| `stationTracks` | `{id}` | Asks an Apple Music station for its next songs. See below. |
 | `favoriteAdd` | `{type, id}` | Adds one song, album, playlist or artist to the listener's Apple Music favorites. A write, sent only for a click. See below. |
 | `favoriteRemove` | `{type, id}` | Takes one song, album, playlist or artist out of those favorites. A write, sent only for a click on Unlike, Unfollow or the like. See below. |
 | `playlistAdd` | `{id, songs}` | Adds songs to the end of one library playlist. A write. See below. |
@@ -89,6 +90,16 @@ other refusal is `api-failed` with its status, and no second request is made. Wi
 sent. With the backup token server's token the answer is null and nothing is sent, because only the web player's token can read
 that host. Apple does not document these reads, so they can stop working.
 
+### Stations
+
+`stationTracks` names one station: an `id` in the `browseRequest` form that starts with `ra.`. The helper sends
+`POST /v1/me/stations/next-tracks/<id>` with `limit=10`, as MusicKit does when it plays a station. The reply is `apiResult` with
+`{data:[...]}`: at most ten catalog songs with their `name`, `artistName`, `albumName`, `durationInMillis`, `isrc`, `releaseDate`,
+`playParams` and `artwork.url`. Nothing else of Apple's answer leaves the helper. Apple goes on where the last answer ended, so the
+helper sends the request once and never repeats it. This is only for stations made of songs (`playParams.format` is `tracks`); a
+live station is a stream and has no songs to hand out. Without a sign-in the reply is status 401 and nothing is sent. Apple does not
+document this request, so it can stop working.
+
 ### Favorites
 
 Apple documents no favorites list, and the Favorite Songs playlist has a different name in every language. Apple's web player
@@ -142,7 +153,7 @@ one before it to finish, so `seek` then `play` does not overlap and a `pause` se
 has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
 or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
 after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
-`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, `songLyrics`, the writes, `getState`, `configure` and `retryCdm` are not queued behind them.
+`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, `songLyrics`, `stationTracks`, the writes, `getState`, `configure` and `retryCdm` are not queued behind them.
 
 ## Events
 

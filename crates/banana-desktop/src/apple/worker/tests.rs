@@ -54,6 +54,7 @@ mod refresh;
 mod scheduling;
 mod shared_art;
 mod song_lyrics;
+mod station;
 mod thumbnails;
 mod writes;
 
@@ -175,6 +176,19 @@ struct Answers {
     browse_playlist_videos: bool,
     /// When nonzero, the recommendations fixture returns this many shelves of ten nested playlists each.
     browse_shelves: usize,
+    /// The shelves the first recommendations page answers with, when a test sets them.
+    groups: Option<Value>,
+    /// The stations asked for songs, in order, and the scripted answer for each: song ids or a status.
+    stations_sent: Vec<String>,
+    station_replies: VecDeque<Result<Vec<&'static str>, u16>>,
+    /// No station is answered.
+    station_silent: bool,
+    /// The `ids` of every read of several artists, what it answers with, and its status when it is not a success. While
+    /// silent, it is not answered.
+    shelf_artists_sent: Vec<String>,
+    shelf_artists: Vec<Value>,
+    shelf_artists_status: Option<u16>,
+    shelf_artists_silent: bool,
     /// Catalog searches across all four kinds, as (term, limit), and the scripted answer for each.
     search_all_sent: Vec<(String, u8)>,
     search_all_replies: VecDeque<BrowseReply>,

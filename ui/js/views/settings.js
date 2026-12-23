@@ -1,4 +1,5 @@
 import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
+import {blockList, untilWords} from '../dontRecommend.js';
 import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn, appleSignInLine} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
@@ -221,6 +222,18 @@ function eqBandsRow() {
  const cols = hz.map((f, i) => '<div class="eqband"><output id="eqo-' + i + '" for="eqb-' + i + '">' + gainText(values[i]) + '</output><input type="range" class="eqrange" id="eqb-' + i + '" min="-' + EQ_MAX + '" max="' + EQ_MAX + '" step="1" value="' + values[i] + '" data-set="eqBands" data-band="' + i + '" aria-label="' + bandWords(f) + '" aria-valuetext="' + gainWords(values[i]) + '"' + (off ? ' disabled data-locked="true"' : '') + '><label class="hz" for="eqb-' + i + '">' + bandLabel(f) + '</label></div>').join('');
  return '<div class="srow eqrow' + (off ? ' off' : '') + '"><div class="l"><div class="lt" id="lbl-eqBands">Bands</div><div class="ld" id="dsc-eqBands">' + d + '</div></div><div class="eqgrid" role="group" aria-labelledby="lbl-eqBands" aria-describedby="dsc-eqBands">' + cols + '</div></div>';
 }
+/* What Banana was asked not to pick, and for how long a new choice lasts. */
+function blockHtml() {
+ const list = blockList();
+ return group('Don\'t recommend', [
+  seg('blockFor', 'How long', 'For songs and artists you choose from a song\'s menu from now on. Banana leaves them out of Autoplay and mixes. You can still play them yourself.', [['1w', '1 week'], ['1m', '1 month'], ['3m', '3 months'], ['forever', 'Until I undo']]),
+  ...list.map((e, i) => {
+   const name = e.kind === 'song' ? e.title : e.artist;
+   const what = e.kind === 'artist' ? 'Artist' : e.artist ? 'Song by ' + e.artist : 'Song';
+   return '<div class="srow"><div class="l"><div class="lt ellipsis">' + esc(name) + '</div><div class="ld">' + esc(what + ' ' + MIDDLE_DOT + ' ' + untilWords(e)) + '</div></div><button class="btn ghost" data-act="unblock" data-index="' + i + '" data-id="' + esc(e.id) + '" aria-label="' + esc('Undo: recommend ' + name + ' again') + '">Undo</button></div>';
+  })
+ ]);
+}
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
@@ -232,7 +245,7 @@ export function sectionHtml(id) {
    sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
    sw('crossfade', 'Crossfade', crossfadeText(appleOn())),
    crossfadeLengthRow()
-  ]) + group('Volume', [
+  ]) + blockHtml() + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
   ]) + group('Lyrics', [

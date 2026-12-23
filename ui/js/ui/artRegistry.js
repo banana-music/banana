@@ -7,6 +7,7 @@ import {UP_NEXT_CAP, npShown, onPlayerChange, upMoreHtml, upRowHtml, upShown} fr
 import {AP, setThumb} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {AB, artItem, colOf, pageRegion, syncAppleSidebar} from '../appleBrowse.js';
+import {shelfCards} from '../browse/responses.js';
 import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
 import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
@@ -157,7 +158,7 @@ function cachedPictures() {
  const pictures = new Set(AB.sideLast);
  for (const entry of AB.cols.values()) {
   for (const item of entry.items) {
-   if (item.kind === 'shelf') for (const child of item.items) pictures.add(child);
+   if (item.kind === 'shelf') for (const child of shelfCards(item)) pictures.add(child);
    else pictures.add(item);
   }
  }
