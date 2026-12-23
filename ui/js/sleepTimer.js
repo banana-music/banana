@@ -150,7 +150,8 @@ export function pickSleepOption(pick, now = Date.now()) {
 
 function finish(pause, reason) {
  stop(); persist();
- if (pause && S.cur && S.playing) pausePlayback();
+ // The host pauses a song that is still starting too: to the page it is not playing yet. It never starts music with this.
+ if (pause && S.cur && !holdPause(0) && S.playing) pausePlayback();
  notify(reason);
 }
 
@@ -189,15 +190,16 @@ export function tickSleep(now = Date.now()) {
  // A SoundCloud item with no duration still restarts at 0: its monotonic clock falling from above a second is the end.
  const nearEnd = dur > 0 ? SLEEP.lastPos >= dur - 2000 : !!(curSong && curSong.sc) && SLEEP.lastPos >= 1000;
  const wrapped = !manualSeek && nearEnd && pos + 1000 < SLEEP.lastPos;
- if (wrapped) { finish(S.playing, 'track-ended'); return true; }
+ if (wrapped) { finish(true, 'track-ended'); return true; }
  if (S.playing) {
   SLEEP.sawPlaying = true;
   SLEEP.lastPos = pos;
   tickUpdate();
   return false;
  }
- // A user pause on the same entry stays armed; only an entry resting at its ended position clears quietly.
- if (dur > 0 && pos >= dur - 250) { finish(false, 'track-ended'); return true; }
+ // A user pause on the same entry stays armed; only an entry resting at its ended position clears quietly. A streamed song
+ // rests there for a moment before the next one starts, so with more to play the timer waits for that one.
+ if (dur > 0 && pos >= dur - 250 && !S.canNext) { finish(false, 'track-ended'); return true; }
  SLEEP.lastPos = pos;
  tickUpdate();
  return false;

@@ -176,6 +176,13 @@ pub enum HostMessage {
         #[serde(rename = "ref")]
         target: String,
     },
+    /// Songs similar to one track, named by its link. Only for an add-on whose `hello` listed `related`. Answered with
+    /// `results`.
+    Related {
+        id: u32,
+        #[serde(rename = "ref")]
+        target: String,
+    },
     /// One page of all an artist's tracks, newest first. Only for an add-on whose `hello` listed `browseTracks`.
     /// `cursor` is absent for the first page, and otherwise the `next` of the page before.
     ArtistTracks {
