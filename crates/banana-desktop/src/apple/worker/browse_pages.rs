@@ -580,10 +580,12 @@ impl<P: HelperPort> Worker<P> {
                 self.browse_song_row(job, art, row_index, track, availability, artwork.as_ref())
             }
             BrowseItem::Album(album) => {
-                // The page leaves out a single it already shows as an album, by its catalog id.
+                // The page leaves out a release it already shows in another shelf, by its catalog id.
                 let single = matches!(
                     job.key,
-                    BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_))
+                    BrowseCollectionKey::Tracks(
+                        DetailTarget::ArtistSingles(_) | DetailTarget::ArtistAppearsOn(_)
+                    )
                 );
                 let mut card = self.browse_card(
                     job,

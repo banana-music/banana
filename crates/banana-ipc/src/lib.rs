@@ -978,6 +978,9 @@ pub enum Outbound {
         /// this page.
         #[serde(skip_serializing_if = "Option::is_none")]
         singles: Option<ResourceRef>,
+        /// The same for the albums by others that the artist appears on (an `artistAppearsOn` read).
+        #[serde(rename = "appearsOn", skip_serializing_if = "Option::is_none")]
+        appears_on: Option<ResourceRef>,
     },
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
@@ -1185,6 +1188,8 @@ pub enum AppleBrowseView {
     ArtistAlbums,
     /// The singles and EPs of the catalog artist an `appleArtistPage` named in `singles`. Can be paged.
     ArtistSingles,
+    /// Albums by other artists that the catalog artist named in `appearsOn` appears on. Can be paged.
+    ArtistAppearsOn,
     /// One Apple Music catalog search across songs, artists, albums and playlists. Needs `query`; one page, no cursor.
     Search,
     /// The storefront's Apple Music catalog genres, one page of genre cards.
@@ -1195,7 +1200,7 @@ pub enum AppleBrowseView {
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
 /// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks`,
-/// `artistAlbums` and `artistSingles` (a catalog artist reference), optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
+/// `artistAlbums`, `artistSingles` and `artistAppearsOn` (a catalog artist reference), optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
 /// elsewhere. `query` is required for `search` and refused elsewhere. `refresh` is explicit and always present; it cannot
 /// be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1569,7 +1574,7 @@ impl AppleBrowseRequest {
                     return Err(IpcError::Schema);
                 }
             }
-            AppleBrowseView::ArtistSingles => {
+            AppleBrowseView::ArtistSingles | AppleBrowseView::ArtistAppearsOn => {
                 if !self.detail.as_ref().is_some_and(|detail| {
                     detail.kind == ResourceKind::Artist
                         && detail.namespace == ResourceNamespace::Catalog
@@ -1637,6 +1642,9 @@ pub struct AppleBrowseEnabled {
     /// The singles and EPs of a catalog artist.
     #[serde(default)]
     pub artist_singles: bool,
+    /// Albums by others that a catalog artist appears on.
+    #[serde(default)]
+    pub artist_appears_on: bool,
     /// Catalog search across songs, artists, albums and playlists.
     #[serde(default)]
     pub search: bool,
@@ -1668,6 +1676,7 @@ impl AppleBrowseEnabled {
         album_tracks: false,
         artist_albums: false,
         artist_singles: false,
+        artist_appears_on: false,
         search: false,
         genres: false,
         charts: false,
@@ -1687,6 +1696,7 @@ impl AppleBrowseEnabled {
         album_tracks: true,
         artist_albums: true,
         artist_singles: true,
+        artist_appears_on: true,
         search: true,
         genres: true,
         charts: true,
@@ -1705,6 +1715,7 @@ impl AppleBrowseEnabled {
             AppleBrowseView::AlbumTracks => self.album_tracks,
             AppleBrowseView::ArtistAlbums => self.artist_albums,
             AppleBrowseView::ArtistSingles => self.artist_singles,
+            AppleBrowseView::ArtistAppearsOn => self.artist_appears_on,
             AppleBrowseView::Search => self.search,
             AppleBrowseView::Genres => self.genres,
             AppleBrowseView::Charts => self.charts,
@@ -1767,8 +1778,8 @@ pub struct AppleBrowseCard {
     pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
-    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Only on the album cards of `search` and
-    /// `artistSingles`.
+    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Only on the album cards of `search`,
+    /// `artistSingles` and `artistAppearsOn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
     /// Apple says that the listener may add songs to this library playlist. Left out for everything else, and for a playlist

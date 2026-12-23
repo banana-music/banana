@@ -2279,6 +2279,7 @@ fn apple_outbound_messages_have_exact_json() {
         motion: false,
         banner: false,
         singles: None,
+        appears_on: None,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),

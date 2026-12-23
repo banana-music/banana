@@ -1134,6 +1134,28 @@ impl Catalog {
         })
     }
 
+    /// One page of the albums by other artists that the catalog artist appears on.
+    pub fn catalog_artist_appears_on(
+        &self,
+        storefront: &StorefrontId,
+        artist: &CatalogId,
+        limit: u8,
+        offset: u32,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, None)?;
+        resource_id(artist.as_str())?;
+        let (code, id) = (storefront.as_str().to_owned(), artist.as_str().to_owned());
+        let path = catalog_path(storefront, &format!("artists/{id}/view/appears-on-albums"))?;
+        let mut params =
+            BTreeMap::from([("limit".to_owned(), ParamValue::Number(f64::from(limit)))]);
+        if offset > 0 {
+            params.insert("offset".to_owned(), ParamValue::Number(f64::from(offset)));
+        }
+        self.submit(path, params, move |value| {
+            apple_json::parse_artist_appears_on(value, &code, &id, limit, offset)
+        })
+    }
+
     /// One page of a catalog album's tracks.
     pub fn catalog_album_tracks(
         &self,

@@ -87,7 +87,7 @@ pub(super) fn valid_browse_art_key(key: Option<AppleBrowseArtKey>) -> Option<App
 ///
 /// A search page is a few typed shelves of up to [`MAX_APPLE_SEARCH_SHELF_ITEMS`] each; its catalog artist, album and
 /// playlist cards keep Apple's catalog id (the page opens an artist by it and merges results by it), and album cards a
-/// plausible year. The album cards of an artist's singles keep both too, so the page can leave out a release it already
+/// plausible year. The album cards of an artist's singles and of the albums they appear on keep both too, so the page can leave out a release it already
 /// shows. Cards of every other view keep a catalog id only on catalog playlists and never a year.
 ///
 /// [`MAX_APPLE_SEARCH_SHELF_ITEMS`]: banana_ipc::MAX_APPLE_SEARCH_SHELF_ITEMS
@@ -101,7 +101,10 @@ pub(super) fn bounded_browse_items(
         MAX_APPLE_ROW_TEXT_BYTES, MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS,
     };
     let search = view == AppleBrowseView::Search;
-    let singles = view == AppleBrowseView::ArtistSingles;
+    let singles = matches!(
+        view,
+        AppleBrowseView::ArtistSingles | AppleBrowseView::ArtistAppearsOn
+    );
     fn bound_item(search: bool, singles: bool, item: AppleBrowseItem) -> AppleBrowseItem {
         match item {
             AppleBrowseItem::Song(mut row) => {
