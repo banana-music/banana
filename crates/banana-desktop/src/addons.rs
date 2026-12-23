@@ -361,6 +361,8 @@ enum Request {
     Collection(u32),
     /// A page of an artist's tracks, with the page's query id.
     ArtistTracks(u32),
+    /// The songs similar to one track, with the page's query id.
+    Related(u32),
     /// A page of the signed-in account's library, with the page's query id. The answer counts only while `epoch` is still the
     /// account's, so nothing of an account that was signed out reaches the page.
     Library {
@@ -529,6 +531,7 @@ impl Running {
                         | Request::Artist(_)
                         | Request::Collection(_)
                         | Request::ArtistTracks(_)
+                        | Request::Related(_)
                 )
             })
             .count()
@@ -648,6 +651,7 @@ impl Running {
             | Request::Artist(_)
             | Request::Collection(_)
             | Request::ArtistTracks(_)
+            | Request::Related(_)
             | Request::Library { .. } => false,
         })
     }
@@ -719,6 +723,15 @@ fn failed_artist(source: &str, query_id: u32, problem: Option<BrowseProblem>) ->
         collections: Vec::new(),
         failed: true,
         problem,
+    }
+}
+
+fn failed_related(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderRelated {
+        source: source.to_owned(),
+        query_id,
+        tracks: Vec::new(),
+        failed: true,
     }
 }
 
@@ -950,6 +963,7 @@ impl Addons {
                 | AddonRequest::Artist { .. }
                 | AddonRequest::Collection { .. }
                 | AddonRequest::ArtistTracks { .. }
+                | AddonRequest::Related { .. }
                 | AddonRequest::Library { .. }
         ) {
             self.up_to_date.clear();
@@ -987,6 +1001,11 @@ impl Addons {
                 list,
                 cursor,
             } => self.library(query_id, &source, list, cursor, now),
+            AddonRequest::Related {
+                query_id,
+                source,
+                target,
+            } => self.related(query_id, &source, target, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
@@ -1498,6 +1517,9 @@ impl Addons {
                     }
                     Request::ArtistTracks(query_id) => {
                         out.push(failed_artist_tracks(&running.source, query_id));
+                    }
+                    Request::Related(query_id) => {
+                        out.push(failed_related(&running.source, query_id));
                     }
                     Request::Library { query_id, list, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
@@ -2533,6 +2555,35 @@ impl Addons {
         }
     }
 
+    /// Songs similar to one track, from an add-on that listed `related` in its hello. One that did not, or none at all,
+    /// fails the request at once.
+    fn related(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        target: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Related)
+            })
+        }) else {
+            return vec![failed_related(source, query_id)];
+        };
+        if running.searches_out() >= MAX_IN_FLIGHT {
+            return vec![failed_related(source, query_id)];
+        }
+        let message = |id| HostMessage::Related { id, target };
+        if running.send(Request::Related(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_related(source, query_id)]
+        }
+    }
+
     fn send_search(
         running: &mut Running,
         query_id: u32,
@@ -2732,6 +2783,23 @@ impl Addons {
             }
             (Request::ArtistTracks(query_id), Reply::Error(_)) => {
                 out.push(failed_artist_tracks(&source, query_id));
+            }
+            (Request::Related(query_id), Reply::Tracks(tracks)) => {
+                let tracks = listed::from_addon(&source, tracks, plays);
+                let message = fit_related(&source, query_id, &tracks);
+                // Numbered like a page of an artist's tracks: index 0 is left unused, the tracks follow.
+                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
+                out.push(message);
+                out.extend(browse_covers(
+                    self.covers.as_ref(),
+                    &source,
+                    query_id,
+                    &wanted,
+                    &self.sink,
+                ));
+            }
+            (Request::Related(query_id), Reply::Error(_)) => {
+                out.push(failed_related(&source, query_id));
             }
             (
                 Request::Library {
@@ -3124,6 +3192,21 @@ fn fit_artist(
 
 /// A page of an artist's tracks, with tracks left out from the end until the page message fits. The cursor is kept only
 /// when no track was left out, because the page after it would start past the ones that were never sent.
+fn fit_related(source: &str, query_id: u32, tracks: &[Listed]) -> Outbound {
+    let mut tracks = listed::for_page(tracks).tracks;
+    loop {
+        let message = Outbound::ProviderRelated {
+            source: source.to_owned(),
+            query_id,
+            tracks: tracks.clone(),
+            failed: false,
+        };
+        if banana_ipc::encode(&message).is_ok() || tracks.pop().is_none() {
+            return message;
+        }
+    }
+}
+
 fn fit_artist_tracks(
     source: String,
     query_id: u32,
@@ -3231,6 +3314,7 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
                 Some(failed_collection(&source, query_id, why))
             }
             Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
+            Request::Related(query_id) => Some(failed_related(&source, query_id)),
             Request::Library { query_id, list, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_library(&source, query_id, list, why))

@@ -25,7 +25,7 @@ import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
-import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
+import {onAppleMix, onAppleMixFailed, onProviderRelated, onRadioConnection, radioAddonsChanged} from './radio.js';
 import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
 import {onAppleLibraryWrite} from './appleLibraryWrites.js';
 import {onApplePlaylistGenreKey} from './browse/responses.js';
@@ -214,7 +214,7 @@ export function onBridge(m) {
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
    case 'lyrics': onLyrics(m.payload); break;
-   case 'addons': onAddons(m.payload); break;
+   case 'addons': onAddons(m.payload); radioAddonsChanged(); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
@@ -222,6 +222,7 @@ export function onBridge(m) {
    case 'providerBrowseArt': onProviderBrowseArt(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
+   case 'providerRelated': onProviderRelated(m.payload); break;
    case 'providerLibrary': onProviderLibrary(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',

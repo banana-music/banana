@@ -800,6 +800,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
+        OpName::ProviderRelated,
         OpName::ProviderLibrary,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,

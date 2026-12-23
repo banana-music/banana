@@ -23,7 +23,7 @@ const PROBLEMS = new Set([
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library', 'related']);
 /* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
 const MAX_SEARCH_ARTISTS = 10;
 const MAX_SEARCH_COLLECTIONS = 10;
@@ -339,6 +339,19 @@ export function browseStatus(source) {
 /* Whether the running add-on of `source` lists all of an artist's tracks a page at a time. One that does not (an older
    release) keeps the artist page to the tracks its artist answer held. */
 export const canBrowseTracks = source => hasOp('providerArtistTracks') && !!browseAddonFor(source)?.capabilities.includes('browseTracks');
+
+/* Whether the songs of `source` can get related songs: `missing` (no add-on), `off`, `starting`, `old` (the running one
+   cannot name them) or `ready`. Empty when this Banana has no add-ons or has not listed them yet. */
+export function relatedStatus(source) {
+ if (!hasOp('providerRelated') || !ADDONS.list.length) return '';
+ const own = ADDONS.list.filter(a => a.source === source);
+ const running = own.find(a => a.state === 'on');
+ if (running) return running.capabilities.includes('related') ? 'ready' : 'old';
+ if (own.some(a => a.state === 'starting')) return 'starting';
+ return own.some(a => a.state !== 'available' && a.state !== 'installing') ? 'off' : 'missing';
+}
+/* Asks for songs related to the track at `ref`. The answer goes to radio.js. */
+export const requestProviderRelated = (source, ref) => (relatedStatus(source) === 'ready' ? send('providerRelated', {source, ref}) : null);
 
 export function activeSearchProviderSources() {
  if (!hasOp('providerSearch')) return [];
