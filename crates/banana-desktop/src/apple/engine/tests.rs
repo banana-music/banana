@@ -106,6 +106,16 @@ fn event(event: Event) -> Notice {
     })
 }
 
+/// The level the player is told for a setting, with this much of it in thousandths.
+fn level_at(percent: u8, gain: u16) -> f64 {
+    let level = f64::from(banana_core::sound::listener_level(percent, false));
+    level * (f64::from(gain) / 1_000.0)
+}
+
+fn volume_at(percent: u8, gain: u16) -> String {
+    format!("volume {}", level_at(percent, gain))
+}
+
 fn state(playback: Playback) -> Notice {
     state_volume(playback, 1.0)
 }

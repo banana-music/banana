@@ -1,5 +1,6 @@
 use super::{WidgetAccess, WidgetCommand, WidgetEvent, WidgetMember, windows::WidgetView};
 use banana_api::soundcloud::public_thumbnail;
+use banana_core::sound::listener_level;
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, UnavailableReason, WindowRev},
@@ -349,11 +350,15 @@ impl<V: Player> WidgetTransport<V> {
         }
     }
 
-    /// The volume a player with this gain plays at. With the whole gain it is the listener's percent exactly.
+    /// The volume a player with this gain plays at, in thousandths: the listener's level on the shared curve, times the
+    /// gain. A setting above zero never counts as less than one thousandth, or the lowest ones would be silent.
     fn permille(&self, gain: u16) -> u16 {
-        let whole = u32::from(self.volume) * u32::from(gain);
-        u16::try_from((whole * 10 + u32::from(FULL_GAIN) / 2) / u32::from(FULL_GAIN))
-            .unwrap_or(1_000)
+        // Muted is kept as zero here, which the curve leaves at zero.
+        let mut level = listener_level(self.volume, false) * 1_000.0;
+        if self.volume > 0 {
+            level = level.max(1.0);
+        }
+        (level * f32::from(gain) / f32::from(FULL_GAIN)).round() as u16
     }
 
     /// Starts reading a playlist's songs. The answer comes from [`Self::take_listing`], exactly once for each request.
@@ -913,7 +918,7 @@ mod tests {
                 WidgetCommand::Load {
                     load_id: 1,
                     permalink: link(),
-                    volume: 400
+                    volume: 64
                 },
                 WidgetCommand::Seek {
                     position_ms: 60_000
@@ -1067,8 +1072,8 @@ mod tests {
             other => panic!("{other:?}"),
         };
         t.fade(SoundCloudFade::Gain(500), |id| views.open(id));
-        assert_eq!(last(&views), 200);
-        t.fade(SoundCloudFade::Gain(3), |id| views.open(id));
+        assert_eq!(last(&views), 32);
+        t.fade(SoundCloudFade::Gain(20), |id| views.open(id));
         assert_eq!(last(&views), 1, "fine enough for the quiet end");
         // The listener turns it up, mutes and unmutes while the song fades.
         let set = |t: &mut Transport, percent, muted| {
@@ -1078,14 +1083,17 @@ mod tests {
         };
         t.fade(SoundCloudFade::Gain(250), |id| views.open(id));
         set(&mut t, 80, false);
-        assert_eq!(last(&views), 200);
+        assert_eq!(last(&views), 128);
         set(&mut t, 80, true);
         assert_eq!(last(&views), 0);
         t.fade(SoundCloudFade::Gain(1_000), |id| views.open(id));
         assert_eq!(last(&views), 0);
         for percent in 0..=100 {
             set(&mut t, percent, false);
-            assert_eq!(last(&views), u16::from(percent) * 10);
+            // The cube of the setting, as for a song from the PC, and never silent above zero.
+            let cube = (u32::from(percent).pow(3) + 500) / 1_000;
+            let expected = if percent == 0 { 0 } else { cube.max(1) };
+            assert_eq!(u32::from(last(&views)), expected, "{percent}%");
         }
         // The next song is loaded silent, and so is a player that had to be started again.
         t.fade(SoundCloudFade::Gain(0), |id| views.open(id));
@@ -1137,7 +1145,7 @@ mod tests {
         step(&mut t, SoundCloudFade::TailGain(500));
         assert_eq!(
             views.last().last(),
-            Some(&WidgetCommand::TailVolume { permille: 200 })
+            Some(&WidgetCommand::TailVolume { permille: 32 })
         );
         // The listener turns it up: both players follow.
         t.command(
@@ -1150,7 +1158,7 @@ mod tests {
         assert!(
             views
                 .last()
-                .contains(&WidgetCommand::TailVolume { permille: 400 })
+                .contains(&WidgetCommand::TailVolume { permille: 256 })
         );
         step(&mut t, SoundCloudFade::TailEnd);
         step(&mut t, SoundCloudFade::TailEnd);
