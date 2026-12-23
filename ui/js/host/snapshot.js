@@ -21,7 +21,7 @@ export function entryOf(v) {
  const e = v && v.entry; if (!e) return null;
  const av = v.availability, state = av && typeof av === 'object' ? av.state : av;
  const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
- return {key: e.id, song: scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking', auto: e.origin === 'auto'};
+ return {key: e.id, song: scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking', auto: e.origin === 'auto', related: e.origin === 'related'};
 }
 /* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
    metadata-only snapshot that repeats the core's last position. */

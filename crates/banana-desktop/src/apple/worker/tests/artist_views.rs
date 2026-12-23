@@ -355,7 +355,7 @@ fn both_reads_of_an_artist_page_are_on_their_way_before_either_answers() {
     assert_eq!((songs.len(), similar.len()), (1, 1));
     assert_eq!(latest.as_ref().map(|a| a.id.as_str()), Some("399"));
     let late = rig.drain(Duration::from_millis(100));
-    assert_eq!(artist_traffic(&late), 0, "one page: {late:?}");
+    assert_eq!(page_traffic(&late), 0, "one page: {late:?}");
     assert_eq!(rig.link.0.lock().unwrap().artist_views_sent.len(), 2);
 }
 
