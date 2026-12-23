@@ -665,6 +665,12 @@ impl Session {
         self.queue.current.is_some() || self.queue.upcoming().next().is_some()
     }
 
+    /// Whether a song plays or is on its way to: a streamed one counts from Play on, before it is heard and before
+    /// [`Session::snapshot`] calls it playing.
+    pub fn wants_to_play(&self) -> bool {
+        self.account == AccountState::Active && self.playing && self.queue.current.is_some()
+    }
+
     /// What is worth keeping across a restart, and what the host needs to decide when to keep it: the current entry, whether
     /// it plays, and the local part of the queue. Apple Music, SoundCloud and add-on entries are left out. Songs are kept only while
     /// the current song is a local one: with an Apple Music, SoundCloud or add-on song current, or none, only Shuffle and Repeat
