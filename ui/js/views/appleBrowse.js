@@ -128,18 +128,18 @@ const skeletonShelf = (id, title, pick) => {
  return '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + esc(title) + '</h3></div><div class="shelf" data-cols="' + cols + '" aria-hidden="true">' + (pick ? pickSkeletons(cols) : skeletonCards(cols)) + '</div></section>';
 };
 
-/* A failure line with the action that fits it: Retry scoped to the failed feeds, or Settings for an expired sign in. */
+/* A failure line with the actions that fit it: Retry scoped to the failed feeds, and Settings too when Apple refused the
+   sign in. Apple can do that in passing, so Retry is always there. */
 export function failureHtml(entries, line) {
  const kind = browseError(entries[0].error);
- if (kind === 'expired') return '<div class="amsg"><p role="status">' + esc(W.reconnect) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
- if (kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
+ const retry = () => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button>';
+ if (kind === 'expired' || kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(kind === 'expired' ? W.reconnect : W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button>' + retry() + '</div>';
  // A reference that stayed dead or could not be told apart after the owning feed was refreshed is reported honestly,
  // with no Retry loop.
  if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';
  if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p></div>';
- const x = reg({entries});
  const why = kind === 'offline' ? '' : browseWhy(entries[0].error);
- return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button></div>';
+ return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p>' + retry() + '</div>';
 }
 
 const shelfId = n => 'ash' + n;

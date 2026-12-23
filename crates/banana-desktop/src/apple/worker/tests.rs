@@ -53,6 +53,7 @@ mod queue_covers;
 mod refresh;
 mod scheduling;
 mod shared_art;
+mod song_lyrics;
 mod thumbnails;
 mod writes;
 
@@ -184,6 +185,11 @@ struct Answers {
     favorite_replies: VecDeque<Option<u16>>,
     /// No like is answered.
     favorite_silent: bool,
+    /// The songs whose lyrics were asked for, as storefront/id, and the scripted answer for each: Apple's text or a status.
+    lyrics_sent: Vec<String>,
+    lyrics_replies: VecDeque<Result<Value, u16>>,
+    /// No question about lyrics is answered.
+    lyrics_silent: bool,
     /// What a read says about `inFavorites`; nothing leaves the attribute out. Counts those reads.
     in_favorites: Option<bool>,
     favorite_checks: usize,
