@@ -150,6 +150,7 @@ fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_p
         a.artist_songs = vec!["201".into(), "202".into()];
         a.artist_albums = vec!["301".into(), "302".into(), "303".into()];
         a.artist_art = Art::Own;
+        a.duo_artists = true;
     }
     rig.send(artist_request(9, "5765"));
     let first = rig.until(|seen| !events(seen).is_empty());
@@ -181,15 +182,22 @@ fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_p
             ("303", Some(2021), Some(9))
         ]
     );
-    assert_eq!(
-        pairs(&first),
-        [
-            ("201".to_owned(), "5765".to_owned()),
-            ("202".to_owned(), "5765".to_owned())
-        ]
+    assert!(
+        credits(&first).is_empty(),
+        "the top songs name no artists, and the page's own is not taken for all of them: {first:?}"
     );
-    // 1 artist, 3 albums and 2 songs: six images.
-    let out = rig.until(|seen| pictures(seen).len() == 6);
+    // 1 artist, 3 albums and 2 songs: six images. Both songs get both their artists from one lookup.
+    let out = rig.until(|seen| pictures(seen).len() == 6 && credits(seen).len() == 2);
+    let both = |id: &str| {
+        (
+            id.to_owned(),
+            vec![
+                (format!("a{id}"), Some("Loathe".to_owned())),
+                (format!("b{id}"), Some("NOWHERE2RUN".to_owned())),
+            ],
+        )
+    };
+    assert_eq!(credits(&out), [both("201"), both("202")]);
     let mut got: Vec<_> = pictures(&out)
         .into_iter()
         .map(|(r, k, id, _)| (r, format!("{k:?}"), id))
@@ -212,13 +220,14 @@ fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_p
             .all(|(.., path)| path.starts_with("/art/") && path.ends_with(".png"))
     );
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 6);
-    // The storefront, the core read and the read of the optional views.
+    // The storefront, the core read, the read of the optional views and one lookup for all the songs' artists.
     assert_eq!(
         rig.sent(),
         [
             "/v1/me/storefront",
             "/v1/catalog/us/artists/5765",
-            "/v1/catalog/us/artists/5765"
+            "/v1/catalog/us/artists/5765",
+            "/v1/catalog/us/songs"
         ]
     );
     assert_eq!(
@@ -408,4 +417,29 @@ fn a_lookup_for_artists_that_fails_is_tried_once_more() {
     rig.link.0.lock().unwrap().refs_status = None;
     let out = rig.drain(ARTIST_RETRY_PAUSE + Duration::from_millis(500));
     assert_eq!(pairs(&out).len(), 2, "{out:?}");
+}
+
+#[test]
+fn a_queued_song_whose_lookup_named_no_artist_is_asked_again_for_the_names() {
+    let mut rig = new_rig(&["101"]);
+    {
+        let mut answers = rig.link.0.lock().unwrap();
+        answers.lookup_artists = true;
+        answers.duo_artists = true;
+    }
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    // The plain lookup gives ids only; a lookup that includes the artists follows, once.
+    let both = (
+        "101".to_owned(),
+        vec![
+            ("a101".to_owned(), Some("Loathe".to_owned())),
+            ("b101".to_owned(), Some("NOWHERE2RUN".to_owned())),
+        ],
+    );
+    let out = rig.until(|seen| credits(seen).contains(&both));
+    assert!(credits(&out).contains(&both), "{out:?}");
+    rig.drain(Duration::from_millis(150));
+    let before = rig.sent().len();
+    rig.drain(Duration::from_millis(150));
+    assert_eq!(rig.sent().len(), before, "nothing is asked over and over");
 }
