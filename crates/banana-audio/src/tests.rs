@@ -598,6 +598,36 @@ fn cubic_volume_ramps_for_ten_milliseconds() {
 }
 
 #[test]
+fn a_blend_takes_its_share_of_the_volume_in_long_ramps_and_gives_all_of_it_back() {
+    let files = Fixtures::new();
+    let path = files.write("blend.wav", &wav(RATE, RATE, |_| 16384));
+    let mut harness = Harness::new([(1, path)]);
+    // Silent before the song comes, as for one that a blend moves on to.
+    harness.engine.set_gain(0);
+    harness.load(1, slot(1), [None, None], true);
+    harness.primed();
+    harness.advance(20);
+    harness.engine.set_gain(500);
+    harness.advance(60);
+    // The listener's own volume counts at the same time, and with its own short ramp.
+    harness.send(PlayerCommand::SetVolume {
+        percent: 50,
+        muted: false,
+    });
+    wait(|| harness.engine.controls.gain.load(Ordering::Acquire) == 0.125_f32.to_bits());
+    harness.advance(20);
+    harness.engine.set_gain(1_000);
+    harness.advance(60);
+    let capture = harness.clock.capture.lock().unwrap();
+    let at = |ms: usize| capture.0[ms * RATE as usize / 1_000];
+    assert_eq!(at(19), 0.0);
+    assert!((at(45) - 0.125).abs() < 0.02, "half of the way: {}", at(45));
+    assert!((at(79) - 0.25).abs() < 0.001);
+    assert!((at(99) - 0.03125).abs() < 0.001);
+    assert!((at(159) - 0.0625).abs() < 0.001);
+}
+
+#[test]
 #[ignore = "requires a default audio output device"]
 fn real_device_smoke() {
     let files = Fixtures::new();

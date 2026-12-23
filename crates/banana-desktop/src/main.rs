@@ -103,6 +103,7 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
+        SoundCloudFade(Vec<banana_host::SoundCloudFade>),
         SoundCloudOutput(banana_playback::WebOutput),
         /// From the SoundCloud player view with this number.
         SoundCloudSignal(u32, WidgetSignal),
@@ -886,6 +887,7 @@ mod desktop {
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
+                        CoreEvent::SoundCloudFade(steps) => UserEvent::SoundCloudFade(steps),
                         CoreEvent::SoundCloudOutput(output) => UserEvent::SoundCloudOutput(output),
                         CoreEvent::SoundCloudList(request) => UserEvent::SoundCloudList(request),
                         CoreEvent::Settings {
@@ -1132,6 +1134,15 @@ mod desktop {
                     }
                     if let Some(listing) = soundcloud.take_listing() {
                         let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
+                }
+                Event::UserEvent(UserEvent::SoundCloudFade(steps)) => {
+                    for step in steps {
+                        let device = soundcloud.wants_device();
+                        let open = |id| open_soundcloud(id, target, &app_dir, device, &view.proxy);
+                        if let Some(report) = soundcloud.fade(step, open) {
+                            let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                        }
                     }
                 }
                 Event::UserEvent(UserEvent::SoundCloudList(request)) => {
