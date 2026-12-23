@@ -701,7 +701,7 @@ fn handle_tag_split(tag: &mut Tag, frame: &mut Frame<'_>) -> bool {
 			value: content,
 			..
 		}) if id.as_str() == "TCON" => {
-			let genres = GenresIter::new(content, false);
+			let genres = GenresIter::new(content, false).take(MAX_VALUES);
 			for genre in genres {
 				tag.items.push(TagItem::new(
 					ItemKey::Genre,

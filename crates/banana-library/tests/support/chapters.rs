@@ -165,6 +165,14 @@ pub fn many_artists(count: u32) -> Vec<u8> {
     tag(4, 0, &frame(4, b"TPE1", &data))
 }
 
+/// One compressed ID3v2.3 genre field holding `text`.
+pub fn packed_genres(text: &str) -> Vec<u8> {
+    let content = [b"\0".as_slice(), text.as_bytes()].concat();
+    let size = u32::try_from(content.len()).unwrap().to_be_bytes();
+    let data = [&size[..], &zlib(&content)].concat();
+    tag(3, 0, &[header(3, b"TCON", data.len(), 0x80), data].concat())
+}
+
 /// `count` tags, each holding one field of its own.
 pub fn one_tag_each(count: u32) -> Vec<Vec<u8>> {
     (0..count)

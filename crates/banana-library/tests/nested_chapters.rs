@@ -183,6 +183,19 @@ fn a_field_of_very_many_values_gives_only_the_first_hundred() {
 }
 
 #[test]
+fn a_field_of_very_many_genres_gives_only_the_first_hundred() {
+    for (name, genre) in [("numbered", "(1)"), ("separated", "a\0")] {
+        let scratch = Scratch::new(&format!("genres-{name}"));
+        let music = scratch.0.join("music");
+        let tag = chapters::packed_genres(&genre.repeat(5_000));
+        let [mp3, ..] = chapters::write_songs(&tones(), &music, "one", &tag);
+        let file = lofty::read_from_path(music.join(mp3)).unwrap();
+        let genres = file.tags()[0].get_strings(ItemKey::Genre).count();
+        assert_eq!(genres, 100, "{name}");
+    }
+}
+
+#[test]
 fn only_the_first_tags_of_one_file_are_read() {
     let scratch = Scratch::new("tags-across");
     let music = scratch.0.join("music");
