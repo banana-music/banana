@@ -290,7 +290,7 @@ test('autoplay goes on when only songs that could not play are left in Up next',
 
 test('the message for a song that was passed over names it and the short reason', () => {
  reset();
- for (const [reason, words] of [['notInStorefront', 'Wrong region'], ['fileMissing', 'File not found'], ['unknown', 'Unavailable'], ['restricted', 'Blocked by Apple']]) {
+ for (const [reason, words] of [['notInStorefront', 'Wrong region'], ['fileMissing', 'File not found'], ['unknown', 'Unavailable'], ['restricted', 'Blocked by Apple'], ['soundCloudPreview', 'Only a preview']]) {
   onBridge({ op: 'notice', payload: { kind: { kind: 'passedOver', title: 'Low Tide', reason }, undo: null } });
   assert.match(toastEl.innerHTML, new RegExp('Skipped Low Tide: ' + words));
  }

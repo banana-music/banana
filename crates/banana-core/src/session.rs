@@ -31,6 +31,9 @@ pub struct SessionConfig {
 /// Songs that may fail in a row before playback stops at one. A song that can't play is passed over, but a wider fault, such
 /// as SoundCloud out of reach or a drive that is gone, must not run through the whole queue.
 const MAX_FAILS_IN_A_ROW: u8 = 3;
+/// The same for a song SoundCloud only previews. That says nothing about the next song, and one batch of Autoplay can hold
+/// many, so this only ends a round of Repeat all that has nothing else.
+const MAX_PREVIEWS_IN_A_ROW: u8 = 25;
 
 /// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +514,8 @@ pub struct Session {
     open_list: Option<OpenList>,
     /// Songs that failed in a row, see [`MAX_FAILS_IN_A_ROW`].
     fails_in_a_row: u8,
+    /// See [`MAX_PREVIEWS_IN_A_ROW`].
+    previews_in_a_row: u8,
     /// The song the listener started by hand, until it plays. When it fails it stays, with its reason.
     by_hand: Option<EntryId>,
     /// The catalog said before the turn of the current song that the storefront does not have it.
@@ -1250,6 +1255,7 @@ impl Session {
     ) {
         self.open_list = None;
         self.fails_in_a_row = 0;
+        self.previews_in_a_row = 0;
         // Repeat all starts this collection again, not the songs of the one before it.
         self.take_back_next_round();
         let replaced = std::mem::take(&mut self.round);
@@ -2390,6 +2396,7 @@ impl Session {
             && self.current_is(*entry)
         {
             self.fails_in_a_row = 0;
+            self.previews_in_a_row = 0;
             self.by_hand = None;
         }
         match report {
@@ -2547,9 +2554,14 @@ impl Session {
         if !goes_on {
             return;
         }
-        self.fails_in_a_row += 1;
-        if self.fails_in_a_row >= MAX_FAILS_IN_A_ROW {
-            self.fails_in_a_row = 0;
+        let (count, max) = if reason == UnavailableReason::SoundCloudPreview {
+            (&mut self.previews_in_a_row, MAX_PREVIEWS_IN_A_ROW)
+        } else {
+            (&mut self.fails_in_a_row, MAX_FAILS_IN_A_ROW)
+        };
+        *count += 1;
+        if *count >= max {
+            *count = 0;
             return;
         }
         let Some(entry) = self.queue.current.take() else {

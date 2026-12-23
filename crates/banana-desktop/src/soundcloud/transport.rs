@@ -1,4 +1,6 @@
-use super::{WidgetAccess, WidgetCommand, WidgetEvent, WidgetMember, windows::WidgetView};
+use super::{
+    WidgetAccess, WidgetCommand, WidgetError, WidgetEvent, WidgetMember, windows::WidgetView,
+};
 use banana_api::soundcloud::public_thumbnail;
 use banana_core::sound::listener_level;
 use banana_core::{
@@ -490,7 +492,7 @@ impl<V: Player> WidgetTransport<V> {
                 uploader: PlainText::sanitize(&uploader),
                 permalink,
             },
-            WidgetEvent::Error { .. } => {
+            WidgetEvent::Error { reason, .. } => {
                 self.current = None;
                 self.failed_entry = Some(entry);
                 if !self.send(&WidgetCommand::Clear) {
@@ -498,7 +500,15 @@ impl<V: Player> WidgetTransport<V> {
                 }
                 PlayerReport::Failed {
                     entry,
-                    reason: UnavailableReason::SoundCloudUnavailable,
+                    reason: match reason {
+                        WidgetError::Preview => UnavailableReason::SoundCloudPreview,
+                        WidgetError::WidgetUnavailable
+                        | WidgetError::WidgetTimeout
+                        | WidgetError::WidgetError
+                        | WidgetError::IncompletePlayback => {
+                            UnavailableReason::SoundCloudUnavailable
+                        }
+                    },
                 }
             }
             _ => return None,
@@ -1183,6 +1193,17 @@ mod tests {
         assert_eq!(views.last(), [prepared(Some(link()))]);
         t.fade(SoundCloudFade::Prepare(None), open);
         assert_eq!(views.last().last(), Some(&prepared(None)));
+    }
+
+    #[test]
+    fn a_song_that_is_only_a_preview_says_so() {
+        let (mut t, _) = playing();
+        let body = r#"{"type":"error","loadId":1,"reason":"preview"}"#;
+        let event = WidgetEvent::decode(super::super::PLAYER_URL, body).unwrap();
+        let Some(PlayerReport::Failed { reason, .. }) = t.event(1, event) else {
+            panic!("a failure");
+        };
+        assert_eq!(reason, UnavailableReason::SoundCloudPreview);
     }
 
     #[test]

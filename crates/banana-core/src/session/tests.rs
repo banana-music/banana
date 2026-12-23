@@ -3287,6 +3287,23 @@ fn a_soundcloud_song_of_a_list_that_fails_is_passed_over() {
     );
 }
 
+#[test]
+fn previews_in_a_row_do_not_stop_the_music_but_a_round_of_only_previews_ends() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two", "three", "four", "five", "six"]);
+    for _ in 0..5 {
+        fails(&mut s, UnavailableReason::SoundCloudPreview);
+    }
+    assert_eq!((playing(&s), s.playing), ("six", true));
+    repeat(&mut s, RepeatMode::All);
+    let mut tries = 0;
+    while s.playing {
+        fails(&mut s, UnavailableReason::SoundCloudPreview);
+        tries += 1;
+        assert!(tries < 100);
+    }
+}
+
 /// What the Play button and the media keys go by: (playing, starting).
 fn shown(s: &Session) -> (bool, bool) {
     match s.snapshot() {
@@ -3589,6 +3606,7 @@ fn a_song_that_cannot_play_is_passed_over_only_for_a_reason_of_its_own() {
         (UnsupportedFormat, true),
         (DecodeFailed, true),
         (SoundCloudUnavailable, true),
+        (SoundCloudPreview, true),
         (SubscriptionInactive, false),
         (AuthorizationExpired, false),
         (Connection, false),

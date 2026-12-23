@@ -47,6 +47,7 @@
 - Retry or skip a song that couldn't play.
 - Keep listening when a song can't play. Banana skips it, tells you why and leaves it in Up next so you can try again.
 - See how many more songs follow when Up next is too long to show them all.
+- Skip SoundCloud songs that only play as a preview. Banana says so before the song starts.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.

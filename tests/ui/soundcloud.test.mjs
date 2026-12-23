@@ -357,6 +357,39 @@ test("SoundCloud reports an early finish and a silent play failure as unavailabl
   assert.deepEqual(host.messages.at(-1), { type: "error", loadId: 2, reason: "widgetTimeout" });
 });
 
+test("SoundCloud refuses a song it only previews before the song is heard", () => {
+  const link = "https://soundcloud.com/artist/preview";
+  const refused = loadId => ({ type: "error", loadId, reason: "preview" });
+  const host = page();
+  host.send({ type: "load", loadId: 1, permalink: link, volume: 300 });
+  host.send({ type: "play" });
+  host.widgets[0].sound = { policy: "SNIP", duration: 30000 };
+  host.widgets[0].emit("READY");
+  assert.deepEqual(host.widgets[0].calls, []);
+  assert.ok(host.widgets[0].frame.removed);
+  assert.deepEqual(host.messages, [refused(1)]);
+
+  // The answer comes after the start: the player goes away again.
+  host.send({ type: "load", loadId: 2, permalink: link, volume: 300 });
+  let answer;
+  host.widgets[1].getCurrentSound = callback => { answer = callback; };
+  host.widgets[1].emit("READY");
+  assert.ok(!host.widgets[1].frame.removed, "the start does not wait");
+  answer({ policy: "SNIP" });
+  assert.ok(host.widgets[1].frame.removed);
+  assert.deepEqual(host.messages.at(-1), refused(2));
+
+  // Loaded ahead, it says nothing until its turn.
+  host.send({ type: "prepare", permalink: link });
+  host.widgets[2].sound = { policy: "SNIP" };
+  const said = host.messages.length;
+  host.widgets[2].emit("READY");
+  assert.equal(host.messages.length, said);
+  host.send({ type: "load", loadId: 3, permalink: link, volume: 300 });
+  assert.deepEqual(host.messages.slice(said), [refused(3)]);
+  assert.deepEqual(host.widgets[2].calls, []);
+});
+
 const track = "https://soundcloud.com/artist/track";
 const sound = (link, title, user, extra = {}) => ({ permalink_url: link, title, user: { username: user }, ...extra });
 // Time passes in small steps, as the page's own timers run.
