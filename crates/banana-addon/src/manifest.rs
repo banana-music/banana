@@ -44,6 +44,9 @@ pub enum Capability {
     /// Lists the signed-in account's own library, a page at a time (`library`). Needs `account`. As with `catalogSearch`, a
     /// Banana that does not know it refuses the manifest.
     Library,
+    /// Names songs similar to one of its tracks (`related`), which Autoplay and a search pick add to Up next. A Banana
+    /// that does not know it refuses the manifest, and its update check never offers such an add-on.
+    Related,
 }
 
 #[derive(Deserialize)]
