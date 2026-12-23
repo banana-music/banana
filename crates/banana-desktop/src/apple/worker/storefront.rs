@@ -1,6 +1,6 @@
 //! Work that needs the storefront first, and the account evidence read with it.
 
-use super::browse_jobs::browse_retryable;
+use super::browse_jobs::{browse_retryable, is_refusal, map_browse_error};
 use super::*;
 
 /// One playback lookup waiting for a shared catalog slot: account generation, window revision and entry/queries.
@@ -188,6 +188,8 @@ impl<P: HelperPort> Worker<P> {
         )));
         match then {
             AfterStorefront::Account if self.ask_evidence_again(error) => {}
+            // Apple goes on refusing the sign-in itself: `drive_evidence` ends it once every waiting answer is settled.
+            AfterStorefront::Account if is_refusal(error) => self.sign_in_refused = true,
             // Unknown evidence: the router fails closed on a later sign-in.
             AfterStorefront::Account => {
                 out.push(WorkerOut::Event(AppleEvent::Account(
@@ -199,24 +201,17 @@ impl<P: HelperPort> Worker<P> {
             AfterStorefront::Mix { .. } => self.fail_mix(error, out),
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
             AfterStorefront::Browse(id, request) => {
-                let code = match error {
-                    CatalogError::Unauthorized => AppleBrowseFailure::Expired,
-                    CatalogError::RateLimited
-                    | CatalogError::TooManyInFlight
-                    | CatalogError::Busy => AppleBrowseFailure::Busy,
-                    _ => AppleBrowseFailure::Offline,
-                };
+                let code = map_browse_error(error);
                 out.push(self.browse_failed(id, request.view, request.detail, code));
             }
         }
     }
 
     /// Whether the evidence of this sign-in is asked for again. The router clears the whole queue when it cannot tell that
-    /// the account is still the same, so a read that failed in passing must not decide that. A refusal by Apple, or the last
-    /// try, does.
+    /// the account is still the same, so a read that failed or was refused in passing must not decide that. The last try does.
     pub(super) fn ask_evidence_again(&mut self, error: &CatalogError) -> bool {
         let at = self.now() + self.evidence_retry * (1 << self.evidence_retries);
-        if !browse_retryable(error)
+        if !(browse_retryable(error) || is_refusal(error))
             || self.evidence_retries >= EVIDENCE_RETRIES
             || at > self.evidence_since + EVIDENCE_WINDOW
         {
@@ -227,8 +222,13 @@ impl<P: HelperPort> Worker<P> {
         true
     }
 
-    /// Sends the next try of the evidence read once its wait is over.
+    /// Sends the next try of the evidence read once its wait is over. After a refused last try the account is set aside: its
+    /// songs come back when the same account signs in again.
     pub(super) fn drive_evidence(&mut self, out: &mut Vec<WorkerOut>) {
+        if std::mem::take(&mut self.sign_in_refused) {
+            let engine_out = self.engine.sign_in_refused();
+            self.engine_out(engine_out, out);
+        }
         if self.evidence_retry_at.is_some_and(|at| self.now() >= at) {
             self.evidence_retry_at = None;
             self.with_storefront(AfterStorefront::Account, out);

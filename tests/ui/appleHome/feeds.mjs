@@ -266,7 +266,7 @@ test('a failed feed keeps the other shelves and offers Retry for that feed only'
   assert.match(view(), /Couldn&#39;t load this shelf\./);
 });
 
-test('offline says so once with Retry for both feeds; an expired sign in goes to Settings', () => {
+test('offline says so once with Retry for both feeds; an expired sign in goes to Settings too', () => {
   let { rec, recent } = connect();
   failed(rec, 'recommendations', 'offline');
   failed(recent, 'recent', 'offline');
@@ -281,7 +281,7 @@ test('offline says so once with Retry for both feeds; an expired sign in goes to
   failed(recent, 'recent', 'expired');
   html = view();
   assert.match(html, /<p role="status">Reconnect Apple Music in Settings\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button>/);
-  assert.doesNotMatch(html, /browseRetry/);
+  assert.equal(html.match(/data-act="browseRetry"/g).length, 1, 'one Retry for both feeds');
 });
 
 test('a personal mix shows the first sentence of Apple\'s own text, all of it on hover; other cards keep the usual line', () => {
