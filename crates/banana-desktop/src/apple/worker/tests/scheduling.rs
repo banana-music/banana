@@ -301,7 +301,7 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         failure_for(&out, 77).expect("load-more cooldown").4,
         AppleBrowseFailure::Busy
     );
-    assert_eq!(rig.browse_sent().len(), 13);
+    assert_eq!(rig.browse_sent().len(), 15);
     std::thread::sleep(Duration::from_millis(95));
     rig.send(browse_msg(
         78,

@@ -475,9 +475,11 @@
       });
       on('authorizationStatusDidChange', function () {
         favoritesId = null;
-        sendAuth();
+        // Dropping a refused sign-in to make room for a new one is no sign-out.
+        if (!droppingSignIn) sendAuth();
       });
       on('mediaPlaybackError', function (e) {
+        if (['AUTHORIZATION_ERROR', 'TOKEN_EXPIRED', 'UNAUTHORIZED_ERROR'].indexOf(errorReason(e)) !== -1) signInRefused = true;
         send('error', { code: 'playback-failed', message: playbackMessage(e, music) });
       });
     }
@@ -487,6 +489,26 @@
     // abandoned (MusicKit never settled it), so a new authorize asks MusicKit again and sign in is never blocked for good.
     var authorizeStaleMs = typeof deps.authorizeStaleMs === 'number' ? deps.authorizeStaleMs : 10 * 60 * 1000;
     var openSignIn = null; // { promise, startedAt }
+    // MusicKit hands a stored sign-in back without a window, also one that Apple refuses. So a refused one is dropped first.
+    var signInRefused = false;
+    var droppingSignIn = false;
+    async function authorizeAfresh() {
+      droppingSignIn = true;
+      try {
+        await music.unauthorize();
+      } catch (_) {
+        // MusicKit forgets the sign-in even when Apple does not answer.
+      } finally {
+        droppingSignIn = false;
+      }
+      return music.authorize();
+    }
+    // What Apple said to a read of the account: a refusal of the sign-in, or an answer that shows it still works.
+    function noteAccountRead(path, status) {
+      if (path.indexOf('/v1/me/') !== 0) return;
+      if (status === 401 || status === 403) signInRefused = true;
+      else if (status === 200) signInRefused = false;
+    }
     function openAuthorize() {
       if (openSignIn && now() - openSignIn.startedAt < authorizeStaleMs) return openSignIn.promise;
       var entry = { promise: null, startedAt: now() };
@@ -494,9 +516,10 @@
         if (openSignIn === entry) openSignIn = null;
       };
       // The returned user token is intentionally not bound to anything.
-      entry.promise = Promise.resolve(music.authorize()).then(
+      entry.promise = Promise.resolve(signInRefused && music.isAuthorized ? authorizeAfresh() : music.authorize()).then(
         function () {
           clear();
+          signInRefused = false;
         },
         function (e) {
           clear();
@@ -618,6 +641,7 @@
         } else {
           res = await read(params);
         }
+        noteAccountRead(path, 200);
         var result = function () {
           return { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
         };
@@ -646,6 +670,7 @@
           }
         }
         var status = failedStatus(e);
+        noteAccountRead(path, status);
         var out = { ok: false, code: 'api-failed' };
         if (status !== undefined) out.status = status;
         send('apiResult', out, id);

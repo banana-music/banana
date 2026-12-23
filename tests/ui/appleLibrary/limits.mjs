@@ -266,3 +266,18 @@ test('a list that Apple refuses says why, and only a lost connection is called o
   assert.equal(html.includes('You&#39;re offline'), code === 'offline', code);
  }
 });
+
+test('a playlist that was deleted on Apple says it is gone, without Retry', () => {
+ const gone = ref('playlist', 'pgone', 'library');
+ const list = [card('playlist', 'pgone', 'Gone List', 'Curator', { ns: 'library' })];
+ connectApple();
+ openLibrary('playlists', 'apple');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', list);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Gone List')));
+ failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail: gone });
+ // The list it came from is read again, and no longer has it.
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', []);
+ const html = view();
+ assert.match(html, /This Apple Music item is no longer available\./);
+ assert.doesNotMatch(html, /offline|browseRetry/);
+});

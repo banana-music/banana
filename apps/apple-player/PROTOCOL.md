@@ -16,7 +16,7 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | op | payload | notes |
 |---|---|---|
 | `configure` | `{developerToken?, appName?, appBuild?}` | Once per helper run. The helper uses the developer token of Apple's web player, then the backup token server's if it was started with one, and falls back to this one, so it may be missing. A JWT (max 4096 bytes), kept in memory only. Answered with `token` and then `authStatus`, or with `error{code:"no-token"}` when there is no token at all. To change the token, restart the helper. |
-| `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. |
+| `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. MusicKit opens none while it holds a sign-in, so one that Apple refused is dropped first, without a `signedOut`. |
 | `signOut` | `{}` | |
 | `setQueue` | `{ids:[1..300], startIndex?}` | Song ids, `[A-Za-z0-9._-]{1,64}`. Does not start playback. |
 | `play` `pause` `next` `previous` `getState` | `{}` | `getState` replies with `authStatus`, `state`, `nowPlaying`, `queue`, `time`. |

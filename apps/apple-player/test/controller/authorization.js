@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createController } = require('../../web/controller');
 const P = require('../../lib/protocol');
-const { setup, configure, TOKEN } = require('./fixture');
+const { setup, configure, TOKEN, refused } = require('./fixture');
 
 test('every outbound event is valid for the host protocol', async () => {
   const t = setup();
@@ -144,4 +144,53 @@ test('authorize failure becomes authStatus failed plus an error', async () => {
   t.sent.length = 0;
   await t.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
   assert.deepEqual(t.sent.map((e) => e.payload.state || e.payload.code), ['authorizing', 'failed', 'auth-failed']);
+});
+
+test('a sign-in Apple refuses is dropped before the next one, or MusicKit would hand it back without a window', async () => {
+  const signedInAgain = async (over, spoil) => {
+    // As in MusicKit: a stored sign-in opens no window, and dropping it fires the event.
+    const t = setup({
+      isAuthorized: true,
+      async authorize() {
+        if (!this.isAuthorized) t.calls.push(['window']);
+        this.isAuthorized = true;
+      },
+      async unauthorize() {
+        t.calls.push(['unauthorize']);
+        this.isAuthorized = false;
+        t.fire('authorizationStatusDidChange');
+      },
+      ...over,
+    });
+    await configure(t.ctl);
+    await spoil(t);
+    t.sent.length = 0;
+    await t.ctl.handleCommand({ id: 9, op: 'authorize', payload: {} });
+    assert.deepEqual(t.sent.map((e) => [e.payload.state, e.replyTo]), [['authorizing', undefined], ['signedIn', 9]], 'never "signed out"');
+    return t.calls.map((c) => c[0]).filter((name) => name === 'unauthorize' || name === 'window');
+  };
+  const read = (shape, extra = {}) => (t) => t.ctl.handleCommand({ id: 5, op: 'browseRequest', payload: { shape, ...extra } });
+  const answers = (status) => ({ api: { async music() { throw refused(status); } } });
+
+  for (const status of [401, 403]) {
+    assert.deepEqual(await signedInAgain(answers(status), read('libraryAlbums')), ['unauthorize', 'window'], String(status));
+  }
+  assert.deepEqual(await signedInAgain({}, async (t) => t.fire('mediaPlaybackError', { reason: 'TOKEN_EXPIRED', message: 'expired' })), ['unauthorize', 'window']);
+  for (const status of [404, 429, 500]) assert.deepEqual(await signedInAgain(answers(status), read('libraryAlbums')), [], String(status));
+
+  let refusals = 1;
+  const passing = { api: { async music() { if (refusals-- > 0) throw refused(403); return { data: { data: [] } }; } } };
+  assert.deepEqual(await signedInAgain(passing, async (t) => { await read('libraryAlbums')(t); await read('libraryAlbums')(t); }), [], 'a refusal in passing');
+});
+
+test('a refused sign-in that Apple does not let go of still opens the window', async () => {
+  const t = setup({
+    isAuthorized: true,
+    api: { async music() { throw refused(403); } },
+    async unauthorize() { this.isAuthorized = false; throw new Error('no answer'); },
+  });
+  await configure(t.ctl);
+  await t.ctl.handleCommand({ id: 5, op: 'browseRequest', payload: { shape: 'libraryAlbums' } });
+  await t.ctl.handleCommand({ id: 6, op: 'authorize', payload: {} });
+  assert.deepEqual([t.calls.at(-1), t.sent.at(-1).payload.state], [['authorize'], 'signedIn']);
 });
