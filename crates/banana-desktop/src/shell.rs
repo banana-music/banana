@@ -44,6 +44,7 @@ impl StartupError {
                 "Banana cannot start because the environment variable {name} changes how the web view runs. Remove it and start Banana again."
             ),
             Self::WebView2Missing => "Banana needs the Microsoft Edge WebView2 Runtime. Install it from Microsoft and start Banana again.".into(),
+            Self::Setup("web view") => "Banana could not start because Microsoft Edge WebView2 did not start. Restart your PC and try again.".into(),
             Self::Setup(step) => format!("Banana could not start ({step})."),
         }
     }
@@ -345,6 +346,11 @@ pub(crate) mod tests {
         );
         assert!(StartupError::WebView2Missing.message().contains("WebView2"));
         assert!(StartupError::Setup("window").message().contains("window"));
+        assert!(
+            StartupError::Setup("web view")
+                .message()
+                .contains("WebView2 did not start")
+        );
     }
 
     #[test]

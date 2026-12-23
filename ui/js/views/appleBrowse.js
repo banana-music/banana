@@ -398,7 +398,7 @@ export function appleTableHtml(entry, title, label, opts = {}) {
  const key = entry.key;
  const songs = entry.items.filter(it => it.kind === 'song' && !(opts.skip && opts.skip(it)));
  const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
- const toolbar = listToolbarHtml(key, label || title, info, isPartial(entry)), moves = appleReorderable(entry);
+ const toolbar = listToolbarHtml(key, label || title, info, isPartial(entry), opts.counted), moves = appleReorderable(entry);
  const body = info.items.length
   ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts, moves)).join('') + '</tbody></table>'
   : listEmptyHtml(key, info.query, label || title);
@@ -487,7 +487,7 @@ export function viewAppleList(r) {
    acts = '<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(W.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(W.shuffleLoaded) + '</button></div>';
   }
   const noun = allSongs ? 'song' : isAlbums ? 'album' : 'item';
-  const count = loaded && entry.items.length ? plural(entry.items.length, noun, noun + 's') + ' shown' : '';
+  const count = loaded && entry.items.length ? plural(entry.items.length, noun, noun + 's') + (entry.cursor || entry.total !== entry.items.length ? ' shown' : '') : '';
   const meta = [r.sub, count].filter(Boolean).map(esc).join(' · ');
   html = '<div class="pagehead"><div><div class="eyebrow">' + esc(eyebrow) + '</div><h1>' + esc(title) + '</h1>' + (meta ? '<div class="meta">' + meta + '</div>' : '') + '</div>' + acts + '</div>';
  }
@@ -498,7 +498,8 @@ export function viewAppleList(r) {
  }
  if (entry.state === 'failed') return html + failureHtml([entry], W.listFailed(title));
  if (!entry.items.length) return html + '<div class="empty"><p>' + esc(isAlbums ? L.emptyAlbums : W.empty) + '</p></div>';
- html += tracks ? appleTableHtml(entry, title) : appleGridHtml(entry);
+ // An album or playlist page has the count in its chips, any other list under its heading.
+ html += tracks ? appleTableHtml(entry, title, undefined, {counted: loaded}) : appleGridHtml(entry);
  if (entry.more === 'failed') {
   const x = reg({entries: [entry]});
   html += '<div class="amore"><p role="status">' + esc(browseError(entry.moreError) === 'offline' ? W.offline : W.listFailed(title)) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="lm">' + esc(W.retry) + '</button></div>';

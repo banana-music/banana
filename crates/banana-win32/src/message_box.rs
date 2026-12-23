@@ -6,7 +6,10 @@
 #[cfg(not(windows))]
 use std::io::Write as _;
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO,
+    MessageBoxW,
+};
 #[cfg(windows)]
 use windows::core::HSTRING;
 
@@ -25,6 +28,24 @@ pub fn message_box(title: &str, text: &str) {
     unsafe {
         let _ = MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
     }
+}
+
+/// Asks a yes or no question in a native warning box and waits for the answer. No is the default button. Without
+/// Win32 the answer is always no.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn ask_box(title: &str, text: &str) -> bool {
+    let text = HSTRING::from(text);
+    let title = HSTRING::from(title);
+    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+    // SAFETY: as in `message_box`: both strings live until the call returns.
+    unsafe { MessageBoxW(None, &text, &title, style) == IDYES }
+}
+
+#[cfg(not(windows))]
+pub fn ask_box(title: &str, text: &str) -> bool {
+    message_box(title, text);
+    false
 }
 
 /// Writes `title: text` to stderr on hosts without Win32.

@@ -33,7 +33,9 @@ export function listHeadHtml(key, sort, showAlbum, lastLabel = '') {
 export const listCountText = (info, partial) => info.filtered
     ? 'Showing ' + info.shown + ' of ' + info.total + (partial ? ' loaded' : '') + (info.total === 1 ? ' song' : ' songs')
     : info.total + (info.total === 1 ? ' song' : ' songs') + (partial ? ' loaded' : '');
-export function listToolbarHtml(key, label, info, partial = false) {
+/* `counted`: the page already shows how many songs there are, so the count here is only for screen readers until a
+   filter is on. */
+export function listToolbarHtml(key, label, info, partial = false, counted = false) {
   const named = label || 'songs';
   const query = info.query || '';
   return '<div class="listtools" data-list="' + esc(key) + '" role="group" aria-label="' + esc(named) + ' list tools">' +
@@ -41,7 +43,7 @@ export function listToolbarHtml(key, label, info, partial = false) {
     '<input class="listq" type="search" data-list-filter="' + esc(key) + '" data-fk="listFilter:' + esc(key) + '" value="' + esc(query) + '" placeholder="Filter songs" autocomplete="off" spellcheck="false" aria-label="Filter ' + esc(named) + '">' +
     (query ? '<button class="listclear" data-act="listClearFilter" data-list="' + esc(key) + '" data-fk="listClear:' + esc(key) + '" aria-label="Clear filter for ' + esc(named) + '">' + icon('x', 2) + '</button>' : '') +
     '</div>' +
-    '<span class="listcount" role="status" aria-live="polite">' + esc(listCountText(info, partial)) + '</span>' +
+    '<span class="listcount' + (counted && !info.filtered ? ' sr' : '') + '" role="status" aria-live="polite">' + esc(listCountText(info, partial)) + '</span>' +
     (info.sort && info.sort.key ? '<button class="linkbtn listreset" data-act="listSortReset" data-list="' + esc(key) + '" data-fk="listReset:' + esc(key) + '">Original order</button>' : '') +
     '</div>';
 }

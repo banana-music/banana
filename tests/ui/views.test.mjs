@@ -389,11 +389,13 @@ test('the artwork choice belongs to the host: live when the host sends it, hones
 });
 
 // R2 content views (HANDOFF stills 01-09).
-test('an album ends with its release date, song count and length', () => {
+test('an album keeps the count in its header and ends with the release date and length', () => {
   loadLibrary(DEMO);
   const html = viewAlbum('al.shoreline');
+  assert.match(html, /class="chip">7 songs</);
+  assert.match(html, /class="listcount sr"[^>]*>7 songs</);
   // Shoreline: released 2019-04-12, 7 songs, 1,533 s.
-  assert.match(html, /<\/table><div class="albfoot">12 April 2019 · 7 songs, 26 min<\/div>$/);
+  assert.match(html, /<\/table><div class="albfoot">12 April 2019 · 26 min<\/div>$/);
 });
 
 test('the Liked songs nav icon is drawn at the smaller HANDOFF size', () => {

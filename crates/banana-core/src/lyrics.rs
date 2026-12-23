@@ -31,7 +31,7 @@ pub enum LyricsSource {
     File,
     /// A tag inside the song file.
     Tags,
-    /// LRCLIB, when the listener turned online lyrics on.
+    /// LRCLIB, while online lyrics are on.
     Lrclib,
     /// Apple Music, for one of its songs that LRCLIB has nothing for.
     AppleMusic,

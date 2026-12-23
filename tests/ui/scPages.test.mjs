@@ -739,7 +739,7 @@ test('a release of more songs than its answer held is listed a page at a time, f
   assert.match(html, /Showing 50 of 74 songs\./);
   assert.match(html, /data-act="scArtistSongs" data-id="https:\/\/soundcloud\.com\/uploader\/sets\/long-mix"[^>]*>Show more songs</);
   assert.equal(asked.length, 1, 'the next page waits for the click');
-  assert.doesNotMatch(html, /74 songs, \d/, 'no length is claimed for a list that is not all here');
+  assert.doesNotMatch(html, /class="albfoot">\d/, 'no length is claimed for a list that is not all here');
 
   // The click asks with the cursor the page named, and the next page is added after the first.
   requestProviderArtistTracks('soundcloud', RELEASE);
@@ -749,7 +749,8 @@ test('a release of more songs than its answer held is listed a page at a time, f
   html = draw();
   assert.equal(songRows(html), 74);
   assert.doesNotMatch(html, /Show more songs|Showing 50 of|Loading/);
-  assert.match(html, /74 songs, \d/, 'every song is here, so the length is told');
+  assert.match(html, /class="chip">74 songs</);
+  assert.match(html, /class="albfoot">3 hr 42 min</, 'every song is here, so the length is told');
   assert.equal(asked.length, 2, 'nothing more is asked for after the last page');
  });
 });

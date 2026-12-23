@@ -59,6 +59,9 @@ test('library views, sections and references are cleaned and gated; Favorites st
  m = libLogic.detailMeta(r, { state: 'done', cursor: null, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 240000 } }] });
  assert.deepEqual(m.chips, ['2 songs shown'], 'a null cursor never proves completeness');
  assert.equal(m.footer, '', 'and never gives a total');
+ const pair = {state: 'done', cursor: null, total: 2, items: [{kind: 'song', track: {}}, {kind: 'song', track: {}}]};
+ assert.deepEqual(libLogic.detailMeta(r, pair).chips, ['2 songs']);
+ assert.deepEqual(libLogic.detailMeta(r, {...pair, total: 3}).chips, ['2 songs shown']);
  m = libLogic.detailMeta(r, { state: 'done', cursor: null, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 0 } }] });
  assert.deepEqual(m.chips, ['2 songs shown'], 'loaded counts stay neutral with unknown durations too');
  assert.equal(m.footer, '');

@@ -76,7 +76,7 @@ export function trackTable(ids, ctx, opts = {}) {
  holdRows(ctx.key, key, drawn, visibleIds.length, range);
  // Play all, Shuffle, double click and a row's Play button all follow the visible filtered order.
  ctxs.set(ctx.key, {...ctx, ids: visibleIds});
- const toolbar = listToolbarHtml(key, opts.label || 'Songs', info);
+ const toolbar = listToolbarHtml(key, opts.label || 'Songs', info, false, opts.counted);
  const body = visibleIds.length
   ? '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '"' + (drawn < visibleIds.length ? ' data-more' : '') + ' aria-label="' + esc(opts.label || 'Songs') + '">' + listHeadHtml(key, info.sort, showAlbum, opts.likes === false ? '' : 'Liked') + '<tbody>' + rows + '</tbody></table>'
   : listEmptyHtml(key, info.query, opts.label || 'songs');
@@ -127,7 +127,7 @@ export function listPage(title, ids, ctxKey, src, emptyText) {
  setTint(null);
  const meta = plural(ids.length, 'song', 'songs') + (ids.length ? ' · ' + fmtTotal(totalMs(ids)) : '');
  return '<div class="pagehead"><div><h1>' + esc(title) + '</h1><div class="meta">' + meta + '</div></div>' + (ids.length ? '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="' + ctxKey + '">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctxKey + '">' + icon('shuffle') + 'Shuffle</button></div>' : '') + '</div>' +
-  (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title}) : '<div class="empty"><p>' + esc(emptyText) + '</p></div>');
+  (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title, counted: true}) : '<div class="empty"><p>' + esc(emptyText) + '</p></div>');
 }
 // In Local mode every song in your folders is already in the library, so there is nothing to add.
 export function libButton(ids) {

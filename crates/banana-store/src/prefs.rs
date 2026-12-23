@@ -54,7 +54,7 @@ pub struct Preferences {
     /// value this build does not know, without touching the rest of the file.
     #[serde(deserialize_with = "or_default")]
     pub discord_card: DiscordCard,
-    /// Look up lyrics on LRCLIB for a song with none of its own. Off until the user turns it on.
+    /// Look up lyrics on LRCLIB for a song with none of its own. On until the user turns it off.
     pub online_lyrics: bool,
     /// Ask GitHub at launch whether a newer Banana is released. On until the user turns it off.
     pub auto_update: bool,
@@ -100,7 +100,7 @@ impl Default for Preferences {
             watch_folders: false,
             discord: false,
             discord_card: DiscordCard::default(),
-            online_lyrics: false,
+            online_lyrics: true,
             auto_update: true,
             dismissed_update: None,
             playlist_genres: Vec::new(),
