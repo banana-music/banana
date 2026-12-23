@@ -17,6 +17,7 @@ fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries
             availability: AppleRowAvailability::Playable,
             art_key: None,
             year: None,
+            lyric: None,
         })
     };
     // Page scope 11 allows the row.

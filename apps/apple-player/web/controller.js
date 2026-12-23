@@ -583,7 +583,7 @@
 
     // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
     // and they are not asked for again in this run.
-    var optionalRefused = false;
+    var optionalRefused = {};
     async function sendApiRead(id, path, params, optional, emptyOn404) {
       try {
         if (!editorialReads) params = withoutEditorial(params);
@@ -592,18 +592,29 @@
           return options ? music.api.music(path, query, options) : music.api.music(path, query || {});
         };
         var res;
-        if (optional && !optionalRefused) {
+        var withExtra = false;
+        var extra = optional ? Object.keys(optional)[0] : '';
+        if (optional && !optionalRefused[extra]) {
           try {
             res = await read(Object.assign({}, params, optional));
+            withExtra = true;
           } catch (e) {
             if (!e || (e.status !== 400 && e.status !== 403)) throw e;
             res = await read(params);
-            optionalRefused = true;
+            optionalRefused[extra] = true;
           }
         } else {
           res = await read(params);
         }
-        var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
+        var result = function () {
+          return { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
+        };
+        var okResult = result();
+        // The extra can be what makes an answer too large, so that read is made once more without it.
+        if (withExtra && eventBytes('apiResult', okResult, id) > maxEventBytes) {
+          res = await read(params);
+          okResult = result();
+        }
         // The host refuses an event over its size limit without reading which command it answers, so the size is checked
         // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
         if (eventBytes('apiResult', okResult, id) > maxEventBytes) {
@@ -799,7 +810,14 @@
             return;
           case 'apiRequest': {
             if (!needMusic(id)) return;
-            await sendApiRead(id, p.path, p.params || {});
+            var query = p.params || {}, lyricExtra;
+            // The lyric line of a search hit is an undocumented extra: a refused one must not cost the search.
+            if (typeof query.with === 'string' && query.with.indexOf('lyric') === 0) {
+              lyricExtra = { with: query.with };
+              query = Object.assign({}, query);
+              delete query.with;
+            }
+            await sendApiRead(id, p.path, query, lyricExtra);
             return;
           }
           case 'browseRequest': {
