@@ -1057,6 +1057,7 @@ fn a_bad_handshake_or_a_silent_add_on_fails_with_did_not_start() {
         Some((AddonState::Failed, Some("didNotStart")))
     );
 
+    harness.now = Instant::now() + Duration::from_secs(1);
     harness.switch("silent", true);
     let out = harness
         .addons
@@ -1068,6 +1069,36 @@ fn a_bad_handshake_or_a_silent_add_on_fails_with_did_not_start() {
         Some((AddonState::Failed, Some("didNotStart")))
     );
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_slow_first_start_is_timed_from_the_launch_and_tried_twice_more() {
+    let mut harness = Harness::new("slow-start", &[("silent", "spotify", silent)]);
+    harness.addons.start(harness.now);
+    // The time given is from before the launch; the add-on still gets all of its own.
+    let before_launch = harness.now.checked_sub(Duration::from_secs(60)).unwrap();
+    harness.now = before_launch;
+    harness.switch("silent", true);
+    harness.addons.tick(before_launch + HELLO_TIMEOUT);
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
+
+    let launches = |harness: &Harness| harness.spy.launches.load(Ordering::SeqCst);
+    let mut at = Instant::now() + HELLO_TIMEOUT;
+    for (tried, pause) in RESTART_PAUSES.into_iter().enumerate() {
+        harness.addons.tick(at);
+        assert_eq!(launches(&harness), tried + 1);
+        at += pause;
+        harness.addons.tick(at);
+        assert_eq!(launches(&harness), tried + 2);
+        at += HELLO_TIMEOUT;
+    }
+    let out = harness.addons.tick(at);
+    assert_eq!(
+        state_of(&out, "silent"),
+        Some((AddonState::Failed, Some("didNotStart")))
+    );
+    harness.addons.tick(at + RESTART_FORGET);
+    assert_eq!(launches(&harness), 3);
 }
 
 #[test]
@@ -1242,7 +1273,9 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
         .unwrap();
     let exe = executable_path(&found.folder, found.manifest.as_ref().unwrap()).unwrap();
 
-    let mut launched = SandboxLauncher.launch(&found, &exe).expect("launch");
+    let mut launched = SandboxLauncher::default()
+        .launch(&found, &exe)
+        .expect("launch");
     launched
         .stdin
         .write_all(
