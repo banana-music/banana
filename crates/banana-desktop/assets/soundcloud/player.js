@@ -4,12 +4,12 @@
 
   const maxTime = 7 * 24 * 60 * 60 * 1000;
   let current;
-  // The output device Banana chose, once it sent one. Only the frame that plays is told.
+  // The output device Banana chose, once it sent one. Only the frames that play are told.
   let output;
   const widgetOrigin = "https://w.soundcloud.com";
 
-  function sendOutput() {
-    if (output && current) current.frame.contentWindow?.postMessage({ banana: "output", target: output }, widgetOrigin);
+  function sendOutput(player = current) {
+    if (output && player) player.frame.contentWindow?.postMessage({ banana: "output", target: output }, widgetOrigin);
   }
 
   window.addEventListener?.("message", event => {
@@ -23,6 +23,10 @@
   // The next song's player, loaded during the last seconds of this one so the wait between them is shorter. Nothing plays
   // in it until its song is loaded.
   let prepared;
+  // The song before, which fades out behind the current one during a blend. It reports nothing any more.
+  let tail;
+  // The app ends a tail. When it does not, its song ends it, or this time does: two songs are never left playing.
+  const maxTail = 20000;
 
   function emit(type, fields = {}) {
     window.ipc.postMessage(JSON.stringify({ type, ...fields }));
@@ -65,6 +69,21 @@
     const previous = current;
     current = undefined;
     close(previous);
+  }
+
+  function endTail() {
+    const previous = tail;
+    tail = undefined;
+    close(previous);
+  }
+
+  function startTail() {
+    endTail();
+    if (!current) return;
+    tail = current;
+    current = undefined;
+    clearTimeout(tail.playTimeout);
+    tail.timeout = setTimeout(endTail, maxTail);
   }
 
   function forget() {
@@ -117,7 +136,8 @@
       auto_play: "false",
       show_artwork: "false",
       show_user: "false",
-      single_active: "true",
+      // SoundCloud would pause the first of two songs that blend. Only this page starts them, and it stops the first.
+      single_active: "false",
     });
     frame.src = source.href;
     document.body.append(frame);
@@ -136,6 +156,7 @@
     const bind = (event, handle) => {
       player.events.push(event);
       widget.bind(event, data => {
+        if (tail === player && (event === events.FINISH || event === events.ERROR)) endTail();
         const ahead = prepared === player && (event === events.READY || event === events.ERROR);
         if (current === player || ahead) handle(data);
       });
@@ -173,7 +194,7 @@
     });
     // The song is this player's now, and the widget is up.
     player.start = () => {
-      widget.setVolume(player.volume);
+      widget.setVolume(player.volume / 10);
       publish("ready");
       if (playlist) {
         widget.getSounds(sounds => {
@@ -250,7 +271,7 @@
         player.widget.pause();
         break;
       case "seek": player.widget.seekTo(command.positionMs); break;
-      case "volume": player.widget.setVolume(command.percent); break;
+      case "volume": player.widget.setVolume(command.permille / 10); break;
     }
   }
 
@@ -376,6 +397,8 @@
     if (command.type === "output") {
       output = { seq: command.seq, device: command.device };
       sendOutput();
+      // The song that fades out goes along. Only the current one answers for the device.
+      if (tail) sendOutput(tail);
       return;
     }
     if (command.type === "list") {
@@ -390,6 +413,18 @@
       prepare(command);
       return;
     }
+    if (command.type === "tail") {
+      startTail();
+      return;
+    }
+    if (command.type === "tailVolume") {
+      tail?.widget.setVolume(command.permille / 10);
+      return;
+    }
+    if (command.type === "tailEnd") {
+      endTail();
+      return;
+    }
     if (command.type === "clear") {
       unload();
       forget();
@@ -402,7 +437,7 @@
       return;
     }
     if (current.ready) apply(current, command);
-    else if (command.type === "volume") current.volume = command.percent;
+    else if (command.type === "volume") current.volume = command.permille;
     else {
       current.queue = current.queue.filter(item =>
         command.type === "seek" ? item.type !== "seek" : item.type === "seek"
