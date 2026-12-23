@@ -1,6 +1,6 @@
 # Windows installer
 
-`tools/windows/package.ps1` builds Banana and packs it into one file, `target\installer\Banana-Setup-<version>.exe`. The script doesn't publish, upload or tag anything. The owner decides on each public release after his own final pass on the exact file. His decision for the first one is in [FEASIBILITY-AND-RIGHTS.md](FEASIBILITY-AND-RIGHTS.md#what-can-proceed).
+`tools/windows/package.ps1` builds Banana and packs it into one file, `target\installer\Banana-Setup-<version>.exe`. The script doesn't publish, upload or tag anything. The owner decides on each public release after a final pass on the exact file. The decision for the first one is in [FEASIBILITY-AND-RIGHTS.md](FEASIBILITY-AND-RIGHTS.md#what-can-proceed).
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1 -NoTokenServer
