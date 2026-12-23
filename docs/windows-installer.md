@@ -1,6 +1,6 @@
 # Windows installer
 
-`tools/windows/package.ps1` builds Banana and packs it into one file, `target\installer\Banana-Setup-<version>.exe`. The script doesn't publish, upload or tag anything. Public installers are still on hold in [FEASIBILITY-AND-RIGHTS.md](FEASIBILITY-AND-RIGHTS.md).
+`tools/windows/package.ps1` builds Banana and packs it into one file, `target\installer\Banana-Setup-<version>.exe`. The script doesn't publish, upload or tag anything. The owner decides on each public release. The decision for the first one is in [FEASIBILITY-AND-RIGHTS.md](FEASIBILITY-AND-RIGHTS.md#what-can-proceed).
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1 -NoTokenServer
@@ -12,7 +12,7 @@ Run it from a checkout with no uncommitted changes. You need Git, Rust with the 
 
 ## The backup token server
 
-A release needs the address of the [backup token server](../apps/apple-token-server/README.md), or Apple Music stops for everyone when Apple's web player token does:
+A release needs the address of the [backup token server](../apps/apple-token-server/README.md), or Apple Music stops for everyone when Apple's web player token does. The address alone isn't enough: until the server has its Apple key, it has no token to give, and `/v1/status` on it says what is missing.
 
 ```
 $env:BANANA_APPLE_TOKEN_SERVER = 'https://tokens.example.com'
@@ -58,7 +58,7 @@ The check finds a damaged install, a half-finished update or a swapped helper. I
 
 ## Signing
 
-An unsigned build works for testing. A release needs two signatures, and the script has an option for each:
+There are two signatures, and the script has an option for each. A release needs the EVS signature. The owner decided to release without a paid code-signing certificate, so Windows warns about an unknown publisher and the README explains what to do.
 
 | Signature | Option | Without it |
 |---|---|---|
@@ -72,6 +72,18 @@ The script signs in a fixed order. The helper gets its name and icon first, then
 ## Testing an installer
 
 `-AppName "Banana Test"` changes the folder under `Programs`, the shortcuts, the uninstall entry and the file name. The program inside stays the same: `banana.exe` still uses the normal data folder and closes itself if another Banana is running. On a PC where you use Banana, test in Windows Sandbox, or with a build whose window class, instance name and data folder are renamed.
+
+## The checksum file
+
+The README tells people to compare the download with `SHA256SUMS.txt`, and `package.ps1` doesn't make that file. Write it from the installer you are about to publish, then add both to the release:
+
+```
+$setup = Get-Item target\installer\Banana-Setup-0.1.0.exe
+$hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+Set-Content "$($setup.DirectoryName)\SHA256SUMS.txt" "$hash  $($setup.Name)`n" -Encoding ascii -NoNewline
+```
+
+Before you publish, download the installer from the draft release and compare its hash with the file. If the installer is built again, write a new checksum file.
 
 ## Licence texts
 
