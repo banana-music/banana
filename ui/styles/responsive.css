@@ -90,7 +90,7 @@
   .colhead .cover{grid-row:1/4;width:clamp(84px,24cqi,128px);height:auto;aspect-ratio:1}
   .colhead h1{font-size:clamp(24px,6cqi,36px);margin:0}
   .colhead .madeby,.colhead .byline{font-size:15px;overflow-wrap:anywhere;justify-self:start}
-  .colhead .chips,.colhead .colacts,.colhead .plnote{grid-column:1/-1;gap:6px;margin-top:8px}
+  .colhead .chips,.colhead .colacts{grid-column:1/-1;gap:6px;margin-top:8px}
   .colacts .btn{padding:0 12px;gap:6px}
   .arthead{padding-top:4px}
   .arthead .avatar{width:112px;height:112px}

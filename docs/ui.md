@@ -30,7 +30,7 @@ A heart is also filled for a song that is only a favorite at Apple. Rows, cards,
 
 ## Dragging songs
 
-Drag a song, selection, album or playlist card onto a local playlist, the New playlist button or the line in Up next. Drag a queue or local playlist row vertically to reorder it. Drag it sideways out of the list to copy songs elsewhere. Sorted playlists need Original order for reordering.
+Drag a song, selection, album or playlist card onto a local playlist, the New playlist button or the line in Up next. Drag a queue or local playlist row vertically to reorder it. Drag it sideways out of the list to copy songs elsewhere. Sorted playlists need Original order for reordering; `reorderBlock` gives the reason, shown only when somebody tries to move a song.
 
 With focus on a row or card, press Ctrl+Shift+Enter (Cmd+Shift+Enter on Mac) to choose a destination. Arrow keys move through the menu, Enter adds the songs and Escape cancels. Alt+Up and Alt+Down reorder rows within their list. Queue moves stay within the same source.
 

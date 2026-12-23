@@ -17,6 +17,7 @@ import {renderView} from './views/index.js';
 
 /* The longest playlist whose order the host can send back whole. */
 export const ORDER_MAX = 500;
+export const SORTED_BLOCK = 'Choose Original order to move songs.';
 
 /* The moves of a list, by its entry: {base: the rows as Apple has them, waiting: [{key, after}], sent: whether the first of them is
    on its way}. */
@@ -27,11 +28,12 @@ const ownPlaylist = entry => !!entry && entry.view === 'playlistTracks' && entry
 const tooLong = entry => entry.items.length > ORDER_MAX || liveCard(entry.detail)?.trackCount > ORDER_MAX;
 /* Whether the rows of this list can be moved now: a list sorted or filtered here does not show Apple's order. */
 export const appleReorderable = entry => ownPlaylist(entry) && !tooLong(entry) && !arranged(entry) && entry.items.length > 1 && entry.items.every(it => it.kind === 'song');
-export function appleOrderHint(entry) {
+/* Why the rows of this list can't be moved right now, for a listener who tries to. Empty when they can, or are not theirs to move. */
+export function appleOrderBlock(entry) {
  if (!ownPlaylist(entry) || entry.items.length < 2) return '';
- if (tooLong(entry)) return 'Banana can change the order of playlists with up to ' + ORDER_MAX + ' songs. Use Apple Music for this one.';
- if (arranged(entry)) return 'Choose Original order and clear the filter to move songs.';
- return 'Drag a song, or press Alt+Arrow Up or Down, to move it. The new order also shows in Apple Music.';
+ if (tooLong(entry)) return 'Banana can\'t reorder playlists with more than ' + ORDER_MAX + ' songs.';
+ const sorted = sortStateOf(store.listSort, entry.key).key, filtered = listQueryOf(entry.key);
+ return sorted && filtered ? 'Choose Original order and clear the filter to move songs.' : sorted ? SORTED_BLOCK : filtered ? 'Clear the filter to move songs.' : '';
 }
 
 /* `items` with the row `key` right behind the row `after`, or first. The same array when a row is missing or nothing moves. */

@@ -70,7 +70,6 @@
 .colacts.placts{gap:8px;flex-wrap:wrap}
 .colacts.placts .btn{padding:0 14px;gap:7px}
 .pldesc{margin:8px 0 0;max-width:64ch;font-size:15px;line-height:1.45;color:var(--text2);white-space:pre-line;overflow-wrap:anywhere}
-.plhint{margin:12px 0 0;padding:0 2px;font-size:13px;color:var(--faint)}
 .plfolderchip{display:inline-flex;align-items:center;gap:6px}
 .plfolderchip svg{width:13px;height:13px}
 .tt .rowacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}

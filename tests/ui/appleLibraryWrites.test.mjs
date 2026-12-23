@@ -10,7 +10,8 @@ const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, ap
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { store } = await import('../../ui/js/state.js');
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
-const { ORDER_MAX, appleOrderHint, appleReorderable, appleSteps, dropAppleRow, moveAppleRow, placeRow, stepAppleRow } = await import('../../ui/js/appleReorder.js');
+const { ORDER_MAX, appleOrderBlock, appleReorderable, appleSteps, dropAppleRow, moveAppleRow, placeRow, stepAppleRow } = await import('../../ui/js/appleReorder.js');
+const { clearAllListQueries, setListQuery } = await import('../../ui/js/logic/listTools.js');
 const { reg } = await import('../../ui/js/browse/collections.js');
 
 const toastEl = env.el('#toast'), menu = env.el('#menu');
@@ -601,19 +602,23 @@ test('only an editable playlist in Apple\'s own order can be changed', () => {
  const { items } = openPlaylist('m1', [9001, 9002]), entry = AB.cols.get('playlistTracks:library.playlist.m1');
  const labels = item => songMenuItems(apple(9001), { appleRow: { entry, item } }).map(i => i.label).filter(l => /^Move/.test(l));
  assert.equal(appleReorderable(entry), true);
- assert.match(appleOrderHint(entry), /Drag a song/);
+ assert.equal(appleOrderBlock(entry), '', 'nothing to say while songs can be moved');
  assert.deepEqual([labels(items[0]), labels(items[1])], [['Move down'], ['Move up']]);
  store.listSort[entry.key] = { key: 'title', dir: 'asc' };
  assert.equal(appleReorderable(entry), false);
- assert.match(appleOrderHint(entry), /Original order/);
+ assert.equal(appleOrderBlock(entry), 'Choose Original order to move songs.');
  assert.deepEqual(labels(items[0]), []);
+ setListQuery(entry.key, 'a');
+ assert.equal(appleOrderBlock(entry), 'Choose Original order and clear the filter to move songs.');
  delete store.listSort[entry.key];
+ assert.equal(appleOrderBlock(entry), 'Clear the filter to move songs.');
+ clearAllListQueries();
  mine().trackCount = ORDER_MAX + 1;
  assert.equal(moveAppleRow(entry, 'w1-1-0', 'w1-1-1'), false);
- assert.match(appleOrderHint(entry), /up to 500 songs/);
+ assert.match(appleOrderBlock(entry), /more than 500 songs/);
  mine().trackCount = 2;
  const shared = openPlaylist('s1', [9001, 9002]);
- assert.deepEqual([appleReorderable(shared), appleOrderHint(shared)], [false, '']);
+ assert.deepEqual([appleReorderable(shared), appleOrderBlock(shared)], [false, '']);
  assert.deepEqual(appleSteps({ entry: { ...entry, view: 'albumTracks' }, item: items[0] }), { up: false, down: false });
  status('signedOut');
  assert.equal(moveAppleRow(entry, 'w1-1-0', 'w1-1-1'), false);
