@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 banana-core.workspace = true
+# Already in the build through url.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true

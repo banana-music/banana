@@ -194,7 +194,7 @@ fn refused_editorial_retry(refusal: Option<u16>) {
             )),
         "only the banner and wordmark are lost"
     );
-    assert_eq!(artist_traffic(&late), 0, "the page is reported once");
+    assert_eq!(page_traffic(&late), 0, "the page is reported once");
 }
 
 #[test]
