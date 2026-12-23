@@ -9,6 +9,8 @@ pub(super) type DeferredLookup = (u32, WindowRev, Vec<(EntryId, String)>);
 /// What a storefront read was for.
 pub(super) enum AfterStorefront {
     Account,
+    /// Whether the sign-in still works, asked after a refused read. No account is compared.
+    Recheck,
     Search(u32, String),
     Artist(u32, CatalogId, Instant),
     Mix {
@@ -27,7 +29,7 @@ impl<P: HelperPort> Worker<P> {
     pub(super) fn with_storefront(&mut self, then: AfterStorefront, out: &mut Vec<WorkerOut>) {
         let generation = self.account_gen;
         let storefront = match (&then, &self.storefront) {
-            (AfterStorefront::Account, _) | (_, None) => None,
+            (AfterStorefront::Account | AfterStorefront::Recheck, _) | (_, None) => None,
             (_, Some(storefront)) => Some(storefront.clone()),
         };
         match storefront {
@@ -55,6 +57,7 @@ impl<P: HelperPort> Worker<P> {
                     .push(Waiting::Library(storefront.clone(), pending)),
                 Err(error) => self.evidence(storefront, None, Some(&error), out),
             },
+            AfterStorefront::Recheck => self.recheck = None,
             AfterStorefront::Search(query_id, query) => {
                 match self
                     .catalog
@@ -156,6 +159,7 @@ impl<P: HelperPort> Worker<P> {
     pub(super) fn stale_storefront(&mut self, then: AfterStorefront, out: &mut Vec<WorkerOut>) {
         match then {
             AfterStorefront::Account
+            | AfterStorefront::Recheck
             | AfterStorefront::Search(_, _)
             | AfterStorefront::Artist(..)
             | AfterStorefront::Mix { .. } => {}
@@ -196,6 +200,7 @@ impl<P: HelperPort> Worker<P> {
                     AppleAccount::SignedIn(None),
                 )));
             }
+            AfterStorefront::Recheck => self.recheck_failed(error),
             AfterStorefront::Search(query_id, _) => out.push(Self::search_failed(query_id, error)),
             AfterStorefront::Artist(request, ..) => out.push(Self::artist_failed(request, error)),
             AfterStorefront::Mix { .. } => self.fail_mix(error, out),
@@ -222,6 +227,29 @@ impl<P: HelperPort> Worker<P> {
         true
     }
 
+    /// A read of the account stayed refused, as after the sign-in expired while Banana is open: the storefront is read
+    /// again to see whether the sign-in itself is refused. No account is compared, so the queue is never cleared by it.
+    pub(super) fn recheck_sign_in(&mut self, out: &mut Vec<WorkerOut>) {
+        if self.signed_in && self.browse.connected && self.recheck.is_none() {
+            self.recheck = Some(0);
+            self.with_storefront(AfterStorefront::Recheck, out);
+        }
+    }
+
+    /// Asks again as often as the evidence read does. Only a refusal that lasts ends the sign-in.
+    fn recheck_failed(&mut self, error: &CatalogError) {
+        let Some(tries) = self.recheck else {
+            return;
+        };
+        if (browse_retryable(error) || is_refusal(error)) && tries < EVIDENCE_RETRIES {
+            self.recheck = Some(tries + 1);
+            self.recheck_at = Some(self.now() + self.evidence_retry * (1 << tries));
+            return;
+        }
+        self.recheck = None;
+        self.sign_in_refused |= is_refusal(error);
+    }
+
     /// Sends the next try of the evidence read once its wait is over. After a refused last try the account is set aside: its
     /// songs come back when the same account signs in again.
     pub(super) fn drive_evidence(&mut self, out: &mut Vec<WorkerOut>) {
@@ -232,6 +260,10 @@ impl<P: HelperPort> Worker<P> {
         if self.evidence_retry_at.is_some_and(|at| self.now() >= at) {
             self.evidence_retry_at = None;
             self.with_storefront(AfterStorefront::Account, out);
+        }
+        if self.recheck_at.is_some_and(|at| self.now() >= at) {
+            self.recheck_at = None;
+            self.with_storefront(AfterStorefront::Recheck, out);
         }
     }
 

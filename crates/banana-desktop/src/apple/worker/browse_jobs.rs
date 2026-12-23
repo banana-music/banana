@@ -490,6 +490,9 @@ impl<P: HelperPort> Worker<P> {
             _ => map_browse_error(error),
         };
         self.emit_browse_failures(job, code, out);
+        if is_refusal(error) {
+            self.recheck_sign_in(out);
+        }
     }
 }
 

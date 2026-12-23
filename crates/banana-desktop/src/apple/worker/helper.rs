@@ -51,6 +51,8 @@ impl<P: HelperPort> Worker<P> {
         self.evidence_retries = 0;
         self.evidence_retry_at = None;
         self.sign_in_refused = false;
+        self.recheck = None;
+        self.recheck_at = None;
         self.evidence_since = self.now();
         self.refresh.new_sign_in();
         self.artist_play = None;

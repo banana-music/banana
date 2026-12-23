@@ -315,6 +315,9 @@ pub(crate) struct Worker<P: HelperPort> {
     /// How often the evidence of this sign-in was asked for again, and when the next try goes out.
     evidence_retries: u8,
     evidence_retry_at: Option<Duration>,
+    /// A check of the sign-in after a refused read: the tries so far, and when the next one is due.
+    recheck: Option<u8>,
+    recheck_at: Option<Duration>,
     /// Apple refused the last try of the storefront read too.
     sign_in_refused: bool,
     /// When this sign-in was reported.
@@ -446,6 +449,8 @@ impl<P: HelperPort> Worker<P> {
             signed_in: false,
             evidence_retries: 0,
             evidence_retry_at: None,
+            recheck: None,
+            recheck_at: None,
             sign_in_refused: false,
             evidence_since: Duration::ZERO,
             refresh: refresh::Refresh::default(),
