@@ -38,7 +38,10 @@ const MAX_RELEASE_BYTES: u64 = 256 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 /// Staging and replaced folders. A name starting with `.` is never an add-on id, so discovery skips them.
 const STAGING_PREFIX: &str = ".install-";
+/// The installed folder while an update takes its place.
 const OLD_PREFIX: &str = ".old-";
+/// The folder of an add-on that is being uninstalled.
+const REMOVED_PREFIX: &str = ".removed-";
 
 /// One answer from a server. Redirects are not followed here, so the installer can check each address.
 pub struct Reply {
@@ -654,24 +657,71 @@ pub fn swap_in(addons_dir: &Path, id: &str, staged: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes `addons_dir\<id>`: moved aside first, so a half deleted folder is never read as an add-on.
+/// Deletes `addons_dir\<id>`: moved aside first, so a half deleted folder is never read as an add-on. What updates left
+/// of it goes too, or the next start would put it back.
 pub fn remove_folder(addons_dir: &Path, id: &str) -> io::Result<()> {
-    let old = addons_dir.join(unique(OLD_PREFIX, id));
-    rename(&addons_dir.join(id), &old)?;
-    let _ = fs::remove_dir_all(old);
+    let removed = addons_dir.join(unique(REMOVED_PREFIX, id));
+    rename(&addons_dir.join(id), &removed)?;
+    let _ = fs::remove_dir_all(removed);
+    for (name, _) in set_aside(addons_dir).iter().filter(|(_, of)| of == id) {
+        let removed = addons_dir.join(unique(REMOVED_PREFIX, id));
+        if fs::rename(addons_dir.join(name), &removed).is_ok() {
+            let _ = fs::remove_dir_all(removed);
+        }
+    }
     Ok(())
 }
 
-/// Removes staging and replaced folders an earlier run left behind.
+/// The folders an update moved aside, newest first, each with the id of its add-on.
+fn set_aside(addons_dir: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = fs::read_dir(addons_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u128, String, String)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            // `<id>-<process>-<time>-<count>`, see `unique`. An id can hold dashes itself.
+            let mut parts = name.strip_prefix(OLD_PREFIX)?.rsplitn(4, '-');
+            let time = u128::from_str_radix(parts.nth(1)?, 16).ok()?;
+            let id = parts.nth(1)?.to_owned();
+            Some((time, name, id))
+        })
+        .collect();
+    found.sort_by_key(|(time, ..)| std::cmp::Reverse(*time));
+    found.into_iter().map(|(_, name, id)| (name, id)).collect()
+}
+
+/// Whether the folder of add-on `id` is gone only because an update could not finish: [`remove_leftovers`] puts it back.
+pub fn is_set_aside(addons_dir: &Path, id: &str) -> bool {
+    set_aside(addons_dir).iter().any(|(_, of)| of == id)
+}
+
+/// Puts back an add-on whose update was cut off between moving the old folder away and the new one in, and removes the
+/// staging and replaced folders an earlier run left behind.
 pub fn remove_leftovers(addons_dir: &Path) {
+    for (name, id) in set_aside(addons_dir) {
+        let target = addons_dir.join(id);
+        if matches!(fs::symlink_metadata(&target), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            let _ = rename(&addons_dir.join(name), &target);
+        }
+    }
+    let kept: Vec<String> = set_aside(addons_dir)
+        .into_iter()
+        .filter(|(_, id)| !addons_dir.join(id).exists())
+        .map(|(name, _)| name)
+        .collect();
     let Ok(entries) = fs::read_dir(addons_dir) else {
         return;
     };
     for entry in entries.filter_map(Result::ok) {
-        let left = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(STAGING_PREFIX) || name.starts_with(OLD_PREFIX));
+        let left = entry.file_name().to_str().is_some_and(|name| {
+            [STAGING_PREFIX, OLD_PREFIX, REMOVED_PREFIX]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+                // One that could not be put back now is tried again at the next start.
+                && !kept.iter().any(|one| one == name)
+        });
         if left {
             let _ = fs::remove_dir_all(entry.path());
         }

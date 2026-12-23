@@ -1145,12 +1145,46 @@ fn folders_left_by_an_interrupted_install_are_removed_at_start() {
     for name in [
         ".install-soundcloud-web-1",
         ".old-soundcloud-web-1",
+        ".old-mine-1-a-0",
+        ".removed-soundcloud-web-1-a-0",
         ".keep",
     ] {
         std::fs::create_dir_all(harness._scratch.0.join(name).join("bin")).unwrap();
     }
     harness.addons.start(harness.now);
     assert_eq!(harness.entries(), [".keep", "mine"]);
+}
+
+#[test]
+fn an_update_cut_off_between_its_two_moves_loses_nothing() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("cut-off", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.switch(ID, false);
+    harness.settled();
+    let dir = harness._scratch.0.clone();
+    let aside = |time: &str| dir.join(format!(".old-{ID}-7-{time}-0"));
+    std::fs::create_dir_all(aside("9")).unwrap();
+    std::fs::rename(harness.folder(ID), aside("1a")).unwrap();
+
+    // While Banana still runs, it is not taken for an add-on the user deleted.
+    harness.request(AddonRequest::Refresh);
+    assert!(harness.spy.removed.lock().unwrap().is_empty());
+    // The next start puts the newest one back, with its record.
+    harness.addons.start(harness.now);
+    assert_eq!(harness.entries(), [ID]);
+    assert_eq!(harness.exe().as_deref(), Some(&b"the program"[..]));
+    assert!(harness.verified_hash(ID).is_some());
+    assert!(harness.spy.removed.lock().unwrap().is_empty());
+
+    // An uninstall takes what an update left with it, so nothing comes back.
+    std::fs::create_dir_all(aside("2b")).unwrap();
+    harness.uninstall(ID);
+    harness.addons.start(harness.now);
+    assert!(harness.entries().is_empty(), "{:?}", harness.entries());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
 }
 
 impl Harness {

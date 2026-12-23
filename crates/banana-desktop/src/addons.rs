@@ -694,6 +694,12 @@ impl Running {
     }
 }
 
+/// Whether the folder of add-on `id` was deleted. One that an update moved aside and could not replace was not.
+fn is_gone(dir: &Path, id: &str) -> bool {
+    matches!(fs::symlink_metadata(dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        && !install::is_set_aside(dir, id)
+}
+
 fn failed_search(source: &str, query_id: u32) -> Outbound {
     Outbound::ProviderSearchResults {
         source: source.to_owned(),
@@ -1660,10 +1666,7 @@ impl Addons {
         }
         // Only a folder that is really gone counts, not one past the limit or one that failed to read.
         let dir = self.dir.clone();
-        let deleted = |id: &str| {
-            !found.iter().any(|f| f.id == id)
-                && matches!(fs::symlink_metadata(dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        };
+        let deleted = |id: &str| !found.iter().any(|f| f.id == id) && is_gone(&dir, id);
         if deleted(SIGN_IN_WINDOW_ADDON) {
             if !self.missing_session_cleaned && self.window_shown.is_none() && !self.window_closing
             {
@@ -1971,8 +1974,7 @@ impl Addons {
 
     /// Whether the folder of add-on `id` is gone and its sandbox is not.
     fn has_old_sandbox(&self, id: &str) -> bool {
-        self.enabled.has_sandbox(id)
-            && matches!(fs::symlink_metadata(self.dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        self.enabled.has_sandbox(id) && is_gone(&self.dir, id)
     }
 
     /// Turns on the add-on that was just installed, if the executable now in its folder is still the `signed` one. The
