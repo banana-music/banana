@@ -30,9 +30,16 @@ import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 /* A card's placeholder is seeded by its title and subtitle, the same seed as its detail header (detailCover), so both draw
    the same one until the card's own cover arrives. */
 export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || '')), art: it.art, token: it.artToken};
-/* The detail header's cover: the card's local cover once the host sent one, else the card's placeholder. Its tint comes from
-   the real picture once sampled, and from the placeholder before that. */
-const headCover = r => ({...detailCover(r), art: r.ref ? cardArt(r.ref) : undefined, token: r.ref ? cardToken(r.ref) : undefined});
+/* The detail header's cover: the card's local cover once the host sent one, else the card's placeholder. An album opened by
+   its name (from a song or a search) has no card, so it takes the cover of its first song, which is the album's. Its tint
+   comes from the real picture once sampled, and from the placeholder before that. */
+const headCover = r => {
+ const art = r.ref ? cardArt(r.ref) : undefined, token = r.ref ? cardToken(r.ref) : undefined;
+ if (art || token || r.ref?.kind !== 'album') return {...detailCover(r), art, token};
+ const first = colOf(r.view, r.ref)?.items.find(it => it.kind === 'song' && it.sid);
+ const s = first ? song(first.sid) : undefined;
+ return {...detailCover(r), art: s?.art, token: s?.artToken};
+};
 const headTint = r => coverTint(headCover(r)) || coverTint(detailCover(r));
 const subOf = it => {
  if (it.kind === 'song') return it.track.artist;
