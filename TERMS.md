@@ -2,7 +2,7 @@
 
 Last updated: December 22, 2026
 
-Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover the Banana app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
+Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.1.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
 ## What Banana is
 
@@ -48,7 +48,7 @@ These terms are governed by the laws of Brazil. If you live elsewhere, you also 
 
 ## Changes to Banana and these terms
 
-Banana is early software, so the app and these terms may change. Until Banana's first public release, a change to these terms is posted in this file together with the version of the code that makes it, and takes effect then. From the first public release on, material changes to these terms will be posted in this repository at least 30 days before they take effect. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
+Banana is early software, so the app and these terms may change. Material changes to these terms will be posted in this repository at least 30 days before they take effect. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
 
 ## Contact
 

@@ -2,7 +2,7 @@
 
 Stage 1 decision | 15 December 2026 | Windows first
 
-Proceed with the fictional Silent Demo once the owner approves development. Keep consumer distribution on hold. A listener's subscription cannot supply the app's developer credentials. No approved delivery method or full-track test result is on record here.
+Proceed with the fictional Silent Demo once the owner approves development. Keep consumer distribution on hold. On 22 December 2026 the owner decided on a free public release under a condition; the table below records it. A listener's subscription cannot supply the app's developer credentials. No approved delivery method or full-track test result is on record here.
 
 This review sets engineering limits. It grants no release authority. Public terms inform the checks below. The developer's accepted agreement, actual runtime behavior and launch markets still need review.
 
@@ -16,6 +16,7 @@ This review sets engineering limits. It grants no release authority. Public term
 | HOLD | Bundled or bootstrap tokens, signed public token files, shared fork credentials, project token minting and hosted brokers | Excluded from this design. Reopening any option requires explicit permission and a fresh security review. Signing a public file leaves its contents readable. |
 | Owner exception, 21 December 2026 | The developer token of Apple's web player | Apple gave no permission for this. The owner accepts that Apple may block it at any time. It departs from the row above and from the origin rule under Credentials and isolation. The owner has since turned the Apple gates on in the main app; this records the owner's decision, not Apple's permission. |
 | Owner exception, 22 December 2026 | The equalizer for Apple Music songs | Apple gave no permission for this. Its developer agreement says that apps may not modify MusicKit content, and the MusicKit checklist below asks for documented permission first. The owner accepts that Apple may object or block Banana. Banana shows a notice once, before the first Apple Music song the equalizer would change, and keeps it off until the listener chooses to use it. This records the owner's decision, not Apple's permission. |
+| Owner decision, 22 December 2026 | A free public release of the Windows installer | The owner decided to release Banana to the public for free and without a paid code-signing certificate. His condition is that everything is tested first and that he has done his own final pass on the exact build. This departs from the row on ordinary subscriber builds above. It records the owner's decision. It is not a legal conclusion, and the rights questions in this document stay open. |
 | HOLD | Lyrics, artwork caches, synchronized visuals, social artwork, Last.fm and ListenBrainz scrobbling | Keep disabled through the release checks. Each feature also needs separate rights and data review. Successful playback alone clears none of them. On 21 Dec 2026 the owner allowed one exception: Banana shows lyrics already in the listener's own files. The owner also allowed lookups on LRCLIB that the listener turns on; they are off by default and kept in memory only. LRCLIB's API documentation does not say that publishers licensed the lyrics, so the rights are not cleared. |
 
 ## Before Stage 3

@@ -1,6 +1,6 @@
 # Windows installer
 
-`tools/windows/package.ps1` builds Banana and packs it into one file, `target\installer\Banana-Setup-<version>.exe`. The script doesn't publish, upload or tag anything. Public installers are still on hold in [FEASIBILITY-AND-RIGHTS.md](FEASIBILITY-AND-RIGHTS.md).
+`tools/windows/package.ps1` builds Banana and packs it into one file, `target\installer\Banana-Setup-<version>.exe`. The script doesn't publish, upload or tag anything. The owner decides on each public release after his own final pass on the exact file. His decision for the first one is in [FEASIBILITY-AND-RIGHTS.md](FEASIBILITY-AND-RIGHTS.md#what-can-proceed).
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1 -NoTokenServer
@@ -54,7 +54,7 @@ The check finds a damaged install, a half-finished update or a swapped helper. I
 
 ## Signing
 
-An unsigned build works for testing. A release needs two signatures, and the script has an option for each:
+There are two signatures, and the script has an option for each. A release needs the EVS signature. The owner decided to release without a paid code-signing certificate, so Windows warns about an unknown publisher and the README explains what to do.
 
 | Signature | Option | Without it |
 |---|---|---|
