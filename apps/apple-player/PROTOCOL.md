@@ -140,8 +140,7 @@ Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` r
 one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that
 has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
 or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
-after the next command has started. MusicKit ignores a `pause` while a song loads or seeks, so the page pauses again if the song then
-starts to play, until the next `play`, `next` or `previous`. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
+after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
 `replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, `songLyrics`, the writes, `getState`, `configure` and `retryCdm` are not queued behind them.
 
 ## Events

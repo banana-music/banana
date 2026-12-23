@@ -45,6 +45,9 @@ pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
 /// How long after a refused pause the engine sends it again, and how often at most.
 pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
+/// At its end a song reports a pause and then, about a millisecond later, that it ended. A pause that the player reports by
+/// itself counts only when no end follows it within this time.
+pub(crate) const END_FOLLOWS: Duration = Duration::from_millis(250);
 /// How long after a refused song load the engine sends it again. The commands ahead of it have mostly settled by then.
 pub(crate) const LOAD_RETRY: Duration = Duration::from_millis(250);
 /// How long after a failure of the song whose turn it is the engine loads it once more.
@@ -208,6 +211,8 @@ pub(crate) struct AppleEngine {
     /// A refused pause is sent again at this time; and how many times it was sent again since the user paused.
     pause_retry_at: Option<Duration>,
     pause_retries: u8,
+    /// When a pause that the player reported by itself counts, see [`END_FOLLOWS`].
+    own_pause_at: Option<Duration>,
     /// From when the card warns that the developer token runs out soon, and whether it does now.
     token_warn_at: Option<Duration>,
     token_expiring: bool,
@@ -355,6 +360,7 @@ impl AppleEngine {
                 let was_playing = self.want_playing;
                 self.want_playing = true;
                 self.pause_retry_at = None;
+                self.own_pause_at = None;
                 if !was_playing {
                     // A Playing report from before this play intent belongs to the pause and must not confirm this start.
                     self.reported = None;
@@ -377,6 +383,7 @@ impl AppleEngine {
                 let was_playing = self.want_playing;
                 self.want_playing = false;
                 self.pause_retries = 0;
+                self.own_pause_at = None;
                 self.pending_since = None;
                 if self.needs_load() {
                     self.reload = None;
@@ -469,6 +476,16 @@ impl AppleEngine {
         self.retry_sign_out(now, helper, &mut out);
         if matches!(self.reload, Some(Reload::At(at)) if now >= at) {
             self.send_load(now, helper, &mut out);
+        }
+        if self.own_pause_at.is_some_and(|at| now >= at) {
+            self.own_pause_at = None;
+            let playing_on = self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.started && !current.needs_load);
+            if self.reported == Some(Playback::Paused) && playing_on {
+                self.paused(helper, &mut out);
+            }
         }
         if self.pause_retry_at.is_some_and(|at| now >= at) {
             self.pause_retry_at = None;
@@ -1473,14 +1490,16 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
-        let Some((entry, position_ms, ended, started)) = self
+        if playback != Playback::Paused {
+            self.own_pause_at = None;
+        }
+        let Some((entry, ended, started)) = self
             .current
             .as_ref()
             .filter(|current| current.accepted && !current.needs_load)
             .map(|current| {
                 (
                     current.entry,
-                    current.position_ms,
                     current.ended || current.replaying,
                     current.started,
                 )
@@ -1500,16 +1519,11 @@ impl AppleEngine {
                 if self.want_playing && (!started || !settled) {
                     return;
                 }
-                self.want_playing = false;
-                self.pending_since = None;
-                if let Some(current) = &mut self.current {
-                    current.started = false;
+                if self.want_playing {
+                    self.own_pause_at = Some(now + END_FOLLOWS);
+                } else {
+                    self.paused(helper, out);
                 }
-                out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
-                    entry,
-                    position_ms,
-                })));
-                self.feed_target(helper);
             }
             Playback::Ended | Playback::Completed if !ended => {
                 self.pending_since = None;
@@ -1524,6 +1538,21 @@ impl AppleEngine {
             }
             _ => {}
         }
+    }
+
+    /// The player paused, by a command or by itself.
+    fn paused(&mut self, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
+        self.want_playing = false;
+        self.pending_since = None;
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        current.started = false;
+        out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+            entry: current.entry,
+            position_ms: current.position_ms,
+        })));
+        self.feed_target(helper);
     }
 
     /// W15: after `Ended` the target moves on, so a restart before the core loads the next item does not replay the end of

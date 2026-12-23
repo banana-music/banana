@@ -379,9 +379,6 @@
     // queue loaded while a new load is pending or after it fails, so play must never start it before a confirmation.
     var staleQueue = false;
     var queueSeq = 0;
-    // The last word from the host is pause. MusicKit's pause does nothing unless its state is "playing" at that moment, so one
-    // sent while a song loads, seeks or starts again after its end is lost, and the song plays. It is sent again then.
-    var wantsPause = false;
 
     // MusicKit's own store of the sign-in, by the path Cider uses, or null.
     function storekit() {
@@ -472,8 +469,7 @@
       };
       on('playbackStateDidChange', function () {
         sendState();
-        if (music.playbackState === 2 && wantsPause) Promise.resolve(music.pause()).catch(function () {});
-        else if (music.playbackState === 2) equalize();
+        if (music.playbackState === 2) equalize();
         else if (equalizer && [0, 3, 4, 5, 10].indexOf(music.playbackState) !== -1) equalizer.idle();
       });
       on('playbackVolumeDidChange', sendState);
@@ -876,22 +872,18 @@
               return;
             }
             if (equalizer) equalizer.wake();
-            wantsPause = false;
             await music.play();
             return;
           case 'pause':
             if (!needMusic(id)) return;
-            wantsPause = true;
             await music.pause();
             return;
           case 'next':
             if (!needMusic(id)) return;
-            wantsPause = false;
             await music.skipToNextItem();
             return;
           case 'previous':
             if (!needMusic(id)) return;
-            wantsPause = false;
             await music.skipToPreviousItem();
             return;
           case 'seek':
