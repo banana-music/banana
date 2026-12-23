@@ -169,6 +169,9 @@ where
 	Ok(tag)
 }
 
+// What one tag's compressed frames may unpack to, all together.
+const MAX_UNPACKED_BYTES: usize = 16 * 1024 * 1024;
+
 // Chapters are frames of the tag themselves, so this bounds what all of them hold together.
 const MAX_FRAMES_IN_CHAPTER: u32 = 100;
 
@@ -187,6 +190,8 @@ pub(super) fn read_all_frames_into_list(
 		crate::id3::v2::frame::list::MAX_FRAMES as u32
 	};
 	let mut frames = 0;
+	// What the compressed frames of this tag may still unpack to. Those inside a chapter are not unpacked.
+	let mut unpack_left = if nested { 0 } else { MAX_UNPACKED_BYTES };
 
 	loop {
 		if frames == max_frames {
@@ -197,7 +202,14 @@ pub(super) fn read_all_frames_into_list(
 		}
 		frames += 1;
 
-		match ParsedFrame::read(reader, version, flags, parse_options, nested)? {
+		match ParsedFrame::read(
+			reader,
+			version,
+			flags,
+			parse_options,
+			nested,
+			&mut unpack_left,
+		)? {
 			ParsedFrame::Next(frame) => {
 				let frame_value_is_empty = frame.is_empty();
 				if let Some(replaced_frame) = list.insert(frame) {

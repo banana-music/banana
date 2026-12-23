@@ -149,6 +149,15 @@ pub fn compressed_title(version: u8) -> Vec<u8> {
     tag(version, 0, &[title, artist].concat())
 }
 
+/// A title that claims to unpack to `length` bytes, then an ordinary artist.
+pub fn packed_title_from(length: usize, packed: &[u8]) -> Vec<u8> {
+    let size = u32::try_from(length).unwrap().to_be_bytes();
+    let data = [&size[..], packed].concat();
+    let title = [header(3, b"TIT2", data.len(), 0x80), data].concat();
+    let artist = frame(3, b"TPE1", b"\0Good artist");
+    tag(3, 0, &[title, artist].concat())
+}
+
 /// Small frames that are all different.
 fn fillers(numbers: std::ops::Range<u32>) -> Vec<u8> {
     numbers

@@ -1,5 +1,6 @@
 use banana_core::lyrics::LyricsText;
 use banana_library::{ScanCache, ScanOptions, ScanOutput, read_lyrics, scan_with};
+use flate2::{Compression, write::ZlibEncoder};
 use lofty::{
     config::{ParseOptions, ParsingMode},
     file::AudioFile,
@@ -8,6 +9,7 @@ use lofty::{
 };
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -143,15 +145,28 @@ fn listed(name: &str, tag: &[u8]) -> (String, String) {
 }
 
 #[test]
-fn a_compressed_frame_is_skipped_and_the_frames_after_it_are_read() {
+fn a_compressed_frame_is_read_and_so_are_the_frames_after_it() {
     for version in [3, 4] {
         let (title, artist) = listed(
             &format!("compressed-{version}"),
             &chapters::compressed_title(version),
         );
-        assert_ne!(title, "Packed title", "2.{version}");
+        assert_eq!(title, "Packed title", "2.{version}");
         assert_eq!(artist, "Good artist", "2.{version}");
     }
+}
+
+#[test]
+fn a_compressed_frame_that_would_unpack_past_the_limit_is_skipped() {
+    // 17 MiB of one letter, a few KiB in the file.
+    let mut content = vec![b'a'; 17 * 1024 * 1024];
+    content[0] = 0;
+    let mut packed = ZlibEncoder::new(Vec::new(), Compression::best());
+    packed.write_all(&content).unwrap();
+    let tag = chapters::packed_title_from(content.len(), &packed.finish().unwrap());
+    let (title, artist) = listed("unpack-limit", &tag);
+    assert_eq!(title, "one");
+    assert_eq!(artist, "Good artist");
 }
 
 #[test]
