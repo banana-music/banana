@@ -1862,7 +1862,7 @@ mod folder_watch_tests {
         );
 
         // New activity in the folders gives it a fresh set of tries.
-        fs::write(music.0.join("new.txt"), b"x").unwrap();
+        fs::write(music.0.join("new.flac"), b"x").unwrap();
         let end = Instant::now() + WAIT;
         while !runtime.watch_for_changes(true, Instant::now()) {
             assert!(Instant::now() < end, "a change still starts a scan");
