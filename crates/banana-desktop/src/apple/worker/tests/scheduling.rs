@@ -232,8 +232,12 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         AppleBrowseFailure::Malformed
     );
     assert_eq!(rig.browse_sent().len(), 10);
-    // A generic 403 maps to Forbidden, is not retried, and does not sign the account out.
-    rig.script_browse([BrowseReply::Status(403), BrowseReply::Ok]);
+    // One 403 is asked again. A second one maps to Forbidden, and does not sign the account out.
+    rig.script_browse([
+        BrowseReply::Status(403),
+        BrowseReply::Status(403),
+        BrowseReply::Ok,
+    ]);
     rig.send(browse_msg(
         74,
         AppleBrowseRequest {
@@ -247,9 +251,13 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         AppleBrowseFailure::Forbidden
     );
     assert!(states(&out).is_empty(), "403 alone never proves sign-out");
-    assert_eq!(rig.browse_sent().len(), 11);
-    // 401 maps to Expired without clearing enablement; authoritative events drive account state.
-    rig.script_browse([BrowseReply::Status(401), BrowseReply::Ok]);
+    assert_eq!(rig.browse_sent().len(), 12);
+    // A second 401 maps to Expired without clearing enablement; authoritative events drive account state.
+    rig.script_browse([
+        BrowseReply::Status(401),
+        BrowseReply::Status(401),
+        BrowseReply::Ok,
+    ]);
     rig.send(browse_msg(
         75,
         AppleBrowseRequest {
@@ -263,7 +271,7 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         AppleBrowseFailure::Expired
     );
     assert!(rig.worker.browse.connected);
-    assert_eq!(rig.browse_sent().len(), 12);
+    assert_eq!(rig.browse_sent().len(), 14);
     // Timeout is retried too; after the attempts it maps to Timeout. Scripted as a send-time status here is
     // covered by the dedicated timeout test; this Ok read proves the collection still works after the failures.
     rig.send(browse_msg(
@@ -278,7 +286,7 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         .expect("read works after failures")
         .5
         .expect("cursor");
-    assert_eq!(rig.browse_sent().len(), 13);
+    assert_eq!(rig.browse_sent().len(), 15);
 
     // Load-more cooldown: refused Busy without consuming the cursor; the same handle works after the window.
     rig.worker.browse.policy.load_more_cooldown = Duration::from_millis(80);
@@ -293,7 +301,7 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         failure_for(&out, 77).expect("load-more cooldown").4,
         AppleBrowseFailure::Busy
     );
-    assert_eq!(rig.browse_sent().len(), 13);
+    assert_eq!(rig.browse_sent().len(), 15);
     std::thread::sleep(Duration::from_millis(95));
     rig.send(browse_msg(
         78,

@@ -45,6 +45,9 @@ enum Stage {
     Asked,
     /// LRCLIB has none, so the Apple worker is asked about its song.
     AskedApple,
+    /// A song whose length its player tells only once it plays, such as a SoundCloud link. LRCLIB needs the length, so the
+    /// lookup waits for it. The page is told nothing until then.
+    NoLength,
     Ready(Option<Lyrics>),
     /// LRCLIB could not be asked. Tried again when the page asks, or when the next song becomes the current one.
     Failed,
@@ -92,7 +95,9 @@ impl Router {
         }
         self.keep_around(&around);
         self.lookups.asked = Some(entry);
-        if matches!(self.lookups.stage(entry), None | Some(Stage::Failed)) {
+        if matches!(self.lookups.stage(entry), None | Some(Stage::Failed))
+            || self.length_arrived(entry, &around.current.1)
+        {
             self.start(entry, &around.current.1);
         }
         self.reply(entry)
@@ -304,6 +309,10 @@ impl Router {
             }
             return;
         }
+        if self.length_arrived(current, &around.current.1) {
+            self.start(current, &around.current.1);
+            return;
+        }
         match self.lookups.stage(current) {
             None => self.start(current, &around.current.1),
             Some(Stage::Ready(_) | Stage::Failed) => {
@@ -367,6 +376,11 @@ impl Router {
         }
     }
 
+    /// The lookup of `entry` waited for the song's length, and now it is known.
+    fn length_arrived(&self, entry: EntryId, track: &TrackMeta) -> bool {
+        matches!(self.lookups.stage(entry), Some(Stage::NoLength)) && track.duration_ms.is_some()
+    }
+
     /// Finds where the lyrics of `entry` come from and queues that work.
     fn start(&mut self, entry: EntryId, track: &TrackMeta) {
         // The shell works on one song at a time and the current one goes first, so a next song still on its way is
@@ -390,11 +404,16 @@ impl Router {
             TrackIdentity::SoundCloud(link) if link.is_playlist() => {
                 self.lookups.set(entry, Stage::Ready(None));
             }
-            _ => {
+            identity => {
+                // The album of a SoundCloud song is the name of the playlist it came from.
+                let album = track
+                    .album
+                    .as_ref()
+                    .filter(|_| !matches!(identity, TrackIdentity::SoundCloud(_)));
                 let names = SongNames {
                     title: track.title.as_str().to_owned(),
                     artist: track.artist.as_str().to_owned(),
-                    album: track.album.as_ref().map(|album| album.as_str().to_owned()),
+                    album: album.map(|album| album.as_str().to_owned()),
                 };
                 self.look_up(entry, names, track.duration_ms);
             }
@@ -403,17 +422,22 @@ impl Router {
 
     /// Queues a lookup when the listener asked for online lyrics and the song is named well enough.
     fn look_up(&mut self, entry: EntryId, names: SongNames, duration_ms: Option<u32>) {
-        let duration_secs = duration_ms.map_or(0, |ms| ms.saturating_add(500) / 1_000);
+        // A length that is not known yet is no reason to give up; one that LRCLIB does not take is.
+        let duration_secs = duration_ms.map(|ms| ms.saturating_add(500) / 1_000);
         let known = |text: &str, stand_in: &str| !text.trim().is_empty() && text != stand_in;
         if !self.prefs.online_lyrics
             || self.mode == HostMode::Demo
-            || !(1..=MAX_LOOKUP_SECS).contains(&duration_secs)
+            || duration_secs.is_some_and(|secs| !(1..=MAX_LOOKUP_SECS).contains(&secs))
             || !known(&names.title, "Unknown Title")
             || !known(&names.artist, "Unknown Artist")
         {
             self.lookups.set(entry, Stage::Ready(None));
             return;
         }
+        let Some(duration_secs) = duration_secs else {
+            self.lookups.set(entry, Stage::NoLength);
+            return;
+        };
         let album = names.album.filter(|album| known(album, "Unknown Album"));
         self.lookups.set(
             entry,
@@ -428,7 +452,7 @@ impl Router {
     /// What the page is told about `entry` right now.
     fn reply(&mut self, entry: EntryId) -> Vec<Outbound> {
         let message = match self.lookups.stage(entry) {
-            None | Some(Stage::Reading) => return Vec::new(),
+            None | Some(Stage::Reading | Stage::NoLength) => return Vec::new(),
             Some(Stage::Due(_) | Stage::Asked | Stage::AskedApple) => {
                 return vec![answer(entry, None, Some(LyricsOnline::Searching))];
             }
@@ -487,24 +511,32 @@ fn answer(entry: EntryId, lyrics: Option<Lyrics>, online: Option<LyricsOnline>) 
     }
 }
 
-/// A very long file is cut after the last line that still fits in one message to the page.
+/// Lyrics too long for one message to the page lose the times of their words first. What is still too long is cut after
+/// the last line that fits.
 fn fit(mut lyrics: Lyrics) -> Lyrics {
     match &mut lyrics.text {
-        LyricsText::Synced(lines) => cut(lines),
-        LyricsText::Plain(lines) => cut(lines),
+        LyricsText::Synced(lines) => {
+            if fitting(lines) < lines.len() {
+                for line in lines.iter_mut() {
+                    line.words = Vec::new();
+                }
+            }
+            lines.truncate(fitting(lines));
+        }
+        LyricsText::Plain(lines) => lines.truncate(fitting(lines)),
     }
     lyrics
 }
 
-fn cut<T: Serialize>(lines: &mut Vec<T>) {
+/// How many of the lines, from the first, fit in one message.
+fn fitting<T: Serialize>(lines: &[T]) -> usize {
     let mut left = MAX_FRAME_BYTES - ENVELOPE_BYTES;
-    let fitting = lines
+    lines
         .iter()
         .take_while(|line| {
             // The comma after the line counts too.
             let size = serde_json::to_vec(line).map_or(usize::MAX, |json| json.len() + 1);
             left.checked_sub(size).map(|rest| left = rest).is_some()
         })
-        .count();
-    lines.truncate(fitting);
+        .count()
 }
