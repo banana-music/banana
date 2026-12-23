@@ -563,7 +563,7 @@ impl SplitTag for ApeTag {
 					if let Some(text) = item.value.text()
 						&& text.contains('\0')
 					{
-						for value in text.split('\0') {
+						for value in text.split('\0').take(crate::tag::MAX_VALUES) {
 							let item_value = match &item.value {
 								ItemValue::Text(_) => ItemValue::Text(value.to_string()),
 								ItemValue::Locator(_) => ItemValue::Locator(value.to_string()),

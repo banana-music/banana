@@ -3,9 +3,10 @@ use banana_library::{ScanCache, ScanOptions, ScanOutput, read_lyrics, scan_with}
 use flate2::{Compression, write::ZlibEncoder};
 use lofty::{
     config::{ParseOptions, ParsingMode},
-    file::AudioFile,
+    file::{AudioFile, TaggedFileExt},
     id3::v2::Frame,
     mpeg::MpegFile,
+    tag::ItemKey,
 };
 use std::{
     fs,
@@ -167,6 +168,17 @@ fn a_compressed_frame_that_would_unpack_past_the_limit_is_skipped() {
     let (title, artist) = listed("unpack-limit", &tag);
     assert_eq!(title, "one");
     assert_eq!(artist, "Good artist");
+}
+
+#[test]
+fn a_field_of_very_many_values_gives_only_the_first_hundred() {
+    let scratch = Scratch::new("values");
+    let music = scratch.0.join("music");
+    let tag = chapters::many_artists(5_000);
+    let [mp3, ..] = chapters::write_songs(&tones(), &music, "one", &tag);
+    let file = lofty::read_from_path(music.join(mp3)).unwrap();
+    let artists = file.tags()[0].get_strings(ItemKey::TrackArtist).count();
+    assert_eq!(artists, 100);
 }
 
 #[test]

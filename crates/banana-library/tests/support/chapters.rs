@@ -158,6 +158,13 @@ pub fn packed_title_from(length: usize, packed: &[u8]) -> Vec<u8> {
     tag(3, 0, &[title, artist].concat())
 }
 
+/// One ID3v2.4 artist field holding `count` names.
+pub fn many_artists(count: u32) -> Vec<u8> {
+    let names: Vec<_> = (0..count).map(|number| format!("n{number}")).collect();
+    let data = [b"\0".as_slice(), names.join("\0").as_bytes()].concat();
+    tag(4, 0, &frame(4, b"TPE1", &data))
+}
+
 /// An APE tag holding a title, far more items than a song has, and then an artist.
 pub fn too_many_ape_items() -> Vec<u8> {
     let item = |key: &str, value: &str| {
