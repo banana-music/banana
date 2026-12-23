@@ -170,6 +170,20 @@ fn a_compressed_frame_that_would_unpack_past_the_limit_is_skipped() {
 }
 
 #[test]
+fn ape_items_past_the_limit_are_ignored() {
+    let scratch = Scratch::new("ape-items");
+    let path = scratch.0.join("music/one.mp3");
+    let tone = fs::read(tones().join("tone.mp3")).unwrap();
+    fs::write(&path, [tone, chapters::too_many_ape_items()].concat()).unwrap();
+    let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+    let file = MpegFile::read_from(&mut fs::File::open(&path).unwrap(), options).unwrap();
+    let ape = file.ape().unwrap();
+    assert!(ape.get("Title").is_some());
+    assert!(ape.get("Artist").is_none());
+    assert_eq!(ape.into_iter().count(), 2_000);
+}
+
+#[test]
 fn frames_past_the_limit_are_ignored() {
     let (title, artist) = listed("frames", &chapters::too_many_frames(1)[0]);
     assert_eq!(title, "Good title");

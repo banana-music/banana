@@ -158,6 +158,33 @@ pub fn packed_title_from(length: usize, packed: &[u8]) -> Vec<u8> {
     tag(3, 0, &[title, artist].concat())
 }
 
+/// An APE tag holding a title, far more items than a song has, and then an artist.
+pub fn too_many_ape_items() -> Vec<u8> {
+    let item = |key: &str, value: &str| {
+        let size = u32::try_from(value.len()).unwrap().to_le_bytes();
+        [&size[..], &[0; 4], key.as_bytes(), &[0], value.as_bytes()].concat()
+    };
+    let mut items = item("Title", "Good title");
+    for number in 0..2_500 {
+        items.extend(item(&format!("k{number}"), "v"));
+    }
+    items.extend(item("Artist", "Late artist"));
+    let bytes = |value: usize| u32::try_from(value).unwrap().to_le_bytes();
+    let edge = |flags: u32| {
+        [
+            b"APETAGEX".as_slice(),
+            &bytes(2_000),
+            &bytes(items.len() + 32),
+            &bytes(2_502),
+            &flags.to_le_bytes(),
+            &[0; 8],
+        ]
+        .concat()
+    };
+    // Flags: there is a header, and which of the two this is.
+    [edge(0xA000_0000), items.clone(), edge(0x8000_0000)].concat()
+}
+
 /// Small frames that are all different.
 fn fillers(numbers: std::ops::Range<u32>) -> Vec<u8> {
     numbers
