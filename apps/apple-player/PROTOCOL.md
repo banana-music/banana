@@ -85,7 +85,8 @@ above. The helper reads `/v1/catalog/<storefront>/songs/<id>/syllable-lyrics` fr
 same place when the first has nothing (404, no text, or a text over the event limit). The reply is `apiResult` with
 `{ttml}`: Apple's timed text as one string, or null when Apple has none. Nothing else of Apple's answer leaves the helper. Any
 other refusal is `api-failed` with its status, and no second request is made. Without a sign-in it is status 401 and nothing is
-sent. Apple does not document these reads, so they can stop working.
+sent. With the backup token server's token the answer is null and nothing is sent, because only the web player's token can read
+that host. Apple does not document these reads, so they can stop working.
 
 ### Favorites
 

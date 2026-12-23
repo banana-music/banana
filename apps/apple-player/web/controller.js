@@ -859,6 +859,11 @@
               send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
               return;
             }
+            // Only the web player's token can read the host the lyrics are on.
+            if (!editorialReads) {
+              send('apiResult', { ok: true, data: { ttml: null } }, id);
+              return;
+            }
             await sendSongLyrics(id, p.storefront, p.id);
             return;
           }
