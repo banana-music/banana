@@ -14,7 +14,7 @@
 </p>
 
 
-Banana brings your own music files and SoundCloud links into one fast Windows player. It plays your music folders through a Rust audio engine and plays public SoundCloud links through SoundCloud's embedded player. An optional, unofficial add-on from Settings adds SoundCloud search.
+Banana brings your own music files, Apple Music and SoundCloud links into one fast Windows player. It plays your music folders through a Rust audio engine, Apple Music through Apple's MusicKit and public SoundCloud links through SoundCloud's embedded player. An optional, unofficial add-on from Settings adds SoundCloud search.
 
 > [!NOTE]
 > Banana is early, so expect rough edges. It plays your own files, public SoundCloud links, and Apple Music with your own subscription. Optional unofficial add-ons for SoundCloud and Spotify are listed in Settings. The Spotify add-on has no published release yet, so it can't be installed there, and it needs Premium.
@@ -36,7 +36,7 @@ Download `Banana-Setup-0.1.0.exe` from the [latest release](https://github.com/b
 
 **Windows will probably warn you.** Banana has no paid signing certificate, so Windows may say "Windows protected your PC" and call the publisher unknown. If you downloaded the file from this repository's release page, choose **More info**, then **Run anyway**. Smart App Control in Windows 11 can block Banana without offering that choice. Please don't turn off your protection for Banana.
 
-To check the file, run this in PowerShell and compare the result with `SHA256SUMS.txt` in the release:
+To check the file, run this in PowerShell and compare the result with `SHA256SUMS.txt` in the release. Capital and small letters make no difference:
 
 ```powershell
 Get-FileHash .\Banana-Setup-0.1.0.exe
