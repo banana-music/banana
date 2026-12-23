@@ -57,7 +57,7 @@ If you install an add-on, the add-on gets its own Windows AppContainer named `Ba
 
 Banana only reads your music files. It does not edit them.
 
-The first time you search for three or more words, or with `lyrics:`, Banana reads the lyrics in your songs' tags and `.lrc` files so it can find a song by a line. It keeps them in memory until it closes. It does not write them to disk or to the log, and does not send them anywhere.
+The first time you search for three or more words, for four or more characters of a language written without spaces such as Japanese, or with `lyrics:`, Banana reads the lyrics in your songs' tags and `.lrc` files so it can find a song by a line. It keeps them in memory until it closes. It does not write them to disk or to the log, and does not send them anywhere.
 
 ### What you type in Search
 

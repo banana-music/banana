@@ -163,6 +163,14 @@ function lyricStatus(q) {
  const waiting = answer ? !answer.done : parseSearchQuery(q).lyrics;
  return waiting ? '<p class="scmsg" role="status">Searching lyrics on this PC…</p>' : '';
 }
+/* The text whose lyric search the typing timer is about to send. */
+let lyricsDue = '';
+/* Going Back to a search that another one replaced before its songs were all read asks for it again. */
+function resumeLyrics(q) {
+ const line = clipBytes(lyricText(q));
+ if (!line || !live || line === lyricsDue || L.lyricsAsked?.text === line || L.lyricsAnswers?.get(line)?.done) return;
+ L.lyricsAsked = {id: send('lyricsSearch', {query: line}), text: line};
+}
 function catalog(q) {
  const lyrics = lyricHits(q);
  const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
@@ -853,6 +861,7 @@ export function viewSearch(query) {
  const providerStatus = providerTerm
   ? providerSources.map(src => providerSearchStatusHtml(src, providerTerm, source === src)).filter(Boolean).join('')
   : '';
+ resumeLyrics(q);
  const status = [appleStatus, lyricStatus(q), providerStatus].filter(Boolean).join('');
  return resultsHtml(q,catalog(q),searchCols(),source,tab,status);
 }
@@ -1053,11 +1062,14 @@ export function onSearchInput(v) {
  L.results=null;
  L.term=q;
  L.query=null;
+ lyricsDue = '';
  if (q && !looksLikeSoundCloud(q)) {
   rememberTimer=setTimeout(()=>{recent=[q,...recent.filter(t=>t!==q)].slice(0,8);},800);
   // Invalidate the Apple part of the shared timer without cancelling local search.
   const version=sourceVersion;
+  lyricsDue = clipBytes(lyricText(q));
   if (live) searchTimer=setTimeout(()=>{
+   lyricsDue = '';
    if (route.name!=='search' || route.q!==q) return;
    const term=clipBytes(text);
    L.query=term ? send('search',{query:term}) : null;

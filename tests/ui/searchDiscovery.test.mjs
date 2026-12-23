@@ -258,6 +258,13 @@ for (const expanded of [false, true]) {
   const asked = env.calls.filter(([op]) => op === 'lyricsSearch');
   assert.deepEqual(asked.map(([, p]) => p.query), ['Low']);
   assert.match(env.el('#view').innerHTML, /Searching lyrics on this PC/);
+  // Another search replaces it before its answer; going Back asks again, once.
+  onSearchInput('lyrics:High');
+  t.mock.timers.tick(1000);
+  env.take();
+  viewSearch('lyrics:Low');
+  viewSearch('lyrics:Low');
+  assert.deepEqual(env.take().filter(([op]) => op === 'lyricsSearch').map(([, p]) => p.query), ['Low']);
   onSearchInput('');
   searchAction('findRecentClear', {dataset: {}});
   onBridge({op: 'appleStatus', payload: {state: 'signedOut'}});

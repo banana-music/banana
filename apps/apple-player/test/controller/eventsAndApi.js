@@ -89,6 +89,22 @@ test('a search that Apple refuses with the lyric line is read again without it',
   assert.deepEqual(asked, [{ term: 'abc' }], 'once refused, it is not asked for again');
 });
 
+test('a search too large with the lyric line is read again without it, and the next one asks for it again', async () => {
+  const asked = [];
+  const t = setup({ api: { async music(path, params) {
+    asked.push(params);
+    return { data: { blob: params.with ? 'x'.repeat(400000) : 'ok' } };
+  } } });
+  await configure(t.ctl);
+  const params = { term: 'abc', with: 'lyricHighlights,lyrics' };
+  for (const id of [7, 8]) {
+    asked.length = 0;
+    await t.ctl.handleCommand({ id, op: 'apiRequest', payload: { path: '/v1/catalog/us/search', params } });
+    assert.deepEqual(t.sent.at(-1), { op: 'apiResult', payload: { ok: true, data: { blob: 'ok' } }, replyTo: id });
+    assert.deepEqual(asked, [params, { term: 'abc' }]);
+  }
+});
+
 test('only editorial reads of the catalog go to the web player API host, and MusicKit still sends them', async () => {
   const urls = [];
   const t = setup({ api: { async music(...args) { urls.push(args); return { data: { data: [] } }; } } });
