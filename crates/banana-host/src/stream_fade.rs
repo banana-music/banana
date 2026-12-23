@@ -7,7 +7,7 @@
 //! that waits for the network does not run through it in silence. A tail is never paused: whatever interrupts it ends it.
 
 use banana_core::{
-    ids::{EntryId, TrackIdentity},
+    ids::{CatalogId, EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow},
     queue::Entry,
     soundcloud::Permalink,
@@ -31,6 +31,8 @@ const JUMP_MS: u32 = 1_000;
 const MIN_BLEND_MS: u32 = 1_000;
 /// How long before the end of a song the player of a SoundCloud song after it is loaded, without a blend.
 const PREPARE_AHEAD_MS: u32 = 15_000;
+/// How long before the end of an Apple song its player gets the Apple song after it.
+const APPLE_AHEAD_MS: u32 = 30_000;
 /// What a SoundCloud player needs to load, in front of a blend.
 const LOAD_MS: u32 = 8_000;
 
@@ -159,6 +161,8 @@ pub(super) struct StreamFade {
     mixing: Option<EntryId>,
     /// The entry whose SoundCloud player was loaded early.
     prepared: Option<EntryId>,
+    /// The Apple song that plays, and the one its player was given to follow it.
+    apple_ahead: Option<(EntryId, EntryId)>,
 }
 
 impl Default for StreamFade {
@@ -175,6 +179,7 @@ impl Default for StreamFade {
             blending: None,
             mixing: None,
             prepared: None,
+            apple_ahead: None,
         }
     }
 }
@@ -421,6 +426,40 @@ impl StreamFade {
         let dropped = self.prepared.take().is_some();
         self.prepared = due.map(|(entry, _)| entry);
         (due.is_some() || dropped).then(|| due.map(|(_, link)| link.clone()))
+    }
+
+    /// Behind an Apple song: the Apple song that follows it by itself, for the same player to load early, once for each entry.
+    /// `Some(None)` takes it back, because something else follows after all. Any other song in the player clears it anyway.
+    pub(super) fn prepare_apple(
+        &mut self,
+        now_ms: u64,
+        next: Option<&Next>,
+    ) -> Option<Option<(EntryId, CatalogId)>> {
+        let song = self
+            .song
+            .as_ref()
+            .filter(|song| song.service == Service::Apple);
+        let Some(song) = song else {
+            self.apple_ahead = None;
+            return None;
+        };
+        let given = self
+            .apple_ahead
+            .take_if(|(playing, _)| *playing == song.entry)
+            .map(|(_, given)| given);
+        let next = next.and_then(|next| match next.track {
+            TrackIdentity::Catalog(id) => Some((next.entry, id)),
+            _ => None,
+        });
+        if given.is_some() && given == next.map(|(entry, _)| entry) {
+            self.apple_ahead = given.map(|given| (song.entry, given));
+            return None;
+        }
+        let near = song.position(now_ms).saturating_add(APPLE_AHEAD_MS)
+            >= song.duration_ms.unwrap_or(u32::MAX);
+        let due = next.filter(|_| near && song.playing && song.started && !song.ended);
+        self.apple_ahead = due.map(|(entry, _)| (song.entry, entry));
+        (due.is_some() || given.is_some()).then(|| due.map(|(entry, id)| (entry, id.clone())))
     }
 
     /// Starts the blend into `next` when its time has come. The router then moves the queue on, and the window with `next`

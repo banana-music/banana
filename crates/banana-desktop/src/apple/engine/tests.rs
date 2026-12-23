@@ -8,6 +8,7 @@ use banana_core::ids::CatalogId;
 use banana_core::player::WindowSlot;
 use banana_core::track::{PlainText, TrackMeta};
 
+mod ahead;
 mod commands;
 mod failures;
 mod items;
@@ -34,6 +35,7 @@ impl HelperPort for FakeHelper {
             HelperCommand::Pause => "pause".into(),
             HelperCommand::Volume { level } => format!("volume {level}"),
             HelperCommand::Equalizer { bands } => format!("equalizer {bands:?}"),
+            HelperCommand::PrepareNext { id } => format!("prepareNext {id:?}"),
             HelperCommand::Next | HelperCommand::Previous => "never".into(),
             _ => "other".into(),
         });
