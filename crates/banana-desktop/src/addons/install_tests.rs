@@ -763,6 +763,28 @@ fn a_failed_update_leaves_the_add_on_running_with_the_reason_on_it() {
 }
 
 #[test]
+fn an_add_on_that_crashed_during_a_failed_update_is_started_again() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("crash-in-update", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let slot = harness.addons.slots.get_mut(ID).unwrap();
+    slot.running.as_mut().unwrap().process.kill();
+    harness.addons.tick(harness.now);
+
+    set(&github, API, Answer::Offline);
+    harness.install(ID);
+    let due = harness.now + RESTART_PAUSES[0];
+    harness.addons.tick(due);
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+    harness.until(has_state(ID, AddonState::Failed));
+    harness.addons.tick(due);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn installs_run_one_at_a_time_and_the_switch_and_uninstall_wait() {
     let github = FakeGitHub::default();
     Release::new("0.2.0", b"first program").publish(&github);
@@ -1123,12 +1145,81 @@ fn folders_left_by_an_interrupted_install_are_removed_at_start() {
     for name in [
         ".install-soundcloud-web-1",
         ".old-soundcloud-web-1",
+        ".old-mine-1-a-0",
+        ".removed-soundcloud-web-1-a-0",
         ".keep",
     ] {
         std::fs::create_dir_all(harness._scratch.0.join(name).join("bin")).unwrap();
     }
     harness.addons.start(harness.now);
     assert_eq!(harness.entries(), [".keep", "mine"]);
+}
+
+#[test]
+fn an_update_cut_off_between_its_two_moves_loses_nothing() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("cut-off", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.switch(ID, false);
+    harness.settled();
+    let dir = harness._scratch.0.clone();
+    let aside = |time: &str| dir.join(format!(".old-{ID}-7-{time}-0"));
+    std::fs::create_dir_all(aside("9")).unwrap();
+    std::fs::rename(harness.folder(ID), aside("1a")).unwrap();
+
+    // While Banana still runs, it is not taken for an add-on the user deleted.
+    harness.request(AddonRequest::Refresh);
+    assert!(harness.spy.removed.lock().unwrap().is_empty());
+    // The next start puts the newest one back, with its record.
+    harness.addons.start(harness.now);
+    assert_eq!(harness.entries(), [ID]);
+    assert_eq!(harness.exe().as_deref(), Some(&b"the program"[..]));
+    assert!(harness.verified_hash(ID).is_some());
+    assert!(harness.spy.removed.lock().unwrap().is_empty());
+
+    // An uninstall takes what an update left with it, so nothing comes back.
+    std::fs::create_dir_all(aside("2b")).unwrap();
+    harness.uninstall(ID);
+    harness.addons.start(harness.now);
+    assert!(harness.entries().is_empty(), "{:?}", harness.entries());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
+}
+
+/// A program can keep a file of the old copy open after an update, so that copy cannot be deleted yet.
+#[test]
+fn an_old_copy_still_in_use_does_not_bring_a_removed_add_on_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("stuck-old", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let old = harness._scratch.0.join(format!(".old-{ID}-7-1a-0"));
+    std::fs::create_dir_all(old.join("bin")).unwrap();
+    std::fs::copy(
+        harness.folder(ID).join("addon.json"),
+        old.join("addon.json"),
+    )
+    .unwrap();
+    let held = old.join("bin").join("held.dll");
+    std::fs::write(&held, b"in use").unwrap();
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&held)
+        .unwrap();
+
+    harness.uninstall(ID);
+    assert!(held.exists());
+    assert_eq!(*harness.spy.removed.lock().unwrap(), [ID]);
+    harness.addons.start(harness.now);
+    assert!(!harness.folder(ID).exists());
+    // Once nothing uses it any more, the next start deletes it.
+    drop(open);
+    harness.addons.start(harness.now);
+    assert!(harness.entries().is_empty(), "{:?}", harness.entries());
 }
 
 impl Harness {

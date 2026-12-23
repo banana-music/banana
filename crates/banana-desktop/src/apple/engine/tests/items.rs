@@ -135,6 +135,9 @@ fn a_settled_helper_side_pause_reaches_the_core_and_the_target() {
     engine.notice(ms(10_200), state(Playback::Playing), &mut helper);
     // The helper pauses on its own (an audio device went away): the core and the restore target follow (W14).
     let out = engine.notice(ms(20_000), state(Playback::Paused), &mut helper);
+    assert!(reports(&out).is_empty(), "it may be the end of the song");
+    assert!(reports(&engine.tick(ms(20_000) + END_FOLLOWS / 2, &mut helper)).is_empty());
+    let out = engine.tick(ms(20_000) + END_FOLLOWS, &mut helper);
     assert_eq!(
         reports(&out),
         [PlayerReport::Paused {
@@ -252,4 +255,110 @@ fn an_old_end_reported_again_before_the_replay_starts_counts_once() {
     // The end of the second time counts again.
     let out = engine.notice(ms(360_000), state(Playback::Ended), &mut helper);
     assert_eq!(reports(&out), [PlayerReport::Ended { entry: entry(1) }]);
+}
+
+/// What MusicKit reported at the end of a song and when the song was started again, recorded from the real player.
+const END: [Playback; 4] = [
+    Playback::Paused,
+    Playback::Paused,
+    Playback::Ended,
+    Playback::Stopped,
+];
+const AGAIN: [Playback; 7] = [
+    Playback::Stopped,
+    Playback::Stopped,
+    Playback::Playing,
+    Playback::Waiting,
+    Playback::Loading,
+    Playback::Playing,
+    Playback::Playing,
+];
+
+#[test]
+fn the_pause_that_the_player_reports_at_the_end_of_a_song_is_no_pause() {
+    let (mut engine, mut helper) = playing(0);
+    let mut seen = Vec::new();
+    for at_the_end in END {
+        seen.extend(reports(&engine.notice(
+            ms(180_000),
+            state(at_the_end),
+            &mut helper,
+        )));
+    }
+    seen.extend(reports(&engine.tick(ms(181_000), &mut helper)));
+    assert_eq!(seen, [PlayerReport::Ended { entry: entry(1) }]);
+}
+
+/// The real queue and the real engine. Before, the song played again while Banana showed it paused, and the sleep timer had
+/// nothing to pause.
+#[test]
+fn repeat_one_goes_on_playing_and_can_be_paused_at_once() {
+    use banana_core::{queue::RepeatMode, session::Command, session::QueueSnapshot};
+    use banana_host::{AppleRequest, HostMode, Router};
+    use banana_ipc::Inbound;
+
+    struct World(Router, AppleEngine, FakeHelper);
+    impl World {
+        fn pass_on(&mut self, now: u64, out: Vec<EngineOut>) {
+            for out in out {
+                if let EngineOut::Event(event) = out {
+                    self.0.apple_event(event);
+                }
+            }
+            self.0.advance_stream_fade(now);
+            for request in self.0.take_apple_requests() {
+                if let AppleRequest::Player(command) = request {
+                    let out = self.1.player(ms(now), command, &mut self.2);
+                    self.pass_on(now, out);
+                }
+            }
+        }
+        fn command(&mut self, now: u64, command: Command) {
+            self.0.relay(Inbound::Command(command));
+            self.pass_on(now, Vec::new());
+        }
+        fn says(&mut self, now: u64, notice: Notice) {
+            let out = self.1.notice(ms(now), notice, &mut self.2);
+            self.pass_on(now, out);
+            let out = self.1.tick(ms(now), &mut self.2);
+            self.pass_on(now, out);
+        }
+        fn plays(&self) -> bool {
+            matches!(self.0.snapshot(), QueueSnapshot::Open { playing: true, .. })
+        }
+    }
+
+    let track = slot(1, "101").track;
+    let mut router = Router::new(HostMode::Local);
+    assert!(router.start_apple_route());
+    router.apple_event(AppleEvent::Tracks(vec![track.clone()]));
+    let mut world = World(router, AppleEngine::default(), FakeHelper::default());
+    let origin = banana_core::queue::Origin::Pick;
+    world.command(0, Command::PlayNow { track, origin });
+    let mode = RepeatMode::One;
+    world.command(0, Command::SetRepeat { mode });
+    world.says(500, now_playing("101"));
+    world.says(1_000, state(Playback::Playing));
+    assert!(world.plays());
+    for round in 1..=2 {
+        let end = round * 181_000;
+        world.2.take();
+        for at_the_end in END {
+            world.says(end, state(at_the_end));
+        }
+        assert_eq!(
+            world.2.take().last().map(String::as_str),
+            Some("play"),
+            "round {round}"
+        );
+        world.says(end + 20, now_playing("101"));
+        for (step, again) in (0..).zip(AGAIN) {
+            world.says(end + 20 + step * 200, state(again));
+        }
+        assert!(world.plays(), "round {round}");
+    }
+    // One press, and the sleep timer does the same.
+    world.command(364_000, Command::TogglePlay);
+    assert!(!world.plays());
+    assert!(world.2.take().contains(&"pause".to_owned()));
 }

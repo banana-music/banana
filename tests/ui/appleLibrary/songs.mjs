@@ -138,7 +138,7 @@ test('Library Apple Music Load more appends without duplicates, asks with the ve
  assert.doesNotMatch(html, /appleLoadMore/);
 });
 
-test('a failed or offline Apple library section keeps its heading and offers a scoped Retry; expired asks to reconnect', () => {
+test('a failed or offline Apple library section keeps its heading and offers a scoped Retry; expired asks to reconnect too', () => {
  connectApple();
  openLibrary('songs', 'apple');
  let id = lastId('librarySongs');
@@ -154,8 +154,7 @@ test('a failed or offline Apple library section keeps its heading and offers a s
  id = lastId('librarySongs');
  failed(id, 'librarySongs', 'expired');
  html = view();
- assert.match(html, /<div class="amsg"><p role="status">Reconnect Apple Music in Settings\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button><\/div>/);
- assert.doesNotMatch(html, /browseRetry/, 'an expired sign in goes to Settings, not a Retry loop');
+ assert.match(html, /<div class="amsg"><p role="status">Reconnect Apple Music in Settings\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button><button class="btn ghost" data-act="browseRetry" data-ai="a\d+" data-fk="retry:[^"]+">Retry<\/button><\/div>/);
  // Local Library stays usable whatever the Apple section does.
  assert.match(viewLibrary({ name: 'library', source: 'pc' }), /data-ctx="library"/);
 });

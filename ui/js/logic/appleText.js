@@ -70,6 +70,7 @@ export const ARTIST_LINES = {
  songs: 'Top songs',
  albums: 'Albums',
  singles: 'Singles and EPs',
+ appearsOn: 'Appears on',
  noSongs: 'No top songs.',
  latest: 'Latest release',
  fans: 'Fans also like',
@@ -115,7 +116,10 @@ export const BROWSE_LINES = {
  shuffle: 'Shuffle',
  gone: 'This Apple Music page is no longer available.',
  itemGone: 'This Apple Music item is no longer available.',
- itemAmbiguous: 'This Apple Music item could not be matched after the list changed.'
+ itemAmbiguous: 'This Apple Music item could not be matched after the list changed.',
+ stationFailed: 'Couldn\'t start this station. Try again in a moment.',
+ stationEmpty: 'This station has no songs right now.',
+ stationEnded: 'Couldn\'t get more songs from this station.'
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
@@ -163,7 +167,6 @@ export const LIBRARY_LINES = {
 /* The signed-in SoundCloud account on Library, Liked songs and the sidebar. */
 export const SC_LIBRARY_LINES = {
  sectionLabel: 'SoundCloud library',
- likesNote: 'Your likes on SoundCloud',
  ownPlaylists: 'Your playlists',
  likedPlaylists: 'Liked playlists',
  loading: 'Loading from SoundCloud',

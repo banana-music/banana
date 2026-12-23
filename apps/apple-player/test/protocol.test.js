@@ -12,12 +12,15 @@ test('every START-HERE command parses with a valid payload', () => {
     configure: { developerToken: TOKEN, appName: 'Banana', appBuild: '1.2.3' },
     authorize: {}, signOut: {}, play: {}, pause: {}, next: {}, previous: {}, getState: {}, retryCdm: {},
     setQueue: { ids: ['1440857781', 'i.AbC123'], startIndex: 1 },
+    prepareNext: { id: '1440857781' },
     seek: { s: 12.5 },
     volume: { level: 0.4 },
     output: { seq: 1, device: { name: 'Speakers', nth: 0, of: 1 } },
     equalizer: { bands: [6, 5, 4, 2.5, 1, 0, 0, 0, -6, -12] },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
+    songLyrics: { storefront: 'br', id: '1440857781' },
+    stationTracks: { id: 'ra.q-MD4-a_1' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
     favoriteRemove: { type: 'songs', id: '1440857781' },
     playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
@@ -78,6 +81,9 @@ test('payloads reject unknown fields and wrong types, and keep the id for the er
     ['setQueue', { ids: ['bad id'] }],
     ['setQueue', { ids: ['a/b'] }],
     ['setQueue', { ids: 'abc' }],
+    ['prepareNext', {}],
+    ['prepareNext', { id: 'a/b' }],
+    ['prepareNext', { id: 7 }],
     ['configure', { developerToken: 'not-a-jwt' }],
     ['configure', { developerToken: TOKEN, musicUserToken: 'x' }],
     ['configure', { developerToken: TOKEN, appName: '<script>' }],
@@ -139,6 +145,24 @@ test('a new playlist order is a whole, bounded list', () => {
     { id: '..' }, { id: 'p.a/tracks' }, { entries: [] }, { entries: ['i.1'] }, { entries: 'i.1' }, { entries: ['i.1', '../x'] }, { entries: ['i.1', 7] },
     { entries: Array(501).fill('i.1') }, { videos: [3] }, { videos: [-1] }, { videos: [1, 1] }, { videos: [2, 0] }, { videos: ['1'] }, { videos: [0.5] }, { videos: null }, { mode: 'all' },
   ]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
+});
+
+test('stationTracks takes one station id and nothing else', () => {
+  const line = (payload) => P.parseCommand(JSON.stringify({ v: 1, id: 3, op: 'stationTracks', payload }));
+  assert.deepEqual(line({ id: 'ra.u-12ab' }).payload, { id: 'ra.u-12ab' });
+  for (const bad of [{}, { id: '' }, { id: 'pl.123' }, { id: 'xra.1' }, { id: 'ra.../me' }, { id: 'ra.1/x' }, { id: 'ra.1?limit=9' }, { id: 7 }, { id: 'ra.' + 'a'.repeat(126) }, { id: 'ra.1', limit: 50 }]) {
+    assert.equal(line(bad).code, 'bad-payload', JSON.stringify(bad));
+  }
+});
+
+test('songLyrics takes one country and one song id and nothing else', () => {
+  const line = (payload) => P.parseCommand(JSON.stringify({ v: 1, id: 3, op: 'songLyrics', payload }));
+  assert.equal(line({ storefront: 'br', id: '1' }).ok, true);
+  for (const bad of [
+    {}, { id: '1' }, { storefront: 'br' }, { storefront: 'BR', id: '1' }, { storefront: 'bra', id: '1' }, { storefront: '..', id: '1' },
+    { storefront: 'br', id: '' }, { storefront: 'br', id: '../1' }, { storefront: 'br', id: '1/x' }, { storefront: 'br', id: '1?l=pt' },
+    { storefront: 'br', id: 1 }, { storefront: 'br', id: '1'.repeat(65) }, { storefront: 'br', id: '1', path: '/v1/me' },
+  ]) assert.equal(line(bad).ok, false, JSON.stringify(bad));
 });
 
 for (const op of ['favoriteAdd', 'favoriteRemove']) test(op + ' takes one catalog id of a listed type and nothing else', () => {

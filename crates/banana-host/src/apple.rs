@@ -26,8 +26,9 @@ use banana_ipc::{
     AppleLibraryWrite, AppleMixFailure, AppleReason, AppleRowAvailability, AppleSearchFailure,
     AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind,
     CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
-    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES,
-    MAX_QUERY_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_MIX_TRACKS, MAX_APPLE_RESULTS, MAX_APPLE_STATION_TRACKS,
+    MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider,
+    ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -55,6 +56,8 @@ pub const APPLE_ARTIST_REQUESTS: usize = 16;
 
 /// Similar-artists mix requests that may wait for an answer at once. The oldest is forgotten first.
 pub const APPLE_MIX_REQUESTS: usize = 4;
+/// Questions for the next songs of a station that may wait for an answer at once. The oldest is forgotten first.
+pub const APPLE_STATION_REQUESTS: usize = 4;
 
 /// Likes and library changes that may wait for Apple's answer at once, together. One more is refused as busy, so none is
 /// dropped without an answer.
@@ -82,6 +85,10 @@ pub enum AppleRequest {
     /// For the Apple engine. A `LoadWindow` carries only Apple slots: `current` when it is an Apple item, and the Apple
     /// items among `next` (other slots are `None`).
     Player(PlayerCommand),
+    /// How much of the listener's volume the Apple player gets, in thousandths. Less than all of it only during a fade.
+    Gain(u16),
+    /// The Apple song that follows the playing Apple song by itself, for the player to load early. `None` takes it back.
+    PrepareNext(Option<(EntryId, CatalogId)>),
     /// The output device the Apple player should use.
     Output(banana_playback::WebOutput),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
@@ -119,6 +126,11 @@ pub enum AppleRequest {
         request: u32,
         artist: CatalogId,
     },
+    /// Ask a station for its next songs, for the `appleStation` message with this id. `station` is the reference of its card.
+    Station {
+        request: u32,
+        station: ResourceRef,
+    },
     /// Add one song to the listener's Apple Music favorites, for the click behind the `appleFavorite` message with this id.
     Favorite {
         request: u32,
@@ -140,6 +152,13 @@ pub enum AppleRequest {
         request: u32,
         path: String,
     },
+    /// Read the lyrics of a queue entry's song. Replaces the request before it. The answer is one `Lyrics` event.
+    Lyrics {
+        entry: EntryId,
+        song: CatalogId,
+    },
+    /// Nobody waits for the lyrics any more: a question that is not sent yet stays unsent.
+    CancelLyrics,
     /// The Apple songs of the queue, the playing one first. Replaces the list before it. The answers carry `account`.
     QueueArt {
         account: u32,
@@ -204,7 +223,9 @@ pub enum AppleEvent {
         motion: bool,
         banner: bool,
         /// Reads the artist's singles and EPs; `None` when browse reads are not ready.
-        singles: Option<ResourceRef>,
+        singles: Option<Box<ResourceRef>>,
+        /// Reads the albums by others the artist appears on; `None` when browse reads are not ready.
+        appears_on: Option<Box<ResourceRef>>,
     },
     /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
     ArtistMotion {
@@ -236,6 +257,15 @@ pub enum AppleEvent {
         request: u32,
         failure: AppleMixFailure,
     },
+    /// The next songs of a station, in Apple's order.
+    StationReady {
+        request: u32,
+        tracks: Vec<TrackMeta>,
+    },
+    StationFailed {
+        request: u32,
+        failure: AppleMixFailure,
+    },
     /// What became of a `Favorite` request.
     Favorite {
         request: u32,
@@ -256,6 +286,11 @@ pub enum AppleEvent {
     /// place. The page keeps the cover it shows.
     HiResArtFailed {
         request: u32,
+    },
+    /// The answer to a `Lyrics` request. None when Apple has none or could not be asked.
+    Lyrics {
+        entry: EntryId,
+        lyrics: Option<banana_core::lyrics::LyricsText>,
     },
     /// The covers of the queue entries of the last `QueueArt` request.
     QueueArt {
@@ -284,6 +319,11 @@ pub enum AppleEvent {
     SongAlbums(Vec<(CatalogId, ResourceRef)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
+    /// Apple's catalog dropped the id `from` and has the same song as `track`.
+    SongMoved {
+        from: CatalogId,
+        track: Box<TrackMeta>,
+    },
     Account(AppleAccount),
     /// A play, pause or seek for the Apple item never reached the helper: busy, or the helper is not available now. The
     /// page shows a calm failure; nothing is retried by the page.
@@ -356,6 +396,8 @@ pub(super) struct Apple {
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
     handed: HashSet<EntryId>,
     pub(super) requests: Vec<AppleRequest>,
+    /// The worker was asked for a song's lyrics and has not answered.
+    pub(super) lyrics_asked: bool,
     /// The equalizer curve the Apple engine has.
     equalizer: Steps,
     /// The queue's covers: what the worker and the page were told.
@@ -384,6 +426,8 @@ pub(super) struct Apple {
     artist_motion: Option<u32>,
     /// Similar-artists mix requests waiting for an answer, as (request id, seed song, credited artist), oldest first.
     mix_requests: VecDeque<(u32, CatalogId, CatalogId)>,
+    /// Questions to a station waiting for an answer, by request id, oldest first.
+    station_requests: VecDeque<u32>,
     /// Likes waiting for Apple's answer, by request id, oldest first.
     favorite_requests: VecDeque<u32>,
     /// Library changes waiting for Apple's answer, by request id, oldest first.
@@ -540,6 +584,7 @@ impl Router {
 
     /// Work for the Apple worker since the last call, in order.
     pub fn take_apple_requests(&mut self) -> Vec<AppleRequest> {
+        self.withdraw_apple_lyrics();
         std::mem::take(&mut self.apple.requests)
     }
 
@@ -601,6 +646,11 @@ impl Router {
 }
 
 impl Apple {
+    /// The route is on and the listener is signed in to Apple Music.
+    pub(super) fn connected(&self) -> bool {
+        self.enabled && matches!(self.state, Some((AppleState::Connected, _)))
+    }
+
     /// The SoundCloud route owns this window and keeps it from the base engine. The Apple engine still gets the Apple
     /// items coming up, with nothing current, so they are checked before they are promoted.
     pub(super) fn lookahead_only(&mut self, window: &PlayerWindow) {

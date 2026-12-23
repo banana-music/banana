@@ -679,6 +679,312 @@ fn a_song_that_cannot_be_read_again_still_gets_the_folder_cover() {
     let record = locked.cache.records.values().next().unwrap();
     assert_eq!(record.tags_read, 0);
     assert!(record.folder_art.is_some());
+
+    // Once the file can be read, a cover that is gone from the art folder is made again.
+    drop(_held);
+    let again = scan(
+        &[temp.0.join("music")],
+        &locked.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    let route = again.cache.records.values().next().unwrap().track.as_ref();
+    assert!(
+        again
+            .art
+            .get(route.unwrap().embedded_art.as_deref().unwrap())
+            .is_some()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn songs_stay_when_their_subfolder_cannot_be_listed_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const OPEN_A_FOLDER: u32 = 0x0200_0000;
+    let temp = TempDir::new();
+    let music = temp.path().join("music");
+    let inner = music.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("01.ogg"), wav()).unwrap();
+    let art = temp.path().join("art");
+    let cancel = AtomicBool::new(false);
+    let roots = std::slice::from_ref(&music);
+    let first = scan(roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(first.library.songs.len(), 1);
+
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(OPEN_A_FOLDER)
+        .open(&inner)
+        .unwrap();
+    let during = scan(roots, &first.cache, &art, &cancel, |_| {});
+    assert_eq!(during.library.songs.len(), 1);
+    assert_eq!(during.skipped.unreadable, 1);
+    drop(held);
+
+    fs::remove_dir_all(&inner).unwrap();
+    let deleted = scan(roots, &during.cache, &art, &cancel, |_| {});
+    assert_eq!(deleted.library.songs.len(), 0);
+}
+
+mod songs_that_used_to_go_missing {
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/good");
+        fs::read(fixtures.join(name)).unwrap()
+    }
+
+    fn run(root: &Path, previous: &ScanCache, art: &TempDir) -> ScanOutput {
+        let cancel = AtomicBool::new(false);
+        scan(&[root.to_path_buf()], previous, art.path(), &cancel, |_| {})
+    }
+
+    /// The MP3 fixture without its own tags.
+    fn bare_mp3() -> Vec<u8> {
+        let mut bytes = fixture("tone.mp3");
+        if bytes.starts_with(b"ID3") {
+            let size = bytes[6..10]
+                .iter()
+                .fold(0, |size, &byte| size << 7 | usize::from(byte));
+            bytes.drain(..10 + size);
+        }
+        if bytes.len() > 128 && &bytes[bytes.len() - 128..bytes.len() - 125] == b"TAG" {
+            bytes.truncate(bytes.len() - 128);
+        }
+        bytes
+    }
+
+    /// An MP3 with an ID3v2.3 tag of these text frames.
+    fn mp3(frames: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (id, data) in frames {
+            body.extend_from_slice(*id);
+            body.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(&[0, 0]);
+            body.extend_from_slice(data);
+        }
+        body.extend_from_slice(&[0; 64]);
+        let mut bytes = b"ID3\x03\0\0".to_vec();
+        bytes.extend(
+            [21, 14, 7, 0]
+                .into_iter()
+                .map(|bit| (body.len() >> bit) as u8 & 127),
+        );
+        bytes.extend(body);
+        bytes.extend(bare_mp3());
+        bytes
+    }
+
+    fn mp3_v1(year: &[u8; 4]) -> Vec<u8> {
+        let mut bytes = bare_mp3();
+        bytes.extend_from_slice(b"TAG");
+        for text in [b"Good title".as_slice(), b"Artist", b"Album"] {
+            let mut field = [0; 30];
+            field[..text.len()].copy_from_slice(text);
+            bytes.extend_from_slice(&field);
+        }
+        bytes.extend_from_slice(year);
+        bytes.extend_from_slice(&[0; 30]);
+        bytes.push(255);
+        bytes
+    }
+
+    /// The FLAC fixture with these Vorbis comment blocks and no others.
+    fn flac(blocks: &[&[&[u8]]]) -> Vec<u8> {
+        let source = fixture("tone.flac");
+        let mut at = 4;
+        let mut kept = Vec::new();
+        loop {
+            let head = source[at];
+            let size = u32::from_be_bytes([0, source[at + 1], source[at + 2], source[at + 3]]);
+            let end = at + 4 + size as usize;
+            // STREAMINFO and SEEKTABLE.
+            if matches!(head & 127, 0 | 3) {
+                kept.push((head & 127, source[at + 4..end].to_vec()));
+            }
+            at = end;
+            if head & 128 != 0 {
+                break;
+            }
+        }
+        for comments in blocks {
+            let mut body = 1u32.to_le_bytes().to_vec();
+            body.push(b'x');
+            body.extend((comments.len() as u32).to_le_bytes());
+            for comment in *comments {
+                body.extend((comment.len() as u32).to_le_bytes());
+                body.extend_from_slice(comment);
+            }
+            kept.push((4, body));
+        }
+        let mut bytes = b"fLaC".to_vec();
+        let last = kept.len() - 1;
+        for (index, (kind, body)) in kept.into_iter().enumerate() {
+            bytes.push(kind | if index == last { 128 } else { 0 });
+            bytes.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+            bytes.extend(body);
+        }
+        bytes.extend_from_slice(&source[at..]);
+        bytes
+    }
+
+    /// A WAV file whose title is in the Windows encoding.
+    fn wav_windows_1252() -> Vec<u8> {
+        let title = b"Can\xe7\xe3o\0";
+        let mut list = b"INFOINAM".to_vec();
+        list.extend((title.len() as u32).to_le_bytes());
+        list.extend_from_slice(title);
+        list.resize(list.len() + title.len() % 2, 0);
+        let mut bytes = wav();
+        bytes.resize(bytes.len() + bytes.len() % 2, 0);
+        bytes.extend_from_slice(b"LIST");
+        bytes.extend((list.len() as u32).to_le_bytes());
+        bytes.extend(list);
+        let size = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        bytes
+    }
+
+    fn slightly_wrong() -> Vec<(&'static str, Vec<u8>)> {
+        let title: &[u8] = b"\0Good title";
+        let year = |value: &'static [u8]| mp3(&[(b"TIT2", title), (b"TYER", value)]);
+        let mut no_marker = vec![1];
+        no_marker.extend("Good title".encode_utf16().flat_map(u16::to_le_bytes));
+        vec![
+            ("year-full-date.mp3", year(b"\x002011-03-28")),
+            ("year-slash.mp3", year(b"\x0003/2011")),
+            ("year-two-digits.mp3", year(b"\x0099")),
+            ("year-word.mp3", year(b"\0unknown")),
+            ("year-empty.mp3", year(b"\0")),
+            ("year-space.mp3", year(b"\x002011 ")),
+            ("empty-frame.mp3", mp3(&[(b"TIT2", title), (b"TCOM", b"")])),
+            ("utf16-no-marker.mp3", mp3(&[(b"TIT2", &no_marker)])),
+            ("v1-year-zeros.mp3", mp3_v1(&[0; 4])),
+            ("v1-year-spaces.mp3", mp3_v1(b"    ")),
+            ("windows-1252.wav", wav_windows_1252()),
+            (
+                "latin1.flac",
+                flac(&[&[b"TITLE=Good title", b"ARTIST=Jo\xe3o"]]),
+            ),
+            (
+                "two-blocks.flac",
+                flac(&[&[b"TITLE=Good title"], &[b"ALBUM=x"]]),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_small_mistake_in_the_tags_does_not_cost_the_song() {
+        let temp = TempDir::new();
+        let art = TempDir::new();
+        for (name, bytes) in slightly_wrong() {
+            fs::write(temp.path().join(name), bytes).unwrap();
+        }
+        let out = run(temp.path(), &ScanCache::default(), &art);
+        assert_eq!(out.skipped, Skipped::default());
+        assert_eq!(out.library.songs.len(), slightly_wrong().len());
+    }
+
+    #[test]
+    fn a_full_date_or_a_month_keeps_the_year() {
+        let temp = TempDir::new();
+        let art = TempDir::new();
+        for (album, date) in [("a", "DATE=2011-03-28T07:00:00Z"), ("b", "DATE=2011-03")] {
+            let album_tag = format!("ALBUM={album}");
+            let bytes = flac(&[&[album_tag.as_bytes(), date.as_bytes()]]);
+            fs::write(temp.path().join(format!("{album}.flac")), bytes).unwrap();
+        }
+        let out = run(temp.path(), &ScanCache::default(), &art);
+        let mut released: Vec<_> = out
+            .library
+            .albums
+            .iter()
+            .map(|album| album.released.clone())
+            .collect();
+        released.sort();
+        assert_eq!(released, ["2011", "2011-03-28"]);
+    }
+
+    #[test]
+    fn refused_files_and_songs_without_a_year_are_read_again_once() {
+        let temp = TempDir::new();
+        let art = TempDir::new();
+        fs::write(temp.path().join("a.flac"), flac(&[&[b"DATE=2011-03"]])).unwrap();
+        fs::write(temp.path().join("b.flac"), flac(&[&[b"TITLE=b"]])).unwrap();
+        let first = run(temp.path(), &ScanCache::default(), &art);
+        // As the last Banana left them: one song refused, the other listed without its year.
+        let mut old = first.cache.clone();
+        for (path, record) in &mut old.records {
+            record.tags_read = 2;
+            if path.ends_with("a.flac") {
+                record.track.as_mut().unwrap().released.clear();
+            } else {
+                record.track = Err(Failure::Unreadable);
+            }
+        }
+        let again = run(temp.path(), &old, &art);
+        assert_eq!(again.library, first.library);
+        assert!(
+            again
+                .cache
+                .records
+                .values()
+                .all(|record| record.tags_read == 3)
+        );
+    }
+
+    #[test]
+    fn other_files_do_not_use_up_the_scan_limit() {
+        let temp = TempDir::new();
+        let art = TempDir::new();
+        let notes = temp.path().join("a");
+        fs::create_dir(&notes).unwrap();
+        for index in 0..=MAX_ENTRIES {
+            fs::write(notes.join(format!("{index}.txt")), b"").unwrap();
+        }
+        fs::write(temp.path().join("song.wav"), wav()).unwrap();
+        let out = run(temp.path(), &ScanCache::default(), &art);
+        assert_eq!(out.library.songs.len(), 1);
+        assert_eq!(out.skipped, Skipped::default());
+    }
+
+    #[test]
+    fn the_scan_still_has_an_end() {
+        let temp = TempDir::new();
+        let art = TempDir::new();
+        for index in 0..=MAX_ENTRIES {
+            fs::create_dir(temp.path().join(index.to_string())).unwrap();
+        }
+        let out = run(temp.path(), &ScanCache::default(), &art);
+        assert_eq!(out.skipped.over_cap, 1);
+    }
+
+    // Windows marks the top of every drive like this.
+    #[cfg(windows)]
+    #[test]
+    fn a_chosen_folder_marked_hidden_is_read_and_hidden_folders_below_it_are_not() {
+        let temp = TempDir::new();
+        let art = TempDir::new();
+        let music = temp.path().join("music");
+        let below = music.join("below");
+        fs::create_dir_all(&below).unwrap();
+        fs::write(music.join("01.wav"), wav()).unwrap();
+        fs::write(below.join("02.wav"), wav()).unwrap();
+        for folder in [&music, &below] {
+            let marked = std::process::Command::new("attrib")
+                .args(["+h", "+s"])
+                .arg(folder)
+                .status()
+                .unwrap();
+            assert!(marked.success());
+        }
+        let out = run(&music, &ScanCache::default(), &art);
+        assert_eq!(out.library.songs.len(), 1);
+    }
 }
 
 mod reading_lyrics {

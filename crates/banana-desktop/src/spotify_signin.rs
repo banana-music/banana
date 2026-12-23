@@ -6,22 +6,25 @@
 //! The window has no Banana bridge or IPC and never reads or stores page content, passwords or cookies.
 //!
 //! Top-level navigation is limited to HTTPS Spotify hosts, downloads are refused, and devtools and the native
-//! context menu stay off. One popup attempt is allowed through WebView2's default handler so Google, Facebook or
-//! Apple sign-in can render; email and password on Spotify's own page is the supported path when a provider popup
-//! stays blank. The add-on's device-code poll decides when the sign-in succeeded: Banana then closes the window
+//! context menu stay off. Google, Facebook or Apple sign-in opens in a popup hosted as in the SoundCloud window
+//! ([`crate::soundcloud_signin`]): one at a time, on the same profile, HTTPS only, with no downloads or further popups.
+//! Email and password on Spotify's own page is the supported path when a provider popup stays blank. The add-on's device-code poll decides when the sign-in succeeded: Banana then closes the window
 //! and deletes its profile folder. Closing the window by hand cancels the waiting sign-in.
 
+use crate::soundcloud_signin::{Popup, browser_arguments, open_popup};
 use crate::{app_icon, signin_window};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 use tao::dpi::LogicalSize;
+use tao::event::WindowEvent;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 /// Folder name under `<app_data>/WebView2/` for the sign-in window's own WebView2 profile.
 pub const PROFILE_DIR: &str = "spotify-signin";
@@ -32,8 +35,8 @@ const LOGICAL_WIDTH: f64 = 560.0;
 const LOGICAL_HEIGHT: f64 = 900.0;
 
 /// Whether `url` may be loaded as the top-level page of the Spotify sign-in window: `about:blank`, or HTTPS with a
-/// Spotify host, no user name and no port. Other providers (Google, Facebook, Apple) open only in the one allowed
-/// popup, never in this window.
+/// Spotify host, no user name and no port. Other providers (Google, Facebook, Apple) open only in the hosted popup,
+/// never in this window.
 pub fn allowed_navigation(url: &str) -> bool {
     if url == "about:blank" {
         return true;
@@ -147,6 +150,7 @@ impl std::error::Error for SignInError {}
 pub struct SignInWindow {
     webview: WebView,
     _context: WebContext,
+    popup: Rc<RefCell<Popup>>,
     window: Window,
     profile: PathBuf,
 }
@@ -191,32 +195,31 @@ impl SignInWindow {
         // taskbar. On a 1080p screen at 100% scale the default height fits and no scrollbar shows.
         signin_window::fit_to_work_area(&window, (LOGICAL_WIDTH, LOGICAL_HEIGHT));
         let mut context = WebContext::new(Some(profile.clone()));
-        // One social sign-in popup per attempt is allowed through WebView2's own default handling (same environment
-        // and profile). A second popup request in the same attempt is refused. Email sign-in needs no popup.
-        let popup_used = Cell::new(false);
+        // A social sign-in popup is a web view of this one's environment, so it shares the profile. One is open at a
+        // time. Email sign-in needs no popup.
+        let popup = Popup::host(target, &window);
+        let host = Rc::clone(&popup);
         let webview = WebViewBuilder::new_with_web_context(&mut context)
+            // SmartScreen stays on, as in the SoundCloud window: the popup may visit any HTTPS site.
+            .with_additional_browser_args(browser_arguments())
             .with_incognito(false)
             .with_devtools(false)
             .with_default_context_menus(false)
             .with_download_started_handler(|_, _| false)
             .with_navigation_handler(|url| allowed_navigation(&url))
-            .with_new_window_req_handler(move |_url, _features| {
-                if popup_used.replace(true) {
-                    NewWindowResponse::Deny
-                } else {
-                    NewWindowResponse::Allow
-                }
-            })
+            .with_new_window_req_handler(move |_url, features| open_popup(&host, features))
             .with_url(url)
             .build(&window);
         match webview {
             Ok(webview) => Ok(Self {
                 webview,
                 _context: context,
+                popup,
                 window,
                 profile,
             }),
             Err(_) => {
+                drop(popup);
                 drop(context);
                 drop(window);
                 let _ = remove_profile_dir(&profile);
@@ -230,6 +233,25 @@ impl SignInWindow {
         self.window.id()
     }
 
+    /// Whether `id` is the popup's window. The sign-in window's own events are told apart by [`Self::window_id`].
+    pub fn owns_popup(&self, id: WindowId) -> bool {
+        self.popup.try_borrow().is_ok_and(|popup| popup.owns(id))
+    }
+
+    /// An event of the popup's window. Closing the popup leaves the sign-in waiting.
+    pub fn popup_event<T>(&mut self, target: &EventLoopWindowTarget<T>, event: &WindowEvent<'_>) {
+        if let Ok(mut popup) = self.popup.try_borrow_mut() {
+            popup.window_event(target, &self.window, event);
+        }
+    }
+
+    /// Puts away a popup whose page closed it. Call it on the event loop's beat.
+    pub fn tidy_popup(&self) {
+        if let Ok(mut popup) = self.popup.try_borrow_mut() {
+            popup.tidy();
+        }
+    }
+
     /// The profile folder this window uses.
     pub fn profile(&self) -> &Path {
         &self.profile
@@ -240,11 +262,17 @@ impl SignInWindow {
         let Self {
             webview,
             _context: context,
+            popup,
             window,
             profile,
         } = self;
         let cleared = webview.clear_all_browsing_data();
+        // The popup's web view shares the profile, so it goes first.
+        if let Ok(mut popup) = popup.try_borrow_mut() {
+            popup.discard();
+        }
         drop(webview);
+        drop(popup);
         drop(context);
         drop(window);
         remove_profile_dir(&profile)?;

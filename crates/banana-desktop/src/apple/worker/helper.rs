@@ -16,6 +16,31 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Gets the cover and the artists of the song the player named, once it is the current one. The player names a song it
+    /// ran into by itself while the queue still has the one before it.
+    pub(super) fn show_named(&mut self, out: &mut Vec<WorkerOut>) {
+        let Some((id, artwork)) = self.named.take() else {
+            return;
+        };
+        let Some((entry, current)) = self.engine.current_item() else {
+            return;
+        };
+        if current != id {
+            self.named = Some((id, artwork));
+            return;
+        }
+        if let Some(url) = artwork {
+            self.register_playing(&id, &url);
+            self.fetch_art(entry, url, out);
+        }
+        // The song now playing links to its artist even when no page of Banana showed it before: a restored queue, a
+        // library or playlist row, a song started from Home.
+        if let Ok(id) = CatalogId::new(&id) {
+            self.playing_artists = Some(id.clone());
+            self.artist_links_for(vec![id], out);
+        }
+    }
+
     /// Goes on with the songs of a long list, so that every row gets its artist links and not only the first ones.
     pub(super) fn drive_artist_backlog(&mut self) {
         if self.artist_retry_at.is_some_and(|at| Instant::now() < at) {
@@ -50,11 +75,16 @@ impl<P: HelperPort> Worker<P> {
         // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
         self.evidence_retries = 0;
         self.evidence_retry_at = None;
+        self.sign_in_refused = false;
+        self.recheck = None;
+        self.recheck_at = None;
         self.evidence_since = self.now();
         self.refresh.new_sign_in();
         self.artist_play = None;
         self.artist_play_seeds.clear();
         self.artist_motion.clear();
+        self.lyrics.forget_account();
+        self.forget_moved();
         self.account_gen = self.account_gen.wrapping_add(1);
         self.browse.generation = u64::from(self.account_gen);
         // Covers and in-flight artwork fetches of the retiring account do not survive the generation change: the
@@ -89,6 +119,8 @@ impl<P: HelperPort> Worker<P> {
         });
         self.queued_artist_extras.clear();
         self.mix = None;
+        // The host answers a waiting station itself, like a mix.
+        self.station = None;
         // What was clicked in the old account must not reach the next one. The host answers these itself when it hears of
         // the lost connection or account.
         self.writes.clear();
@@ -96,6 +128,7 @@ impl<P: HelperPort> Worker<P> {
         self.album_of.clear();
         self.artist_asked.clear();
         self.playing_artists = None;
+        self.named = None;
         self.artist_backlog.clear();
         self.artist_retried.clear();
         self.artist_retry_at = None;
@@ -162,22 +195,8 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
                 Event::NowPlaying(NowPlaying::Item(track)) => {
-                    if let (Some((entry, id)), Some(url)) =
-                        (self.engine.current_item(), track.artwork.as_ref())
-                        && id == track.id
-                    {
-                        self.register_playing(&track.id, url);
-                        self.fetch_art(entry, url.clone(), out);
-                    }
-                    // The song now playing links to its artist even when no page of Banana showed it before: a restored
-                    // queue, a library or playlist row, a song started from Home.
-                    if let Some((_, id)) = self.engine.current_item()
-                        && id == track.id
-                        && let Ok(id) = CatalogId::new(id)
-                    {
-                        self.playing_artists = Some(id.clone());
-                        self.artist_links_for(vec![id], out);
-                    }
+                    self.named = Some((track.id.clone(), track.artwork.clone()));
+                    self.show_named(out);
                 }
                 _ => {}
             },

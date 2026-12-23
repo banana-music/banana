@@ -354,6 +354,19 @@
     libraryAdd: libraryAddCall,
   };
 
+  // What the host reads of a station's song. The rest, such as Apple's addresses of the sound files, stays in the player.
+  var STATION_TRACKS = 10;
+  var STATION_SONG_FIELDS = ['name', 'artistName', 'albumName', 'durationInMillis', 'isrc', 'releaseDate', 'playParams'];
+  function stationSong(item) {
+    var from = (item && item.attributes) || {};
+    var attributes = {};
+    STATION_SONG_FIELDS.forEach(function (name) {
+      if (from[name] !== undefined) attributes[name] = from[name];
+    });
+    if (from.artwork && from.artwork.url) attributes.artwork = { url: from.artwork.url };
+    return { id: item && item.id, type: item && item.type, attributes: attributes };
+  }
+
   // The HTTP status of a failed call. MusicKit keeps the response in the `data` of its error, not in a `status` of its own.
   function failedStatus(e) {
     var found = [e && e.status, e && e.data && e.data.status].filter(function (v) {
@@ -380,6 +393,15 @@
     var staleQueue = false;
     var queueSeq = 0;
 
+    // MusicKit's own store of the sign-in, by the path Cider uses, or null.
+    function storekit() {
+      try {
+        return music.services.apiManager.store.storekit || null;
+      } catch (_) {
+        return null;
+      }
+    }
+
     // MusicKit's explicit content flag (restrictedEnabled). While it is on, MusicKit removes every explicit song from a
     // queue before Apple is asked and fails an emptied queue with CONTENT_RESTRICTED. Cider forces the flag off: current
     // Cider sets MusicKit's storekit._restrictedEnabled = false after configure, and Cider 1 called
@@ -389,8 +411,8 @@
     function forceRestrictionsOff() {
       if (!music) return;
       try {
-        var storekit = music.services && music.services.apiManager && music.services.apiManager.store && music.services.apiManager.store.storekit;
-        if (storekit) storekit._restrictedEnabled = false;
+        var kit = storekit();
+        if (kit) kit._restrictedEnabled = false;
       } catch (_) {}
       try {
         // Public fallback for a MusicKit instance without the storekit path Cider uses.
@@ -454,6 +476,41 @@
       send('time', p);
     }
 
+    // The song the host wants behind the playing one: { id, given }. MusicKit loads it early and runs into it by itself, so
+    // there is never more than this one, and the host takes it back when its queue changes.
+    var wanted = null;
+    var giving = false;
+    function dropNext() {
+      var queue = music.queue;
+      if (queue && typeof queue.clearAfterCurrent === 'function') queue.clearAfterCurrent();
+      // MusicKit may already hold the start of that song behind the end of this one.
+      var player = music._mediaItemPlayback;
+      if (player && typeof player.clearNextManifest === 'function') player.clearNextManifest();
+    }
+    // Not in line with the player commands: MusicKit asks Apple about the song first, and a pause must not wait for that.
+    // `true` clears what follows the playing song, so MusicKit never has two. One that is no longer wanted when it arrives
+    // is taken out again.
+    async function giveNext() {
+      if (giving) return;
+      giving = true;
+      try {
+        while (wanted && !wanted.given) {
+          var next = wanted;
+          try {
+            forceRestrictionsOff();
+            await music.playNext({ songs: [next.id] }, true);
+            if (next === wanted) next.given = true;
+            else dropNext();
+          } catch (_) {
+            // Nothing is lost: the host loads the song when its turn comes, as it does without this.
+            if (next === wanted) wanted = null;
+          }
+        }
+      } finally {
+        giving = false;
+      }
+    }
+
     function attach() {
       var on = function (name, fn) {
         music.addEventListener(name, fn);
@@ -475,9 +532,11 @@
       });
       on('authorizationStatusDidChange', function () {
         favoritesId = null;
-        sendAuth();
+        // Dropping a refused sign-in to make room for a new one is no sign-out.
+        if (!droppingSignIn) sendAuth();
       });
       on('mediaPlaybackError', function (e) {
+        if (['AUTHORIZATION_ERROR', 'TOKEN_EXPIRED', 'UNAUTHORIZED_ERROR'].indexOf(errorReason(e)) !== -1) signInRefused = true;
         send('error', { code: 'playback-failed', message: playbackMessage(e, music) });
       });
     }
@@ -487,6 +546,46 @@
     // abandoned (MusicKit never settled it), so a new authorize asks MusicKit again and sign in is never blocked for good.
     var authorizeStaleMs = typeof deps.authorizeStaleMs === 'number' ? deps.authorizeStaleMs : 10 * 60 * 1000;
     var openSignIn = null; // { promise, startedAt }
+    // MusicKit hands a stored sign-in back without a window, also one that Apple refuses. So a refused one is dropped first.
+    var signInRefused = false;
+    var dropTimeoutMs = typeof deps.dropTimeoutMs === 'number' ? deps.dropTimeoutMs : 5000;
+    var droppingSignIn = null; // the drop under way
+    async function dropSignIn() {
+      // MusicKit tells Apple first and forgets the sign-in only after the answer, however long that takes. Apple refuses this
+      // sign-in already, so MusicKit's own switch leaves that request out.
+      var kit = storekit();
+      var before = kit && kit._disableLogoutURL;
+      if (kit) kit._disableLogoutURL = true;
+      try {
+        await music.unauthorize();
+      } catch (_) {
+        // Whether it is gone shows in isAuthorized.
+      } finally {
+        if (kit) kit._disableLogoutURL = before;
+        droppingSignIn = null;
+      }
+    }
+    // Never goes on while a drop is under way: MusicKit would hand the refused sign-in back, and the late end of the drop
+    // would take the new one away. The attempt fails instead, and the next one waits for the same drop.
+    async function authorizeAfresh() {
+      if (!droppingSignIn) droppingSignIn = Promise.resolve().then(dropSignIn); // set before MusicKit's event can fire
+      var timer;
+      await Promise.race([
+        droppingSignIn,
+        new Promise(function (resolve) {
+          timer = setTimeout(resolve, dropTimeoutMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (droppingSignIn || music.isAuthorized) throw new Error('the refused sign-in could not be cleared');
+      return music.authorize();
+    }
+    // What Apple said to a read of the account: a refusal of the sign-in, or an answer that shows it still works.
+    function noteAccountRead(path, status) {
+      if (path.indexOf('/v1/me/') !== 0) return;
+      if (status === 401 || status === 403) signInRefused = true;
+      else if (status === 200) signInRefused = false;
+    }
     function openAuthorize() {
       if (openSignIn && now() - openSignIn.startedAt < authorizeStaleMs) return openSignIn.promise;
       var entry = { promise: null, startedAt: now() };
@@ -494,9 +593,10 @@
         if (openSignIn === entry) openSignIn = null;
       };
       // The returned user token is intentionally not bound to anything.
-      entry.promise = Promise.resolve(music.authorize()).then(
+      entry.promise = Promise.resolve(signInRefused && music.isAuthorized ? authorizeAfresh() : music.authorize()).then(
         function () {
           clear();
+          signInRefused = false;
         },
         function (e) {
           clear();
@@ -560,6 +660,17 @@
       return null;
     }
 
+    // Apple gives the same 404 for the songs of an empty playlist and of a deleted one. Only the playlist itself tells.
+    async function playlistExists(playlist) {
+      try {
+        await music.api.music('/v1/me/library/playlists/' + playlist, {});
+        return true;
+      } catch (e) {
+        if (failedStatus(e) === 404) return false;
+        throw e;
+      }
+    }
+
     // A page of the favorite songs, in the order Apple keeps the playlist. The first page looks the playlist up again.
     async function sendFavoriteTracks(id, params) {
       try {
@@ -578,13 +689,14 @@
         return;
       }
       // Apple answers 404 for the songs of a playlist that has none, and for a page behind its last song.
-      await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, undefined, true);
+      await sendApiRead(id, '/v1/me/library/playlists/' + favoritesId + '/tracks', params, undefined, function () { return true; });
     }
 
     // `optional` params add undocumented extras to a read. If Apple refuses them, the read is made again without them,
-    // and they are not asked for again in this run.
+    // and they are not asked for again in this run. `isEmpty` is asked when Apple answers 404: true means the list is there
+    // and has nothing in it.
     var optionalRefused = {};
-    async function sendApiRead(id, path, params, optional, emptyOn404) {
+    async function sendApiRead(id, path, params, optional, isEmpty) {
       try {
         if (!editorialReads) params = withoutEditorial(params);
         var options = readOptions(path, params);
@@ -599,13 +711,14 @@
             res = await read(Object.assign({}, params, optional));
             withExtra = true;
           } catch (e) {
-            if (!e || (e.status !== 400 && e.status !== 403)) throw e;
+            if ([400, 403].indexOf(failedStatus(e)) === -1) throw e;
             res = await read(params);
             optionalRefused[extra] = true;
           }
         } else {
           res = await read(params);
         }
+        noteAccountRead(path, 200);
         var result = function () {
           return { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
         };
@@ -623,13 +736,67 @@
           send('apiResult', okResult, id);
         }
       } catch (e) {
-        if (emptyOn404 && failedStatus(e) === 404) {
-          send('apiResult', { ok: true, data: { data: [] } }, id);
+        if (isEmpty && failedStatus(e) === 404) {
+          try {
+            if (await isEmpty()) {
+              send('apiResult', { ok: true, data: { data: [] } }, id);
+              return;
+            }
+          } catch (other) {
+            e = other;
+          }
+        }
+        var status = failedStatus(e);
+        noteAccountRead(path, status);
+        var out = { ok: false, code: 'api-failed' };
+        if (status !== undefined) out.status = status;
+        send('apiResult', out, id);
+      }
+    }
+
+    // The lyrics of one catalog song. Apple documents neither read; its web player makes them for a signed in listener. The
+    // first one has a time for each word, the second for each line. Only the lyrics text goes to the host, or null when Apple
+    // has none. Any other refusal ends it: a second request would only be refused again.
+    async function sendSongLyrics(id, storefront, song) {
+      var base = '/v1/catalog/' + storefront + '/songs/' + song + '/';
+      var kinds = ['syllable-lyrics', 'lyrics'];
+      var status;
+      for (var i = 0; i < kinds.length; i += 1) {
+        try {
+          var path = base + kinds[i];
+          var res = await music.api.music(path, {}, { url: EDITORIAL_HOST + path });
+          var list = res && res.data && res.data.data;
+          var ttml = Array.isArray(list) && list[0] && list[0].attributes && list[0].attributes.ttml;
+          var found = { ok: true, data: { ttml: ttml } };
+          // One with word times can be too large for an event where the one with line times is not.
+          if (typeof ttml === 'string' && ttml !== '' && eventBytes('apiResult', found, id) <= maxEventBytes) {
+            send('apiResult', found, id);
+            return;
+          }
+        } catch (e) {
+          status = failedStatus(e);
+          if (status === 404) continue;
+          var out = { ok: false, code: 'api-failed' };
+          if (status !== undefined) out.status = status;
+          send('apiResult', out, id);
           return;
         }
-        var status = e && typeof e.status === 'number' ? e.status : undefined;
+      }
+      send('apiResult', { ok: true, data: { ttml: null } }, id);
+    }
+
+    // The next songs of a station, as Apple's own player asks for them. Apple counts them as handed out, so the request is
+    // sent once: a second one would skip ten songs nobody heard. Apple does not document it.
+    async function sendStationTracks(id, station) {
+      try {
+        var path = '/v1/me/stations/next-tracks/' + station;
+        var res = await music.api.music(path, { limit: STATION_TRACKS }, { fetchOptions: { method: 'POST' } });
+        var list = res && res.data && res.data.data;
+        send('apiResult', { ok: true, data: { data: (Array.isArray(list) ? list : []).slice(0, STATION_TRACKS).map(stationSong) } }, id);
+      } catch (e) {
         var out = { ok: false, code: 'api-failed' };
-        if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
         send('apiResult', out, id);
       }
     }
@@ -750,6 +917,7 @@
             // nor close it for a newer queue that failed.
             var seq = ++queueSeq;
             staleQueue = true;
+            wanted = null;
             // Force the flag off right before every load, even after a reset or a new stored answer.
             forceRestrictionsOff();
             await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
@@ -770,6 +938,14 @@
             }
             if (equalizer) equalizer.wake();
             await music.play();
+            return;
+          case 'prepareNext':
+            if (!needMusic(id)) return;
+            if (staleQueue) return;
+            if (wanted) dropNext();
+            wanted = p.id === null ? null : { id: p.id, given: false };
+            await giveNext();
+            sendQueue();
             return;
           case 'pause':
             if (!needMusic(id)) return;
@@ -833,7 +1009,39 @@
             }
             // Apple's popular-song value (meta.popularity on each track), which its web player asks for on album pages.
             var extra = p.shape === 'catalogAlbumTracks' ? { 'meta[albums:tracks]': 'popularity' } : undefined;
-            await sendApiRead(id, browse.path, browse.params, extra);
+            var isEmpty = p.shape === 'libraryPlaylistTracks' ? function () { return playlistExists(p.id); } : undefined;
+            await sendApiRead(id, browse.path, browse.params, extra, isEmpty);
+            return;
+          }
+          case 'songLyrics': {
+            if (!needMusic(id)) return;
+            if (!onlyKeys(p, ['storefront', 'id']) || !/^[a-z]{2}$/.test(p.storefront) || !browseIdValid(p.id) || p.id.length > 64) {
+              send('error', { code: 'bad-payload', message: 'unsupported lyrics request' }, id);
+              return;
+            }
+            if (!music.isAuthorized) {
+              send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
+              return;
+            }
+            // Only the web player's token can read the host the lyrics are on.
+            if (!editorialReads) {
+              send('apiResult', { ok: true, data: { ttml: null } }, id);
+              return;
+            }
+            await sendSongLyrics(id, p.storefront, p.id);
+            return;
+          }
+          case 'stationTracks': {
+            if (!needMusic(id)) return;
+            if (!onlyKeys(p, ['id']) || !browseIdValid(p.id) || p.id.indexOf('ra.') !== 0) {
+              send('error', { code: 'bad-payload', message: 'unsupported station request' }, id);
+              return;
+            }
+            if (!music.isAuthorized) {
+              send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
+              return;
+            }
+            await sendStationTracks(id, p.id);
             return;
           }
           case 'favoriteAdd':

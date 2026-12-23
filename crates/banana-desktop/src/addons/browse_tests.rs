@@ -21,6 +21,41 @@ fn album() -> Value {
            "artists": [{"id": ARTIST, "name": "Band"}]})
 }
 
+/// `count` releases of the artist's own, then `guests` of others without a picture.
+fn releases(count: usize, guests: usize) -> Vec<Value> {
+    (0..count + guests)
+        .map(|n| {
+            let id = format!("4aawyAB9vmqN3uQ7FjR{n:03}");
+            let mut one = json!({"id": format!("spotify:album:{id}"), "title": "x", "kind": "album", "artist": "Band",
+                                 "permalink": format!("https://open.spotify.com/album/{id}")});
+            if n >= count {
+                one["artist"] = "Someone else".into();
+                one["appearsOn"] = true.into();
+            }
+            one
+        })
+        .collect()
+}
+
+/// An artist with every release Banana takes. The other pages hold more than it takes, or a guest release out of place.
+fn guest_releases(message: &Value) -> Vec<Value> {
+    let id = &message["id"];
+    let page = |collections: Vec<Value>| {
+        vec![json!({"type": "artist", "id": id,
+            "artist": {"id": ARTIST, "name": "Band", "avatarUrl": PORTRAIT,
+                       "permalink": "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF"},
+            "tracks": [], "collections": collections})]
+    };
+    match message["type"].as_str() {
+        Some("hello") => vec![
+            json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse", "play"]}),
+        ],
+        Some("artist") if message["ref"] == ARTIST => page(releases(50, 20)),
+        Some("artist") => page(releases(0, 21)),
+        _ => Vec::new(),
+    }
+}
+
 fn pages(message: &Value) -> Vec<Value> {
     let id = &message["id"];
     match message["type"].as_str() {
@@ -177,6 +212,32 @@ fn a_spotify_page_brings_credits_and_pictures_from_spotifys_host_only() {
             if view.artists.len() == 1 && credits.len() == 1
     ));
     assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn releases_of_others_reach_the_page_marked_and_without_the_artists_picture() {
+    let mut harness = started("sp-guests", guest_releases);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    harness.request(artist(1, ARTIST));
+    let out = harness.until(|out| pictures(out, 1).len() == 51);
+    let Outbound::ProviderArtist { collections, .. } = &out[0] else {
+        panic!("the page comes first: {out:?}");
+    };
+    assert_eq!(collections.len(), 70);
+    assert!(
+        collections
+            .iter()
+            .enumerate()
+            .all(|(n, one)| one.appears_on == (n >= 50))
+    );
+    // The artist's own releases have none of their own here, so the portrait stands in for them, and only for them.
+    assert_eq!(pictures(&out, 1).keys().copied().last(), Some(50));
+
+    harness.request(artist(2, "spotify:artist:1vCWHaC5f2uS3yhpwWbIA6"));
+    harness.until(has_state("sp", AddonState::Failed));
 }
 
 #[test]

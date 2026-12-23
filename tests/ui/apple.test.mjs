@@ -117,13 +117,14 @@ test('the Apple Music card shows the plan\'s line and at most the plan\'s button
   }
   // Sign in is the one primary button; Retry and Sign out are the quiet ones.
   status('signedOut', { click: 1 });
+  assert.match(sectionHtml('playback'), /Apple is asked about its songs that LRCLIB has no lyrics for/, 'the lyrics switch names Apple too');
   assert.match(card(), /<button class="btn primary" data-act="appleSignIn">Sign in<\/button>/);
   status('cdmUnavailable');
   assert.match(card(), /<button class="btn ghost" data-act="appleRetry">Retry<\/button>/);
   status('connected');
   assert.match(card(), /<button class="btn ghost" data-act="appleSignOut">Sign out<\/button>/);
   // With the route on, Resume says Apple Music songs do not come back after a restart.
-  assert.match(sectionHtml('playback'), /Reopens your local song and Up next where you left off\./);
+  assert.match(sectionHtml('playback'), /id="dsc-resume">Remembers only songs from your folders\./);
 });
 
 test('every reason has a plain line: as the whole line when unavailable, as a calm note under other statuses', () => {
@@ -1241,8 +1242,8 @@ test('Apple song rows use shared context menus and the Banana local like path in
 // ---------- the contract module and the strings ----------
 
 test('the contract module holds the message names, fields and enum values the host agreed', () => {
-  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss' });
-  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState' });
+  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', station: 'appleStation', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss' });
+  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', station: 'appleStation', stationFailed: 'appleStationFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState' });
   assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
   assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'backupSignIn', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed', 'signOutFailed']);

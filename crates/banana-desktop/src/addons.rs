@@ -74,6 +74,14 @@ pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const RESTART_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(15)];
 /// An add-on that ran this long since its last restart gets all its tries back.
 pub const RESTART_FORGET: Duration = Duration::from_secs(10 * 60);
+/// The pauses before the kept session is tried again after the service could not be reached or did not answer. After
+/// the last one it waits for the next run.
+pub const RESTORE_PAUSES: [Duration; 4] = [
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+];
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
@@ -87,6 +95,8 @@ const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
+/// The row `problem` of an Uninstall that could not move the add-on's folder, because something still uses it.
+const NOT_REMOVED: &str = "notRemoved";
 /// The row `problem` of an install that stopped because the data of the copy uninstalled before could not be deleted.
 const OLD_DATA_NOT_REMOVED: &str = "oldDataNotRemoved";
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
@@ -232,6 +242,9 @@ pub struct Addons {
     start_on: BTreeSet<String>,
     /// Installed official add-ons for which the last check found a newer release this Banana can run.
     updates: BTreeSet<String>,
+    /// Add-ons with an official id whose files are not a signed release that Banana installed, as of the last
+    /// [`Addons::refresh`]. For a running one, [`Running::verified`] says it.
+    unsigned: BTreeSet<String>,
     /// A check for newer releases is running on its thread.
     checking: bool,
     /// The running check was asked for with the debug button, so its answers are shown, errors included.
@@ -382,6 +395,10 @@ struct Account {
     token: Option<AccountToken>,
     /// Set once the kept session was offered in this run, so a failing one is not sent again and again.
     restored: bool,
+    /// When to ask for the status again, which offers the kept session once more.
+    retry_at: Option<Instant>,
+    /// How many of [`RESTORE_PAUSES`] were used in this run.
+    retries: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -434,6 +451,7 @@ impl Account {
         self.view.needs = needs.map(|AccountNeed::Premium| "premium");
         if signed_in {
             self.end_wait();
+            self.retry_at = None;
             self.view.state = AccountState::SignedIn;
             self.view.display = display
                 .map(PlainText::sanitize)
@@ -475,6 +493,14 @@ impl Account {
             self.signed_out(Some(SESSION_RESTORE_FAILED));
         } else {
             self.signed_out(Some(SIGN_IN_FAILED));
+        }
+    }
+
+    /// The kept session could not be checked for want of an answer: plan another try, while any are left.
+    fn plan_restore(&mut self, now: Instant) {
+        if let Some(&pause) = RESTORE_PAUSES.get(self.retries) {
+            self.retries += 1;
+            self.retry_at = Some(now + pause);
         }
     }
 
@@ -670,6 +696,12 @@ impl Running {
     }
 }
 
+/// Whether the folder of add-on `id` was deleted. One that an update moved aside and could not replace was not.
+fn is_gone(dir: &Path, id: &str) -> bool {
+    matches!(fs::symlink_metadata(dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        && !install::is_set_aside(dir, id)
+}
+
 fn failed_search(source: &str, query_id: u32) -> Outbound {
     Outbound::ProviderSearchResults {
         source: source.to_owned(),
@@ -828,6 +860,7 @@ impl Addons {
             up_to_date: BTreeSet::new(),
             start_on: BTreeSet::new(),
             updates: BTreeSet::new(),
+            unsigned: BTreeSet::new(),
             checking: false,
             manual_check: false,
             open_link: None,
@@ -1147,14 +1180,16 @@ impl Addons {
         true
     }
 
-    /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the official
-    /// Spotify add-on's device-code sign-in uses this window; every other add-on keeps the browser link flow.
+    /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the signed release of
+    /// the official Spotify add-on uses this window. Every other add-on, a folder copied in by hand with the official id
+    /// included, keeps the browser link flow, so Banana never opens a Spotify page with a code from unknown files.
     pub fn sign_in_window(&self) -> Option<(String, Option<String>)> {
         let account = self
             .slots
             .get(SPOTIFY_ADDON)?
             .running
-            .as_ref()?
+            .as_ref()
+            .filter(|running| running.verified)?
             .account
             .as_ref()?;
         if account.view.state != AccountState::SigningIn {
@@ -1180,16 +1215,19 @@ impl Addons {
 
     /// The user's sign-in or sign-out. Signing out while a sign-in waits cancels it.
     fn account(&mut self, id: &str, sign_in: bool, now: Instant) -> Vec<Outbound> {
-        let Some(running) = self.slots.get(id).and_then(|s| s.running.as_ref()) else {
+        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
             return self.views();
         };
-        let Some(account) = &running.account else {
+        let asking = running.asking_account();
+        let Some(account) = &mut running.account else {
             return self.views();
         };
         let action = if sign_in {
-            if running.asking_account() || account.view.state != AccountState::SignedOut {
+            if asking || account.view.state != AccountState::SignedOut {
                 return self.views();
             }
+            // What the user chose replaces a planned try of the kept session, also when the session cannot be deleted.
+            account.retry_at = None;
             // A new sign-in replaces a former session even if the new attempt is cancelled.
             if account.window_ok
                 && self
@@ -1209,6 +1247,7 @@ impl Addons {
             {
                 return self.views();
             }
+            account.retry_at = None;
             // The shell clears an open window. Otherwise forget any saved session before asking the add-on to sign out.
             if account.window_ok && !account.wants_window() && self.forget_session().is_err() {
                 self.set_problem(id, SIGN_OUT_FAILED);
@@ -1452,6 +1491,7 @@ impl Addons {
             };
             if running.hello_by.is_some_and(|by| now >= by) {
                 out.extend(self.stop_failed(&id, DID_NOT_START, now));
+                self.plan_restart(&id, now);
                 continue;
             }
             if running.process.exited() {
@@ -1504,7 +1544,9 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.failed(action);
-                            flag_kept_session(&mut self.sessions, account, action);
+                            if flag_kept_session(&mut self.sessions, account, action) {
+                                account.plan_restore(now);
+                            }
                         }
                     }
                     Request::Token { epoch, restore } => {
@@ -1512,6 +1554,9 @@ impl Addons {
                             && account.epoch == epoch
                         {
                             account.token_failed(restore);
+                            if restore {
+                                account.plan_restore(now);
+                            }
                             let problem = account.view.problem;
                             // The add-on may still finish the check and keep the session. Settings says signed out, so
                             // the add-on is told to drop it.
@@ -1545,6 +1590,17 @@ impl Addons {
                         next_poll: now + SIGN_IN_POLL,
                         ..wait
                     });
+                    running.ask_account(AccountAction::Status, now);
+                }
+            }
+            let asking = running.asking_account();
+            if let Some(account) = &mut running.account
+                && !asking
+                && account.retry_at.is_some_and(|at| now >= at)
+            {
+                account.retry_at = None;
+                if account.view.state == AccountState::SignedOut && account.wait.is_none() {
+                    account.restored = false;
                     running.ask_account(AccountAction::Status, now);
                 }
             }
@@ -1612,10 +1668,7 @@ impl Addons {
         }
         // Only a folder that is really gone counts, not one past the limit or one that failed to read.
         let dir = self.dir.clone();
-        let deleted = |id: &str| {
-            !found.iter().any(|f| f.id == id)
-                && matches!(fs::symlink_metadata(dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        };
+        let deleted = |id: &str| !found.iter().any(|f| f.id == id) && is_gone(&dir, id);
         if deleted(SIGN_IN_WINDOW_ADDON) {
             if !self.missing_session_cleaned && self.window_shown.is_none() && !self.window_closing
             {
@@ -1655,6 +1708,21 @@ impl Addons {
                 Ok(_) => {}
             }
         }
+        self.unsigned = found
+            .iter()
+            .filter(|one| official(&one.id).is_some())
+            .filter(|one| {
+                match self
+                    .slots
+                    .get(&one.id)
+                    .and_then(|slot| slot.running.as_ref())
+                {
+                    Some(running) => !running.verified,
+                    None => !self.enabled.from_release(one),
+                }
+            })
+            .map(|one| one.id.clone())
+            .collect();
         self.found = found;
         out
     }
@@ -1699,12 +1767,14 @@ impl Addons {
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
                 addon.update = self.updates.contains(&one.id) && state != AddonState::Installing;
-                // A running official add-on with no record of a signed install. The page offers Reinstall for it.
+                // An official id on files that are not the signed release, running or not. The page says so and offers
+                // Reinstall.
                 addon.unverified = addon.official
-                    && matches!(state, AddonState::On | AddonState::Starting)
-                    && slot
-                        .and_then(|slot| slot.running.as_ref())
-                        .is_some_and(|running| !running.verified);
+                    && state != AddonState::Installing
+                    && match slot.and_then(|slot| slot.running.as_ref()) {
+                        Some(running) => !running.verified,
+                        None => self.unsigned.contains(&one.id),
+                    };
                 // A running add-on shows what it said in its `hello`, not what its manifest allows. The manifest is only
                 // the most it may say, and an add-on can offer less (the official SoundCloud add-on leaves out
                 // `account` unless Banana offers its sign-in window). Showing the manifest's list made the page wait for an
@@ -1834,6 +1904,7 @@ impl Addons {
                 // have made. That is how an add-on installed before Banana kept it becomes verified.
                 if let Some(release) = signed {
                     self.enabled.mark_verified(id, release);
+                    self.unsigned.remove(id);
                     out.extend(self.save());
                     // A process that started without the record starts again as the signed release.
                     let stale = self.enabled.is_verified(id, &self.dir.join(id))
@@ -1888,6 +1959,7 @@ impl Addons {
                     // what the signed list vouched for. It is what makes the add-on count as official.
                     let signed = release.executable.clone();
                     self.enabled.mark_verified(id, release);
+                    self.unsigned.remove(id);
                     if turn_on {
                         self.pin_installed(id, &signed);
                     }
@@ -1904,8 +1976,7 @@ impl Addons {
 
     /// Whether the folder of add-on `id` is gone and its sandbox is not.
     fn has_old_sandbox(&self, id: &str) -> bool {
-        self.enabled.has_sandbox(id)
-            && matches!(fs::symlink_metadata(self.dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        self.enabled.has_sandbox(id) && is_gone(&self.dir, id)
     }
 
     /// Turns on the add-on that was just installed, if the executable now in its folder is still the `signed` one. The
@@ -1981,10 +2052,14 @@ impl Addons {
         out
     }
 
-    /// Deletes the folder of an add-on that does not run. One that cannot be moved stays listed, turned off. Once it is
-    /// gone, `refresh` removes the sandbox.
+    /// Deletes the folder of an add-on that does not run. One that cannot be moved stays listed, turned off, and its row
+    /// says so. Once it is gone, `refresh` removes the sandbox.
     fn delete(&mut self, id: &str) -> Vec<Outbound> {
-        let _ = install::remove_folder(&self.dir, id);
+        if let Err(error) = install::remove_folder(&self.dir, id)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            self.install_problems.insert(id.to_owned(), NOT_REMOVED);
+        }
         self.refresh()
     }
 
@@ -2166,7 +2241,9 @@ impl Addons {
             capabilities: Vec::new(),
             writer,
             process,
-            hello_by: Some(now + HELLO_TIMEOUT),
+            // Counted from here, after the process exists: checking its files and making its sandbox can take long on
+            // a busy PC, and none of that is the add-on's time.
+            hello_by: Some(Instant::now().max(now) + HELLO_TIMEOUT),
             next_id: 1,
             pending: BTreeMap::new(),
             late: BTreeSet::new(),
@@ -2187,19 +2264,25 @@ impl Addons {
             .and_then(|slot| slot.running.as_ref())
             .is_some_and(Running::ready);
         let out = self.stop_failed(id, problem, now);
-        if let Some(slot) = self.slots.get_mut(id) {
-            if slot
-                .restarted
-                .is_some_and(|at| now.saturating_duration_since(at) >= RESTART_FORGET)
-            {
-                slot.restarts = 0;
-            }
-            // One that never answered `hello` is only tried again when it is itself a restart.
-            if was_ready || slot.restarts > 0 {
-                slot.restart_at = RESTART_PAUSES.get(slot.restarts).map(|&pause| now + pause);
-            }
+        // One that ended before it answered `hello` is only tried again when it is itself a restart.
+        if was_ready || self.slots.get(id).is_some_and(|slot| slot.restarts > 0) {
+            self.plan_restart(id, now);
         }
         out
+    }
+
+    /// Plans the next new try of a stopped add-on, while any are left.
+    fn plan_restart(&mut self, id: &str, now: Instant) {
+        let Some(slot) = self.slots.get_mut(id) else {
+            return;
+        };
+        if slot
+            .restarted
+            .is_some_and(|at| now.saturating_duration_since(at) >= RESTART_FORGET)
+        {
+            slot.restarts = 0;
+        }
+        slot.restart_at = RESTART_PAUSES.get(slot.restarts).map(|&pause| now + pause);
     }
 
     /// Starts the add-ons whose pause is over. True when one was tried.
@@ -2212,7 +2295,11 @@ impl Addons {
             .collect();
         let mut tried = false;
         for id in due {
-            let wanted = self.enabled.pinned(&id).is_some() && !self.installing.contains(&id);
+            // Its files may be about to change. An install that works starts it; after one that fails, the try is still due.
+            if self.installing.contains(&id) {
+                continue;
+            }
+            let wanted = self.enabled.pinned(&id).is_some();
             let Some(slot) = self.slots.get_mut(&id) else {
                 continue;
             };
@@ -2224,6 +2311,13 @@ impl Addons {
             slot.restarted = Some(now);
             // Checked like any start: a program file that changed meanwhile does not run.
             self.try_start(&id, None, now);
+            // Windows can refuse a program for a moment, such as while a virus scanner holds it.
+            let refused = self.slots.get(&id).is_some_and(|slot| {
+                slot.running.is_none() && slot.state == SlotState::failed(DID_NOT_START)
+            });
+            if refused {
+                self.plan_restart(&id, now);
+            }
             tried = true;
         }
         tried
@@ -2681,13 +2775,15 @@ impl Addons {
                         self.artist_pictures.insert(view.permalink.clone(), picture);
                     }
                     let tracks = listed::from_addon(&source, tracks, plays);
-                    // A release without a picture of its own shows the artist's.
+                    // A release without a picture of its own shows the artist's, unless it is someone else's.
                     let (collections, artworks): (Vec<_>, Vec<_>) = collections
                         .iter()
                         .filter_map(|item| {
                             Some((
                                 to_collection_summary_view(&source, item)?,
-                                item.artwork_url.clone().or_else(|| picture.clone()),
+                                item.artwork_url
+                                    .clone()
+                                    .or_else(|| picture.clone().filter(|_| !item.appears_on)),
                             ))
                         })
                         .unzip();
@@ -2839,12 +2935,16 @@ impl Addons {
                     }
                 }
             }
-            (Request::Account { action, epoch }, Reply::Error(_)) => {
+            (Request::Account { action, epoch }, Reply::Error(code)) => {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
                     account.failed(action);
-                    flag_kept_session(&mut self.sessions, account, action);
+                    if flag_kept_session(&mut self.sessions, account, action)
+                        && code == ErrorCode::Offline
+                    {
+                        account.plan_restore(now);
+                    }
                 }
             }
             (
@@ -2880,11 +2980,14 @@ impl Addons {
                     }
                 }
             }
-            (Request::Token { epoch, restore }, Reply::Error(_)) => {
+            (Request::Token { epoch, restore }, Reply::Error(code)) => {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
                     account.token_failed(restore);
+                    if restore && code == ErrorCode::Offline {
+                        account.plan_restore(now);
+                    }
                 }
             }
             // An answer of the wrong kind breaks the protocol.
@@ -2911,6 +3014,7 @@ impl Addons {
                     Some(Ok(Some(token))) if is_account_token(token.expose()) => {
                         if let Some(account) = &mut running.account {
                             account.view.state = AccountState::Checking;
+                            account.view.problem = None;
                         }
                         running.send_token(token, true, now);
                     }
@@ -2934,23 +3038,24 @@ impl Addons {
 }
 
 /// A first status check that failed leaves a kept session untried. The row says so, which is also what offers to
-/// forget it.
+/// forget it. True when that is what happened.
 fn flag_kept_session(
     sessions: &mut Option<Box<dyn SessionStore>>,
     account: &mut Account,
     action: AccountAction,
-) {
-    if action == AccountAction::Status
+) -> bool {
+    let untried = action == AccountAction::Status
         && account.window_ok
         && !account.restored
         && account.wait.is_none()
         && account.view.state == AccountState::SignedOut
         && sessions
             .as_mut()
-            .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)))
-    {
+            .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)));
+    if untried {
         account.view.problem = Some(SESSION_RESTORE_FAILED);
     }
+    untried
 }
 
 /// Gets the pictures of an artist or release page.

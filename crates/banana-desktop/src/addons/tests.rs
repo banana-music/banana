@@ -112,6 +112,8 @@ struct Spy {
     stubborn: AtomicBool,
     /// Set to have Windows refuse to remove a sandbox.
     sandbox_in_use: AtomicBool,
+    /// Set to have Windows refuse to start a program.
+    no_launch: AtomicBool,
 }
 
 struct FakeLauncher {
@@ -173,6 +175,9 @@ impl Launcher for FakeLauncher {
             .behaviors
             .get(&found.id)
             .ok_or_else(|| io::Error::other("no fake"))?;
+        if self.spy.no_launch.load(Ordering::SeqCst) {
+            return Err(io::Error::other("refused"));
+        }
         let (mut from_banana, to_addon) = io::pipe()?;
         let (from_addon, mut to_banana) = io::pipe()?;
         let (stderr, mut err_out) = io::pipe()?;
@@ -343,6 +348,20 @@ impl Harness {
 
     fn folder(&self, id: &str) -> PathBuf {
         self._scratch.0.join(id)
+    }
+
+    /// Records the folder of `id` as the signed release Banana installed, as the installer does after its checks.
+    fn record_release(&mut self, id: &str) {
+        let folder = self.folder(id);
+        let executable = banana_addon::hash_file(&folder.join("bin").join("addon.exe")).unwrap();
+        let package = banana_addon::folder_digest(&folder).unwrap();
+        self.addons.enabled.mark_verified(
+            id,
+            banana_addon::Release {
+                executable,
+                package,
+            },
+        );
     }
 
     /// Feeds events until `done` holds for what came out, or fails after a few seconds.
@@ -1057,6 +1076,7 @@ fn a_bad_handshake_or_a_silent_add_on_fails_with_did_not_start() {
         Some((AddonState::Failed, Some("didNotStart")))
     );
 
+    harness.now = Instant::now() + Duration::from_secs(1);
     harness.switch("silent", true);
     let out = harness
         .addons
@@ -1068,6 +1088,36 @@ fn a_bad_handshake_or_a_silent_add_on_fails_with_did_not_start() {
         Some((AddonState::Failed, Some("didNotStart")))
     );
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_slow_first_start_is_timed_from_the_launch_and_tried_twice_more() {
+    let mut harness = Harness::new("slow-start", &[("silent", "spotify", silent)]);
+    harness.addons.start(harness.now);
+    // The time given is from before the launch; the add-on still gets all of its own.
+    let before_launch = harness.now.checked_sub(Duration::from_secs(60)).unwrap();
+    harness.now = before_launch;
+    harness.switch("silent", true);
+    harness.addons.tick(before_launch + HELLO_TIMEOUT);
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
+
+    let launches = |harness: &Harness| harness.spy.launches.load(Ordering::SeqCst);
+    let mut at = Instant::now() + HELLO_TIMEOUT;
+    for (tried, pause) in RESTART_PAUSES.into_iter().enumerate() {
+        harness.addons.tick(at);
+        assert_eq!(launches(&harness), tried + 1);
+        at += pause;
+        harness.addons.tick(at);
+        assert_eq!(launches(&harness), tried + 2);
+        at += HELLO_TIMEOUT;
+    }
+    let out = harness.addons.tick(at);
+    assert_eq!(
+        state_of(&out, "silent"),
+        Some((AddonState::Failed, Some("didNotStart")))
+    );
+    harness.addons.tick(at + RESTART_FORGET);
+    assert_eq!(launches(&harness), 3);
 }
 
 #[test]
@@ -1242,7 +1292,9 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
         .unwrap();
     let exe = executable_path(&found.folder, found.manifest.as_ref().unwrap()).unwrap();
 
-    let mut launched = SandboxLauncher.launch(&found, &exe).expect("launch");
+    let mut launched = SandboxLauncher::default()
+        .launch(&found, &exe)
+        .expect("launch");
     launched
         .stdin
         .write_all(
@@ -1263,7 +1315,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.
@@ -1361,6 +1413,22 @@ fn a_sandbox_that_is_in_use_stays_on_the_saved_list_until_it_can_be_removed() {
     assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
     harness.request(AddonRequest::Refresh);
     assert_eq!(harness.spy.removed.lock().unwrap().len(), 1, "once");
+}
+
+#[test]
+fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
+    let mut harness = Harness::new("uninstall-in-use", &[("a", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    let open = std::fs::File::open(harness.folder("a").join("bin").join("addon.exe")).unwrap();
+    let out = harness.uninstall("a");
+    assert_eq!(
+        state_of(&out, "a"),
+        Some((AddonState::Off, Some("notRemoved")))
+    );
+    drop(open);
+    let out = harness.uninstall("a");
+    assert_eq!(state_of(&out, "a"), None);
+    assert!(!harness.folder("a").exists());
 }
 
 #[test]
@@ -1652,8 +1720,16 @@ fn a_refused_sign_in_says_so() {
 }
 
 fn spotify_signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
+    spotify_signed_out_as(tag, behavior, true)
+}
+
+/// `release` records the folder as the signed release Banana installed; false leaves it a folder copied in by hand.
+fn spotify_signed_out_as(tag: &str, behavior: Behavior, release: bool) -> (Harness, Vec<Outbound>) {
     let mut harness = Harness::new(tag, &[(SPOTIFY_ADDON, "spotify", behavior)]);
     harness.addons.start(harness.now);
+    if release {
+        harness.record_release(SPOTIFY_ADDON);
+    }
     harness.switch(SPOTIFY_ADDON, true);
     let out = harness.until(|out| {
         account_of(out, SPOTIFY_ADDON)
@@ -1708,6 +1784,55 @@ fn the_spotify_sign_in_window_opens_for_the_official_addon_only_and_its_close_ca
         AccountState::SigningIn,
         "the other add-on's waiting sign-in is untouched"
     );
+}
+
+/// Anyone can hand out a folder with the official id. Banana's own Spotify window would lend it the look of the real
+/// add-on and show Spotify's approval page with a code from unknown files.
+#[test]
+fn a_hand_copied_spotify_folder_says_so_before_it_is_on_and_never_opens_the_window() {
+    let unverified = |out: &[Outbound]| {
+        list(out)
+            .unwrap()
+            .iter()
+            .find(|view| view.id == SPOTIFY_ADDON)
+            .unwrap()
+            .unverified
+    };
+    let (mut copied, out) = spotify_signed_out_as("spotify-copied", never_finishes, false);
+    assert!(unverified(&out));
+    ask_spotify(&mut copied, true);
+    let out = copied.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    assert_eq!(copied.addons.sign_in_window(), None);
+    assert!(copied.addons.cancel_sign_in_window(copied.now).is_empty());
+    // The page has the link to show, and the browser opens it only for the user's click.
+    assert_eq!(
+        account_of(&out, SPOTIFY_ADDON).unwrap().url.as_deref(),
+        Some(PAIR_URL)
+    );
+    assert_eq!(copied.addons.take_sign_in_link(), None);
+
+    // Off is when the user decides, so that is when it matters most.
+    let out = copied.switch(SPOTIFY_ADDON, false);
+    assert!(unverified(&out));
+    let out = copied.request(AddonRequest::Refresh);
+    assert!(unverified(&out));
+
+    let (mut installed, out) = spotify_signed_out("spotify-installed", never_finishes);
+    assert!(!unverified(&out));
+    installed.switch(SPOTIFY_ADDON, false);
+    let out = installed.request(AddonRequest::Refresh);
+    assert!(!unverified(&out));
+    // Files swapped while it is off show at once, before it could be turned on.
+    let exe = installed
+        .folder(SPOTIFY_ADDON)
+        .join("bin")
+        .join("addon.exe");
+    std::fs::write(exe, b"someone else's program").unwrap();
+    let out = installed.request(AddonRequest::Refresh);
+    assert!(unverified(&out));
 }
 
 #[test]
@@ -3145,6 +3270,28 @@ fn an_add_on_whose_process_ends_is_started_again_twice_and_then_left_for_the_use
     let later = at + RESTART_PAUSES[0] + RESTART_FORGET;
     crash(&mut harness, later);
     restart(&mut harness, later, RESTART_PAUSES[0]);
+}
+
+#[test]
+fn a_restart_windows_refuses_leaves_the_second_one() {
+    let mut harness = Harness::new("restart-refused", &[("crasher", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("crasher", true);
+    harness.until(has_state("crasher", AddonState::On));
+    let slot = harness.addons.slots.get_mut("crasher").unwrap();
+    slot.running.as_mut().unwrap().process.kill();
+    harness.addons.tick(harness.now);
+
+    harness.spy.no_launch.store(true, Ordering::SeqCst);
+    let first = harness.now + RESTART_PAUSES[0];
+    let out = harness.addons.tick(first);
+    assert_eq!(
+        state_of(&out, "crasher"),
+        Some((AddonState::Failed, Some("didNotStart")))
+    );
+    harness.spy.no_launch.store(false, Ordering::SeqCst);
+    harness.addons.tick(first + RESTART_PAUSES[1]);
+    harness.until(has_state("crasher", AddonState::On));
 }
 
 #[test]

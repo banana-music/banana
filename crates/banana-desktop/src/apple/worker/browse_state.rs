@@ -16,10 +16,14 @@ pub(super) enum DetailTarget {
     CatalogArtist(String),
     /// The singles and EPs of a catalog artist whose page is open.
     ArtistSingles(String),
+    /// The albums by others that the artist of an open page appears on.
+    ArtistAppearsOn(String),
     /// One kind's shelf of a search page (`songs`, `artists`, `albums`, `playlists`). Never read on its own.
     SearchShelf(&'static str),
     /// One catalog genre of the genres page. Opening it reads its most-played songs chart.
     Genre(String),
+    /// A station that hands out songs. Nothing to open: the page asks for its next songs with `appleStation`.
+    Station(String),
 }
 
 impl DetailTarget {
@@ -30,15 +34,26 @@ impl DetailTarget {
             Self::LibraryAlbum(_) | Self::CatalogAlbum(_) => AppleBrowseView::AlbumTracks,
             Self::LibraryArtist(_) | Self::CatalogArtist(_) => AppleBrowseView::ArtistAlbums,
             Self::ArtistSingles(_) => AppleBrowseView::ArtistSingles,
-            Self::RecommendationGroup(_) => AppleBrowseView::Recommendations,
+            Self::ArtistAppearsOn(_) => AppleBrowseView::ArtistAppearsOn,
+            Self::RecommendationGroup(_) | Self::Station(_) => AppleBrowseView::Recommendations,
             Self::SearchShelf(_) => AppleBrowseView::Search,
             Self::Genre(_) => AppleBrowseView::Charts,
         }
     }
 
-    /// Whether a browse read may open this target. Search identities and shelves cannot.
+    /// Whether a browse read may open this target. Search identities and shelves cannot, and a station has no page.
     pub(super) fn readable(&self) -> bool {
-        !matches!(self, Self::CatalogArtist(_) | Self::SearchShelf(_))
+        !matches!(
+            self,
+            Self::CatalogArtist(_) | Self::SearchShelf(_) | Self::Station(_)
+        )
+    }
+
+    /// Whether a reference to this target outlives the page that showed it, until the account changes. A genre is one of
+    /// Apple's few public catalog ids, and the page reads each genre's chart as a list of its own, which would push the
+    /// genres list and every reference in it out. A station plays on, and asks for songs, long after Home was read again.
+    pub(super) fn lasting(&self) -> bool {
+        matches!(self, Self::Genre(_) | Self::Station(_))
     }
 
     /// The provider, namespace and kind a typed reference to this target carries. Library and catalog namespaces
@@ -51,11 +66,12 @@ impl DetailTarget {
             Self::CatalogAlbum(_) => (ResourceNamespace::Catalog, ResourceKind::Album),
             Self::LibraryArtist(_) => (ResourceNamespace::Library, ResourceKind::Artist),
             Self::RecommendationGroup(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
-            Self::CatalogArtist(_) | Self::ArtistSingles(_) => {
+            Self::CatalogArtist(_) | Self::ArtistSingles(_) | Self::ArtistAppearsOn(_) => {
                 (ResourceNamespace::Catalog, ResourceKind::Artist)
             }
             Self::SearchShelf(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
             Self::Genre(_) => (ResourceNamespace::Catalog, ResourceKind::Genre),
+            Self::Station(_) => (ResourceNamespace::Catalog, ResourceKind::Station),
         }
     }
 
@@ -260,7 +276,7 @@ impl CollectionRecord {
 
 /// The typed result of one browse read.
 pub(super) enum BrowseOutcome {
-    Recommendations(RecommendationsPage),
+    Recommendations(RecommendationsPage, Vec<ShelfArtist>),
     Mixed(BrowsePage),
     LibrarySongs(LibrarySongsPage),
     LibraryAlbums(LibraryAlbumsPage),
@@ -269,6 +285,8 @@ pub(super) enum BrowseOutcome {
     Tracks(TrackPage),
     Search(SearchPage),
     Genres(GenresPage),
+    /// The artists the shelf titles of a held recommendations page name.
+    Headings(Vec<ShelfArtist>),
 }
 
 /// One in-flight or queued browse read. `waiters` are the coalesced inbound ids that all receive the page.
@@ -283,6 +301,7 @@ pub(super) enum BrowsePending {
     Tracks(Pending<TrackPage>),
     Search(Pending<SearchPage>),
     Genres(Pending<GenresPage>),
+    Headings(Pending<Vec<ShelfArtist>>),
 }
 
 impl BrowsePending {
@@ -290,7 +309,7 @@ impl BrowsePending {
         match self {
             Self::Recommendations(p) => p
                 .try_result()
-                .map(|r| r.map(BrowseOutcome::Recommendations)),
+                .map(|r| r.map(|page| BrowseOutcome::Recommendations(page, Vec::new()))),
             Self::RecommendationContents(p) | Self::RecentPlayed(p) => {
                 p.try_result().map(|r| r.map(BrowseOutcome::Mixed))
             }
@@ -303,6 +322,7 @@ impl BrowsePending {
             Self::Tracks(p) => p.try_result().map(|r| r.map(BrowseOutcome::Tracks)),
             Self::Search(p) => p.try_result().map(|r| r.map(BrowseOutcome::Search)),
             Self::Genres(p) => p.try_result().map(|r| r.map(BrowseOutcome::Genres)),
+            Self::Headings(p) => p.try_result().map(|r| r.map(BrowseOutcome::Headings)),
         }
     }
 }
@@ -329,6 +349,8 @@ pub(super) struct BrowseJob {
     pub(super) limit: u8,
     pub(super) attempt: u8,
     pub(super) search_fallback: Option<String>,
+    /// A recommendations page that arrived, held until this time while the artists its shelf titles name are read.
+    pub(super) held: Option<(Box<RecommendationsPage>, Duration)>,
     pub(super) pending: Option<BrowsePending>,
     pub(super) in_flight: bool,
     pub(super) not_before: Duration,
@@ -451,7 +473,7 @@ impl Browse {
         (owner, scope)
     }
 
-    /// A reference to an album or the singles of one artist page, owned by it. None while browse is not connected.
+    /// A reference to an album or a shelf of one artist page, owned by it. None while browse is not connected.
     pub(super) fn artist_page_ref(
         &mut self,
         owner: &BrowseCollectionKey,
@@ -594,14 +616,13 @@ impl Browse {
         }
     }
 
-    /// Genre references stay: a genre is one of Apple's few public catalog ids, and the page reads each genre's chart as a
-    /// list of its own, which would push the genres list and every reference in it out. They end with the account.
+    /// The references of [`DetailTarget::lasting`] stay. They end with the account.
     pub(super) fn drop_detail_refs(&mut self, owner: &BrowseCollectionKey, owner_scope: u64) {
         let stale: Vec<String> = self
             .detail_refs
             .iter()
             .filter(|(_, r)| &r.owner == owner && r.owner_scope == owner_scope)
-            .filter(|(_, r)| !matches!(r.target, DetailTarget::Genre(_)))
+            .filter(|(_, r)| !r.target.lasting())
             .map(|(name, _)| name.clone())
             .collect();
         for name in stale {

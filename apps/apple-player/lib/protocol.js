@@ -182,6 +182,12 @@ function browseId(value) {
   return value;
 }
 
+// A station id. Every one starts with `ra.`.
+function stationId(value) {
+  if (!browseId(value).startsWith('ra.')) bad();
+  return value;
+}
+
 // The closed list of what `favoriteAdd` and `favoriteRemove` can name in the listener's Apple Music favorites. One item per command.
 const FAVORITE_TYPES = ['songs', 'albums', 'playlists', 'artists'];
 // What `libraryAdd` can save, and the most items any write names.
@@ -242,6 +248,11 @@ const COMMAND_VALIDATORS = {
     const out = { ids };
     if (p.startIndex !== undefined) out.startIndex = inRangeInt(p.startIndex, 0, ids.length - 1);
     return out;
+  },
+  // The song that follows the playing one by itself, or null to take it back.
+  prepareNext(p) {
+    exactKeys(p, ['id']);
+    return { id: p.id === null ? null : matching(p.id, ID_RE) };
   },
   seek(p) {
     exactKeys(p, ['s']);
@@ -318,6 +329,16 @@ const COMMAND_VALIDATORS = {
     clean.offset = out.offset;
     if (out.language !== undefined) clean.language = out.language;
     return clean;
+  },
+  songLyrics(p) {
+    exactKeys(p, ['storefront', 'id']);
+    const id = browseId(p.id);
+    if (id.length > 64) bad();
+    return { storefront: matching(p.storefront, STOREFRONT_RE), id };
+  },
+  stationTracks(p) {
+    exactKeys(p, ['id']);
+    return { id: stationId(p.id) };
   },
   favoriteAdd: favoriteItem,
   favoriteRemove: favoriteItem,

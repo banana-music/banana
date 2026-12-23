@@ -9,6 +9,7 @@ use super::Router;
 use super::apple::{AppleRequest, is_art_path};
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::queue::Entry;
+use banana_core::session::QueueSnapshot;
 use banana_core::track::TrackMeta;
 use banana_ipc::{
     AppleArtDemand, AppleArtMiss, ArtPage, ArtRecord, ArtSlot, ArtStatus, ArtistArtKind,
@@ -129,6 +130,20 @@ impl Router {
             account: art.account,
             rows,
         });
+    }
+
+    /// Gives a current song without a picture of its own the cover the page draws for its entry: the player can name none,
+    /// or its download can fail.
+    pub(super) fn queue_cover(&self, snapshot: &mut QueueSnapshot) {
+        if let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = snapshot
+            && view.art_url.is_none()
+            && let Some(art) = self.apple.queue_art.told.get(&view.entry.id)
+        {
+            view.art_url.clone_from(&art.art_url);
+        }
     }
 
     /// The worker starts over after a sign-in, so it has to hear the queue again.

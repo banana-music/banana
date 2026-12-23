@@ -35,7 +35,7 @@ export function renderUpdateNotice() {
  box._version = UPDATE.version;
  const own = ownVersion();
  box.innerHTML = '<p class="updtitle" id="updTitle">Banana ' + esc(UPDATE.version) + ' is out</p>'
-  + '<p class="updtext">' + (own ? 'You have ' + esc(own) + '. ' : '') + 'The release page shows what\'s new and has the download.</p>'
+  + (own ? '<p class="updtext">You have ' + esc(own) + '.</p>' : '')
   + '<div class="updacts"><button class="btn ghost" data-act="dismissUpdate">Not now</button><button class="btn primary" data-act="openReleasePage">Open release page</button></div>';
 }
 

@@ -10,3 +10,6 @@ require('./controller/queueTimeouts');
 require('./controller/browseLimits');
 require('./controller/commandQueue');
 require('./controller/writes');
+require('./controller/early');
+require('./controller/songLyrics');
+require('./controller/stationTracks');

@@ -111,10 +111,16 @@ test('an online lookup says it is looking, takes the second answer and credits L
   toggleNPLyrics(true);
   assert.deepEqual(asked(), [4]);
   onBridge({ op: 'lyrics', payload: { entry: 4, lyrics: null, online: 'searching' } });
-  assert.match(drawn(), /Looking for lyrics on LRCLIB\./);
+  assert.match(drawn(), /Looking for lyrics online\./);
   onBridge({ op: 'lyrics', payload: { entry: 4, lyrics: { source: 'lrclib', plain: ['A made up line'] } } });
   assert.match(drawn(), /A made up line/);
   assert.match(drawn(), /Lyrics from LRCLIB/);
+});
+
+test('Apple Music is credited like LRCLIB, and a source the page does not know is not', () => {
+  const credit = source => lyrics.lyricsHtml('ready', lyrics.cleanLyrics({ source, plain: ['A made up line'] }));
+  assert.match(credit('appleMusic'), /<p class="lyr-from">Lyrics from Apple Music<\/p>/);
+  for (const source of ['file', 'constructor', '<b>', undefined]) assert.doesNotMatch(credit(source), /Lyrics from/);
 });
 
 test('an unreachable LRCLIB is not reported as a song without lyrics, and opening again asks again', () => {

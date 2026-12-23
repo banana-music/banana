@@ -187,8 +187,7 @@ impl<P: HelperPort> Worker<P> {
                     }
                     // The optional views are only extras: the page opens without them. If Apple refused the editorial
                     // artwork extension, retry the same extras once without it so only the banner and wordmark are lost,
-                    // never the latest release or the similar artists. MusicKit reports Apple's HTTP 400 for that extension
-                    // as a bare failed read with no status, so a plain `Failed` counts as a refusal too.
+                    // never the latest release or the similar artists. A plain `Failed` counts as a refusal too.
                     Some(Err(error)) => {
                         out.push(WorkerOut::Log(format!(
                             "apple artist extras failed: {}",
@@ -287,8 +286,15 @@ impl<P: HelperPort> Worker<P> {
                     )));
                     self.artist_links_for(looked_up, out);
                     for (entry, id) in items {
-                        let engine_out = self.engine.confirmed(rev, entry, answer(&id));
-                        self.engine_out(engine_out, out);
+                        match answer(&id) {
+                            CatalogAnswer::Playable => {
+                                let playable = CatalogAnswer::Playable;
+                                let engine_out = self.engine.confirmed(rev, entry, playable);
+                                self.engine_out(engine_out, out);
+                            }
+                            // Apple may have the song under another id.
+                            other => self.not_under_this_id(rev, entry, id, other, out),
+                        }
                     }
                 }
                 Some(Err(error)) => {

@@ -153,6 +153,54 @@ fn a_queue_cover_outlives_the_page_it_came_from_and_only_changes_are_told() {
     assert!(out.is_empty());
 }
 
+/// The player's own picture can be missing or fail to download, while the page draws the one of the queue.
+#[test]
+fn the_card_shows_the_queue_s_cover_when_the_player_brought_none() {
+    use banana_ipc::ArtStatus::{Ready, Requested};
+    const QUEUE: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+    const PLAYER: &str = "/art/fedcba9876543210fedcba9876543210.jpg";
+    let (mut router, _) = router();
+    let songs = [apple("1", "One"), apple("2", "Two")];
+    found(&mut router, &songs);
+    let [first, second] = songs;
+    play_now(&mut router, first);
+    command(&mut router, Command::AddToEnd { track: second });
+    let (account, rows) = queue_request(&mut router).expect("told");
+    let shown = |router: &Router| match router.current_with_art() {
+        QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } => view.art_url,
+        other => panic!("{other:?}"),
+    };
+    let binding = |row: usize, art| banana_ipc::QueueArtBinding {
+        entry: rows[row].0,
+        art,
+    };
+    router.apple_event(AppleEvent::QueueArt {
+        account,
+        items: vec![
+            binding(0, art(1, Requested, None)),
+            binding(1, art(2, Ready, Some(PLAYER))),
+        ],
+    });
+    assert_eq!(shown(&router), None, "never the cover of another song");
+    router.apple_event(AppleEvent::ArtState {
+        account,
+        records: vec![art(1, Ready, Some(QUEUE))],
+    });
+    assert_eq!(shown(&router).as_deref(), Some(QUEUE));
+    router.apple_event(AppleEvent::Art {
+        entry: rows[0].0,
+        path: PLAYER.into(),
+    });
+    assert_eq!(
+        shown(&router).as_deref(),
+        Some(PLAYER),
+        "the player's first"
+    );
+}
+
 #[test]
 fn a_sign_out_drops_every_cover_answer_still_on_its_way() {
     use banana_ipc::ArtStatus::Ready;

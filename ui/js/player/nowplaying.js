@@ -291,7 +291,7 @@ function renderNPLyrics(np, s, head) {
 function renderNPSong(np, s, side, head) {
  panelLyrics.hide();
  let body;
- if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3><div class="sub">' + (S.locked && live ? 'Sign in to play your music.' : 'Pick a song to start listening.') + '</div></div></div>';
+ if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3>' + (S.locked && live ? '<div class="sub">Sign in to play your music.</div>' : '') + '</div></div>';
  else {
   // A SoundCloud item credits its uploader and links the logo and the original page. It has no
   // artist or album page and no like: it is not part of the library. The panel has no heart at all: the play bar's heart is
@@ -307,7 +307,7 @@ function renderNPSong(np, s, side, head) {
  upBeforeLyrics = null;
  const up = S.up.slice(0, upShown.np);
  const notice = autoplayNotice();
- const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
+ const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued.') + '</div>';
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
  keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '[data-act="hideNP"]');

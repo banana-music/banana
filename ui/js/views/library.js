@@ -38,7 +38,7 @@ const sourcesFor = open => ['pc', ...(appleLibraryAvailable() ? ['apple'] : []),
    links; Apple Music and SoundCloud add a section control and read each section from appleBrowse or scLibrary. */
 export function viewLibrary(r) {
  const ids = libraryIds();
- const empty = isLocal() ? 'No songs yet. Banana lists the music it finds in your folders here.' : 'Songs you add to your library show up here.';
+ const empty = isLocal() ? 'No songs found in your folders yet.' : 'Songs you add to your library show up here.';
  const st = libState(r), sources = sourcesFor(st.source);
  if (sources.length === 1) return listPage('Library', ids, 'library', {kind: 'library', id: 'library', title: 'Library'}, empty);
  setTint(null);
@@ -126,7 +126,7 @@ export function viewLiked(r) {
   const scBody = withSc ? scLikesBody() : '', scActs = withSc ? scLikesActs(true) : '';
   body = '<section class="likesrc" aria-labelledby="like-pc"><div class="sechead"><h2 id="like-pc">' + esc(L.sources.pc) + '</h2>' + (pcActs ? '<span class="groupacts">' + pcActs + '</span>' : '') + '</div>' + (local.length ? ctxTable : '<p class="scmsg">' + esc(L.localEmpty) + '</p>') + '</section>' +
    (withApple ? '<section class="likesrc" aria-labelledby="like-apple"><div class="sechead"><h2 id="like-apple">' + esc(L.sources.apple) + '<span class="srcsub">' + esc(L.favoritesNote) + '</span></h2>' + (favActs ? '<span class="groupacts">' + favActs + '</span>' : '') + '</div>' + appleFavoritesBody(likedHere) + '</section>' : '') +
-   (withSc ? '<section class="likesrc" aria-labelledby="like-sc"><div class="sechead"><h2 id="like-sc">' + esc(L.sources.soundcloud) + '<span class="srcsub">' + esc(SC_LIBRARY_LINES.likesNote) + '</span></h2>' + (scActs ? '<span class="groupacts">' + scActs + '</span>' : '') + '</div>' + scBody + '</section>' : '');
+   (withSc ? '<section class="likesrc" aria-labelledby="like-sc"><div class="sechead"><h2 id="like-sc">' + esc(L.sources.soundcloud) + '</h2>' + (scActs ? '<span class="groupacts">' + scActs + '</span>' : '') + '</div>' + scBody + '</section>' : '');
  }
  if (filter === 'apple' && viewOn('librarySongs')) lists = likedListHtml(inLibrary ? 'library' : 'favorites');
  return '<div class="pagehead"><div><div class="titleline"><h1>Liked songs</h1>' + likedFilterHtml(filter, sources) + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>' + lists + body;

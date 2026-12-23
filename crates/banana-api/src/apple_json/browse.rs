@@ -26,6 +26,14 @@ pub struct Playlist {
     pub mix_line: Option<PlainText>,
 }
 
+/// One station that hands out songs one after the other. A live station is a stream, not songs, and is never one of these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Station {
+    pub id: SourceId,
+    pub title: PlainText,
+    pub artwork: Option<ArtworkTemplate>,
+}
+
 /// One typed resource in a mixed Apple page, in Apple's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowseItem {
@@ -35,6 +43,7 @@ pub enum BrowseItem {
     LibraryAlbum(LibraryAlbum),
     Playlist(Playlist),
     LibraryPlaylist(LibraryPlaylist),
+    Station(Station),
 }
 
 /// One typed track in a track page, in Apple's order.
@@ -50,7 +59,7 @@ pub struct BrowsePage {
     pub items: Vec<BrowseItem>,
     /// Catalog songs without usable play parameters. They are never turned into tracks.
     pub unplayable: usize,
-    /// Well-formed resources of a type these views do not render (stations, music videos, artists, curators, ...).
+    /// Well-formed resources of a type these views do not render (live stations, music videos, artists, curators, ...).
     pub unsupported: usize,
     /// Items with a wrong shape, id, required field or oversized text.
     pub malformed: usize,
@@ -121,6 +130,35 @@ pub(super) fn playlist_from(obj: &Map<String, Value>) -> Option<Playlist> {
     })
 }
 
+/// A `stations` resource. One that plays a stream, or does not say how it plays, is a type these views do not render.
+fn station_item(obj: &Map<String, Value>) -> ParsedItem {
+    let Some(attrs) = obj.get("attributes").and_then(Value::as_object) else {
+        return ParsedItem::Malformed;
+    };
+    let format = attrs
+        .get("playParams")
+        .and_then(|params| params.get("format"))
+        .and_then(Value::as_str);
+    let live = attrs.get("isLive").and_then(Value::as_bool) == Some(true);
+    let video = attrs.get("mediaKind").and_then(Value::as_str) == Some("video");
+    if format != Some("tracks") || live || video {
+        return ParsedItem::Unsupported;
+    }
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_station_id(s))
+        .and_then(|s| SourceId::new(s).ok());
+    match (id, clean_required(attrs, "name")) {
+        (Some(id), Some(title)) => ParsedItem::Item(BrowseItem::Station(Station {
+            id,
+            title,
+            artwork: artwork_of(attrs),
+        })),
+        _ => ParsedItem::Malformed,
+    }
+}
+
 /// The description of a personal mix: `short`, else `standard`, as plain text. Any other playlist type, or
 /// a description in another shape, gives `None` and never drops the playlist.
 fn mix_line_of(attrs: &Map<String, Value>) -> Option<PlainText> {
@@ -165,6 +203,7 @@ pub(super) fn browse_item(item: &Value) -> ParsedItem {
         "library-playlists" => library_playlist_from(obj).map_or(ParsedItem::Malformed, |p| {
             ParsedItem::Item(BrowseItem::LibraryPlaylist(p))
         }),
+        "stations" => station_item(obj),
         _ => ParsedItem::Unsupported,
     }
 }

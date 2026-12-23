@@ -20,7 +20,7 @@ function metadata(t, licences) {
   };
   const dep = (pkg, kind = null) => ({ pkg, dep_kinds: [{ kind }] });
   return {
-    packages: [{ id: 'app', name: 'app', source: null }, crate('a'), crate('b'), crate('tool')],
+    packages: [{ id: 'app', name: 'app', source: null, manifest_path: path.join(dir, 'crates', 'app', 'Cargo.toml') }, crate('a'), crate('b'), crate('tool')],
     resolve: { nodes: [{ id: 'app', deps: [dep('a'), dep('tool', 'build')] }, { id: 'a', deps: [dep('b')] }, { id: 'b', deps: [] }, { id: 'tool', deps: [] }] },
   };
 }
@@ -37,6 +37,17 @@ test('the licence file covers every linked crate, and a build tool is not one', 
   const text = render(parts);
   for (const expected of ['a 1.0.0', 'https://crates.io/crates/a/1.0.0', 'Text of a', 'Apache License', 'SIL OPEN FONT LICENSE', 'Microsoft Corporation']) assert.ok(text.includes(expected), expected);
   assert.ok(!text.includes('tool 1.0.0') && !text.includes('not a licence text'));
+});
+
+test('a changed copy under vendor/ keeps its licence in the file, with where its source is', (t) => {
+  const data = metadata(t, { a: { license: 'MIT OR Apache-2.0' }, b: { license: 'MIT OR Apache-2.0' }, tool: { license: 'MIT' } });
+  const dir = path.join(path.dirname(path.dirname(data.packages[1].manifest_path)), 'vendor', 'b');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'LICENSE'), 'Mozilla text');
+  Object.assign(data.packages[2], { license: 'MPL-2.0', source: null, manifest_path: path.join(dir, 'Cargo.toml') });
+  const text = render(collect(data, 'app'));
+  for (const expected of ['b 1.0.0 (changed)', 'https://github.com/banana-music/banana/tree/main/vendor/b', 'Mozilla text']) assert.ok(text.includes(expected), expected);
+  assert.ok(!text.includes('app 1.0.0'), 'Banana itself is not a third party');
 });
 
 test('a crate whose licence needs its text, and has none, stops the build', (t) => {

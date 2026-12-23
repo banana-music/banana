@@ -65,7 +65,7 @@ fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist
                     "recommendations": true, "recent": true, "librarySongs": true,
                     "libraryAlbums": true, "libraryArtists": true, "favorites": true,
                     "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                    "artistAlbums": true, "artistSingles": true, "search": true, "genres": true,
+                    "artistAlbums": true, "artistSingles": true, "artistAppearsOn": true, "search": true, "genres": true,
                     "charts": true
                 }
             }
@@ -216,6 +216,7 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
         AppleBrowseItem::Shelf(AppleBrowseShelf {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, handle),
             title: title.into(),
+            artist: None,
             items,
         })
     };

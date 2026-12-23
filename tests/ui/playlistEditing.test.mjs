@@ -98,7 +98,7 @@ test('pure playlist editing helpers clean, duplicate, move and remove safely', (
  assert.equal(logic.movePlaylistSong(['a', 'b'], 0, 0), null);
 });
 
-test('local playlist pages show edit controls, description, folder chip, remove buttons and hints', () => {
+test('local playlist pages show edit controls, description, folder chip and remove buttons', () => {
  reset({ description: 'Late night drive', folderId: 'folder.drives' });
  store.plFolders = [{ id: 'folder.drives', title: 'Drives', collapsed: false }];
  renderView({ keepFocus: true });
@@ -107,7 +107,7 @@ test('local playlist pages show edit controls, description, folder chip, remove 
  assert.match(page, /<span class="chip plfolderchip"><svg[^>]*aria-hidden="true">[^]*?<\/svg>Drives<\/span>/);
  assert.match(page, /<button class="roundbtn" data-act="plEditOpen" data-id="local\.pl\.road-trip" aria-label="Edit details for Road trip" title="Edit details">/);
  assert.match(page, /data-act="more" data-kind="playlist" data-id="local\.pl\.road-trip"/);
- assert.match(page, /class="plnote plhint">Drag a song, or press Alt\+Arrow Up or Down, to move it\. Right-click a song to move or remove it\.<\/p>/);
+ assert.doesNotMatch(page, /Drag a song|Alt\+Arrow |Right-click/, 'the page does not explain how to move a song');
  assert.deepEqual(rowIds(page), ['c001', 'c002', 'c003']);
  const removeButtons = [...page.matchAll(/<button class="rowremove"[^>]*data-act="removeFromPlaylist"[^>]*>/g)].map(m => m[0]);
  assert.equal(removeButtons.length, 3);
@@ -120,7 +120,7 @@ test('local playlist pages show edit controls, description, folder chip, remove 
  store.plFolders = [];
  loadLibrary({ ...DEMO, playlists: [{ id: 'pl.readonly', title: 'Read only mix', cover: ['orb', '#111111', '#222222', '#333333'], songIds: ['c001', 'c002'] }] });
  const readOnly = viewPlaylist('pl.readonly');
- assert.doesNotMatch(readOnly, /plEditOpen|removeFromPlaylist|plhint|contenteditable|rowremove/);
+ assert.doesNotMatch(readOnly, /plEditOpen|removeFromPlaylist|contenteditable|rowremove/);
  assert.doesNotMatch(readOnly, /data-keyshortcuts|aria-keyshortcuts/);
 });
 
@@ -194,7 +194,7 @@ test('sorted and filtered local playlist rows map remove and reorder slots back 
  assert.match(rowsHtml[1], /data-song="c003" data-i="1" data-playlist-index="2"/);
  assert.match(rowsHtml[2], /data-song="c001" data-i="2" data-playlist-index="0"/);
  assert.match(page, /data-act="removeFromPlaylist" data-id="c002" data-playlist="local\.pl\.road-trip" data-index="1"/, 'Remove targets c002 in the stored order, not visible row 0');
- assert.match(page, /<p class="plnote plhint">Choose Original order to reorder\.<\/p>/, 'a sorted table asks for Original order before reordering');
+ assert.doesNotMatch(page, /Choose Original order/, 'said only when somebody tries to move a song');
  assert.doesNotMatch(page, /aria-keyshortcuts="Alt\+ArrowUp Alt\+ArrowDown"/, 'Alt+Arrow is not advertised while the table is sorted');
  // Reordering is refused while a sort is active, so a row can never snap back after claiming it moved.
  assert.equal(editor.movePlaylistTrack(PID, 0, 1).ok, false);

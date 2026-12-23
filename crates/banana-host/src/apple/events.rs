@@ -98,6 +98,7 @@ impl Router {
                 motion,
                 banner,
                 singles,
+                appears_on,
             } => {
                 // Only the answer to a live request: a late one (after a sign out) or one nobody asked for changes nothing.
                 let Some(asked) = self.take_artist_request(request) else {
@@ -149,6 +150,7 @@ impl Router {
                     years,
                     play_excluded,
                     singles,
+                    appears_on,
                     ..
                 }) = fit_artist_page(
                     Outbound::AppleArtistPage {
@@ -163,7 +165,8 @@ impl Router {
                         play_excluded,
                         motion,
                         banner,
-                        singles,
+                        singles: singles.map(|one| *one),
+                        appears_on: appears_on.map(|one| *one),
                     },
                     cap,
                 )
@@ -218,6 +221,7 @@ impl Router {
                     motion,
                     banner,
                     singles,
+                    appears_on,
                 }]
             }
             AppleEvent::ArtistMotion {
@@ -331,6 +335,35 @@ impl Router {
                     code: failure,
                 }]
             }
+            AppleEvent::StationReady { request, tracks } => {
+                if !self.take_station_request(request) {
+                    return Vec::new();
+                }
+                let mut seen = HashSet::new();
+                let tracks: Vec<TrackMeta> = tracks
+                    .into_iter()
+                    .filter(|track| matches!(track.identity, TrackIdentity::Catalog(_)))
+                    .filter(|track| seen.insert(track.identity.clone()))
+                    .take(MAX_APPLE_STATION_TRACKS)
+                    .collect();
+                if tracks.is_empty() {
+                    return vec![Outbound::AppleStationFailed {
+                        request,
+                        code: AppleMixFailure::Empty,
+                    }];
+                }
+                self.allow_apple_tracks(tracks.iter().cloned());
+                vec![Outbound::AppleStation { request, tracks }]
+            }
+            AppleEvent::StationFailed { request, failure } => {
+                if !self.take_station_request(request) {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleStationFailed {
+                    request,
+                    code: failure,
+                }]
+            }
             AppleEvent::Favorite { request, result } => {
                 let Some(at) = self
                     .apple
@@ -355,6 +388,7 @@ impl Router {
                 self.apple.library_requests.remove(at);
                 vec![Outbound::AppleLibraryWrite { request, result }]
             }
+            AppleEvent::Lyrics { entry, lyrics } => self.finish_apple_lyrics(entry, lyrics),
             AppleEvent::HiResArt {
                 request,
                 path,
@@ -460,6 +494,14 @@ impl Router {
                 self.allow_apple_tracks(tracks);
                 Vec::new()
             }
+            AppleEvent::SongMoved { from, track } => {
+                let input = Input::SongMoved {
+                    from: TrackIdentity::Catalog(from),
+                    to: track.identity.clone(),
+                };
+                self.allow_apple_tracks([*track]);
+                self.apply(input).0
+            }
             AppleEvent::Account(account) => self.apple_account(account),
             AppleEvent::AccountRefreshed(evidence) => {
                 self.refresh_apple_evidence(evidence);
@@ -535,6 +577,9 @@ impl Router {
                 self.remember_browse_art(scope, generation, &collection, &items);
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
+                for artist in shelf_artists(&items) {
+                    self.allow_apple_artist(artist);
+                }
                 let mut out = Vec::new();
                 if request.view == AppleBrowseView::PlaylistTracks
                     && request.detail.as_ref().is_some_and(|detail| {

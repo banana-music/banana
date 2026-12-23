@@ -160,26 +160,58 @@ begin
     Result := 'Banana needs the Microsoft Edge WebView2 Runtime, and Microsoft''s installer could not add it. Check your internet connection and try again.';
 end;
 
-// Setup closes a running Banana by itself, the uninstaller does not. Ends only the copy in this folder.
-procedure StopInstalledCopy;
+// Ends each running copy of one program in this folder.
+procedure EndCopies(Service: Variant; const Name: String);
 var
-  Locator, Service, Found, Copy: Variant;
+  Found: Variant;
   Path: String;
   I: Integer;
 begin
-  Path := ExpandConstant('{app}\banana.exe');
+  Path := ExpandConstant('{app}\') + Name;
   StringChangeEx(Path, '\', '\\', True);
   StringChangeEx(Path, '''', '\''', True);
+  Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE ExecutablePath = ''' + Path + '''');
+  for I := 0 to Found.Count - 1 do
+  try
+    Found.ItemIndex(I).Terminate();
+  except
+    // It ended by itself in the meantime.
+  end;
+end;
+
+// Windows keeps a program's file until its last process is really gone, which is later than it leaves the process list.
+function InUse(const Name: String): Boolean;
+var
+  Path: String;
+begin
+  Result := False;
+  Path := ExpandConstant('{app}\') + Name;
+  if not FileExists(Path) then Exit;
+  try
+    TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive).Free;
+  except
+    Result := True;
+  end;
+end;
+
+// Setup closes a running Banana by itself, the uninstaller does not. Ends only the copy in this folder, with its Apple helper,
+// and waits up to 15 seconds for both.
+procedure StopInstalledCopy;
+var
+  Locator, Service: Variant;
+  Tries: Integer;
+begin
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\cimv2');
-    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE ExecutablePath = ''' + Path + '''');
-    for I := 0 to Found.Count - 1 do
+    for Tries := 1 to 30 do
     begin
-      Copy := Found.ItemIndex(I);
-      Copy.Terminate();
+      EndCopies(Service, 'banana.exe');
+      EndCopies(Service, 'apple-player\BananaMusicPlayer.exe');
+      if not InUse('banana.exe') and not InUse('apple-player\BananaMusicPlayer.exe') then Exit;
+      Sleep(500);
     end;
-    if Found.Count > 0 then Sleep(1500);
+    Log('A running copy did not end in time.');
   except
     Log('Could not check for a running copy: ' + GetExceptionMessage);
   end;

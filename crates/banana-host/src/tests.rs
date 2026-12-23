@@ -184,6 +184,36 @@ mod wave5_local {
         assert!(router.finish_lyrics(first, Some(lyrics), None).is_empty());
     }
 
+    #[test]
+    fn a_local_song_with_no_lyrics_is_read_again_when_the_page_asks_again() {
+        use banana_core::lyrics::{Lyrics, LyricsSource, parse};
+        let (mut router, entry) = playing_without_lyrics(false);
+        let ask = |router: &mut Router| ui(router, "requestLyrics", json!({"entry": entry.get()}));
+        assert!(ask(&mut router).is_empty());
+        router.take_lyrics_request().expect("a first read");
+        assert_eq!(said(&router.finish_lyrics(entry, None, None)), Some(None));
+        // Nothing reads it again on its own.
+        router.tick(0);
+        assert!(router.take_lyrics_request().is_none());
+        // Its .lrc file has arrived, and the listener opens Lyrics again: what is known is said while the file is read.
+        assert_eq!(said(&ask(&mut router)), Some(None));
+        router.take_lyrics_request().expect("a second read");
+        let found = Lyrics {
+            source: LyricsSource::File,
+            text: parse("words of my own").unwrap(),
+        };
+        assert!(matches!(
+            router.finish_lyrics(entry, Some(found), None).as_slice(),
+            [Outbound::Lyrics {
+                lyrics: Some(_),
+                ..
+            }]
+        ));
+        // Lyrics that were found are answered from memory.
+        assert_eq!(ask(&mut router).len(), 1);
+        assert!(router.take_lyrics_request().is_none());
+    }
+
     /// A local song playing, with the listener's online lyrics switch as given, and no lyrics in its file.
     fn playing_without_lyrics(online: bool) -> (Router, banana_core::ids::EntryId) {
         let mut router = Router::with_local(fake(), catalog(3, "Tide"));
@@ -525,6 +555,57 @@ mod wave5_local {
             panic!("plain lyrics");
         };
         assert!(lines.len() > 50 && lines.len() < 2_000);
+    }
+
+    #[test]
+    fn long_lyrics_lose_the_times_of_their_words_before_any_line() {
+        use banana_core::lyrics::{LyricLine, LyricWord, Lyrics, LyricsSource, LyricsText};
+        let song = |count: u32| {
+            let line = |n: u32| LyricLine {
+                at_ms: 10_000 + n * 2_000,
+                text: "made up words that say nothing much at all here".into(),
+                words: (0..10)
+                    .map(|w| LyricWord {
+                        from: w * 4,
+                        at_ms: 10_000 + n * 2_000 + w * 200,
+                        end_ms: Some(10_190 + n * 2_000 + w * 200),
+                    })
+                    .collect(),
+            };
+            LyricsText::Synced((0..count).map(line).collect())
+        };
+        // Lines sent, and whether they have word times: a usual song, a long one, and one too long even without them.
+        for (count, all, timed) in [(60, true, true), (200, true, false), (2_000, false, false)] {
+            let (mut router, entry) = playing_without_lyrics(false);
+            ui(&mut router, "requestLyrics", json!({"entry": entry.get()}));
+            router.take_lyrics_request().expect("a read");
+            let found = Lyrics {
+                source: LyricsSource::Tags,
+                text: song(count),
+            };
+            let reply = router.finish_lyrics(entry, Some(found), None);
+            let [
+                message @ Outbound::Lyrics {
+                    lyrics:
+                        Some(Lyrics {
+                            text: LyricsText::Synced(sent),
+                            ..
+                        }),
+                    ..
+                },
+            ] = reply.as_slice()
+            else {
+                panic!("lyrics: {reply:?}");
+            };
+            assert_eq!(sent.len() == count as usize, all, "{count}");
+            assert!(!sent.is_empty());
+            assert!(
+                sent.iter().all(|line| line.words.is_empty() != timed),
+                "{count}"
+            );
+            let frame = banana_ipc::encode(message).expect("it fits");
+            assert!(frame.len() - 4 <= banana_ipc::MAX_FRAME_BYTES);
+        }
     }
 
     #[test]

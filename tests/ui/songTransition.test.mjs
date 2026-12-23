@@ -507,6 +507,16 @@ test('a repeated song under another queue entry stays Next; only the old queue e
  snap(entry(40, 1), [entry(41, 2), entry(42, 1)]);
  assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(-14%\) scale\(0\.88\)/);
  assert.match(animWith(ghostsIn(ui.np.node)[0], 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(8%\) scale\(0\.94\)/);
+ transition.settleSongTransitions(); resetAnims();
+ // A(40) can't play: it goes back to the front of the queue with its reason, and the music went on.
+ const failed = { ...entry(40, 1), availability: { state: 'unavailable', reason: 'fileMissing' } };
+ snap(entry(41, 2), [failed, entry(42, 1)]);
+ assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ // Previous from a song that stopped the music with its reason still counts as Previous.
+ snap(failed, [entry(41, 2)]);
+ transition.settleSongTransitions(); resetAnims();
+ snap(entry(43, 3), [failed, entry(41, 2)]);
+ assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(-14%\) scale\(0\.88\)/);
  transition.settleSongTransitions();
 });
 

@@ -13,7 +13,8 @@
 //! Banana's version in `hello` before it offers the window flow, and Banana uses it only when an add-on asks for it.
 
 use crate::browse::{
-    AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS, MAX_CREDITS, is_cursor,
+    AddonArtist, AddonCollection, AddonCollectionSummary, MAX_APPEARS_ON, MAX_COLLECTIONS,
+    MAX_CREDITS, is_cursor,
 };
 use crate::manifest::Capability;
 use crate::track::{AddonTrack, MAX_DURATION_MS};
@@ -32,7 +33,8 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `artists`: `artists` on a track, a collection summary and a collection.
 /// - `releaseDate`: `releaseDate` on a collection summary and a collection.
 /// - `trackDates`: `releaseDate` and `uploadDate` on a track.
-pub const FEATURES: &str = "artists releaseDate trackDates";
+/// - `appearsOn`: `appearsOn` on a collection summary of an `artist` answer.
+pub const FEATURES: &str = "artists releaseDate trackDates appearsOn";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -392,6 +394,11 @@ fn credits_fit(tracks: &[AddonTrack], collections: &[AddonCollectionSummary]) ->
             .all(|item| item.artists.len() <= MAX_CREDITS)
 }
 
+/// How many of `collections` are releases of others on an artist's page.
+fn guests(collections: &[AddonCollectionSummary]) -> usize {
+    collections.iter().filter(|item| item.appears_on).count()
+}
+
 impl AddonMessage {
     /// One frame's body. Anything that is not exactly one known message within its bounds is an error, and the host
     /// stops an add-on that sends one.
@@ -407,6 +414,7 @@ impl AddonMessage {
             } => {
                 artists.len() <= MAX_SEARCH_ARTISTS
                     && collections.len() <= MAX_SEARCH_COLLECTIONS
+                    && guests(collections) == 0
                     && credits_fit(&[], collections)
             }
             Self::Artist {
@@ -414,8 +422,10 @@ impl AddonMessage {
                 collections,
                 ..
             } => {
+                let guests = guests(collections);
                 tracks.len() <= MAX_TRACKS
-                    && collections.len() <= MAX_COLLECTIONS
+                    && guests <= MAX_APPEARS_ON
+                    && collections.len() - guests <= MAX_COLLECTIONS
                     && credits_fit(tracks, collections)
             }
             Self::Collection {
@@ -439,6 +449,7 @@ impl AddonMessage {
             } => {
                 tracks.len() <= MAX_TRACKS
                     && collections.len() <= MAX_COLLECTIONS
+                    && guests(collections) == 0
                     && artists.len() <= MAX_COLLECTIONS
                     && credits_fit(tracks, collections)
                     && next.as_deref().is_none_or(is_cursor)

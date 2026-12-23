@@ -1,7 +1,7 @@
 import {addSongsToPlaylist, addedText, newPlaylist, playlistableSong, restorePlaylistSongs} from './actions.js';
 import {A, live} from './host.js';
 import {motionReduced} from './motion.js';
-import {isReorderRow} from './reorder.js';
+import {isReorderRow, reorderBlock} from './reorder.js';
 import {ROW, isSelected, selectedRows, selectedEntries} from './selection.js';
 import {isSongPlayable} from './providers.js';
 import {openMenu} from './ui/menu.js';
@@ -173,9 +173,20 @@ function land(d, to) {
  a.onfinish = done; a.oncancel = done;
  setTimeout(done, MOTION.drop + 60);
 }
-function drop() {
+/* A row let go over another row of its own table was meant to move there. Says why it can't, when the list could be reordered
+   but for its sorting, its filter or its length. */
+function blockedMove(src, x, y) {
+ const over = document.elementFromPoint(x, y)?.closest?.(ROW);
+ return over && over !== src && over.parentElement === src.parentElement ? reorderBlock(src) : '';
+}
+function drop(ev) {
  const d = cleanup(), t = d.target, ids = d.p.ids;
- if (!valid(t, ids)) { land(d, null); if (t && t.kind === 'refuse') toast('Only your own playlists take songs.'); return; }
+ if (!valid(t, ids)) {
+  land(d, null);
+  const why = t ? (t.kind === 'refuse' ? 'Only your own playlists take songs.' : '') : blockedMove(d.src, ev.clientX, ev.clientY);
+  if (why) toast(why);
+  return;
+ }
  const r = t.el.getBoundingClientRect();
  land(d, applyDrop(t, ids) ? {x: r.left + r.width / 2, y: r.top + r.height / 2} : null);
 }
@@ -243,7 +254,7 @@ export function transferRow(row, e) {
 function followPointer(src, p, e, immediate = false) {
   const x0 = e.clientX, y0 = e.clientY, b = src.getBoundingClientRect();
   let started = false;
-  const state = {p, home: {x: b.left, y: b.top}};
+  const state = {p, src, home: {x: b.left, y: b.top}};
   const move = ev => {
    if (!started) {
     if (!immediate && Math.hypot(ev.clientX - x0, ev.clientY - y0) < MOTION.dragThreshold) return;
@@ -259,7 +270,7 @@ function followPointer(src, p, e, immediate = false) {
    update(ev.clientX, ev.clientY);
   };
   const detach = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', cancel); window.removeEventListener('keydown', key, true); };
-  const up = () => { if (!started) { detach(); return; } drop(); };
+  const up = ev => { if (!started) { detach(); return; } drop(ev); };
   const cancel = () => { if (!started) { detach(); return; } abort(); };
   const key = ev => { if (ev.key === 'Escape' && started) { ev.preventDefault(); ev.stopPropagation(); abort(); } };
   window.addEventListener('pointermove', move);

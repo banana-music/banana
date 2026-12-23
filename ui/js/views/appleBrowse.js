@@ -1,4 +1,4 @@
-import {appleOrderHint, appleReorderable} from '../appleReorder.js';
+import {appleReorderable} from '../appleReorder.js';
 import {AP} from '../apple.js';
 import {bigArtHtml} from '../appleHiRes.js';
 import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, regOf, viewOn} from '../appleBrowse.js';
@@ -17,6 +17,7 @@ import {creditSegments} from '../logic/artistCredits.js';
 import {appleCredits, appleLink, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listCountText, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 import {appleGenreRowHtml, appleGenreSkeletonHtml} from './genreTiles.js';
+import {personCover} from './appleArtist.js';
 import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
@@ -30,9 +31,16 @@ import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 /* A card's placeholder is seeded by its title and subtitle, the same seed as its detail header (detailCover), so both draw
    the same one until the card's own cover arrives. */
 export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || '')), art: it.art, token: it.artToken};
-/* The detail header's cover: the card's local cover once the host sent one, else the card's placeholder. Its tint comes from
-   the real picture once sampled, and from the placeholder before that. */
-const headCover = r => ({...detailCover(r), art: r.ref ? cardArt(r.ref) : undefined, token: r.ref ? cardToken(r.ref) : undefined});
+/* The detail header's cover: the card's local cover once the host sent one, else the card's placeholder. An album opened by
+   its name (from a song or a search) has no card, so it takes the cover of its first song, which is the album's. Its tint
+   comes from the real picture once sampled, and from the placeholder before that. */
+const headCover = r => {
+ const art = r.ref ? cardArt(r.ref) : undefined, token = r.ref ? cardToken(r.ref) : undefined;
+ if (art || token || r.ref?.kind !== 'album') return {...detailCover(r), art, token};
+ const first = colOf(r.view, r.ref)?.items.find(it => it.kind === 'song' && it.sid);
+ const s = first ? song(first.sid) : undefined;
+ return {...detailCover(r), art: s?.art, token: s?.artToken};
+};
 const headTint = r => coverTint(headCover(r)) || coverTint(detailCover(r));
 const subOf = it => {
  if (it.kind === 'song') return it.track.artist;
@@ -87,6 +95,10 @@ export function appleCard(it, entry, fk, pick = null) {
  if (it.kind === 'song') {
   return '<div class="card acard' + cls + '"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + art() + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + words() + '</div>';
  }
+ // A station has no page and no list of songs: the card has one action, Play.
+ if (it.ref.kind === 'station') {
+  return '<div class="card acard' + cls + '"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + art() + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + words('', '') + '</div>';
+ }
  // A tall card's words let the pointer through to the card, so a mix's full text is the card's own hover text there.
  const tip = pick && it.mixLine ? ' title="' + esc(it.mixLine) + '"' : '';
  return '<div class="card acard' + cls + '"><button class="open"' + tip + ' data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + art() + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + words('', it.mixLine ? mixLineHtml(it.mixLine) : undefined) + '</div>';
@@ -128,18 +140,18 @@ const skeletonShelf = (id, title, pick) => {
  return '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + esc(title) + '</h3></div><div class="shelf" data-cols="' + cols + '" aria-hidden="true">' + (pick ? pickSkeletons(cols) : skeletonCards(cols)) + '</div></section>';
 };
 
-/* A failure line with the action that fits it: Retry scoped to the failed feeds, or Settings for an expired sign in. */
+/* A failure line with the actions that fit it: Retry scoped to the failed feeds, and Settings too when Apple refused the
+   sign in. Apple can do that in passing, so Retry is always there. */
 export function failureHtml(entries, line) {
  const kind = browseError(entries[0].error);
- if (kind === 'expired') return '<div class="amsg"><p role="status">' + esc(W.reconnect) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
- if (kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
+ const retry = () => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button>';
+ if (kind === 'expired' || kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(kind === 'expired' ? W.reconnect : W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button>' + retry() + '</div>';
  // A reference that stayed dead or could not be told apart after the owning feed was refreshed is reported honestly,
  // with no Retry loop.
  if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';
  if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p></div>';
- const x = reg({entries});
  const why = kind === 'offline' ? '' : browseWhy(entries[0].error);
- return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button></div>';
+ return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p>' + retry() + '</div>';
 }
 
 const shelfId = n => 'ash' + n;
@@ -147,11 +159,24 @@ const shelfId = n => 'ash' + n;
    whenever there is more than that first row. */
 export const HOME_SHELF_ITEMS = 20;
 /* Recommendation groups shown below Top picks, Recently played, Most played and Heavy rotation. */
-export const HOME_MORE_SHELVES = 8;
-function shelfHtml(n, key, title, items, entry, see, line) {
+export const HOME_MORE_SHELVES = 12;
+/* The heading of a shelf whose title names an artist, as one button that opens the artist: the round picture, the name, and the
+   rest of Apple's title ("More from") in a smaller line above it. The title comes in the account's language, so the name is
+   looked for in it; a title without the name is Apple talking about something else and stays plain. */
+function artistHead(title, artist, key) {
+ // Lower case can make a few letters longer, and then a place in it is not one in the title.
+ const low = title.toLowerCase(), exact = title.indexOf(artist.title);
+ const at = exact < 0 && low.length === title.length ? low.indexOf(artist.title.toLowerCase()) : exact;
+ if (at < 0) return esc(title);
+ const name = title.slice(at, at + artist.title.length), rest = (title.slice(0, at).trim() + ' ' + title.slice(at + name.length).trim()).trim();
+ return '<button class="artisthead" data-act="go" data-route="appleArtist" data-id="' + esc(artist.catalogId) + '" data-fk="who:' + esc(key) + '" data-hv>' +
+  '<span class="face">' + artHtml({cover: personCover(artist.catalogId), art: artist.art, token: artist.artToken}) + '</span>' +
+  '<span class="words">' + (rest ? '<span class="by">' + esc(rest) + '</span> ' : '') + '<span class="who"><span class="ellipsis">' + esc(name) + '</span>' + icon('right', 2) + '</span></span></button>';
+}
+function shelfHtml(n, key, title, items, entry, see, line, artist) {
  const pick = key === 'tp' ? {line} : null, cols = pick ? pickCols() : shelfCols;
  const id = shelfId(n), preview = items.slice(0, HOME_SHELF_ITEMS);
- let head = '<h3 id="' + id + '">' + esc(title) + '</h3>';
+ let head = '<h3 id="' + id + '">' + (artist ? artistHead(title, artist, key) : esc(title)) + '</h3>';
  let end = '';
  if (see) {
   const x = reg({see});
@@ -207,7 +232,8 @@ export function homeShelves() {
  const rec = colOf('recommendations'), recent = colOf('recent');
  const out = [], shown = new Set();
  const groups = rec && rec.state === 'done' ? rec.items.filter(usable) : [];
- const top = groups.find(g => !isHistory(g));
+ // The tall cards at the top are for playlists and albums, not for stations.
+ const top = groups.find(g => !isHistory(g) && !g.items.every(it => it.kind === 'card' && it.ref.kind === 'station'));
  const heavy = groups.find(g => g !== top && isHeavyRotation(g));
  const mark = items => {
   for (const it of items.slice(0, HOME_SHELF_ITEMS)) for (const k of previewKeys(it)) shown.add(k);
@@ -217,7 +243,7 @@ export function homeShelves() {
   const more = g.items.filter(supported).length > Math.min(items.length, key === 'tp' ? pickCols() : shelfCols);
   const owner = {key: rec.key, view: rec.view, detail: null, kind: 'shelf', shelfTitle: g.title, ref: g.ref};
   const see = more && viewOn('recommendations') ? {view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref), owner} : null;
-  out.push({key, title, items, entry: rec, see, ...(key === 'tp' ? {line: pickLine(g.title)} : {})});
+  out.push({key, title, items, entry: rec, see, ...(key === 'tp' ? {line: pickLine(g.title)} : g.artist ? {artist: g.artist} : {})});
   mark(items);
   return true;
  }
@@ -305,7 +331,7 @@ export function appleHomeHtml() {
  slot('recommendations', 'tp', W.topPicks);
  slot('recent', 'rp', W.recent);
  slot('charts', 'charts', W.mostPlayed);
- for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp' && s.key !== 'charts') body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see);
+ for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp' && s.key !== 'charts') body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see, undefined, s.artist);
  const genreBrowse = appleGenreBrowseHtml('h3', 'home');
  body += genreBrowse;
  if (loading.length) announceLoading('home');
@@ -423,13 +449,12 @@ function detailHead(r, entry, tracks) {
   acts = '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>' +
    '<span class="spacer"></span><button class="roundbtn" data-act="appleMore" data-ai="' + reg({collection: r.ref, title: meta.title, sub: r.sub, genre: r.genre, trackCount: null}) + '" data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(L.moreOptions(meta.title)) + '">' + icon('more') + '</button>';
  }
- const hint = loaded && tracks ? appleOrderHint(entry) : '';
  const genreChip = !meta.genre && loaded && entry.genreKey
   ? playlistGenreChip('apple:' + entry.genreKey, () => entry.items.filter(it => it.kind === 'song').map(it => it.genreNames)) : '';
  const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('') + genreChip;
  return '<div class="colhead">' + bigArtHtml(cover, 'cover') + '<div class="info"><div class="kind">' + esc(meta.kind) + '</div><h1>' + esc(meta.title) + '</h1>' +
   (meta.byline ? '<div class="madeby">' + bylineHtml(r, entry, meta.byline) + '</div>' : '') +
-  '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + (hint ? '<p class="plnote plhint">' + esc(hint) + '</p>' : '') + '</div></div>';
+  '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + '</div></div>';
 }
 
 const isCollectionRoute = r => !!(r && r.ref && ((r.ref.kind === 'album' && r.view === 'albumTracks') || (r.ref.kind === 'playlist' && r.view === 'playlistTracks')));

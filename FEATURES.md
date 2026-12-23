@@ -20,7 +20,8 @@
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default. A song listed there under a slightly different name is found too, but never another version of it.
-- Follow each word as it's sung when LRCLIB has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
+- See Apple Music's own lyrics for its songs when LRCLIB has none. This uses the same switch and needs you to be signed in to Apple Music.
+- Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service when available.
@@ -46,8 +47,10 @@
 - Retry or skip a song that couldn't play.
 - Keep listening when a song can't play. Banana skips it, tells you why and leaves it in Up next so you can try again.
 - See how many more songs follow when Up next is too long to show them all.
+- Skip SoundCloud songs that only play as a preview. Banana says so before the song starts.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
+- Tell Banana not to recommend a song or an artist, from a song's menu or in Up next, for a week, a month, three months or until you undo it. Autoplay, related songs, Start radio, the Similar artists mix and Apple Music stations then leave it out, and Settings under Playback lists your choices with Undo. What you play or queue yourself still plays. A switch there, off at first, also picks fewer songs by the same artist and in the same genre.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
 
 ## Library and local files
@@ -57,9 +60,11 @@
 - Filter a song list and sort it by column.
 - Follow artists from pages with a Follow button.
 - Play FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus files.
+- Keep songs whose tags have small mistakes. A song whose tags can't be read is listed under its file name.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
 - See an artist's singles and EPs apart from their albums when the files carry a release type tag.
+- See albums by other artists that credit an artist in an Appears on shelf on the artist page.
 - See Opus files with surround sound greyed out in your library. Banana can't play them yet.
 - Turn on Watch folders for changes in Settings under Library for automatic scans. It's off by default.
 
@@ -97,11 +102,14 @@
 - Change the order of songs in your Apple Music playlists.
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
-- Explore an artist's top songs, latest release, albums, singles, EPs and similar artists.
+- Explore an artist's top songs, latest release, albums, singles, EPs, albums by others they appear on and similar artists.
+- Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
+- Open an artist from the picture and name above a More from shelf on Apple Music Home.
+- Play the stations Apple Music picks for you on Home. Banana adds more of the station's songs to Up next while it plays.
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
@@ -114,6 +122,7 @@
 - Use the ten-band equalizer for Apple Music songs too, at your own risk. Banana asks once, before it changes the first song.
 
 ## SoundCloud
+- Blend SoundCloud songs into each other, and into songs from your PC or Apple Music, with Crossfade in Settings under Playback.
 - Open the original track on SoundCloud.
 - Paste a public playlist link into Add from SoundCloud to queue its songs.
 - Paste a public track link into Add from SoundCloud to play it through the embedded player without an add-on.
@@ -133,7 +142,7 @@
 ### Unofficial Spotify add-on
 Banana can't install this add-on because it has no published release. If you already have a copy, you need Spotify Premium.
 
-- Browse artist pages, albums, singles and EPs.
+- Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts, then choose Spotify under Play songs from.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.

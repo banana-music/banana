@@ -133,16 +133,7 @@ fn started_as(
     harness.addons.sessions = Some(Box::new(sessions.clone()));
     harness.addons.start(harness.now);
     if release {
-        let folder = harness.folder(id);
-        let executable = banana_addon::hash_file(&folder.join("bin").join("addon.exe")).unwrap();
-        let package = banana_addon::folder_digest(&folder).unwrap();
-        harness.addons.enabled.mark_verified(
-            id,
-            banana_addon::Release {
-                executable,
-                package,
-            },
-        );
+        harness.record_release(id);
     }
     harness.switch(id, true);
     harness
@@ -734,6 +725,140 @@ fn a_status_check_that_fails_before_the_restore_offers_to_forget_the_kept_sessio
     assert_eq!(account.problem, Some(SESSION_RESTORE_FAILED));
     ask(&mut harness, false);
     assert_eq!(sessions.saved(), None);
+}
+
+/// How often each add-on of these tests was handed a session.
+fn count(tokens: &AtomicUsize, message: &Value) -> usize {
+    if message["type"] == "accountToken" {
+        tokens.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        0
+    }
+}
+
+static OFFLINE_TOKENS: AtomicUsize = AtomicUsize::new(0);
+
+/// The first two session checks find no internet.
+fn offline_twice(message: &Value) -> Vec<Value> {
+    if matches!(count(&OFFLINE_TOKENS, message), 1 | 2) {
+        return vec![json!({"type": "error", "id": message["id"], "code": "offline"})];
+    }
+    window_flow(message)
+}
+
+static SILENT_TOKENS: AtomicUsize = AtomicUsize::new(0);
+
+fn token_never_answered_and_counted(message: &Value) -> Vec<Value> {
+    count(&SILENT_TOKENS, message);
+    token_never_answered(message)
+}
+
+static REFUSED_TOKENS: AtomicUsize = AtomicUsize::new(0);
+
+fn refused_and_counted(message: &Value) -> Vec<Value> {
+    count(&REFUSED_TOKENS, message);
+    window_flow(message)
+}
+
+/// Lets `pause` pass, and every answer the tick asked for arrive.
+fn pass(harness: &mut Harness, pause: Duration) {
+    harness.now += pause;
+    harness.addons.tick(harness.now);
+    settle(harness);
+}
+
+fn account_state(harness: &mut Harness) -> (AccountState, Option<&'static str>) {
+    let out = harness.request(AddonRequest::Refresh);
+    let account = account_for(&out, ADDON).unwrap();
+    (account.state, account.problem)
+}
+
+#[test]
+fn a_restore_that_found_no_internet_is_tried_again_and_signs_in_without_a_password() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("restore-offline", ADDON, offline_twice, &sessions);
+    settle(&mut harness);
+    assert_eq!(
+        account_state(&mut harness),
+        (AccountState::SignedOut, Some(SESSION_RESTORE_FAILED))
+    );
+    pass(&mut harness, RESTORE_PAUSES[0] - Duration::from_millis(1));
+    assert_eq!(OFFLINE_TOKENS.load(Ordering::SeqCst), 1);
+    pass(&mut harness, Duration::from_millis(1));
+    assert_eq!(OFFLINE_TOKENS.load(Ordering::SeqCst), 2);
+    pass(&mut harness, RESTORE_PAUSES[1]);
+    assert_eq!(account_state(&mut harness), (AccountState::SignedIn, None));
+    assert_eq!(harness.addons.take_sign_in_window(), None);
+    assert_eq!(
+        (sessions.saved().as_deref(), sessions.forgets()),
+        (Some(GOOD), 0)
+    );
+}
+
+#[test]
+fn an_unanswered_restore_is_tried_a_few_times_and_then_left_for_the_next_run() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started(
+        "restore-silent",
+        ADDON,
+        token_never_answered_and_counted,
+        &sessions,
+    );
+    settle(&mut harness);
+    for pause in RESTORE_PAUSES {
+        pass(&mut harness, REQUEST_TIMEOUT);
+        pass(&mut harness, pause);
+    }
+    pass(&mut harness, REQUEST_TIMEOUT);
+    pass(&mut harness, Duration::from_secs(60 * 60));
+    assert_eq!(
+        SILENT_TOKENS.load(Ordering::SeqCst),
+        1 + RESTORE_PAUSES.len()
+    );
+    assert_eq!(
+        account_state(&mut harness),
+        (AccountState::SignedOut, Some(SESSION_RESTORE_FAILED))
+    );
+    assert_eq!(sessions.saved().as_deref(), Some(GOOD));
+}
+
+#[test]
+fn a_refused_session_and_a_forgotten_one_are_not_tried_again() {
+    let sessions = FakeSessions::holding("stale-session");
+    let mut harness = started("restore-refused", ADDON, refused_and_counted, &sessions);
+    settle(&mut harness);
+    pass(&mut harness, RESTORE_PAUSES[0]);
+    assert_eq!(REFUSED_TOKENS.load(Ordering::SeqCst), 1);
+    assert_eq!(sessions.saved(), None);
+
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("restore-dropped", ADDON, token_never_answered, &sessions);
+    settle(&mut harness);
+    pass(&mut harness, REQUEST_TIMEOUT);
+    ask(&mut harness, false);
+    settle(&mut harness);
+    pass(&mut harness, RESTORE_PAUSES[0]);
+    assert_eq!(last_action(&harness).as_deref(), Some("signOut"));
+}
+
+#[test]
+fn a_session_windows_will_not_delete_is_not_tried_again_after_the_user_forgot_it() {
+    for sign_in in [false, true] {
+        let sessions = FakeSessions::holding(GOOD);
+        let tag = format!("restore-stuck-{sign_in}");
+        let mut harness = started(&tag, ADDON, token_never_answered, &sessions);
+        settle(&mut harness);
+        pass(&mut harness, REQUEST_TIMEOUT);
+        sessions.stuck(true);
+        ask(&mut harness, sign_in);
+        assert_eq!(
+            account_state(&mut harness),
+            (AccountState::SignedOut, Some("signOutFailed"))
+        );
+        let asked = harness.spy.account_actions.lock().unwrap().len();
+        pass(&mut harness, RESTORE_PAUSES[0]);
+        assert_eq!(harness.spy.account_actions.lock().unwrap().len(), asked);
+    }
 }
 
 #[test]

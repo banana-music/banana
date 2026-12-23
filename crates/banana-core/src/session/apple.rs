@@ -102,6 +102,16 @@ impl Session {
         if self.apple_aside.is_some() {
             return;
         }
+        // Their reasons go with them, so the ones that were passed over come back as songs that get a turn.
+        let apple: Vec<EntryId> = self
+            .queue
+            .upcoming()
+            .filter(|entry| is_apple(&entry.track))
+            .map(|entry| entry.id)
+            .collect();
+        for id in apple {
+            self.queue.passed.remove(&id);
+        }
         let before = self.rounds();
         let mut songs = self.take_apple(changes);
         songs.whole = Some((before, self.rounds()));

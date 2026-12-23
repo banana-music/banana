@@ -2,6 +2,10 @@
 //! user's folders or a tag inside a song. Sizes and line counts are capped, and `Debug` never prints a line, so lyrics
 //! cannot reach a log. No I/O.
 
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+use encoding_rs::{
+    BIG5, EUC_JP, EUC_KR, Encoding, GB18030, GBK, IBM866, KOI8_U, SHIFT_JIS, WINDOWS_1251,
+};
 use serde::Serialize;
 use std::fmt;
 
@@ -29,10 +33,12 @@ pub enum LyricsSource {
     Tags,
     /// LRCLIB, when the listener turned online lyrics on.
     Lrclib,
+    /// Apple Music, for one of its songs that LRCLIB has nothing for.
+    AppleMusic,
 }
 
 /// One line with the time it starts. An empty line is an instrumental gap.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricLine {
     pub at_ms: u32,
@@ -141,8 +147,23 @@ impl fmt::Debug for Lyrics {
     }
 }
 
-/// The text of a lyrics file: UTF-8 or UTF-16, with or without a byte order mark. Bytes that are not UTF-8 are read as
-/// Windows-1252, the usual encoding of older files, unless the file is mostly valid UTF-8 with a few broken bytes.
+/// The older Chinese, Japanese, Korean and Cyrillic encodings. A guess of anything else is not taken: the detector can
+/// mistake a short Western European file for a Central European one.
+const OTHER_SCRIPTS: [&Encoding; 9] = [
+    GBK,
+    GB18030,
+    BIG5,
+    SHIFT_JIS,
+    EUC_JP,
+    EUC_KR,
+    WINDOWS_1251,
+    KOI8_U,
+    IBM866,
+];
+
+/// The text of a lyrics file: UTF-8 or UTF-16, with or without a byte order mark. Bytes that are not UTF-8 are read in an
+/// older Chinese, Japanese, Korean or Cyrillic encoding when they look like one, and otherwise as Windows-1252, the usual
+/// encoding of older files. A file that is mostly valid UTF-8 with a few broken bytes stays UTF-8.
 pub fn decode(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(rest).into_owned();
@@ -170,7 +191,18 @@ pub fn decode(bytes: &[u8]) -> String {
     if good > bad {
         return String::from_utf8_lossy(bytes).into_owned();
     }
-    bytes.iter().map(|&byte| windows_1252(byte)).collect()
+    other_script(bytes).unwrap_or_else(|| bytes.iter().map(|&byte| windows_1252(byte)).collect())
+}
+
+fn other_script(bytes: &[u8]) -> Option<String> {
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    detector.feed(bytes, true);
+    let guess = detector.guess(None, Utf8Detection::Deny);
+    if !OTHER_SCRIPTS.contains(&guess) {
+        return None;
+    }
+    let (text, broken) = guess.decode_without_bom_handling(bytes);
+    (!broken).then(|| text.into_owned())
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
@@ -276,7 +308,7 @@ pub fn synced(lines: impl IntoIterator<Item = (u32, String)>) -> Option<LyricsTe
 }
 
 /// Plain lyrics: no blank lines at either end and never two in a row.
-fn plain_lines(lines: Vec<String>) -> Option<LyricsText> {
+pub(crate) fn plain_lines(lines: Vec<String>) -> Option<LyricsText> {
     let mut kept: Vec<String> = Vec::new();
     for line in lines {
         if !line.is_empty() || kept.last().is_some_and(|last| !last.is_empty()) {
@@ -338,7 +370,7 @@ fn timestamp(tag: &str) -> Option<u32> {
     (total <= MAX_TIME_MS).then_some(total)
 }
 
-/// One line of words: word-level time tags such as `<00:12.50>` removed, control characters dropped, runs of space
+/// One line of words: word-level time tags such as `<00:12.50>` or `[00:12.50]` removed, control characters dropped, runs of space
 /// joined and the length capped.
 fn clean(line: &str) -> String {
     let mut out = String::new();
@@ -346,8 +378,8 @@ fn clean(line: &str) -> String {
     let mut space = false;
     let mut rest = cut_bytes(line, MAX_INPUT_LINE_BYTES);
     while let Some(c) = rest.chars().next() {
-        if c == '<'
-            && let Some((tag, after)) = rest[1..].split_once('>')
+        if (c == '<' || c == '[')
+            && let Some((tag, after)) = rest[1..].split_once(if c == '<' { '>' } else { ']' })
             && timestamp(tag.trim()).is_some()
         {
             rest = after;
@@ -510,6 +542,106 @@ mod tests {
     #[test]
     fn control_characters_never_reach_the_page() {
         assert_eq!(plain("be\u{0}ll\u{7} \u{1b}[31mred"), ["bell [31mred"]);
+    }
+
+    #[test]
+    fn reads_older_chinese_japanese_korean_and_russian_files() {
+        for (encoding, words) in [
+            (
+                GBK,
+                [
+                    "纸做的小船在夜里慢慢回家",
+                    "窗外的灯还没有熄灭",
+                    "我们数着屋顶上的星星",
+                ],
+            ),
+            (
+                BIG5,
+                [
+                    "紙做的小船在夜裡慢慢回家",
+                    "窗外的燈還沒有熄滅",
+                    "我們數著屋頂上的星星",
+                ],
+            ),
+            (
+                SHIFT_JIS,
+                [
+                    "紙の小さな舟が夜に帰っていく",
+                    "窓の外の灯りはまだ消えない",
+                    "私たちは屋根の星を数える",
+                ],
+            ),
+            (
+                EUC_JP,
+                [
+                    "紙の小さな舟が夜に帰っていく",
+                    "窓の外の灯りはまだ消えない",
+                    "私たちは屋根の星を数える",
+                ],
+            ),
+            (
+                EUC_KR,
+                [
+                    "종이로 만든 작은 배가 밤에 돌아간다",
+                    "창밖의 불빛은 아직 꺼지지 않았다",
+                    "우리는 지붕 위의 별을 센다",
+                ],
+            ),
+            (
+                WINDOWS_1251,
+                [
+                    "Бумажные лодки плывут домой ночью",
+                    "За окном ещё горит фонарь",
+                    "Мы считаем звёзды над крышей",
+                ],
+            ),
+            (
+                KOI8_U,
+                [
+                    "Бумажные лодки плывут домой ночью",
+                    "За окном ещё горит фонарь",
+                    "Мы считаем звёзды над крышей",
+                ],
+            ),
+        ] {
+            let file = format!(
+                "[ti:test]\n[00:01.00]{}\n[00:05.00]{}\n[00:09.00]{}\n",
+                words[0], words[1], words[2]
+            );
+            let (bytes, _, lost) = encoding.encode(&file);
+            assert!(!lost, "{}", encoding.name());
+            assert_eq!(decode(&bytes), file, "{}", encoding.name());
+        }
+    }
+
+    #[test]
+    fn older_western_european_files_are_still_read_as_windows_1252() {
+        for file in [
+            "[00:01.00]Os barcos de papel voltam à noite\n[00:05.00]A lâmpada não se apagou\n",
+            "[00:01.00]Los niños cuentan las estrellas en el balcón\n[00:05.00]Mañana también\n",
+            "[00:01.00]Les bateaux s'en vont là-bas, où l'été dort\n[00:05.00]Déjà très tôt\n",
+            "[00:01.00]Die Schiffe träumen über den Dächern\n[00:05.00]Schön grün und süß\n",
+            "[00:01.00]Små båtar räknar stjärnor på ön\n[00:05.00]Fönstret är öppet\n",
+            "[00:01.00]Meet me at the café\n",
+            "naïve",
+            "Olá",
+            "Só você",
+        ] {
+            let (bytes, _, _) = encoding_rs::WINDOWS_1252.encode(file);
+            assert_eq!(decode(&bytes), file);
+        }
+    }
+
+    #[test]
+    fn time_codes_inside_a_line_are_not_words() {
+        let lines = timed(
+            "[00:01.00]Paper [00:01.50]boats [00:02.00]go[00:02.40]\n[00:03.00][Chorus] at [2 am]",
+        );
+        assert_eq!(
+            lines,
+            [at(1_000, "Paper boats go"), at(3_000, "[Chorus] at [2 am]")]
+        );
+        assert_eq!(plain("Paper [00:01.50]boats"), ["Paper boats"]);
     }
 
     #[test]

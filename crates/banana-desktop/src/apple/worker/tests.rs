@@ -45,6 +45,7 @@ mod fake_catalog;
 mod favorites;
 mod hires;
 mod mix;
+mod moved;
 mod page_art;
 mod pagination;
 mod playback;
@@ -53,6 +54,8 @@ mod queue_covers;
 mod refresh;
 mod scheduling;
 mod shared_art;
+mod song_lyrics;
+mod station;
 mod thumbnails;
 mod writes;
 
@@ -101,6 +104,11 @@ struct Answers {
     playable: Vec<&'static str>,
     /// Items a songs lookup answers with besides those.
     lookup_extra: Vec<Value>,
+    /// What Apple offers for an id that the storefront does not have, how often it was asked for, and the ids that other
+    /// storefronts have.
+    equivalents: Vec<Value>,
+    equivalents_sent: Vec<String>,
+    elsewhere: Vec<&'static str>,
     /// Library song ids, in API order, and the status of a library read when it fails.
     library: Vec<&'static str>,
     library_status: Option<u16>,
@@ -174,6 +182,19 @@ struct Answers {
     browse_playlist_videos: bool,
     /// When nonzero, the recommendations fixture returns this many shelves of ten nested playlists each.
     browse_shelves: usize,
+    /// The shelves the first recommendations page answers with, when a test sets them.
+    groups: Option<Value>,
+    /// The stations asked for songs, in order, and the scripted answer for each: song ids or a status.
+    stations_sent: Vec<String>,
+    station_replies: VecDeque<Result<Vec<&'static str>, u16>>,
+    /// No station is answered.
+    station_silent: bool,
+    /// The `ids` of every read of several artists, what it answers with, and its status when it is not a success. While
+    /// silent, it is not answered.
+    shelf_artists_sent: Vec<String>,
+    shelf_artists: Vec<Value>,
+    shelf_artists_status: Option<u16>,
+    shelf_artists_silent: bool,
     /// Catalog searches across all four kinds, as (term, limit), and the scripted answer for each.
     search_all_sent: Vec<(String, u8)>,
     search_all_replies: VecDeque<BrowseReply>,
@@ -184,6 +205,11 @@ struct Answers {
     favorite_replies: VecDeque<Option<u16>>,
     /// No like is answered.
     favorite_silent: bool,
+    /// The songs whose lyrics were asked for, as storefront/id, and the scripted answer for each: Apple's text or a status.
+    lyrics_sent: Vec<String>,
+    lyrics_replies: VecDeque<Result<Value, u16>>,
+    /// No question about lyrics is answered.
+    lyrics_silent: bool,
     /// What a read says about `inFavorites`; nothing leaves the attribute out. Counts those reads.
     in_favorites: Option<bool>,
     favorite_checks: usize,

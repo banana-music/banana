@@ -8,8 +8,9 @@ use banana_core::{
     soundcloud::Permalink,
 };
 use banana_host::{
-    AppleEvent, AppleRequest, HostMode, LinkRequest, ListRequest, Listed, Listing, ResolvedLink,
-    ResolvedPlaylist, Router, StartupRegistration, UpdateOutcome, resolve_link, resolve_playlist,
+    AppleEvent, AppleRequest, FADE_STEP_MS, HostMode, LinkRequest, ListRequest, Listed, Listing,
+    ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, StartupRegistration, UpdateOutcome,
+    resolve_link, resolve_playlist,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
@@ -207,6 +208,8 @@ pub enum CoreMsg {
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
     RootAdded(String),
+    /// The picked folder was not added, and why.
+    RootRefused(crate::roots::RootError),
     /// A folder request from the page (see [`library_host::take_requests`]).
     Library(LibraryRequest),
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
@@ -268,6 +271,8 @@ pub enum CoreMsg {
 pub enum CoreEvent {
     Deliver(Vec<Outbound>),
     SoundCloud(Vec<PlayerCommand>),
+    /// The steps of a crossfade for the SoundCloud player, in order with its commands.
+    SoundCloudFade(Vec<SoundCloudFade>),
     /// The output device for the SoundCloud player. Sent before that player's commands.
     SoundCloudOutput(banana_playback::WebOutput),
     /// A SoundCloud playlist for the shell to read in its hidden widget. It answers with
@@ -1121,12 +1126,15 @@ fn run(
     let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
+    let mut fade_step: Option<Instant> = None;
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
     let mut updates: Option<UpdateChecker> = None;
     let mut saving = None;
 
     loop {
-        match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+        // A streaming song that fades needs its volume moved between two ticks.
+        let wake = fade_step.map_or(next_tick, |step| step.min(next_tick));
+        match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
             Ok(CoreMsg::Frame(sender, bytes)) => {
                 let mut messages = router.handle(sender, &bytes);
                 if let (Some((art, tx)), Some(request)) =
@@ -1266,6 +1274,14 @@ fn run(
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
             Ok(CoreMsg::Listener(data)) => listener = Some(data),
+            Ok(CoreMsg::RootRefused(error)) => {
+                let message = Outbound::FolderRefused {
+                    reason: error.into(),
+                };
+                if !deliver(&mut sink, vec![message]) {
+                    break;
+                }
+            }
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
             Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
                 preview.picture.arrived(&address, path);
@@ -1461,7 +1477,7 @@ fn run(
             if let Some(presence) = &discord {
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
-                    let track = if discord_on {
+                    let (snapshot, track) = if discord_on {
                         let artist_picture = |song: &TrackIdentity| match song {
                             TrackIdentity::SoundCloud(link) => addons
                                 .as_ref()?
@@ -1525,16 +1541,17 @@ fn run(
                         if let Some(update) = preview.due(now) {
                             messages.push(update);
                         }
-                        presence_from_snapshot(&snapshot, card, address_of, artist_picture).map(
-                            |mut track| {
-                                track.lyrics = lyrics;
-                                track
-                            },
-                        )
+                        let track =
+                            presence_from_snapshot(&snapshot, card, address_of, artist_picture)
+                                .map(|mut track| {
+                                    track.lyrics = lyrics;
+                                    track
+                                });
+                        (Some(snapshot), track)
                     } else {
-                        None
+                        (None, None)
                     };
-                    presence.update(discord_on, track);
+                    presence.show(discord_on, snapshot.as_ref(), track);
                     last_discord_on = discord_on;
                 }
             }
@@ -1585,13 +1602,33 @@ fn run(
         if !deliver(&mut sink, saved) {
             break;
         }
+        let moved_on = router.advance_stream_fade(
+            now.duration_since(clock)
+                .as_millis()
+                .try_into()
+                .unwrap_or(u64::MAX),
+        );
+        if !deliver(&mut sink, moved_on) {
+            break;
+        }
+        fade_step = router
+            .stream_fading()
+            .then(|| now + Duration::from_millis(FADE_STEP_MS));
         if let Some(output) = router.take_soundcloud_output()
             && !sink(CoreEvent::SoundCloudOutput(output))
         {
             break;
         }
+        let lead = router.take_soundcloud_lead();
+        if !lead.is_empty() && !sink(CoreEvent::SoundCloudFade(lead)) {
+            break;
+        }
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
+            break;
+        }
+        let fade = router.take_soundcloud_fade();
+        if !fade.is_empty() && !sink(CoreEvent::SoundCloudFade(fade)) {
             break;
         }
         // One cover at a time: songs skipped while it is read are passed over, and the one playing after it is asked for.

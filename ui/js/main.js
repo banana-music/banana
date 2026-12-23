@@ -1,4 +1,5 @@
 import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
+import {unblock} from './dontRecommend.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
@@ -81,7 +82,7 @@ function providerAccountAction(service, action, trusted) {
 function askClearQ() {
  const d = $('#clearQ'), n = upTotal();
  if (!d || !n) return;
- d.innerHTML = '<div class="prompt"><h2 id="clearQTitle">Clear Up next?</h2><p>' + (n === 1 ? 'This removes the 1 song waiting in Up next.' : 'This removes all ' + n + ' songs waiting in Up next.') + ' Your current song keeps playing. You can undo this right after.</p><div class="acts"><button class="btn primary" data-clear="cancel">Cancel</button><button class="btn ghost" data-clear="confirm">Clear Up next</button></div></div>';
+ d.innerHTML = '<div class="prompt"><h2 id="clearQTitle">Clear Up next?</h2><p>This removes ' + (n === 1 ? '1 song' : n + ' songs') + '. You can undo it right after.</p><div class="acts"><button class="btn primary" data-clear="cancel">Cancel</button><button class="btn ghost" data-clear="confirm">Clear Up next</button></div></div>';
  if (!d.open) d.showModal();
 }
 /* ---------- Events ---------- */
@@ -124,6 +125,7 @@ document.addEventListener('click', e => {
   case 'showCover': toggleCoverInSidebar(true, {focus: keyboardFocus()}); break;
   case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
+  case 'unblock': if (unblock(b.dataset.id)) refreshSettings(); break;
   // Playing or Paused only switches the Discord preview in Settings; it changes nothing else.
   case 'discordPreview': setDiscordPreviewMode(b.dataset.val); refreshSettings(); break;
   // Line order opens the app's menu under its button, with the current choice checked.

@@ -37,6 +37,14 @@ pub use loader::{LibraryLoader, LoaderAction, LoaderState};
 pub use mock::MockAppleCatalog;
 pub use storefront::{StorefrontChange, StorefrontTracker};
 
+/// The TLS settings of every download Banana makes itself. It trusts what Windows trusts, as the browser does: a virus
+/// scanner or a company network that reads HTTPS uses a certificate of its own, which no built-in list has.
+pub fn windows_roots() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build()
+}
+
 use banana_core::ids::StorefrontId;
 use banana_core::track::{SourceRef, TrackMeta};
 

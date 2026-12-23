@@ -137,6 +137,7 @@ impl<P: HelperPort> Worker<P> {
             limit,
             attempt: 1,
             search_fallback: None,
+            held: None,
             pending: None,
             in_flight: false,
             not_before: self.now(),
@@ -292,10 +293,22 @@ impl<P: HelperPort> Worker<P> {
                         .catalog_artist_singles(storefront, &id, limit, offset)
                         .map(BrowsePending::RecommendationContents)
                 }
+                DetailTarget::ArtistAppearsOn(id) => {
+                    let storefront = self
+                        .storefront
+                        .as_ref()
+                        .ok_or(CatalogError::InvalidRequest)?;
+                    let id =
+                        CatalogId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .catalog_artist_appears_on(storefront, &id, limit, offset)
+                        .map(BrowsePending::RecommendationContents)
+                }
                 DetailTarget::RecommendationGroup(_)
                 | DetailTarget::CatalogArtist(_)
                 | DetailTarget::SearchShelf(_)
-                | DetailTarget::Genre(_) => Err(CatalogError::InvalidRequest),
+                | DetailTarget::Genre(_)
+                | DetailTarget::Station(_) => Err(CatalogError::InvalidRequest),
             },
             BrowseCollectionKey::Search(term) => {
                 let storefront = self
@@ -336,12 +349,19 @@ impl<P: HelperPort> Worker<P> {
     /// Collects finished browse reads. A completion only counts while its generation, active request id and collection
     /// revision still match; a late answer after a timeout, refresh or account change is retired silently.
     pub(super) fn settle_browse(&mut self, out: &mut Vec<WorkerOut>) {
+        let now = self.now();
         let mut index = 0;
         while index < self.browse.jobs.len() {
-            let outcome = match &self.browse.jobs[index].pending {
-                Some(pending) => pending.try_result(),
-                None => None,
-            };
+            let job = &self.browse.jobs[index];
+            let outcome = job
+                .pending
+                .as_ref()
+                .and_then(BrowsePending::try_result)
+                .or_else(|| {
+                    // The page goes out without the artists when their read takes too long.
+                    let (_, until) = job.held.as_ref()?;
+                    (now >= *until).then(|| Ok(BrowseOutcome::Headings(Vec::new())))
+                });
             let Some(result) = outcome else {
                 index += 1;
                 continue;
@@ -392,13 +412,46 @@ impl<P: HelperPort> Worker<P> {
             self.browse.jobs.push(job);
             return;
         }
-        // Apple answers "not found" for a view that has nothing in it: this artist has no singles.
+        let result = if let Some((page, _)) = job.held.take() {
+            // The headings are an extra: whatever became of their read, the page goes out.
+            let artists = match result {
+                Ok(BrowseOutcome::Headings(artists)) => artists,
+                Ok(_) => Vec::new(),
+                Err(error) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple shelf artists failed: {}",
+                        error_name(&error)
+                    )));
+                    Vec::new()
+                }
+            };
+            Ok(BrowseOutcome::Recommendations(*page, artists))
+        } else {
+            match result {
+                Ok(BrowseOutcome::Recommendations(page, _)) => {
+                    let Some(pending) = self.read_shelf_artists(&page) else {
+                        let outcome = BrowseOutcome::Recommendations(page, Vec::new());
+                        self.browse_commit(job, outcome, out, now);
+                        return;
+                    };
+                    job.pending = Some(BrowsePending::Headings(pending));
+                    job.in_flight = true;
+                    job.held = Some((Box::new(page), now + SHELF_ARTIST_WAIT));
+                    self.browse.jobs.push(job);
+                    return;
+                }
+                result => result,
+            }
+        };
+        // Apple answers "not found" for a view that has nothing in it: this artist has nothing there.
         let result = match result {
             Err(CatalogError::NotFound)
                 if job.offset == 0
                     && matches!(
                         job.key,
-                        BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_))
+                        BrowseCollectionKey::Tracks(
+                            DetailTarget::ArtistSingles(_) | DetailTarget::ArtistAppearsOn(_)
+                        )
                     ) =>
             {
                 Ok(BrowseOutcome::Mixed(BrowsePage {
@@ -420,8 +473,19 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Bounded retry with backoff and jitter for 429 and transient failures (at most two retries). Anything else, or
-    /// the last failed attempt, answers every waiter with a closed error code.
+    /// Asks for the artists that the shelf titles of a page name. None when they name nothing, or it cannot be asked now.
+    fn read_shelf_artists(&self, page: &RecommendationsPage) -> Option<Pending<Vec<ShelfArtist>>> {
+        let mut ids: Vec<CatalogId> = Vec::new();
+        for id in page.groups.iter().filter_map(|g| g.title_content.as_ref()) {
+            if !ids.contains(id) && ids.len() < MAX_LOOKUP_IDS {
+                ids.push(id.clone());
+            }
+        }
+        self.catalog.artists(self.storefront.as_ref()?, &ids).ok()
+    }
+
+    /// Bounded retry with backoff and jitter for 429 and transient failures (at most two retries, one for a timeout or a
+    /// refusal of the account). Anything else, or the last failed attempt, answers every waiter with a closed error code.
     pub(super) fn browse_retry_or_fail(
         &mut self,
         mut job: BrowseJob,
@@ -450,12 +514,13 @@ impl<P: HelperPort> Worker<P> {
         let max_attempts = self.browse.policy.max_attempts.max(1);
         // A read that already used the helper's whole request time gets one more try, not two: two further timeouts
         // would outlast the page's own wait for the answer.
-        let max_attempts = if *error == CatalogError::Timeout {
+        // A refusal can be a passing one too, but asking on would only be refused again: one more try.
+        let max_attempts = if *error == CatalogError::Timeout || is_refusal(error) {
             max_attempts.min(2)
         } else {
             max_attempts
         };
-        if browse_retryable(error) && job.attempt < max_attempts {
+        if (browse_retryable(error) || is_refusal(error)) && job.attempt < max_attempts {
             job.attempt += 1;
             job.in_flight = false;
             job.pending = None;
@@ -489,6 +554,9 @@ impl<P: HelperPort> Worker<P> {
             _ => map_browse_error(error),
         };
         self.emit_browse_failures(job, code, out);
+        if is_refusal(error) {
+            self.recheck_sign_in(out);
+        }
     }
 }
 
@@ -501,6 +569,9 @@ fn search_seed(term: &str) -> Option<&str> {
         .filter(|word| word.chars().filter(|ch| ch.is_alphanumeric()).count() >= 3)
         .max_by_key(|word| (word.chars().count(), *word))
 }
+
+/// How long a page of shelves waits for the artists its titles name.
+pub(crate) const SHELF_ARTIST_WAIT: Duration = Duration::from_secs(2);
 
 /// The smallest page a too large or filtered browse answer is asked for again in.
 pub(crate) const BROWSE_MIN_LIMIT: u8 = 5;
@@ -527,6 +598,7 @@ pub(super) fn browse_key_name(key: &BrowseCollectionKey) -> &'static str {
         BrowseCollectionKey::LibraryArtists => "library artists",
         BrowseCollectionKey::LibraryPlaylists => "library playlists",
         BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_)) => "artist singles",
+        BrowseCollectionKey::Tracks(DetailTarget::ArtistAppearsOn(_)) => "artist appears on",
         BrowseCollectionKey::Favorites => "favorites",
         BrowseCollectionKey::Tracks(_) => "tracks",
         BrowseCollectionKey::Search(_) => "search",
@@ -571,6 +643,11 @@ pub(super) fn browse_retryable(error: &CatalogError) -> bool {
             | CatalogError::TooManyInFlight
             | CatalogError::Busy
     )
+}
+
+/// Apple refused the token or the sign-in. It can do so in passing, as right after a restart of the helper.
+pub(super) fn is_refusal(error: &CatalogError) -> bool {
+    matches!(error, CatalogError::Unauthorized | CatalogError::Forbidden)
 }
 
 /// Maps a catalog failure to the closed code set the page sees. No raw helper text leaves the worker.

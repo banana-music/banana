@@ -664,8 +664,7 @@ export function syncSuggest() {
   const rows = sug.rows;
   if (sug.active >= rows.length) sug.active = -1;
   const html = (rows.length ? '' : '<div class="sgquiet" role="presentation">' + (sug.waiting ? 'Searching…' : 'No suggestions yet') + '</div>') + rows.map((r, i) => '<div class="sgrow' + (i === sug.active ? ' on' : '') + '" role="option" id="qSuggest-' + i + '" aria-selected="' + (i === sug.active) + '" data-act="findSuggest" data-id="' + esc(r.query) + '">'
-   + '<span class="sgart">' + r.pic + '</span><span class="sgtext"><span class="sgtitle">' + esc(r.label) + '</span><span class="sgsub">' + esc(r.sub) + '</span></span></div>').join('')
-   + '<div class="sgdiv" aria-hidden="true"></div><div class="sghint" aria-hidden="true"><span>Type</span><kbd>:</kbd><span>to filter by artist, album or year</span></div>';
+   + '<span class="sgart">' + r.pic + '</span><span class="sgtext"><span class="sgtitle">' + esc(r.label) + '</span><span class="sgsub">' + esc(r.sub) + '</span></span></div>').join('');
   // Written only when it changed, so the covers do not blink on every redraw.
   if (wasHidden || html !== sug.html) box.innerHTML = sug.html = html;
   box.classList.toggle('fresh', wasHidden);
@@ -837,7 +836,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
   return [['artists',r.artists], ['playlists',[...r.yours,...r.others]], ['albums',r.albums]].sort((a, b) => late(a) - late(b));
  }
  let body;
- if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${parsed.lyrics?'No song here has those words in its lyrics.':filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'}</div>`;
+ if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${parsed.lyrics?'No matching line was found. Try typing more of the line.':filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'}</div>`;
  else if (all) body = `<div class="findPair"><section><div class="findHeading"><h2>Top result</h2></div>${card(top,true)}</section>${section('songs',r.songs)}</div>`
   + cardSections().map(([t, items]) => section(t, items)).join('');
  else body = active==='playlists' ? section(active,r.yours,'Your playlists')+section(active,r.others,'From your services') : section(active,r[active]);

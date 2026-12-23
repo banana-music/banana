@@ -8,6 +8,7 @@ use banana_core::ids::CatalogId;
 use banana_core::player::WindowSlot;
 use banana_core::track::{PlainText, TrackMeta};
 
+mod ahead;
 mod commands;
 mod failures;
 mod items;
@@ -34,6 +35,7 @@ impl HelperPort for FakeHelper {
             HelperCommand::Pause => "pause".into(),
             HelperCommand::Volume { level } => format!("volume {level}"),
             HelperCommand::Equalizer { bands } => format!("equalizer {bands:?}"),
+            HelperCommand::PrepareNext { id } => format!("prepareNext {id:?}"),
             HelperCommand::Next | HelperCommand::Previous => "never".into(),
             _ => "other".into(),
         });
@@ -102,6 +104,16 @@ fn event(event: Event) -> Notice {
         event,
         reply_to: None,
     })
+}
+
+/// The level the player is told for a setting, with this much of it in thousandths.
+fn level_at(percent: u8, gain: u16) -> f64 {
+    let level = f64::from(banana_core::sound::listener_level(percent, false));
+    level * (f64::from(gain) / 1_000.0)
+}
+
+fn volume_at(percent: u8, gain: u16) -> String {
+    format!("volume {}", level_at(percent, gain))
 }
 
 fn state(playback: Playback) -> Notice {

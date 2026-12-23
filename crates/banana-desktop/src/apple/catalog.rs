@@ -27,10 +27,10 @@
 //! [`CatalogError::Stopped`] and drops the link.
 
 use banana_api::apple_json::{
-    self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryAlbumsPage,
-    LibraryArtistsPage, LibraryPlaylistDetails, LibraryPlaylistsPage, LibrarySongsPage,
-    PlaylistEntry, PlaylistOrderPage, RecommendationsPage, SearchPage, SongList, TrackPage,
-    is_catalog_song_id, is_storefront_code,
+    self, AppleArtist, AppleJsonError, AppleSimilarArtist, BrowsePage, GenresPage,
+    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistDetails, LibraryPlaylistsPage,
+    LibrarySongsPage, PlaylistEntry, PlaylistOrderPage, RecommendationsPage, SearchPage, SongList,
+    TrackPage, is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::machine::Status;
 use banana_apple::protocol::{
@@ -39,6 +39,7 @@ use banana_apple::protocol::{
 };
 use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
 use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId};
+use banana_core::lyrics::LyricsText;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -423,6 +424,24 @@ impl Catalog {
         self.songs_by_id(storefront, ids, false)
     }
 
+    /// The songs Apple offers in this storefront for a catalog id, also for one that its catalog no longer has
+    /// (`GET /v1/catalog/<storefront>/songs?filter[equivalents]=<id>`). One of them may be another version of the song.
+    pub fn equivalents(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+    ) -> Result<Pending<SongList>, CatalogError> {
+        if !is_catalog_song_id(id.as_str()) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, "songs")?;
+        let params = BTreeMap::from([(
+            "filter[equivalents]".to_owned(),
+            ParamValue::Text(id.as_str().to_owned()),
+        )]);
+        self.submit(path, params, apple_json::parse_songs)
+    }
+
     /// Like [`Catalog::songs`], asking Apple to include each song's artists, so the answer names them (`artist` of every
     /// song). Used to learn the artist of search results.
     pub fn songs_with_artists(
@@ -431,6 +450,61 @@ impl Catalog {
         ids: &[CatalogId],
     ) -> Result<Pending<SongList>, CatalogError> {
         self.songs_by_id(storefront, ids, true)
+    }
+
+    /// The lyrics of one catalog song, or `None` when Apple has none that Banana can read. Apple does not document this read.
+    pub fn song_lyrics(
+        &self,
+        storefront: &StorefrontId,
+        song: &CatalogId,
+    ) -> Result<Pending<Option<LyricsText>>, CatalogError> {
+        storefront_code(storefront)?;
+        self.submit_command(
+            Command::SongLyrics {
+                storefront: storefront.as_str().to_owned(),
+                id: song.as_str().to_owned(),
+            },
+            |data| {
+                Ok(data
+                    .get("ttml")
+                    .and_then(Value::as_str)
+                    .and_then(banana_core::ttml::parse))
+            },
+        )
+    }
+
+    /// The next songs of a station. Apple counts them as handed out, so this is only asked for songs that will be queued, and
+    /// never a second time after a failure.
+    pub fn station_tracks(&self, station: &SourceId) -> Result<Pending<SongList>, CatalogError> {
+        self.submit_command(
+            Command::StationTracks {
+                id: station.as_str().to_owned(),
+            },
+            apple_json::parse_songs,
+        )
+    }
+
+    /// The name and picture of several artists (`GET /v1/catalog/<storefront>/artists?ids=...`). An id that is no artist of
+    /// the storefront is missing from the answer.
+    pub fn artists(
+        &self,
+        storefront: &StorefrontId,
+        ids: &[CatalogId],
+    ) -> Result<Pending<Vec<AppleSimilarArtist>>, CatalogError> {
+        if ids.is_empty()
+            || ids.len() > MAX_LOOKUP_IDS
+            || !ids.iter().all(|id| is_catalog_song_id(id.as_str()))
+        {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let joined = ids
+            .iter()
+            .map(CatalogId::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        let path = catalog_path(storefront, "artists")?;
+        let params = BTreeMap::from([("ids".to_owned(), ParamValue::Text(joined))]);
+        self.submit(path, params, apple_json::parse_artists)
     }
 
     /// Adds one song to the listener's Apple Music favorites (`POST /v1/me/favorites`). Only ever for a click on a heart.
@@ -1109,6 +1183,28 @@ impl Catalog {
         }
         self.submit(path, params, move |value| {
             apple_json::parse_artist_singles(value, &code, &id, limit, offset)
+        })
+    }
+
+    /// One page of the albums by other artists that the catalog artist appears on.
+    pub fn catalog_artist_appears_on(
+        &self,
+        storefront: &StorefrontId,
+        artist: &CatalogId,
+        limit: u8,
+        offset: u32,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, None)?;
+        resource_id(artist.as_str())?;
+        let (code, id) = (storefront.as_str().to_owned(), artist.as_str().to_owned());
+        let path = catalog_path(storefront, &format!("artists/{id}/view/appears-on-albums"))?;
+        let mut params =
+            BTreeMap::from([("limit".to_owned(), ParamValue::Number(f64::from(limit)))]);
+        if offset > 0 {
+            params.insert("offset".to_owned(), ParamValue::Number(f64::from(offset)));
+        }
+        self.submit(path, params, move |value| {
+            apple_json::parse_artist_appears_on(value, &code, &id, limit, offset)
         })
     }
 

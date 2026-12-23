@@ -60,6 +60,8 @@ pub enum UnavailableReason {
     DecodeFailed,
     OutputUnavailable,
     SoundCloudUnavailable,
+    /// SoundCloud plays only a preview of the song.
+    SoundCloudPreview,
     /// The add-on that plays this source is off, stopped or could not play the track.
     AddonUnavailable,
 }
@@ -77,7 +79,8 @@ impl UnavailableReason {
             | Self::UnsupportedFormat
             | Self::DecodeFailed
             // SoundCloud gives no reason of its own: see `MAX_FAILS_IN_A_ROW` in the session.
-            | Self::SoundCloudUnavailable => true,
+            | Self::SoundCloudUnavailable
+            | Self::SoundCloudPreview => true,
             Self::SubscriptionInactive
             | Self::AuthorizationExpired
             | Self::Connection

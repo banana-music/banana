@@ -1431,10 +1431,4 @@ fn gain_of(norm: Norm, mode: Normalization) -> f32 {
     }
 }
 
-pub(crate) fn volume(percent: u8, muted: bool) -> f32 {
-    if muted {
-        0.0
-    } else {
-        (f32::from(percent.min(100)) / 100.0).powi(3)
-    }
-}
+pub(crate) use banana_core::sound::listener_level as volume;

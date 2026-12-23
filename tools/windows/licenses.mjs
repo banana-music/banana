@@ -17,6 +17,9 @@ const EXTRA = [
   { name: 'Space Grotesk', license: 'OFL-1.1', source: 'https://github.com/floriankarsten/space-grotesk', files: ['ui/fonts/OFL-SpaceGrotesk.txt'] },
 ];
 
+/** A published crate that Banana carries a changed copy of, under vendor/. */
+const changed = (p) => !p.source && path.basename(path.dirname(path.dirname(p.manifest_path))) === 'vendor';
+
 /** The published crates that `start` links, following normal dependencies only. */
 export function linkedCrates(metadata, start) {
   const packages = new Map(metadata.packages.map((p) => [p.id, p]));
@@ -29,7 +32,7 @@ export function linkedCrates(metadata, start) {
     seen.add(id);
     for (const dep of nodes.get(id).deps) if (dep.dep_kinds.some((k) => k.kind === null)) queue.push(dep.pkg);
   }
-  return [...seen].map((id) => packages.get(id)).filter((p) => p.source).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return [...seen].map((id) => packages.get(id)).filter((p) => p.source || changed(p)).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 function textsIn(folder) {
@@ -48,14 +51,16 @@ export function collect(metadata, start) {
   const parts = EXTRA.map((e) => ({ ...e, files: e.files.map((f) => path.join(root, f)) }));
   for (const crate of linkedCrates(metadata, start)) {
     if (covered.has(crate.name)) continue;
-    const source = `https://crates.io/crates/${crate.name}/${crate.version}`;
+    const source = changed(crate)
+      ? `https://github.com/banana-music/banana/tree/main/vendor/${crate.name}`
+      : `https://crates.io/crates/${crate.name}/${crate.version}`;
     const files = textsIn(path.dirname(crate.manifest_path));
     if (!files.length) {
       // Banana's own LICENSE file is the Apache text, so a crate that offers Apache-2.0 is covered by it.
       if (!/(^|OR )Apache-2\.0( OR|$)/.test(crate.license || '')) throw new Error(`${crate.name} ${crate.version} (${crate.license}) ships no licence text. Add it to EXTRA.`);
       files.push(path.join(root, 'LICENSE'));
     }
-    parts.push({ name: `${crate.name} ${crate.version}`, license: crate.license || 'see the text', source, files });
+    parts.push({ name: `${crate.name} ${crate.version}${changed(crate) ? ' (changed)' : ''}`, license: crate.license || 'see the text', source, files });
   }
   return parts;
 }
@@ -73,7 +78,7 @@ export function render(parts) {
   });
   return [
     'Third-party software in banana.exe\n',
-    'Banana uses these parts unmodified. The numbers point to the texts below. The Rust standard library is included under Apache-2.0.\nThe Apple Music helper has its own notices in the apple-player folder.\n',
+    'Banana uses these parts unmodified, except those marked as changed. The numbers point to the texts below. The Rust standard library is included under Apache-2.0.\nThe Apple Music helper has its own notices in the apple-player folder.\n',
     ...entries,
     ...[...texts].map(([text, n]) => `${'='.repeat(80)}\nText ${n}\n${'='.repeat(80)}\n\n${text}\n`),
   ].join('\n');

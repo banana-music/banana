@@ -6,14 +6,15 @@ Local mode plays music files from folders the listener adds in Settings. Three p
 
 `LibraryRuntime` in `library_worker.rs` keeps the saved folders in `library.json` and a scan cache, both under `%LOCALAPPDATA%\Banana`. `LibraryWorker` runs one scan at a time on its own thread. A new scan cancels the running one, and only the newest scan reports a result.
 
-`banana_library::scan` walks each folder and keeps files with these extensions: `flac`, `m4a`, `mp4`, `alac`, `aac`, `mp3`, `wav`, `aif`, `aiff`, `ogg`, `oga` and `opus`. It skips hidden and system files and reads tags and embedded covers with lofty. The scan cache lets a later scan read only the files whose size or time changed.
+`banana_library::scan` walks each folder and keeps files with these extensions: `flac`, `m4a`, `mp4`, `alac`, `aac`, `mp3`, `wav`, `aif`, `aiff`, `ogg`, `oga` and `opus`. It skips hidden and system files and folders below the chosen folder, not the chosen folder itself, because Windows marks the top of every drive that way. It reads tags and embedded covers with lofty, leniently: a field written wrongly is left out, and a file whose tags cannot be read at all is listed under its file name if the audio is fine. A tag over the size limit still refuses the file. The year is kept from a full date, a date with a time and a month. The scan cache lets a later scan read only the files whose size or time changed, and after an update that reads more it also reads again the files that were refused and the songs that had no year.
 
 The scan has hard limits in `crates/banana-library/src/lib.rs`:
 
 | Limit | Value |
 |---|---|
 | Folder depth | 32 |
-| Folder entries | 100,000 |
+| Folders and music files (other files do not count) | 500,000 |
+| Refused files remembered | 50,000 |
 | Tracks | 50,000 |
 | File size | 2 GiB |
 
@@ -68,6 +69,20 @@ The settings types live in `crates/banana-core/src/sound.rs`, shared by the pref
 | Equalizer | Ten bands, with Flat, Rock, Pop, Jazz, Classical, Bass boost, Treble boost, Vocal and Custom presets | `dsp.rs` |
 | Normalization | Off, Track or Album. Aims at the ReplayGain 2 reference of -18 LUFS. Uses the file's own gain tag (ReplayGain, Sound Check, or R128 in Opus files), or measures the file with the ITU-R BS.1770 gated method on a background thread when it has none | `loudness.rs` |
 | Crossfade | Fades the end of a song into the next one over 1 to 12 seconds (6 by default), with an equal-power curve. The engine worker mixes the two songs before the output | `fade.rs`, `worker.rs` |
+
+Crossfade also covers changes to and from Apple Music and SoundCloud songs, which Banana does not decode. `crates/banana-host/src/stream_fade.rs` decides when and how loud:
+
+| From \ to | This PC | SoundCloud | Apple Music |
+|---|---|---|---|
+| This PC | blend, in the engine | blend | blend |
+| SoundCloud | blend | blend, with two players | blend |
+| Apple Music | blend | blend | fade out, then in |
+
+In a blend the queue moves on to the next song when the overlap starts, with the same two reports the engine gives (`Crossfade` and `Started`), so the covers follow. The song before stays in its player as the tail: the window or command that would stop that player waits in the router (`Held`), and a SoundCloud song moves to a second frame of the hidden page. The tail fades with the same equal-power curve and is then stopped. A pause, a seek, a skip, a sign-out or switching Crossfade off ends it at once, so two songs are never left playing, and the page ends a SoundCloud tail by itself after 20 seconds. The queue moves on a little before the fade (0.3 s for this PC, 0.8 s for SoundCloud, 2.5 s for Apple Music), because the next player needs that long for its first sound. A next song that loads later leaves a gap.
+
+When one Apple Music song follows another by itself, Apple's player gets the second one 30 seconds before the end of the first and runs into it, with Crossfade on or off. The queue decides which song that is: a change in Up next replaces it or takes it back, and if the player runs into a song that is no longer next, Banana pauses it. The same song twice in a row is loaded when its turn comes.
+
+Apple's player plays one song at a time, so from one Apple Music song to the next the first fades out over half of the length and the second fades in over the other half. Repeat one and a SoundCloud playlist behind a single link do the same. All of this uses each player's own volume: the listener's volume is multiplied, and never changed or saved. A song that the listener starts, skips to or seeks in plays at the full volume at once. The last song of the queue does not fade out. Songs of an add-on with a player of its own, such as Spotify, do not fade.
 
 The equalizer, normalization and a peak limiter run on the output thread in floating point. With the equalizer flat and normalization off, the output skips them and the samples pass through untouched.
 

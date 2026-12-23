@@ -1392,3 +1392,27 @@ test('the full screen queue redraws too when a queued song gets its artist after
   assert.match(queue(), link);
   fs.closeFullscreen();
 });
+
+/* ---------- Appears on ---------- */
+test('albums by others are read after the singles, name their own artist and leave out releases already listed', () => {
+  const sent = [];
+  let id = 9000;
+  window.banana.appleBrowse = payload => { sent.push(payload); return ++id; };
+  const answer = (view, items) => withTimers(() => onBridge({ op: 'appleBrowsePage', payload: { id, provider: 'appleMusic', generation: 1, view, detail: singlesRef('d50'), collection: { provider: 'appleMusic', key: view, revision: 1 }, items, next_cursor: null } }));
+  const guest = (n, year, catalog) => ({ ...singleCard(n, year, catalog), title: 'Guest ' + n, subtitle: 'Other Band' });
+  const shelf = () => /<section class="sec" aria-label="Appears on">([^]*?)<\/section>/.exec(view())?.[1];
+  try {
+    reset();
+    onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: 1, enabled: { albumTracks: true, artistSingles: true, artistAppearsOn: true } } });
+    wide();
+    const { request } = open('5765');
+    withTimers(() => designed(request, { singles: singlesRef('d50'), appearsOn: singlesRef('d50') }));
+    assert.deepEqual(sent.map(p => p.view), ['artistSingles'], 'the singles are asked for first');
+    answer('artistSingles', [singleCard(1, 2020)]);
+    assert.deepEqual(sent.map(p => p.view), ['artistSingles', 'artistAppearsOn']);
+    assert.equal(shelf(), undefined, 'no shelf while it is on its way');
+    answer('artistAppearsOn', [guest(1, 2019, '8001'), guest(2, 2024, '8002'), guest(3, 2022, '900'), guest(4, 2021, '7001')]);
+    assert.deepEqual(openLabels(shelf()), ['Guest 2', 'Guest 1'], 'newest first, without what Albums or Singles already show');
+    assert.match(shelf(), /<span class="s">Other Band · 2024<\/span>/);
+  } finally { delete window.banana.appleBrowse; }
+});

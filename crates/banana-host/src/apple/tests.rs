@@ -37,6 +37,8 @@ mod queue_covers;
 mod route;
 mod search_covers;
 mod sign_in;
+mod song_lyrics;
+mod station;
 
 /// A local engine that records what it is given, confirms its window at once and reports what a test pushes.
 #[derive(Clone, Default)]

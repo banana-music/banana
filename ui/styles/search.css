@@ -198,9 +198,6 @@
 .sgtitle,.sgsub{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .sgtitle{font-size:15px;font-weight:600;line-height:20px;color:var(--text)}
 .sgsub{font-size:13px;line-height:16px;color:var(--text2)}
-.sgdiv{flex:none;height:1px;margin:6px;background:var(--b2)}
-.sghint{display:flex;align-items:center;gap:8px;flex:none;height:36px;padding:0 10px;font-size:13px;color:var(--text2)}
-.sghint kbd{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:22px;height:22px;padding:0 6px;border-radius:6px;background:var(--b2);border:1px solid var(--sg-line);font:600 13px var(--ui);color:var(--text)}
 .findPills{display:flex;align-items:center;gap:14px}
 .findPillDiv{flex:none;width:1px;height:22px;background:var(--sg-line)}
 .findPills[data-wrapped]{flex-basis:100%}

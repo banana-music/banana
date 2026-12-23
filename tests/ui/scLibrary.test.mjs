@@ -114,8 +114,8 @@ test('liked songs load as the page opens, go on with Show more, and are apart fr
  assert.doesNotMatch(html, /scLibMore/);
  // All sources: Banana's own likes under this PC, SoundCloud's under its own heading.
  const all = liked('all');
- assert.ok(all.indexOf('>Mine<') < all.indexOf('Your likes on SoundCloud'));
- assert.ok(all.indexOf('Your likes on SoundCloud') < all.indexOf('Song 1'));
+ assert.ok(all.indexOf('>Mine<') < all.indexOf('id="like-sc"'));
+ assert.ok(all.indexOf('id="like-sc"') < all.indexOf('Song 1'));
  assert.doesNotMatch(all, /like-apple/);
 });
 

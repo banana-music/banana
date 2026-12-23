@@ -2,6 +2,7 @@ import {A, hasOp, live, send, songStarts} from './host.js';
 import {SC_LINK, artPath, scLink} from './logic/clean.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {cancelAutoplay} from './radio.js';
+import {cancelStation} from './appleStation.js';
 import {route} from './router.js';
 import {runBus} from './scRunBus.js';
 import {Lib, S, scTrackLink, song} from './state.js';
@@ -182,7 +183,7 @@ export function addLink(text, placement = 'next') {
 /* The three things a page can do with a SoundCloud track link (a public https://soundcloud.com/<owner>/<track> address).
    Each reads the link through the host and answers through SC; none works outside the desktop app. */
 // Playing a song is a new choice: a Play, Shuffle or Add to queue that is still filling the queue stops.
-export const playLink = text => { cancelAutoplay(); cancelRun(); cancelAdds(); addLink(text, 'now'); };
+export const playLink = text => { cancelAutoplay(); cancelRun(); cancelStation(); cancelAdds(); addLink(text, 'now'); };
 export const playNextLink = text => addLink(text, 'next');
 export const queueLink = text => addLink(text, 'end');
 /* Queues an ordered list of SoundCloud track links one at a time, preserving collection order. */
@@ -423,5 +424,5 @@ export function linkPanel(q) {
   '<div class="scbox"><span class="scurl ellipsis">' + esc(shown) + '</span>' +
   '<button class="btn primary" data-act="scAdd"' + (adding || problem ? ' disabled' : '') + (adding ? ' aria-busy="true"' : '') + '>' + (adding ? 'Adding' : 'Add to queue') + '</button></div>' +
   '<p class="scmsg' + (warn ? ' warn' : '') + '" role="status">' + esc(msg) + '</p>' + (mine ? skippedList(SC.result) : '') +
-  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '<span>Plays through SoundCloud\'s own player. Search inside SoundCloud isn\'t available, so paste a link to a public track or playlist.</span></p></section>';
+  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '</p></section>';
 }

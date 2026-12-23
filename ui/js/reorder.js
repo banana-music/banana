@@ -1,5 +1,5 @@
-import {appleOrderList, dropAppleRow, isAppleOrderRow, stepAppleRow} from './appleReorder.js';
-import {regOf} from './browse/collections.js';
+import {SORTED_BLOCK, appleOrderBlock, appleOrderList, dropAppleRow, isAppleOrderRow, stepAppleRow} from './appleReorder.js';
+import {AB, regOf} from './browse/collections.js';
 import {A} from './host.js';
 import {drawAllRows} from './listRows.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -9,6 +9,7 @@ import {route} from './router.js';
 import {ROW, isSelected, moveSelection} from './selection.js';
 import {Lib, S, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
+import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {bindListDrag} from './views/sidebarMotion.js';
 
@@ -71,6 +72,13 @@ export function isReorderRow(row) {
  if (isAppleOrderRow(row)) return true;
  const p = localPlaylist();
  return !!(p && !listSorted() && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]'));
+}
+/* Why a row of a playlist the listener may reorder can't be moved now. The page says it only when somebody tries. */
+export function reorderBlock(row) {
+ const x = regOf(row);
+ if (x && x.item) return route.name === 'appleList' && x.entry === AB.cols.get(route.id) ? appleOrderBlock(x.entry) : '';
+ const p = localPlaylist();
+ return p && listSorted() && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]') ? SORTED_BLOCK : '';
 }
 const rowsOf = box => [...box.children].filter(r => r.dataset && r.dataset.i !== undefined);
 /* dataset.i is the visible row number used by playback and focus; a sorted or filtered playlist also records the
@@ -186,7 +194,10 @@ export function initReorder(transfer) {
  view.addEventListener('keydown', e => {
   if (!alt(e)) return;
   const row = e.target.closest ? e.target.closest(ROW) : null;
-  if (!row || !isReorderRow(row) || listSorted()) return;
+  if (!row) return;
+  const block = reorderBlock(row);
+  if (block) { e.preventDefault(); e.stopPropagation(); toast(block); return; }
+  if (!isReorderRow(row)) return;
   e.preventDefault(); e.stopPropagation();
   const delta = e.key === 'ArrowUp' ? -1 : 1;
   if (isAppleOrderRow(row)) stepAppleRow(regOf(row), delta); else stepTrack(row, delta);

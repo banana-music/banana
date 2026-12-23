@@ -22,9 +22,9 @@
 //!
 //! This file keeps the messages, the limits and policies, the [`Worker`] state and its request and poll loop. The rest
 //! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
-//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), browse (`browse`, `browse_jobs`, `browse_pages`,
+//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), likes and library changes (`writes`), stations (`station`), browse (`browse`, `browse_jobs`, `browse_pages`,
 //! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
-//! (`settle`).
+//! (`settle`, and `moved` for songs whose id Apple withdrew).
 
 use super::art_registry::{
     ART_COOLDOWN, ArtBinding, ArtDemand, ArtDemandReply, ArtFetched, ArtItem, ArtNamespace,
@@ -37,9 +37,10 @@ use super::catalog::{
 use super::engine::{AppleEngine, CatalogAnswer, EngineOut, HelperPort};
 use crate::art::{ArtKind, MemoryArt, SMALL_COVER_SUFFIX};
 use banana_api::apple_json::{
-    self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack, GenresPage,
-    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylist, LibraryPlaylistsPage, LibrarySong,
-    LibrarySongsPage, RecommendationsPage, SearchPage, SongList, TrackPage,
+    self, AppleArtist, AppleSimilarArtist as ShelfArtist, AppleSong, ArtworkTemplate, BrowseItem,
+    BrowsePage, BrowseTrack, GenresPage, LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylist,
+    LibraryPlaylistsPage, LibrarySong, LibrarySongsPage, RecommendationsPage, SearchPage, SongList,
+    TrackPage,
 };
 
 use banana_apple::art::{
@@ -50,7 +51,7 @@ use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Ev
 use banana_apple::supervisor::Notice;
 use banana_core::account::AccountEvidence;
 use banana_core::ids::{CatalogId, EntryId, LibraryId, SourceId, StorefrontId, TrackIdentity};
-use banana_core::player::WindowRev;
+use banana_core::player::{PlayerCommand, PlayerWindow, WindowRev};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_host::{AppleAccount, AppleEvent, AppleRequest, QueueArtPlace, QueueArtRow};
 use banana_ipc::{
@@ -60,8 +61,8 @@ use banana_ipc::{
     AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtPage, ArtRecord, ArtSlot,
     ArtStatus, ArtTokenText, ArtVisibility, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
     MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS,
-    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding,
-    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, MAX_APPLE_STATION_TRACKS, PageArtBinding,
+    QueueArtBinding, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -77,14 +78,17 @@ mod browse_pages;
 mod browse_state;
 mod helper;
 mod hires;
+mod lyrics;
 mod mix;
 mod motion;
+mod moved;
 mod page_art;
 mod playlist_counts;
 mod playlist_order;
 mod queue_art;
 mod refresh;
 mod settle;
+mod station;
 mod storefront;
 mod writes;
 
@@ -128,7 +132,6 @@ pub(crate) enum WorkerMsg {
     /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
     /// while it ran.
     Art {
-        entry: EntryId,
         source: String,
         epoch: u64,
         path: Option<String>,
@@ -261,8 +264,10 @@ pub(crate) struct Worker<P: HelperPort> {
     diagnostics: Box<dyn FnMut() -> Vec<String> + Send>,
     logged_diagnostics: Vec<String>,
     art: Arc<ArtPipe>,
-    /// Canonical keys of the sources with an active foreground `apple-art` fetch.
-    art_in_flight: HashSet<String>,
+    /// Canonical keys of the sources with an active foreground `apple-art` fetch, with the playing item that asked last.
+    art_in_flight: HashMap<String, EntryId>,
+    /// The song the player named last and its picture, until that song is the current one.
+    named: Option<(String, Option<ArtworkUrl>)>,
     /// Background cover sources waiting for a free thread, oldest first.
     art_queue: VecDeque<ArtworkUrl>,
     /// Which cover belongs to which Apple item, and who needs it now.
@@ -302,6 +307,8 @@ pub(crate) struct Worker<P: HelperPort> {
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// The one Similar artists mix being built, cleared with the account.
     mix: Option<MixJob>,
+    /// The one station that is asked for its next songs, cleared with the account.
+    station: Option<station::StationJob>,
     /// Likes and library changes waiting for their turn, oldest first; cleared with the account.
     writes: VecDeque<QueuedWrite>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
@@ -314,6 +321,11 @@ pub(crate) struct Worker<P: HelperPort> {
     /// How often the evidence of this sign-in was asked for again, and when the next try goes out.
     evidence_retries: u8,
     evidence_retry_at: Option<Duration>,
+    /// A check of the sign-in after a refused read: the tries so far, and when the next one is due.
+    recheck: Option<u8>,
+    recheck_at: Option<Duration>,
+    /// Apple refused the last try of the storefront read too.
+    sign_in_refused: bool,
     /// When this sign-in was reported.
     evidence_since: Duration,
     /// Whether the evidence of this sign-in may be read again and remembered, and that read.
@@ -346,6 +358,8 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_play_read: Option<(u32, ArtistPlayRead)>,
     artist_play_ready: Duration,
     artist_play_seeds: VecDeque<(CatalogId, ArtistRecordings, usize)>,
+    lyrics: lyrics::Lyrics,
+    moved: moved::Moved,
     /// The motion headers of the last artist pages that went out, by artist.
     artist_motion: VecDeque<(CatalogId, apple_json::AppleArtistMotion)>,
     pub(crate) artist_policy: ArtistPolicy,
@@ -425,7 +439,8 @@ impl<P: HelperPort> Worker<P> {
             art_lookup_failed: HashMap::new(),
             picture_pages: VecDeque::new(),
             art_turn: 0,
-            art_in_flight: HashSet::new(),
+            art_in_flight: HashMap::new(),
+            named: None,
             art_queue: VecDeque::new(),
             art_running: HashSet::new(),
             play_after_thumb: HashMap::new(),
@@ -436,12 +451,16 @@ impl<P: HelperPort> Worker<P> {
             waiting: Vec::new(),
             queued_artist_extras: VecDeque::new(),
             mix: None,
+            station: None,
             writes: VecDeque::new(),
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
             evidence_retries: 0,
             evidence_retry_at: None,
+            recheck: None,
+            recheck_at: None,
+            sign_in_refused: false,
             evidence_since: Duration::ZERO,
             refresh: refresh::Refresh::default(),
             evidence_retry: EVIDENCE_RETRY,
@@ -461,6 +480,8 @@ impl<P: HelperPort> Worker<P> {
             artist_play_read: None,
             artist_play_ready: Duration::ZERO,
             artist_play_seeds: VecDeque::new(),
+            lyrics: lyrics::Lyrics::default(),
+            moved: moved::Moved::default(),
             artist_motion: VecDeque::new(),
             artist_policy: ArtistPolicy::default(),
             hires_running: None,
@@ -518,12 +539,11 @@ impl<P: HelperPort> Worker<P> {
             WorkerMsg::SignInWhenReady => self.engine.sign_in_when_ready(self.now()),
             WorkerMsg::Notice(notice) => self.notice(notice, out),
             WorkerMsg::Art {
-                entry,
                 source,
                 epoch,
                 path,
             } => {
-                self.art_in_flight.remove(&source);
+                let asked = self.art_in_flight.remove(&source);
                 let current_epoch = self.art.store.epoch();
                 let current = self.engine.current_item().map(|(current, _)| current);
                 if epoch == current_epoch {
@@ -532,7 +552,7 @@ impl<P: HelperPort> Worker<P> {
                     let now = self.now();
                     self.art_registry.settle(&source, &fetched, now);
                     self.drive_art_demand(None, out);
-                    if let Some(path) = path.filter(|_| current == Some(entry)) {
+                    if let (Some(entry), Some(path)) = (asked.filter(|_| asked == current), path) {
                         out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                     }
                 } else {
@@ -602,12 +622,15 @@ impl<P: HelperPort> Worker<P> {
         self.settle_browse(out);
         self.drive_browse(out);
         self.drive_deferred_lookups(out);
+        self.drive_moved(out);
         self.drive_playlist_counts(out);
         self.drive_artist_play(out);
+        self.drive_station(out);
         self.drive_art_lookup(out);
         self.drive_art_demand(None, out);
         self.tell_art_states(out);
         self.drive_playing_artists();
+        self.drive_lyrics(out);
         self.drive_artist_backlog();
     }
 
@@ -631,8 +654,19 @@ impl<P: HelperPort> Worker<P> {
     fn request(&mut self, request: AppleRequest, out: &mut Vec<WorkerOut>) {
         match request {
             AppleRequest::Player(command) => {
+                if let PlayerCommand::LoadWindow(window) = &command {
+                    self.note_window(window, out);
+                }
                 let engine_out = self.engine.player(self.now(), command, &mut self.port);
                 self.engine_out(engine_out, out);
+                self.show_named(out);
+            }
+            AppleRequest::Gain(gain) => {
+                self.engine.set_gain(self.now(), gain, &mut self.port);
+            }
+            AppleRequest::PrepareNext(next) => {
+                let next = next.map(|(entry, id)| (entry, id.as_str().to_owned()));
+                self.engine.prepare_next(next, &mut self.port);
             }
             AppleRequest::Output(output) => {
                 self.send(&HelperCommand::Output(output), out);
@@ -710,12 +744,17 @@ impl<P: HelperPort> Worker<P> {
                     );
                 }
             }
+            AppleRequest::Station { request, station } => {
+                self.start_station(request, &station, out);
+            }
             AppleRequest::Favorite { request, song } => {
                 self.queue_write(request, Write::Favorite(song), out);
             }
             AppleRequest::LibraryWrite { request, write } => {
                 self.library_write(request, write, out);
             }
+            AppleRequest::Lyrics { entry, song } => self.song_lyrics(entry, song),
+            AppleRequest::CancelLyrics => self.lyrics.cancel(),
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();

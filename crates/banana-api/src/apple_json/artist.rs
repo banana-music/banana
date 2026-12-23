@@ -216,6 +216,20 @@ pub(super) fn similar_artist(item: &Value) -> Option<AppleSimilarArtist> {
     })
 }
 
+/// `GET /v1/catalog/{storefront}/artists?ids=...`: the name and picture of several artists. An id that is no artist is
+/// missing from Apple's answer, and an item that does not parse is left out.
+pub fn parse_artists(value: &Value) -> Result<Vec<AppleSimilarArtist>, AppleJsonError> {
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    Ok(data.iter().filter_map(similar_artist).collect())
+}
+
 /// The year, and the whole date when all three parts are there, of a `releaseDate` (`YYYY-MM-DD`, or only `YYYY` for some old
 /// records).
 pub(super) fn release_of(attrs: &Map<String, Value>) -> (Option<u16>, Option<ReleaseDate>) {
@@ -304,13 +318,43 @@ pub fn parse_artist_singles(
     limit: u8,
     offset: u32,
 ) -> Result<BrowsePage, AppleJsonError> {
+    artist_view_albums(value, storefront, artist, "singles", limit, offset)
+}
+
+/// One page of the albums by other artists that this artist appears on,
+/// `GET /v1/catalog/{storefront}/artists/{id}/view/appears-on-albums`. Anything that is not a catalog album is left out.
+pub fn parse_artist_appears_on(
+    value: &Value,
+    storefront: &str,
+    artist: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<BrowsePage, AppleJsonError> {
+    artist_view_albums(
+        value,
+        storefront,
+        artist,
+        "appears-on-albums",
+        limit,
+        offset,
+    )
+}
+
+fn artist_view_albums(
+    value: &Value,
+    storefront: &str,
+    artist: &str,
+    view: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<BrowsePage, AppleJsonError> {
     let filters = NextFilters {
         limit: Some(limit),
         ..NextFilters::default()
     };
     let mut page = parse_browse_page(
         value,
-        &format!("/v1/catalog/{storefront}/artists/{artist}/view/singles"),
+        &format!("/v1/catalog/{storefront}/artists/{artist}/view/{view}"),
         &["limit", "l"],
         offset,
         &filters,

@@ -103,6 +103,7 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         SoundCloud(Vec<PlayerCommand>),
+        SoundCloudFade(Vec<banana_host::SoundCloudFade>),
         SoundCloudOutput(banana_playback::WebOutput),
         /// From the SoundCloud player view with this number.
         SoundCloudSignal(u32, WidgetSignal),
@@ -745,6 +746,7 @@ mod desktop {
             test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
+        let name_suffix = config::test_suffix(test_dir.as_deref(), cfg!(feature = "cdp-test"));
         match guard.acquire(&instance) {
             Ok(InstanceOutcome::Primary) => {}
             Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
@@ -885,6 +887,7 @@ mod desktop {
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
+                        CoreEvent::SoundCloudFade(steps) => UserEvent::SoundCloudFade(steps),
                         CoreEvent::SoundCloudOutput(output) => UserEvent::SoundCloudOutput(output),
                         CoreEvent::SoundCloudList(request) => UserEvent::SoundCloudList(request),
                         CoreEvent::Settings {
@@ -1010,9 +1013,13 @@ mod desktop {
         let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
         let mut addons = Some(Box::new(
-            Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
-                .with_covers(Covers::new(addon_art))
-                .with_sessions(Box::new(CredentialSessions::new(&app_dir))),
+            Addons::new(
+                &app_dir,
+                Box::new(SandboxLauncher { name_suffix }),
+                view.core.addon_sink(),
+            )
+            .with_covers(Covers::new(addon_art))
+            .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix))),
         ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
@@ -1039,6 +1046,9 @@ mod desktop {
                             close_sign_in(open);
                             let _ = view.core.send(CoreMsg::SoundCloudSignInToken { id, token });
                         }
+                    }
+                    if let Some(opened) = &sign_in_window {
+                        opened.tidy_popup();
                     }
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
@@ -1127,6 +1137,15 @@ mod desktop {
                     }
                     if let Some(listing) = soundcloud.take_listing() {
                         let _ = view.core.send(CoreMsg::SoundCloudListing(listing));
+                    }
+                }
+                Event::UserEvent(UserEvent::SoundCloudFade(steps)) => {
+                    for step in steps {
+                        let device = soundcloud.wants_device();
+                        let open = |id| open_soundcloud(id, target, &app_dir, device, &view.proxy);
+                        if let Some(report) = soundcloud.fade(step, open) {
+                            let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                        }
                     }
                 }
                 Event::UserEvent(UserEvent::SoundCloudList(request)) => {
@@ -1274,7 +1293,10 @@ mod desktop {
                             Ok(root) => {
                                 let _ = view.core.send(CoreMsg::RootAdded(root));
                             }
-                            Err(reason) => log(&format!("folder not added reason={reason:?}")),
+                            Err(reason) => {
+                                log(&format!("folder not added reason={reason:?}"));
+                                let _ = view.core.send(CoreMsg::RootRefused(reason));
+                            }
                         }
                     }
                     // Whatever the outcome, the core may accept the next request.
@@ -1336,6 +1358,19 @@ mod desktop {
                         let _ = view
                             .core
                             .send(CoreMsg::SoundCloudSignInClosed { id, failed: false });
+                    }
+                }
+                // The Spotify sign-in popup takes its own events, before the main window's arms below.
+                Event::WindowEvent {
+                    window_id,
+                    ref event,
+                    ..
+                } if sign_in_window
+                    .as_ref()
+                    .is_some_and(|opened| opened.owns_popup(window_id)) =>
+                {
+                    if let Some(opened) = &mut sign_in_window {
+                        opened.popup_event(target, event);
                     }
                 }
                 Event::UserEvent(UserEvent::SignInWindow(window)) => {

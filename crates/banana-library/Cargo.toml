@@ -13,9 +13,14 @@ lofty = "=0.26.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "=0.11.3"
-symphonia = { version = "=0.6.1", default-features = false, features = ["flac", "alac", "pcm", "wav", "aiff", "mp3", "aac", "isomp4", "ogg", "vorbis"] }
+# "id3v2" is on in the app anyway, through banana-audio; naming it here makes this crate's own tests read tags as the app does.
+symphonia = { version = "=0.6.1", default-features = false, features = ["id3v2", "flac", "alac", "pcm", "wav", "aiff", "mp3", "aac", "isomp4", "ogg", "vorbis"] }
 thiserror.workspace = true
 walkdir = "=3.1.1"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Already part of Lofty; builds a compressed frame for a test.
+flate2 = "1"

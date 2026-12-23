@@ -9,11 +9,13 @@ use std::{
     time::SystemTime,
 };
 
-const MAX_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+/// Room for the largest scan: 50,000 songs and as many refused files, each with a long path and full tags. A cache
+/// over this is not saved, and every start would then read the whole library again.
+const MAX_CACHE_BYTES: u64 = 96 * 1024 * 1024;
 const CACHE_VERSION: u32 = 1;
 /// Which tags a scan reads. A song saved under a lower number is read again even when its file is unchanged, and
 /// keeps its old record until that works. Raising this does not empty the library, unlike `CACHE_VERSION`.
-pub(crate) const TAGS_READ: u8 = 2;
+pub(crate) const TAGS_READ: u8 = 3;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +40,16 @@ pub(crate) struct Record {
     pub folder_art: Option<String>,
     #[serde(default)]
     pub tags_read: u8,
+}
+
+impl Record {
+    /// Whether an unchanged file needs no second read. 3 reads tags leniently and keeps the year of a longer date, so
+    /// it changes nothing for a song that 2 already listed with its year. Refused files are read again.
+    pub(crate) fn still_current(&self) -> bool {
+        self.tags_read >= TAGS_READ
+            || (self.tags_read == 2
+                && matches!(&self.track, Ok(track) if !track.released.is_empty()))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -228,5 +240,61 @@ impl Write for CacheWriter<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    use banana_core::track::PlainText;
+
+    #[test]
+    fn the_largest_scan_still_saves() {
+        let text = |value: &str| PlainText::sanitize(value);
+        let root = std::env::temp_dir().join(format!("banana-cache-size-{}", std::process::id()));
+        let folder =
+            r"D:\Music\A Rather Long Artist Name\An Equally Long Album Title (Deluxe Edition)";
+        let mut cache = ScanCache::default();
+        for number in 0..100_000 {
+            let track = if number < 50_000 {
+                Ok(Track {
+                    title: text("A song title of an ordinary length (Remastered)"),
+                    album: text("An Equally Long Album Title (Deluxe Edition)"),
+                    album_artist: text("A Rather Long Artist Name"),
+                    performer: None,
+                    genre: text("Alternative Rock"),
+                    released: "2011-03-28".into(),
+                    track: 7,
+                    disc: 1,
+                    duration_ms: 215_000,
+                    embedded_art: Some(format!("art/{}", "0".repeat(64))),
+                    opus_channels: None,
+                    single: false,
+                })
+            } else {
+                Err(Failure::Unreadable)
+            };
+            cache.records.insert(
+                PathBuf::from(format!(
+                    r"{folder}\{number:06} A song title of an ordinary length.flac"
+                )),
+                Record {
+                    stamp: Stamp {
+                        size: 40_000_000,
+                        modified: Some(SystemTime::now()),
+                    },
+                    track,
+                    folder_art: None,
+                    tags_read: TAGS_READ,
+                },
+            );
+        }
+
+        let saved = cache.save(&root);
+        let size = fs::metadata(root.join("library-cache.json")).map(|file| file.len());
+        let _ = fs::remove_dir_all(&root);
+
+        saved.expect("the cache of the largest scan is saved");
+        assert!(size.expect("cache file") > 32 * 1024 * 1024);
     }
 }

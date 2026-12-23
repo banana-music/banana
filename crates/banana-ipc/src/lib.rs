@@ -104,6 +104,7 @@ pub enum OpName {
     AppleArtistPlay,
     AppleArtistMotion,
     AppleMix,
+    AppleStation,
     AppleFavorite,
     AppleLibraryWrite,
     AppleBrowse,
@@ -296,6 +297,11 @@ pub enum Inbound {
         seed: banana_core::ids::CatalogId,
         artist: banana_core::ids::CatalogId,
     },
+    /// The next songs of a station, for a click on its card or because few of its songs are left in Up next. `station` is the
+    /// reference of a station card the host gave the page. Apple counts the songs as handed out, so the page asks only then.
+    AppleStation {
+        station: ResourceRef,
+    },
     /// The listener clicked the heart of an Apple song: add it to their Apple Music favorites. The host takes only a song it
     /// gave the page, and only while Apple Music is connected.
     AppleFavorite {
@@ -471,6 +477,7 @@ impl fmt::Debug for Inbound {
                 .field("seed", seed)
                 .field("artist", artist)
                 .finish(),
+            Self::AppleStation { .. } => f.write_str("AppleStation"),
             Self::AppleFavorite { song } => {
                 f.debug_struct("AppleFavorite").field("song", song).finish()
             }
@@ -715,6 +722,22 @@ impl std::fmt::Debug for LyricsMatch {
     }
 }
 
+/// Why a picked folder was not added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderRefusal {
+    /// It is listed already, or lies inside a listed folder.
+    AlreadyListed,
+    /// A listed folder lies inside it.
+    ContainsListed,
+    /// It is a link, or no folder is there any more.
+    NotAFolder,
+    /// The list is full.
+    ListFull,
+    /// Its path cannot be used.
+    BadPath,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
@@ -744,6 +767,10 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// A folder the user picked was not added to the library. The page owns the wording.
+    FolderRefused {
+        reason: FolderRefusal,
+    },
     /// The answer to a `saveListenerData` document, once it is on disk or cannot be.
     ListenerSaved {
         save: u32,
@@ -978,6 +1005,9 @@ pub enum Outbound {
         /// this page.
         #[serde(skip_serializing_if = "Option::is_none")]
         singles: Option<ResourceRef>,
+        /// The same for the albums by others that the artist appears on (an `artistAppearsOn` read).
+        #[serde(rename = "appearsOn", skip_serializing_if = "Option::is_none")]
+        appears_on: Option<ResourceRef>,
     },
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
@@ -1002,6 +1032,17 @@ pub enum Outbound {
     },
     /// An `appleMix` that produced no mix: `request` is always the id of that message.
     AppleMixFailed {
+        request: u32,
+        code: AppleMixFailure,
+    },
+    /// The next songs of a station, the answer to an `appleStation`: in Apple's order, each once, at most
+    /// [`MAX_APPLE_STATION_TRACKS`]. Every track joins the allowlist.
+    AppleStation {
+        request: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+    },
+    /// An `appleStation` that gave no songs: `request` is always the id of that message.
+    AppleStationFailed {
         request: u32,
         code: AppleMixFailure,
     },
@@ -1134,7 +1175,7 @@ pub enum ResourceNamespace {
 }
 
 /// What kind of resource a reference opens. A song reference names a recording; cards are albums, playlists, shelves,
-/// genres or artists.
+/// genres, artists or stations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceKind {
@@ -1144,6 +1185,7 @@ pub enum ResourceKind {
     Shelf,
     Artist,
     Genre,
+    Station,
 }
 
 /// A typed resource reference: provider, namespace, kind and an opaque ID or host-issued handle. The handle is opaque
@@ -1185,6 +1227,8 @@ pub enum AppleBrowseView {
     ArtistAlbums,
     /// The singles and EPs of the catalog artist an `appleArtistPage` named in `singles`. Can be paged.
     ArtistSingles,
+    /// Albums by other artists that the catalog artist named in `appearsOn` appears on. Can be paged.
+    ArtistAppearsOn,
     /// One Apple Music catalog search across songs, artists, albums and playlists. Needs `query`; one page, no cursor.
     Search,
     /// The storefront's Apple Music catalog genres, one page of genre cards.
@@ -1195,7 +1239,7 @@ pub enum AppleBrowseView {
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
 /// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks`,
-/// `artistAlbums` and `artistSingles` (a catalog artist reference), optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
+/// `artistAlbums`, `artistSingles` and `artistAppearsOn` (a catalog artist reference), optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
 /// elsewhere. `query` is required for `search` and refused elsewhere. `refresh` is explicit and always present; it cannot
 /// be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1227,7 +1271,7 @@ pub const MAX_APPLE_CARD_TEXT_BYTES: usize = 512;
 /// Longest title, artist or album text in a browse song row, in bytes. Keeps a full page inside [`MAX_FRAME_BYTES`].
 pub const MAX_APPLE_ROW_TEXT_BYTES: usize = 256;
 /// Most items nested inside one recommendation shelf item.
-pub const MAX_APPLE_SHELF_ITEMS: usize = 10;
+pub const MAX_APPLE_SHELF_ITEMS: usize = 12;
 
 fn is_handle_text(text: &str) -> bool {
     !text.is_empty()
@@ -1569,7 +1613,7 @@ impl AppleBrowseRequest {
                     return Err(IpcError::Schema);
                 }
             }
-            AppleBrowseView::ArtistSingles => {
+            AppleBrowseView::ArtistSingles | AppleBrowseView::ArtistAppearsOn => {
                 if !self.detail.as_ref().is_some_and(|detail| {
                     detail.kind == ResourceKind::Artist
                         && detail.namespace == ResourceNamespace::Catalog
@@ -1637,6 +1681,9 @@ pub struct AppleBrowseEnabled {
     /// The singles and EPs of a catalog artist.
     #[serde(default)]
     pub artist_singles: bool,
+    /// Albums by others that a catalog artist appears on.
+    #[serde(default)]
+    pub artist_appears_on: bool,
     /// Catalog search across songs, artists, albums and playlists.
     #[serde(default)]
     pub search: bool,
@@ -1668,6 +1715,7 @@ impl AppleBrowseEnabled {
         album_tracks: false,
         artist_albums: false,
         artist_singles: false,
+        artist_appears_on: false,
         search: false,
         genres: false,
         charts: false,
@@ -1687,6 +1735,7 @@ impl AppleBrowseEnabled {
         album_tracks: true,
         artist_albums: true,
         artist_singles: true,
+        artist_appears_on: true,
         search: true,
         genres: true,
         charts: true,
@@ -1705,6 +1754,7 @@ impl AppleBrowseEnabled {
             AppleBrowseView::AlbumTracks => self.album_tracks,
             AppleBrowseView::ArtistAlbums => self.artist_albums,
             AppleBrowseView::ArtistSingles => self.artist_singles,
+            AppleBrowseView::ArtistAppearsOn => self.artist_appears_on,
             AppleBrowseView::Search => self.search,
             AppleBrowseView::Genres => self.genres,
             AppleBrowseView::Charts => self.charts,
@@ -1767,8 +1817,8 @@ pub struct AppleBrowseCard {
     pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
-    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Only on the album cards of `search` and
-    /// `artistSingles`.
+    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Only on the album cards of `search`,
+    /// `artistSingles` and `artistAppearsOn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
     /// Apple says that the listener may add songs to this library playlist. Left out for everything else, and for a playlist
@@ -1790,6 +1840,10 @@ pub struct AppleBrowseCard {
 pub struct AppleBrowseShelf {
     pub reference: ResourceRef,
     pub title: String,
+    /// The artist the title names ("More from ..."), as a catalog artist card with its `catalog_id`. Only when Apple's answer
+    /// named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<Box<AppleBrowseCard>>,
     #[serde(default)]
     pub items: Vec<AppleBrowseItem>,
 }
@@ -1853,6 +1907,8 @@ pub const MAX_APPLE_ARTIST_ALBUMS: usize = 24;
 pub const MAX_APPLE_ARTIST_SIMILAR: usize = 10;
 /// The most tracks one `appleMix` message carries, seed song included.
 pub const MAX_APPLE_MIX_TRACKS: usize = 25;
+/// The most tracks one `appleStation` message carries.
+pub const MAX_APPLE_STATION_TRACKS: usize = 10;
 /// The most similar artists a Banana-built Similar artists mix reads.
 pub const MAX_APPLE_MIX_SIMILAR: usize = 5;
 /// The longest Apple catalog id the page may name, in bytes.
@@ -1897,7 +1953,7 @@ pub enum SoundCloudSkipReason {
     Credit,
 }
 
-/// Why a Banana-built Similar artists mix could not be given. Wire names as in [`IpcError`], plus `empty`.
+/// Why a Banana-built Similar artists mix, or the next songs of a station, could not be given. Wire names as in [`IpcError`], plus `empty`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AppleMixFailure {
@@ -1907,9 +1963,10 @@ pub enum AppleMixFailure {
     AppleBusy,
     /// Apple has no top songs for this seed artist in this storefront.
     NotFound,
-    /// The host does not hold this seed song or its credited artist: search or open the artist again.
+    /// The host does not hold this seed song or its credited artist: search or open the artist again. For a station: the
+    /// card it came from belongs to an earlier sign-in.
     NotListed,
-    /// Apple returned no playable tracks for the mix.
+    /// Apple returned no playable tracks.
     Empty,
 }
 
@@ -2094,6 +2151,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtistPlay
                 | AppleArtistMotion
                 | AppleMix
+                | AppleStation
                 | AppleFavorite
                 | AppleLibraryWrite
                 | AppleBrowse
@@ -2295,6 +2353,12 @@ struct AppleFavoritePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AppleStationPayload {
+    station: ResourceRef,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleMixPayload {
     seed: String,
     artist: String,
@@ -2449,6 +2513,17 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let seed = banana_core::ids::CatalogId::new(seed).map_err(|_| IpcError::Bounds)?;
             let artist = banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)?;
             Inbound::AppleMix { seed, artist }
+        }
+        AppleStation => {
+            let AppleStationPayload { station } = parse(payload)?;
+            if station.provider != ResourceProvider::AppleMusic
+                || station.namespace != ResourceNamespace::Catalog
+                || station.kind != ResourceKind::Station
+                || !is_handle_text(&station.id)
+            {
+                return Err(IpcError::Schema);
+            }
+            Inbound::AppleStation { station }
         }
         AppleFavorite => {
             let AppleFavoritePayload { song } = parse(payload)?;

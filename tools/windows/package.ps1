@@ -139,7 +139,8 @@ try {
     if (!$PSBoundParameters.ContainsKey('CargoHome') -or !(Test-Path -LiteralPath $CargoHome)) { $CargoHome = New-PrivateFolder $CargoHome }
     $removeCargoHome = !$PSBoundParameters.ContainsKey('CargoHome')
     $env:CARGO_HOME = $CargoHome
-    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:CARGO_HOME=/cargo", "--remap-path-prefix=$PWD=/banana", '-Clink-arg=/PDBALTPATH:banana.pdb') -join [char]31
+    # crt-static: a clean Windows does not have Microsoft's C++ runtime files, so they become part of banana.exe.
+    $env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', "--remap-path-prefix=$env:CARGO_HOME=/cargo", "--remap-path-prefix=$PWD=/banana", '-Clink-arg=/PDBALTPATH:banana.pdb') -join [char]31
     $env:BANANA_APPLE_HELPER_FILES = $list
     Assert-CleanParents
     # Without the old file and with a fixed folder, a Cargo setting elsewhere on this PC can't make an earlier build pass for this one.
@@ -155,9 +156,12 @@ try {
     $private = @('[a-z]:[\\/]+Users[\\/]', [regex]::Escape($env:USERNAME), [regex]::Escape($PWD.Path))
     foreach ($pattern in $private) {
         foreach ($text in $plain, $plain.Replace("`0", '')) {
+            # This address is public and meant to be in there, and its name may contain the account name.
+            if ($tokenServer) { $text = $text.Replace($tokenServer, ' ') }
             if ($text -match "(?i)$pattern") { throw "banana.exe contains a path or name from this PC ($pattern)." }
         }
     }
+    if ($plain -match '(?i)(vcruntime|msvcp)140') { throw "banana.exe needs $($Matches[0]).dll, which a clean Windows does not have." }
     if (!$env:BANANA_DISCORD_CLIENT_ID) { Write-Warning 'BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' }
     if ($tokenServer -and !$plain.Contains($tokenServer)) { throw 'banana.exe does not contain the address of the backup token server.' }
     Set-Signature $exe

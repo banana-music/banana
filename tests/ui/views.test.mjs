@@ -99,8 +99,8 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
 test('settings say what Banana really does', () => {
   assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
-  assert.match(lib, /Updates your library when folder files change\. Not available on this PC\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-  assert.match(lib, /Uses embedded art before cover\.jpg; rescans on change\. Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
+  assert.match(lib, />Not available on this PC\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /Used before cover\.jpg; changing this rescans your library\. Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
   const sys = sectionHtml('system');
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
@@ -115,7 +115,6 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   onBridge({ op: 'settings', payload: { ...base, openAtStartup: false, locked: ['discord', 'autoUpdate'] } });
   assert.match(startup(), /aria-checked="false"/);
   assert.doesNotMatch(startup(), /disabled|data-locked/);
-  assert.match(sectionHtml('system'), /Launch when you sign in to Windows\./);
   env.take();
   press();
   assert.deepEqual(env.take(), [['setSetting', { key: 'openAtStartup', value: true }]]);
@@ -374,7 +373,7 @@ test('the artwork choice belongs to the host: live when the host sends it, hones
   settings({ preferEmbedded: true });
   assert.match(control(), /aria-checked="true"/);
   assert.doesNotMatch(control(), /disabled|data-locked/);
-  assert.match(sectionHtml('library'), /rescans on change\.<\/div>/);
+  assert.match(sectionHtml('library'), /changing this rescans your library\.<\/div>/);
   assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded"/);
   // A click asks the host and the page does not move until the host answers.
   settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
@@ -475,9 +474,9 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.equal(controls(html, 'bitDepth').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(controls(html, 'resampler').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(valueOf('crossfadeSec'), 6);
-  assert.ok(html.includes('Fades the end of one song into the next, for songs from your folders. ' + LATER_NOTE));
+  assert.ok(html.includes('id="dsc-crossfade">' + LATER_NOTE));
   // Gapless is real in the native engine, but AAC and untagged MP3 files keep their encoder gap: the note says so.
-  assert.ok(html.includes('No silence between tracks. ' + GAPLESS_NOTE));
+  assert.ok(html.includes('id="dsc-gapless">' + GAPLESS_NOTE));
   assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);
   assert.notEqual(GAPLESS_NOTE, ALWAYS_ON_NOTE);
   assert.match(html, /<output id="xfOut">6 s<\/output>/);
@@ -589,7 +588,7 @@ test('Now playing shows the song, its heart and the real queue', () => {
   // Nothing queued: the empty line and no Clear button.
   onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 1, track: t(1) }, availability: { state: 'confirmed' } }, lane: [], picks: [], playing: true, position_ms: 0, can_next: false } });
   renderNP();
-  assert.match(env.el('#np').innerHTML, /<div class="upempty">Nothing queued\. Songs you play next show up here\.<\/div>/);
+  assert.match(env.el('#np').innerHTML, /<div class="upempty">Nothing queued\.<\/div>/);
   assert.doesNotMatch(env.el('#np').innerHTML, /clearQ/);
 });
 
@@ -1026,4 +1025,19 @@ test('an artist on this PC shows Albums, then Singles and EPs, and only the file
  assert.deepEqual(shelves(), [['Albums', ['Album', 'One song, no tag']], ['Singles and EPs', ['New EP', 'Old single']]]);
  load([release(1, 'Album', '2001')]);
  assert.deepEqual(shelves(), [['Albums', ['Album']]], 'no empty shelf');
+});
+
+test('an artist on this PC gets Appears on for albums of others that name them, and Play leaves those out', () => {
+ const id = n => 'loc.' + String(n).repeat(32);
+ const artist = (aid, name) => ({ id: aid, name, avatar: ['#111111', '#222222', '#333333'] });
+ const album = (n, title, artistId) => ({ id: 'al.g' + n, title, artistId, genre: '', released: '2020', added: '', cover: ['orb', '#111111', '#222222', '#333333'], songIds: [id(n)] });
+ const song = (n, artistId, performer) => ({ id: id(n), title: 'Song ' + n, artistId, albumId: 'al.g' + n, performer, durationMs: 1000, identity: { local: 'l.' + String(n).repeat(32) } });
+ onBridge({ op: 'library', payload: { artists: [artist('ar.m', 'Marina'), artist('ar.o', 'Other'), artist('ar.d', 'Marina and the Diamonds')],
+  albums: [album(1, 'Own', 'ar.m'), album(2, 'Guest spot', 'ar.o'), album(3, 'Not theirs', 'ar.d')],
+  songs: [song(1, 'ar.m'), song(2, 'ar.o', 'Other feat. Marina'), song(3, 'ar.d', 'Marina and the Diamonds')], playlists: [] } });
+ const html = viewArtist('ar.m');
+ const shelf = /<h2>Appears on<\/h2><\/div>([^]*?)<\/section>/.exec(html)?.[1] || '';
+ assert.deepEqual([...shelf.matchAll(/aria-label="Open ([^"]+)"/g)].map(x => x[1]), ['Guest spot']);
+ assert.match(shelf, /Other/);
+ assert.doesNotMatch(viewArtist('ar.o'), /Appears on/);
 });

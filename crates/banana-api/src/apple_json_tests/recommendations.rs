@@ -92,6 +92,98 @@ fn recommendations_parse_mixed_groups_and_nested_contents() {
 }
 
 #[test]
+fn stations_made_of_songs_are_items_and_live_ones_are_not() {
+    let station = |id: &str, name: Value, live: bool, params: Value| {
+        json!({"id": id, "type": "stations", "attributes": {
+            "name": name, "isLive": live, "mediaKind": "audio", "playParams": params,
+            "artwork": {"url": ART, "width": 4320, "height": 1080}}})
+    };
+    let tracks =
+        json!({"id": "ra.q-Made_1", "kind": "radioStation", "format": "tracks", "hasDrm": false});
+    let stream = json!({"id": "ra.978194965", "kind": "radioStation", "format": "stream"});
+    let items = vec![
+        station(
+            "ra.q-Made_1",
+            json!("Made up station"),
+            false,
+            tracks.clone(),
+        ),
+        station("ra.978194965", json!("Live one"), true, stream.clone()),
+        station("ra.978194966", json!("Stream"), false, stream),
+        station(
+            "ra.978194967",
+            json!("Says it is live"),
+            true,
+            tracks.clone(),
+        ),
+        station("ra.978194968", json!("No params"), false, Value::Null),
+        station(
+            "978194969",
+            json!("Not a station id"),
+            false,
+            tracks.clone(),
+        ),
+        station("ra.978194970", json!(""), false, tracks),
+    ];
+    let page = parse_recommendation_contents(&browse_page(items, None), "rec.1", 10, 0, None)
+        .expect("parses");
+    assert_eq!((page.unsupported, page.malformed), (4, 2));
+    let [BrowseItem::Station(only)] = page.items.as_slice() else {
+        panic!("{:?}", page.items);
+    };
+    assert_eq!(only.id.as_str(), "ra.q-Made_1");
+    assert_eq!(only.title.as_str(), "Made up station");
+    assert!(only.artwork.is_some());
+}
+
+#[test]
+fn a_group_keeps_the_one_thing_its_title_names() {
+    let group = |ids: Value| {
+        json!({"id": "rec.g", "type": "personal-recommendation", "attributes": {
+            "title": {"stringForDisplay": "More from Made Up", "contentIds": ids}, "resourceTypes": ["albums"]}})
+    };
+    let page = parse_recommendations(
+        &json!({"data": [
+            group(json!(["1234567890"])),
+            group(json!(["1", "2"])),
+            group(json!([])),
+            group(json!([7])),
+            group(json!(["../x"])),
+            group(json!("1")),
+        ]}),
+        2,
+        0,
+        None,
+    )
+    .expect("parses");
+    let named: Vec<Option<&str>> = page
+        .groups
+        .iter()
+        .map(|group| group.title_content.as_ref().map(|id| id.as_str()))
+        .collect();
+    assert_eq!(named, [Some("1234567890"), None, None, None, None, None]);
+}
+
+#[test]
+fn artists_by_id_keep_only_artists() {
+    let artists = parse_artists(&json!({"data": [
+        {"id": "9001", "type": "artists", "attributes": {"name": "Made Up", "artwork": {"url": ART}}},
+        {"id": "9002", "type": "albums", "attributes": {"name": "An album"}},
+        {"id": "9003", "type": "artists", "attributes": {}},
+        "junk"
+    ]}))
+    .expect("parses");
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].id.as_str(), "9001");
+    assert_eq!(artists[0].name.as_str(), "Made Up");
+    assert!(artists[0].artwork.is_some());
+    assert_eq!(
+        parse_artists(&json!({"data": {}})),
+        Err(AppleJsonError::WrongShape)
+    );
+}
+
+#[test]
 fn recommendation_contents_parse_mixed_items_and_validate_the_next_route() {
     let items = vec![
         catalog_playlist_item("pl.1", "Mix"),

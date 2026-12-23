@@ -73,7 +73,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// with SmartScreen left on, because a popup can reach sites other than SoundCloud, plus no scrollbars.
 /// SoundCloud's page sets `overflow-y: scroll` on its body, so a sized window still showed a grey bar; mouse wheel and
 /// keyboard scrolling still work.
-fn browser_arguments() -> String {
+pub(crate) fn browser_arguments() -> String {
     format!(
         "--disable-features=msWebOOUI,msPdfOOUI,{} --hide-scrollbars",
         banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES
@@ -234,8 +234,9 @@ pub enum WindowOutcome {
 }
 
 /// The window a social sign-in popup is shown in, and the web view in it while a popup is open.
+/// The Spotify sign-in window hosts its provider popups with this too.
 #[derive(Default)]
-struct Popup {
+pub(crate) struct Popup {
     window: Option<Window>,
     webview: Option<WebView>,
     /// Set by the popup page's `window.close()`; the web view is dropped on the next poll, outside its own handler.
@@ -251,6 +252,53 @@ impl Popup {
             window.set_visible(false);
             window.set_title(POPUP_TITLE);
         }
+    }
+}
+
+impl Popup {
+    /// A popup host with its hidden window ready, owned by `owner`.
+    pub(crate) fn host<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self {
+            window: popup_window(target, owner),
+            ..Self::default()
+        }))
+    }
+
+    /// Whether `id` is the popup's window.
+    pub(crate) fn owns(&self, id: WindowId) -> bool {
+        self.window.as_ref().is_some_and(|window| window.id() == id)
+    }
+
+    /// An event of the popup's window. Closing it puts the popup away; a destroyed window is replaced by a new hidden
+    /// one, so the next social button still works.
+    pub(crate) fn window_event<T>(
+        &mut self,
+        target: &EventLoopWindowTarget<T>,
+        owner: &Window,
+        event: &WindowEvent<'_>,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => self.put_away(),
+            WindowEvent::Destroyed => {
+                self.webview = None;
+                self.closed = false;
+                self.window = popup_window(target, owner);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts away a popup that closed itself. Called on the event loop's beat, outside the popup's own handler.
+    pub(crate) fn tidy(&mut self) {
+        if self.closed {
+            self.put_away();
+        }
+    }
+
+    /// Drops the popup's web view and window, before the web view that shares its profile.
+    pub(crate) fn discard(&mut self) {
+        self.webview = None;
+        self.window = None;
     }
 }
 
@@ -289,11 +337,15 @@ fn popup_window<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Option<
 
 /// Hosts a popup the sign-in page asked for in the popup window, as a web view of the opener's own environment.
 /// Refused while another popup is open, or when its web view cannot be made.
-fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWindowResponse {
+pub(crate) fn open_popup(
+    host: &Rc<RefCell<Popup>>,
+    features: NewWindowFeatures,
+) -> NewWindowResponse {
     let Ok(mut popup) = host.try_borrow_mut() else {
         return NewWindowResponse::Deny;
     };
-    if popup.webview.is_some() {
+    // One that closed itself and waits for the next beat is no longer in the way: the new web view replaces it.
+    if popup.webview.is_some() && !popup.closed {
         return NewWindowResponse::Deny;
     }
     let Some(window) = popup.window.as_ref() else {
@@ -366,10 +418,7 @@ impl SignInWindow {
             .map_err(|_| SignInError::Window)?;
         app_icon::apply(&window, window.scale_factor());
         signin_window::fit_to_work_area(&window, WINDOW_SIZE);
-        let popup = Rc::new(RefCell::new(Popup {
-            window: popup_window(target, &window),
-            ..Popup::default()
-        }));
+        let popup = Popup::host(target, &window);
         let mut context = WebContext::new(Some(profile.clone()));
         let opened_at = Instant::now();
         let host = Rc::clone(&popup);
@@ -436,15 +485,7 @@ impl SignInWindow {
         let Ok(mut popup) = self.popup.try_borrow_mut() else {
             return WindowOutcome::Handled;
         };
-        match event {
-            WindowEvent::CloseRequested => popup.put_away(),
-            WindowEvent::Destroyed => {
-                popup.webview = None;
-                popup.closed = false;
-                popup.window = popup_window(target, &self.window);
-            }
-            _ => {}
-        }
+        popup.window_event(target, &self.window, event);
         WindowOutcome::Handled
     }
 
@@ -459,10 +500,8 @@ impl SignInWindow {
     /// value; a later `oauth_token` that appears or differs from it is a sign-in.
     pub fn poll(&self) -> SignInPoll {
         // A popup that closed itself since the last poll is put away here, outside its own event handler.
-        if let Ok(mut popup) = self.popup.try_borrow_mut()
-            && popup.closed
-        {
-            popup.put_away();
+        if let Ok(mut popup) = self.popup.try_borrow_mut() {
+            popup.tidy();
         }
         if self.opened_at.elapsed() < SETTLE {
             return SignInPoll::Waiting;
@@ -493,8 +532,7 @@ impl SignInWindow {
         let cleared = webview.clear_all_browsing_data();
         // The popup's web view shares the profile, so it goes first; then the page, its handlers, and the windows.
         if let Ok(mut popup) = popup.try_borrow_mut() {
-            popup.webview = None;
-            popup.window = None;
+            popup.discard();
         }
         drop(webview);
         drop(popup);
@@ -534,18 +572,15 @@ pub fn clear_leftover_at_start(app_data: &Path) -> io::Result<()> {
     signin_window::remove_leftover_profile(&profile_dir(app_data))
 }
 
-/// Saves the SoundCloud session in Windows Credential Manager under [`SESSION_TARGET`].
-pub fn save_session(token: &SessionToken) -> io::Result<()> {
-    banana_win32::write_generic_credential(
-        SESSION_TARGET,
-        SESSION_COMMENT,
-        token.expose().as_bytes(),
-    )
+/// Saves the SoundCloud session in Windows Credential Manager under `target`, which is [`SESSION_TARGET`] outside test
+/// runs.
+pub fn save_session(target: &str, token: &SessionToken) -> io::Result<()> {
+    banana_win32::write_generic_credential(target, SESSION_COMMENT, token.expose().as_bytes())
 }
 
 /// Reads the saved SoundCloud session, if one is stored.
-pub fn read_session() -> io::Result<Option<SessionToken>> {
-    let Some(bytes) = banana_win32::read_generic_credential(SESSION_TARGET)? else {
+pub fn read_session(target: &str) -> io::Result<Option<SessionToken>> {
+    let Some(bytes) = banana_win32::read_generic_credential(target)? else {
         return Ok(None);
     };
     let text = std::str::from_utf8(&bytes)
@@ -558,45 +593,48 @@ pub fn read_session() -> io::Result<Option<SessionToken>> {
 }
 
 /// Deletes the saved SoundCloud session. Returns whether one was stored.
-pub fn delete_session() -> io::Result<bool> {
-    banana_win32::delete_generic_credential(SESSION_TARGET)
+pub fn delete_session(target: &str) -> io::Result<bool> {
+    banana_win32::delete_generic_credential(target)
 }
 
 /// Disconnect and Uninstall cleanup: deletes the saved session and removes the sign-in profile folder under
 /// `app_data`. Returns whether a saved session was removed. The credential is deleted first, so a profile folder that
 /// stays behind for a moment cannot leave a usable token in Credential Manager.
-pub fn forget_session(app_data: &Path) -> io::Result<bool> {
-    let removed = delete_session()?;
+pub fn forget_session(target: &str, app_data: &Path) -> io::Result<bool> {
+    let removed = delete_session(target)?;
     clear_profile_dir(app_data)?;
     Ok(removed)
 }
 
-/// The add-on supervisor's [`SessionStore`] on Windows: Credential Manager under [`SESSION_TARGET`], and the sign-in
-/// profile under `app_data`.
+/// The add-on supervisor's [`SessionStore`] on Windows: Credential Manager under [`SESSION_TARGET`] (plus a test run's
+/// suffix), and the sign-in profile under `app_data`.
 #[derive(Debug)]
 pub struct CredentialSessions {
     app_data: PathBuf,
+    target: String,
 }
 
 impl CredentialSessions {
-    pub fn new(app_data: &Path) -> Self {
+    /// `name_suffix` is [`crate::config::test_suffix`].
+    pub fn new(app_data: &Path, name_suffix: &str) -> Self {
         Self {
             app_data: app_data.to_owned(),
+            target: format!("{SESSION_TARGET}{name_suffix}"),
         }
     }
 }
 
 impl SessionStore for CredentialSessions {
     fn save(&mut self, token: &AccountToken) -> io::Result<()> {
-        save_session(&SessionToken::new(token.expose()))
+        save_session(&self.target, &SessionToken::new(token.expose()))
     }
 
     fn read(&mut self) -> io::Result<Option<AccountToken>> {
-        Ok(read_session()?.map(|token| AccountToken::new(token.expose())))
+        Ok(read_session(&self.target)?.map(|token| AccountToken::new(token.expose())))
     }
 
     fn forget(&mut self) -> io::Result<()> {
-        forget_session(&self.app_data).map(|_| ())
+        forget_session(&self.target, &self.app_data).map(|_| ())
     }
 }
 

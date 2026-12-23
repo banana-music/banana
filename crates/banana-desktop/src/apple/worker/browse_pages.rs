@@ -83,6 +83,7 @@ impl<P: HelperPort> Worker<P> {
                 limit: BROWSE_PAGE_ROWS as u8,
                 attempt: 1,
                 search_fallback: None,
+                held: None,
                 pending: None,
                 in_flight: false,
                 not_before: now,
@@ -416,8 +417,7 @@ impl<P: HelperPort> Worker<P> {
         if let Some(existing) = self.browse.targets.get(&target)
             && let Some(record) = self.browse.detail_refs.get(existing)
             && record.generation == job.generation
-            && (matches!(target, DetailTarget::Genre(_))
-                || (record.owner == job.key && record.owner_scope == job.scope))
+            && (target.lasting() || (record.owner == job.key && record.owner_scope == job.scope))
         {
             return existing.clone();
         }
@@ -580,10 +580,12 @@ impl<P: HelperPort> Worker<P> {
                 self.browse_song_row(job, art, row_index, track, availability, artwork.as_ref())
             }
             BrowseItem::Album(album) => {
-                // The page leaves out a single it already shows as an album, by its catalog id.
+                // The page leaves out a release it already shows in another shelf, by its catalog id.
                 let single = matches!(
                     job.key,
-                    BrowseCollectionKey::Tracks(DetailTarget::ArtistSingles(_))
+                    BrowseCollectionKey::Tracks(
+                        DetailTarget::ArtistSingles(_) | DetailTarget::ArtistAppearsOn(_)
+                    )
                 );
                 let mut card = self.browse_card(
                     job,
@@ -631,6 +633,16 @@ impl<P: HelperPort> Worker<P> {
             BrowseItem::LibraryPlaylist(playlist) => {
                 self.library_playlist_card(job, art, &playlist)
             }
+            BrowseItem::Station(station) => self.browse_card(
+                job,
+                art,
+                DetailTarget::Station(station.id.as_str().to_owned()),
+                station.title.as_str(),
+                None,
+                None,
+                None,
+                station.artwork.as_ref(),
+            ),
         })
     }
 
@@ -646,7 +658,7 @@ impl<P: HelperPort> Worker<P> {
         let mut items = Vec::new();
         let mut row_index = 0usize;
         match outcome {
-            BrowseOutcome::Recommendations(page) => {
+            BrowseOutcome::Recommendations(page, artists) => {
                 for group in page.groups {
                     let target = DetailTarget::RecommendationGroup(group.id.as_str().to_owned());
                     let handle = self.browse_detail_ref(job, target.clone());
@@ -656,9 +668,29 @@ impl<P: HelperPort> Worker<P> {
                             nested.push(item);
                         }
                     }
+                    let named = group
+                        .title_content
+                        .and_then(|id| artists.iter().find(|artist| artist.id == id));
+                    let artist = named.and_then(|artist| {
+                        let card = self.browse_card(
+                            job,
+                            art,
+                            DetailTarget::CatalogArtist(artist.id.as_str().to_owned()),
+                            artist.name.as_str(),
+                            None,
+                            None,
+                            Some(artist.id.as_str()),
+                            artist.artwork.as_ref(),
+                        );
+                        match card {
+                            AppleBrowseItem::Card(card) => Some(Box::new(card)),
+                            _ => None,
+                        }
+                    });
                     items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
                         reference: target.reference(&handle),
                         title: bounded_text(group.title.as_str(), MAX_APPLE_CARD_TEXT_BYTES),
+                        artist,
                         items: nested,
                     }));
                     if items.len() >= MAX_APPLE_BROWSE_ROWS {
@@ -666,6 +698,8 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
             }
+            // Only ever the second answer of a recommendations read, which goes out with its page.
+            BrowseOutcome::Headings(_) => {}
             BrowseOutcome::Mixed(page) => {
                 for item in page.items {
                     if items.len() >= MAX_APPLE_BROWSE_ROWS {
@@ -828,6 +862,7 @@ impl<P: HelperPort> Worker<P> {
                     items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
                         reference: target.reference(&handle),
                         title: title.to_owned(),
+                        artist: None,
                         items: nested,
                     }));
                 }
@@ -887,7 +922,7 @@ pub(super) fn bounded_text(text: &str, max_bytes: usize) -> String {
 
 pub(super) fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
     match outcome {
-        BrowseOutcome::Recommendations(page) => page.next_offset,
+        BrowseOutcome::Recommendations(page, _) => page.next_offset,
         BrowseOutcome::Mixed(page) => page.next_offset,
         BrowseOutcome::LibrarySongs(page) => page.next_offset,
         BrowseOutcome::LibraryAlbums(page) => page.next_offset,
@@ -896,7 +931,7 @@ pub(super) fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
         BrowseOutcome::Tracks(page) => page.next_offset,
         BrowseOutcome::Genres(page) => page.next_offset,
         // A search is one page: no continuation.
-        BrowseOutcome::Search(_) => None,
+        BrowseOutcome::Search(_) | BrowseOutcome::Headings(_) => None,
     }
 }
 

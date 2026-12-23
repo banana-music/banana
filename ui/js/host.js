@@ -27,6 +27,7 @@ import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatu
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
 import {onAppleMix, onAppleMixFailed, onProviderRelated, onRadioConnection, radioAddonsChanged} from './radio.js';
+import {onAppleStation, onAppleStationFailed} from './appleStation.js';
 import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
 import {onAppleLibraryWrite} from './appleLibraryWrites.js';
 import {onApplePlaylistGenreKey} from './browse/responses.js';
@@ -195,6 +196,13 @@ function libraryFailed() {
  renderView({keepFocus: true});
 }
 
+const FOLDER_REFUSED = {
+ alreadyListed: 'That folder is already in your library.',
+ containsListed: 'That folder contains one you already added. Remove that one first.',
+ notAFolder: 'Couldn\'t add that folder. It may be a shortcut, or it has moved.',
+ listFull: 'Your folder list is full. Remove a folder to add another.',
+ badPath: 'Couldn\'t add that folder.'
+};
 export function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -253,6 +261,7 @@ export function onBridge(m) {
    case 'listenerSaved': listenerSaver?.answer(m.payload); break;
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
+   case 'folderRefused': { const why = m.payload && m.payload.reason; toast(Object.hasOwn(FOLDER_REFUSED, why) ? FOLDER_REFUSED[why] : FOLDER_REFUSED.badPath); break; }
    // A host without a library answers the request with an error; that is not the user's doing.
    case WIRE.out.status: onAppleStatus(m.payload); onRadioConnection(); break;
    case WIRE.out.results: onAppleResults(m.payload); break;
@@ -263,6 +272,8 @@ export function onBridge(m) {
    case WIRE.out.artistMotion: if (onArtistMotion(m.payload)) renderView({keepFocus: true}); break;
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
+   case WIRE.out.station: onAppleStation(m.payload); break;
+   case WIRE.out.stationFailed: onAppleStationFailed(m.payload); break;
    case WIRE.out.favorite: onAppleFavorite(m.payload); break;
    case WIRE.out.libraryWrite: onAppleLibraryWrite(m.payload); onAppleUnlike(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;
