@@ -347,7 +347,31 @@ test('end of track is judged when the snapshot arrives, without waiting for a pa
  env.take();
  snapshot(true, 701);
  assert.equal(sleep.sleepStatus().active, false);
- assert.ok(env.take().some(([op]) => op === 'togglePlay'));
+ assert.deepEqual(env.take().filter(([op]) => op === 'togglePlay' || op === 'sleepAt'), [['sleepAt', { at: 0 }]], 'the host is asked to pause now');
+});
+
+test('end of track stops the music whichever player the two songs use', () => {
+ const tracks = {
+  local: [{ local: localId(1) }, 'pick'],
+  apple: [{ catalog: '7011' }, 'pick'],
+  soundcloud: [{ soundCloud: 'https://soundcloud.com/a/b' }, { soundCloud: {} }],
+ };
+ const at = (id, kind, playing, positionMs) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing, playPending: !playing && kind === 'apple' && !positionMs, positionMs, shuffle: false, repeat: 'off', canNext: true, hasHistory: false,
+  current: { entry: { id, track: { identity: tracks[kind][0], title: 'Song', artist: 'Artist', durationMs: 180000 }, origin: tracks[kind][1] }, availability: { state: 'confirmed' } }, picks: [], lane: [] } });
+ for (const from of Object.keys(tracks)) for (const to of Object.keys(tracks)) {
+  reset();
+  at(700, from, true, 170000);
+  assert.equal(sleep.setSleepEndOfTrack(), true);
+  env.take();
+  // A streamed song that ended rests at its end, stopped, until the next one takes over.
+  at(700, from, from === 'local', 180000);
+  assert.equal(sleep.sleepStatus().active, true, from + ' into ' + to + ': still waiting for the next song');
+  assert.deepEqual(env.take().filter(([op]) => op === 'sleepAt'), []);
+  // The next one is not playing yet while it starts.
+  at(701, to, to === 'local', 0);
+  assert.deepEqual(env.take().filter(([op]) => op === 'togglePlay' || op === 'sleepAt'), [['sleepAt', { at: 0 }]], from + ' into ' + to);
+  assert.equal(sleep.sleepStatus().active, false);
+ }
 });
 
 test('without a host to hold it, an expired minute timer clears first and pauses only if music is playing', () => {
