@@ -7,28 +7,8 @@ use std::path::Path;
 /// Deep enough that a tag reader which follows every level runs out of a test thread's stack.
 const DEEP: usize = 5_000;
 
-fn frame(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
-    let mut out = id.to_vec();
-    out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
-    out.extend_from_slice(&[0, 0]);
-    out.extend_from_slice(data);
-    out
-}
-
-/// `depth` frames of one kind, each inside the one before it. `head` is what comes before the frames inside.
-fn nested(id: &[u8; 4], head: &[u8], depth: usize, innermost: &[u8]) -> Vec<u8> {
-    let step = 10 + head.len();
-    let mut out = Vec::new();
-    for level in 0..depth {
-        let size = head.len() + (depth - 1 - level) * step + innermost.len();
-        out.extend_from_slice(id);
-        out.extend_from_slice(&u32::try_from(size).unwrap().to_be_bytes());
-        out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(head);
-    }
-    out.extend_from_slice(innermost);
-    out
-}
+const CHAP: &[u8; 4] = b"CHAP";
+const CTOC: &[u8; 4] = b"CTOC";
 
 /// An element name, start and end time, and no byte offsets.
 const CHAPTER: &[u8] = &[
@@ -37,26 +17,138 @@ const CHAPTER: &[u8] = &[
 /// An element name, the "top level, ordered" flags, and one entry.
 const CONTENTS: &[u8] = &[b't', 0, 3, 1, b'c', 0];
 
-/// A title followed by `chapters`, as a whole tag.
-fn tag(chapters: &[u8]) -> Vec<u8> {
-    let mut body = frame(b"TIT2", b"\0Good title");
-    body.extend_from_slice(chapters);
-    let mut out = b"ID3\x03\0\0".to_vec();
-    out.extend([21, 14, 7, 0].map(|shift| ((body.len() >> shift) & 127) as u8));
-    out.extend_from_slice(&body);
+fn head(id: &[u8; 4]) -> &'static [u8] {
+    if id == CHAP { CHAPTER } else { CONTENTS }
+}
+
+/// Seven bits to a byte, as ID3v2 writes a tag's size, and in 2.4 a frame's.
+fn seven_bits(size: usize) -> [u8; 4] {
+    [21, 14, 7, 0].map(|shift| ((size >> shift) & 127) as u8)
+}
+
+/// A frame header of ID3v2.3 or 2.4. `format` is the second flag byte.
+fn header(version: u8, id: &[u8; 4], size: usize, format: u8) -> Vec<u8> {
+    let size = if version == 4 {
+        seven_bits(size)
+    } else {
+        u32::try_from(size).unwrap().to_be_bytes()
+    };
+    [id.as_slice(), &size, &[0, format]].concat()
+}
+
+fn frame(version: u8, id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    [header(version, id, data.len(), 0), data.to_vec()].concat()
+}
+
+/// `depth` frames, each inside the one before it, taking their kinds from `kinds` in turn.
+fn nested(version: u8, kinds: &[&[u8; 4]], depth: usize) -> Vec<u8> {
+    let kind = |level: usize| kinds[level % kinds.len()];
+    let mut inside: usize = (0..depth).map(|level| 10 + head(kind(level)).len()).sum();
+    let mut out = Vec::new();
+    for level in 0..depth {
+        inside -= 10 + head(kind(level)).len();
+        let size = head(kind(level)).len() + inside;
+        out.extend(header(version, kind(level), size, 0));
+        out.extend_from_slice(head(kind(level)));
+    }
     out
 }
 
-/// One ordinary chapter with a name of its own.
-pub fn one_chapter() -> Vec<u8> {
-    tag(&nested(b"CHAP", CHAPTER, 1, &frame(b"TIT2", b"\0Intro")))
+/// A whole tag around `body`. `flags` is the tag header's flag byte.
+fn tag(version: u8, flags: u8, body: &[u8]) -> Vec<u8> {
+    let size = seven_bits(body.len());
+    [&[b'I', b'D', b'3', version, 0, flags], &size[..], body].concat()
 }
 
-/// Tags whose chapter frames, or tables of contents, sit inside each other.
-pub fn nested_tags() -> [(&'static str, Vec<u8>); 2] {
-    [
-        ("chapters", tag(&nested(b"CHAP", CHAPTER, DEEP, &[]))),
-        ("contents", tag(&nested(b"CTOC", CONTENTS, DEEP, &[]))),
+fn title(version: u8) -> Vec<u8> {
+    frame(version, b"TIT2", b"\0Good title")
+}
+
+/// A 0 after every 255, which the reader takes out again.
+fn unsynchronised(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .flat_map(|&byte| std::iter::once(byte).chain((byte == 255).then_some(0)))
+        .collect()
+}
+
+/// A zlib stream that stores `bytes` as they are.
+fn zlib(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let blocks = bytes.chunks(usize::from(u16::MAX));
+    let last = blocks.len() - 1;
+    for (index, block) in blocks.enumerate() {
+        let length = u16::try_from(block.len()).unwrap();
+        out.push(u8::from(index == last));
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&(!length).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    let (a, b) = bytes.iter().fold((1_u32, 0_u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    out.extend_from_slice(&(b << 16 | a).to_be_bytes());
+    out
+}
+
+/// One ordinary chapter and one ordinary table of contents, each with a name of its own.
+pub fn ordinary() -> Vec<u8> {
+    let name = frame(3, b"TIT2", b"\0Intro");
+    let chapter = frame(3, CHAP, &[CHAPTER, &name].concat());
+    let contents = frame(3, CTOC, &[CONTENTS, &name].concat());
+    tag(3, 0, &[title(3), chapter, contents].concat())
+}
+
+/// A chapter two deep, and only then the song's title and artist. The outer chapter's own name follows the inner one.
+pub fn names_after_a_nested_chapter() -> Vec<u8> {
+    let inner = frame(3, CHAP, &[CHAPTER, &frame(3, b"TIT2", b"\0Inner")].concat());
+    let name = frame(3, b"TIT2", b"\0Intro");
+    let outer = frame(3, CHAP, &[CHAPTER, &inner, &name].concat());
+    let artist = frame(3, b"TPE1", b"\0Good artist");
+    tag(3, 0, &[outer, title(3), artist].concat())
+}
+
+/// Frames inside each other, followed by made-up lyrics.
+pub fn nested_with_lyrics() -> Vec<u8> {
+    let words = frame(3, b"USLT", b"\0eng\0paper kites over the yard");
+    tag(3, 0, &[title(3), nested(3, &[CHAP], DEEP), words].concat())
+}
+
+/// Tags whose chapter frames or tables of contents sit inside each other, written the ways ID3v2 allows.
+pub fn nested_tags() -> Vec<(&'static str, Vec<u8>)> {
+    let plain = |version, kinds: &[&[u8; 4]]| {
+        let body = [title(version), nested(version, kinds, DEEP)].concat();
+        tag(version, 0, &body)
+    };
+    // The outermost chapter's content, with all the others in it.
+    let content = |version| [CHAPTER, &nested(version, &[CHAP, CTOC], DEEP)].concat();
+    let outer = |version, format, data: Vec<u8>| {
+        let chapter = [header(version, CHAP, data.len(), format), data].concat();
+        tag(version, 0, &[title(version), chapter].concat())
+    };
+    // Compressed: the size the content has when unpacked comes first.
+    let packed = |version: u8| {
+        let content = content(version);
+        let (size, format) = if version == 4 {
+            (seven_bits(content.len()), 0x09)
+        } else {
+            (u32::try_from(content.len()).unwrap().to_be_bytes(), 0x80)
+        };
+        outer(version, format, [&size[..], &zlib(&content)].concat())
+    };
+    // In 2.3 the whole tag is unsynchronised, in 2.4 one frame.
+    let body = [title(3), nested(3, &[CHAP, CTOC], DEEP)].concat();
+    vec![
+        ("chapters", plain(3, &[CHAP])),
+        ("contents", plain(3, &[CTOC])),
+        ("mixed", plain(3, &[CHAP, CTOC])),
+        ("chapters-four", plain(4, &[CHAP])),
+        ("contents-four", plain(4, &[CTOC, CHAP])),
+        ("packed", packed(3)),
+        ("packed-four", packed(4)),
+        ("unsynced", tag(3, 0x80, &unsynchronised(&body))),
+        ("unsynced-four", outer(4, 0x02, unsynchronised(&content(4)))),
     ]
 }
 
@@ -87,7 +179,7 @@ pub fn write_songs(tones: &Path, folder: &Path, name: &str, tag: &[u8]) -> [Stri
     let riff = u32::try_from(wav.len() - 8).unwrap();
     wav[4..8].copy_from_slice(&riff.to_le_bytes());
 
-    let flac = [tag, &read("tone.flac")].concat();
+    let flac = [tag, &read("untagged.flac")].concat();
 
     [("mp3", mp3), ("wav", wav), ("flac", flac)].map(|(extension, bytes)| {
         let file = format!("{name}.{extension}");
