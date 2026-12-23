@@ -767,7 +767,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
   const a = makeRow(7, 'd101', false);
   assert.equal(openContextMenuFor(a.row, { x: 100, y: 140 }), true);
   let ids = assertMenuIcons(menu.innerHTML, 'available queue row');
-  assert.deepEqual(ids, ['play', 'remove']);
+  assert.deepEqual(ids, ['play', 'remove', 'blockSong', 'blockArtist']);
   assert.match(menu.innerHTML, /data-mi="play"[\s\S]*?Play now/);
   assert.match(menu.innerHTML, /data-mi="remove"[\s\S]*?Remove from queue/);
   assert.deepEqual(runQueuePick({ key: 7, song: 'd101' }, 'play'), true);
@@ -782,7 +782,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
   const u = makeRow(8, 'd102', true);
   assert.equal(openContextMenuFor(u.row, { x: 100, y: 140 }), true);
   ids = assertMenuIcons(menu.innerHTML, 'unavailable queue row');
-  assert.deepEqual(ids, ['skip', 'retry', 'remove']);
+  assert.deepEqual(ids, ['skip', 'retry', 'remove', 'blockSong', 'blockArtist']);
   assert.equal(menu.innerHTML.includes('data-mi="play"'), false, 'an unavailable queue row has no dead play item');
   menu._onPick('skip');
   assert.deepEqual(env.take().slice(-1), [['skipUnavailable', { entry: 8 }]]);
@@ -812,7 +812,7 @@ test('queue rows open a working menu with icons and unavailable rows keep only r
    fire('click', { target: upBtn });
    assert.equal(menu.hidden, false);
    assert.equal(expanded, 'true');
-   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove']);
+   assert.deepEqual(assertMenuIcons(menu.innerHTML, 'queue overflow'), ['play', 'remove', 'blockSong', 'blockArtist']);
    assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext' || op === 'startList' || op === 'jump' || op === 'remove'), [], 'opening the queue overflow menu does not change playback');
    fire('keydown', { target: upBtn, key: 'Escape' });
    assert.equal(menu.hidden, true);

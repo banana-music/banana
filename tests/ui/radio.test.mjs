@@ -632,7 +632,7 @@ test('local radio skips unplayable songs and a seed that cannot play', () => {
 
 const { isBlocked, blockEntry, readBlocks, addBlockEntry } = await import('../../ui/js/logic/blocks.js');
 const { blockList, untilWords, unblock } = await import('../../ui/js/dontRecommend.js');
-const { queueMenuItems, runQueuePick } = await import('../../ui/js/rowMenus.js');
+const { queueMenuItems, queueMenuTarget, runQueuePick } = await import('../../ui/js/rowMenus.js');
 const DAY = 86400000;
 const unblockAll = () => { store.blocked = []; store.settings.blockFor = '1w'; };
 
@@ -720,8 +720,11 @@ test('blocking a waiting Autoplay pick from Up next takes it out and leaves the 
  RADIO.marks.add(2);
  env.take();
  const row = S.up.find(e => e.key === 2);
- assert.ok(queueMenuItems(row).some(x => x.id === 'blockArtist'));
- assert.equal(runQueuePick(row, 'blockArtist'), true);
+ // What a right-click on the row hands to the menu, which names the song differently from the queue's own entry.
+ const el = { dataset: { key: '2', song: row.song }, closest: sel => sel === '.uprow' ? el : null, querySelector: () => el };
+ const target = queueMenuTarget(el);
+ assert.ok(queueMenuItems(target).some(x => x.id === 'blockArtist'));
+ assert.equal(runQueuePick(target, 'blockArtist'), true);
  const sent = env.take().filter(([op]) => op === 'remove' || op === 'removeMany');
  assert.deepEqual(sent, [['remove', { entry: 2 }]]);
  unblockAll();

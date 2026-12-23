@@ -121,13 +121,13 @@ export function queueMenuItems(entry) {
  else items.push({id: 'play', label: 'Play now', icon: icon('play')});
  items.push({id: 'remove', label: 'Remove from queue', icon: icon('minus')});
  // Up next is where Banana's own picks show up, so they can be refused from here too.
- const block = blockMenuItems(entry.song, icon);
+ const block = blockMenuItems(entry.songId || entry.song, icon);
  if (block.length) items.push('-', ...block);
  return items;
 }
 export function runQueuePick(entry, pick) {
  if (!entry || !keyOk(entry.key)) return false;
- if (runBlockPick(entry.song, pick)) return true;
+ if (runBlockPick(entry.songId || entry.song, pick)) return true;
  if (pick === 'play') { if (entry.unavailable) return false; A.jump(entry.key); return true; }
  if (pick === 'skip') { if (!entry.unavailable) return false; A.skipUnavailable(entry.key); return true; }
  if (pick === 'retry') { if (!entry.unavailable) return false; A.retry(entry.key); return true; }
