@@ -1,5 +1,8 @@
-//! ID3v2.3 chapter tags around the committed test tones, built while the test runs.
+//! ID3v2 chapter tags around the committed test tones, built while the test runs.
 //! The scan tests and the decoder tests of `banana-audio` both include this file.
+
+// Each of them uses its own part of this file.
+#![allow(dead_code)]
 
 use std::fs;
 use std::path::Path;
