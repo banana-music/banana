@@ -6,7 +6,7 @@ import {
   view, sentLog, browses, lastId, ALL, status, songRow, page, failed, el, tableOf, titlesOf,
   connectApple, openLiked, browse
 } from './fixture.mjs';
-const { toggleLike } = await import('../../../ui/js/actions.js');
+const { setLiked } = await import('../../../ui/js/actions.js');
 
 // ---------- Liked songs and Apple Music Favorites ----------
 
@@ -146,7 +146,7 @@ test('a favorite that is also a Banana like is listed once, and Liked songs read
  connectApple({ ...ALL, favorites: true });
  openLiked('all');
  page(lastId('favorites'), 'favorites', [songRow(61, { pos: 0, key: 'd0' }), songRow(62, { pos: 1, key: 'd1' })]);
- toggleLike(AB.cols.get('favorites').items[0].sid);
+ setLiked(AB.cols.get('favorites').items[0].sid, true);
  renderView({ keepFocus: true });
  let parts = view().split('id="like-apple"');
  assert.deepEqual(titlesOf(parts[1]), ['Song 62'], 'the liked favorite is not listed a second time');

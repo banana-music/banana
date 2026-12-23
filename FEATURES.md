@@ -102,7 +102,7 @@
 - Read Apple's own description under each of your personal mixes on Home.
 - Remove songs from your Apple Music playlists, and rename or delete them.
 - Search the catalog and play songs, albums and playlists.
-- See which songs in your Apple Music library are favorites by their filled heart.
+- See which Apple Music songs are favorites by their filled heart, once Banana has read your favorites in Liked songs or Library.
 - See your Top picks as tall cards on Apple Music Home.
 - Spot popular songs by the dot beside them on Apple Music album pages.
 - Start a similar artists mix from a song's menu.
@@ -153,6 +153,7 @@ Banana can't install this add-on because it has no published release. If you alr
 - Press F for full screen Now playing or press it again to return.
 - Reduce animations in Settings under Appearance. This is off by default.
 - Switch from Banana yellow to accent colors from the current cover.
+- Watch the Banana logo change for matching GTA VI songs.
 - Watch the Banana logo change for matching Sonic the Hedgehog tracks.
 - Watch the full screen animation respond to the music during local playback.
 - Zoom the app in Settings under Appearance.

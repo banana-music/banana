@@ -1,6 +1,5 @@
 // Host replies, cover metadata and account changes.
 
-import {drawLibraryHearts} from '../actions.js';
 import {appleConnected, appleTrackId} from '../apple.js';
 import {forgetArtistLinks} from '../appleArtist.js';
 import {dropHiRes} from '../appleHiRes.js';
@@ -10,7 +9,7 @@ import {backStack, fwdStack, route, setRoute} from '../router.js';
 import {drawMoreSongs, renderView} from '../views/index.js';
 import {AB, SIDEBAR_VIEW, clearReg, colOf, isSidebar, listPages, listRows, pruneOrigins, purgeSongs, retire, viewOn} from './collections.js';
 import {clearSavedSession, relinkSaved, savedRecords, savedRefs} from './savedPlaylists.js';
-import {announce, focusRow, pageRegion, repaintFor} from './pageUpdates.js';
+import {announce, favoritesChanged, focusRow, pageRegion, repaintFor} from './pageUpdates.js';
 import {autoFollow, clearSideRetry, countSideProgress, dropSidebar, fail, followSidebar, syncAppleSidebar} from './requests.js';
 
 const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
@@ -53,7 +52,7 @@ function holdRedraw(entry, mode, quiet, before) {
 function noteFavorites(entry) {
  const ids = entry.items.map(it => it.track?.identity.catalog).filter(Boolean);
  AB.favorites = new Set(entry.cursor === null ? ids : [...(AB.favorites || []), ...ids]);
- drawLibraryHearts();
+ favoritesChanged();
 }
 export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
@@ -230,6 +229,7 @@ export function dropBrowse(accountEnded = true) {
  AB.cols.clear(); AB.favorites = null; AB.pending.clear(); AB.announced.clear();
  AB.origins.clear(); AB.cardArt.clear(); AB.cardToken.clear();
  clearReg();
+ favoritesChanged();
  purgeSongs();
 }
 

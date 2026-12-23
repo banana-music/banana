@@ -331,7 +331,7 @@ fn each_extension_has_its_exact_type() {
     assert_eq!(MIME_WOFF2, "font/woff2");
     assert_eq!(MIME_SVG, "image/svg+xml");
     assert_eq!(MIME_PNG, "image/png");
-    for ext in ["html", "js", "css", "woff2", "png"] {
+    for ext in ["html", "js", "css", "woff2", "svg", "png"] {
         assert!(seen.contains(ext), "no .{ext} file is served");
     }
 }
@@ -668,8 +668,8 @@ fn csp_violations(name: &str, text: &str) -> Vec<String> {
                 }
             }
         }
-        // None ship yet. An SVG is a document that can carry script, handlers, foreign
-        // HTML and links of its own, so it gets the same rules before one ever does.
+        // An SVG is a document that can carry script, handlers, foreign
+        // HTML and links of its own, so it gets the same rules.
         "svg" => {
             for forbidden in [
                 "<script",
