@@ -32,6 +32,8 @@ const PAGE_PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut'
 const COLLECTION_KINDS = new Set(['album', 'ep', 'single', 'playlist']);
 const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
+// An artist's page can also hold this many releases of others (`appearsOn`).
+const MAX_APPEARS_ON = 20;
 const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
 /* Songs follow the typing at the pace of logic/pace.js. */
@@ -1243,7 +1245,7 @@ export function onProviderArtist(payload) {
  } else {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
-  entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
+  entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS + MAX_APPEARS_ON) : [];
   entry.credits = Array.isArray(payload.credits) ? payload.credits : [];
   entry.dates = datesOf(payload);
   entry.answered = payload.query_id;
@@ -1310,7 +1312,7 @@ export function onProviderBrowseArt(payload) {
  const entry = artist || [...providerCollections.values()].find(holds);
  if (!entry) return;
  const shown = onScreen(entry, !!artist);
- for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS)) {
+ for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS + MAX_APPEARS_ON)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 0) continue;
   entry.art[index] = path;

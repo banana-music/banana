@@ -2731,13 +2731,15 @@ impl Addons {
                         self.artist_pictures.insert(view.permalink.clone(), picture);
                     }
                     let tracks = listed::from_addon(&source, tracks, plays);
-                    // A release without a picture of its own shows the artist's.
+                    // A release without a picture of its own shows the artist's, unless it is someone else's.
                     let (collections, artworks): (Vec<_>, Vec<_>) = collections
                         .iter()
                         .filter_map(|item| {
                             Some((
                                 to_collection_summary_view(&source, item)?,
-                                item.artwork_url.clone().or_else(|| picture.clone()),
+                                item.artwork_url
+                                    .clone()
+                                    .or_else(|| picture.clone().filter(|_| !item.appears_on)),
                             ))
                         })
                         .unzip();
