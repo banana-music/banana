@@ -31,6 +31,46 @@ test('a pause sent during a slow seek lands after it and is not lost', async () 
   assert.deepEqual(log, ['seek:start', 'seek:end', 'play:start', 'pause:start', 'next:start']);
 });
 
+test('a pause that MusicKit ignores because the song has not started yet stops it when it does', async () => {
+  // MusicKit: play starts to load the song again after its end, and pause does nothing unless the state is "playing" (2).
+  const t = setup({
+    async play() { t.become(1); },
+    async pause() {
+      t.calls.push(['pause']);
+      if (this.playbackState === 2) t.become(3);
+    },
+  });
+  t.become = (state) => {
+    if (t.music.playbackState === state) return;
+    t.music.playbackState = state;
+    t.fire('playbackStateDidChange');
+  };
+  const send = (id, op, payload = {}) => t.ctl.handleCommand({ id, op, payload });
+  await configure(t.ctl);
+  await send(2, 'setQueue', { ids: ['a'] });
+  await send(3, 'play');
+  t.become(2);
+  t.become(5);
+  // Repeat one, and the sleep timer right behind it.
+  await Promise.all([send(4, 'seek', { s: 0 }), send(5, 'play'), send(6, 'pause')]);
+  assert.equal(t.music.playbackState, 1, 'MusicKit ignored the pause');
+  t.become(8);
+  t.become(2);
+  await flush();
+  assert.equal(t.music.playbackState, 3);
+  const pauses = t.calls.filter((c) => c[0] === 'pause').length;
+  assert.equal(pauses, 2, 'once more, not in a loop');
+  // The next play is not held back by it.
+  await send(7, 'play');
+  t.become(2);
+  await flush();
+  assert.equal(t.music.playbackState, 2);
+  // Nor is a pause that worked repeated.
+  await send(8, 'pause');
+  assert.equal(t.music.playbackState, 3);
+  assert.equal(t.calls.filter((c) => c[0] === 'pause').length, pauses + 1);
+});
+
 test('a failing player command is reported and does not wedge the ones behind it', async () => {
   const { t, log } = slowSeek({
     async seekToTime() {
