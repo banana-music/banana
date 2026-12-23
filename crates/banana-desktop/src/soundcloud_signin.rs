@@ -534,18 +534,15 @@ pub fn clear_leftover_at_start(app_data: &Path) -> io::Result<()> {
     signin_window::remove_leftover_profile(&profile_dir(app_data))
 }
 
-/// Saves the SoundCloud session in Windows Credential Manager under [`SESSION_TARGET`].
-pub fn save_session(token: &SessionToken) -> io::Result<()> {
-    banana_win32::write_generic_credential(
-        SESSION_TARGET,
-        SESSION_COMMENT,
-        token.expose().as_bytes(),
-    )
+/// Saves the SoundCloud session in Windows Credential Manager under `target`, which is [`SESSION_TARGET`] outside test
+/// runs.
+pub fn save_session(target: &str, token: &SessionToken) -> io::Result<()> {
+    banana_win32::write_generic_credential(target, SESSION_COMMENT, token.expose().as_bytes())
 }
 
 /// Reads the saved SoundCloud session, if one is stored.
-pub fn read_session() -> io::Result<Option<SessionToken>> {
-    let Some(bytes) = banana_win32::read_generic_credential(SESSION_TARGET)? else {
+pub fn read_session(target: &str) -> io::Result<Option<SessionToken>> {
+    let Some(bytes) = banana_win32::read_generic_credential(target)? else {
         return Ok(None);
     };
     let text = std::str::from_utf8(&bytes)
@@ -558,45 +555,48 @@ pub fn read_session() -> io::Result<Option<SessionToken>> {
 }
 
 /// Deletes the saved SoundCloud session. Returns whether one was stored.
-pub fn delete_session() -> io::Result<bool> {
-    banana_win32::delete_generic_credential(SESSION_TARGET)
+pub fn delete_session(target: &str) -> io::Result<bool> {
+    banana_win32::delete_generic_credential(target)
 }
 
 /// Disconnect and Uninstall cleanup: deletes the saved session and removes the sign-in profile folder under
 /// `app_data`. Returns whether a saved session was removed. The credential is deleted first, so a profile folder that
 /// stays behind for a moment cannot leave a usable token in Credential Manager.
-pub fn forget_session(app_data: &Path) -> io::Result<bool> {
-    let removed = delete_session()?;
+pub fn forget_session(target: &str, app_data: &Path) -> io::Result<bool> {
+    let removed = delete_session(target)?;
     clear_profile_dir(app_data)?;
     Ok(removed)
 }
 
-/// The add-on supervisor's [`SessionStore`] on Windows: Credential Manager under [`SESSION_TARGET`], and the sign-in
-/// profile under `app_data`.
+/// The add-on supervisor's [`SessionStore`] on Windows: Credential Manager under [`SESSION_TARGET`] (plus a test run's
+/// suffix), and the sign-in profile under `app_data`.
 #[derive(Debug)]
 pub struct CredentialSessions {
     app_data: PathBuf,
+    target: String,
 }
 
 impl CredentialSessions {
-    pub fn new(app_data: &Path) -> Self {
+    /// `name_suffix` is [`crate::config::test_suffix`].
+    pub fn new(app_data: &Path, name_suffix: &str) -> Self {
         Self {
             app_data: app_data.to_owned(),
+            target: format!("{SESSION_TARGET}{name_suffix}"),
         }
     }
 }
 
 impl SessionStore for CredentialSessions {
     fn save(&mut self, token: &AccountToken) -> io::Result<()> {
-        save_session(&SessionToken::new(token.expose()))
+        save_session(&self.target, &SessionToken::new(token.expose()))
     }
 
     fn read(&mut self) -> io::Result<Option<AccountToken>> {
-        Ok(read_session()?.map(|token| AccountToken::new(token.expose())))
+        Ok(read_session(&self.target)?.map(|token| AccountToken::new(token.expose())))
     }
 
     fn forget(&mut self) -> io::Result<()> {
-        forget_session(&self.app_data).map(|_| ())
+        forget_session(&self.target, &self.app_data).map(|_| ())
     }
 }
 
