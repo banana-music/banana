@@ -7,6 +7,7 @@
 #endif
 ; Never change this key: it is how a newer installer finds the older version.
 #define AppKey "BananaMusic." + AppName
+#define Docs "https://github.com/banana-music/banana/blob/main/"
 
 [Setup]
 AppId={#AppKey}
@@ -70,6 +71,69 @@ Filename: "{app}\banana.exe"; Description: "Open {#AppName}"; Flags: postinstall
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RuntimeKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  InstalledKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppKey}_is1';
+
+// An older Banana may not understand what a newer one saved, so it only goes over it when the listener says so. A silent
+// setup can't ask: it changes nothing and ends with exit code 1.
+function InitializeSetup: Boolean;
+var
+  Installed: String;
+  Ours, Theirs: Int64;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKCU, InstalledKey, 'DisplayVersion', Installed) then Exit;
+  if not StrToVersion(Installed, Theirs) or not StrToVersion('{#Version}', Ours) then Exit;
+  if ComparePackedVersion(Ours, Theirs) >= 0 then Exit;
+  Log('Version ' + Installed + ' is installed, and this setup has the older {#Version}.');
+  // Yes comes first, so Enter keeps the newer version.
+  Result := not WizardSilent and (TaskDialogMsgBox('You already have {#AppName} ' + Installed,
+    'This setup would replace it with {#Version}, which is older. The older version may not read everything the newer one saved.',
+    mbConfirmation, MB_YESNO, ['&Keep ' + Installed, '&Install {#Version} anyway'], 0) = IDNO);
+end;
+
+type
+  // The first fields of Windows' LITEM. It reads no further than the mask asks.
+  TLinkItem = record
+    Mask: Cardinal;
+    Link: Integer;
+    State: Cardinal;
+    StateMask: Cardinal;
+  end;
+
+function SetLinkItem(Window: HWND; Message: Cardinal; Unused: Longint; var Item: TLinkItem): Longint;
+  external 'SendMessageW@user32.dll stdcall';
+
+procedure OpenDocument(Sender: TObject; const Link: String; LinkType: TSysLinkType);
+var
+  Code: Integer;
+begin
+  ShellExec('open', Link, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+// TERMS.md says that installing Banana means agreeing to it, so the page with the Install button links it.
+procedure InitializeWizard;
+var
+  Terms: TNewLinkLabel;
+  Item: TLinkItem;
+begin
+  Terms := TNewLinkLabel.Create(WizardForm);
+  Terms.Parent := WizardForm.ReadyPage;
+  Terms.Caption := 'By installing Banana, you agree to the <a href="{#Docs}TERMS.md">Terms of Service</a>. '
+    + 'See also the <a href="{#Docs}PRIVACY.md">Privacy Policy</a>.';
+  Terms.OnLinkClick := @OpenDocument;
+  Terms.Left := WizardForm.ReadyMemo.Left;
+  Terms.Width := WizardForm.ReadyMemo.Width;
+  Terms.AdjustHeight;
+  Terms.Top := WizardForm.ReadyMemo.Top + WizardForm.ReadyMemo.Height - Terms.Height;
+  Terms.Anchors := [akLeft, akRight, akBottom];
+  WizardForm.ReadyMemo.Height := WizardForm.ReadyMemo.Height - Terms.Height - ScaleY(8);
+  if not IsDarkInstallMode then Exit;
+  // Windows' blue is too dim on the dark page, so both links take the text's colour and keep their line.
+  Item.Mask := 3; // LIF_ITEMINDEX or LIF_STATE
+  Item.State := $10; // LIS_DEFAULTCOLORS
+  Item.StateMask := $10;
+  for Item.Link := 0 to 1 do SetLinkItem(Terms.Handle, $702, 0, Item); // LM_SETITEM
+end;
 
 function RuntimeIn(Root: Integer): Boolean;
 var

@@ -115,6 +115,7 @@ pub enum OpName {
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
+    ProviderRelated,
     ProviderLibrary,
     SetAddonEnabled,
     InstallAddon,
@@ -349,6 +350,11 @@ pub enum Inbound {
         list: LibraryList,
         cursor: Option<String>,
     },
+    /// Songs similar to one track, for an add-on whose hello listed `related`. Answered by `providerRelated`.
+    ProviderRelated {
+        source: String,
+        target: String,
+    },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
         id: String,
@@ -525,6 +531,11 @@ impl fmt::Debug for Inbound {
                 .field("source", source)
                 .field("list", list)
                 .field("has_cursor", &cursor.is_some())
+                .finish(),
+            Self::ProviderRelated { source, target } => f
+                .debug_struct("ProviderRelated")
+                .field("source", source)
+                .field("target_len", &target.len())
                 .finish(),
             Self::SetAddonEnabled { id, enabled } => f
                 .debug_struct("SetAddonEnabled")
@@ -896,6 +907,15 @@ pub enum Outbound {
         failed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<BrowseProblem>,
+    },
+    /// The answer to `providerRelated`: songs similar to the one asked about, which may be none. `failed` is true when
+    /// they could not be asked for. Their pictures follow in a `providerBrowseArt` with the same `query_id`, where
+    /// `index` 1 is the first of `tracks`.
+    ProviderRelated {
+        source: String,
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
     },
     Player(banana_core::player::PlayerCommand),
     Error {
@@ -2085,6 +2105,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
+                | ProviderRelated
                 | ProviderLibrary
                 | SetAddonEnabled
                 | InstallAddon
@@ -2525,6 +2546,16 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 source,
                 list,
                 cursor,
+            }
+        }
+        ProviderRelated => {
+            let ProviderBrowsePayload { source, target } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderRelated {
+                source,
+                target: target.trim().to_owned(),
             }
         }
         SetAddonEnabled => {

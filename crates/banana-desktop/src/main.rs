@@ -402,7 +402,7 @@ mod desktop {
                     if config::is_new_window_allowed(&uri) {
                         return NewWindowResponse::Allow;
                     }
-                    // A SoundCloud credit link opens in the user's browser.
+                    // A link to a service page or to Banana's terms opens in the user's browser.
                     if let Some(link) = config::external_link(&uri) {
                         let _ = link_proxy.send_event(UserEvent::OpenLink(link.to_owned()));
                     }

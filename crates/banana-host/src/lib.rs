@@ -1022,6 +1022,14 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderRelated { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Related {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
             Inbound::ProviderArtistTracks {
                 source,
                 target,
@@ -1176,6 +1184,7 @@ impl Router {
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }
+            | Inbound::ProviderRelated { .. }
             | Inbound::ProviderLibrary { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
@@ -1264,14 +1273,7 @@ impl Router {
             return;
         }
         self.sleep_at = None;
-        if matches!(
-            self.session.snapshot(),
-            QueueSnapshot::Open {
-                current: Some(_),
-                playing: true,
-                ..
-            }
-        ) {
+        if self.session.wants_to_play() {
             outbound.extend(self.relay(Inbound::Command(Command::TogglePlay)));
         }
     }

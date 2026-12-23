@@ -185,6 +185,8 @@ function playFromHtml() {
  }).join('');
  return '<section class="sgroup" aria-labelledby="lbl-playFrom"><div class="scard playfrom"><div class="pfhead"><div class="lt" id="lbl-playFrom">Play songs from</div><div class="ld" id="dsc-playFrom">' + esc(PLAY_FROM_NOTE) + '</div></div><div role="radiogroup" class="pflist" aria-labelledby="lbl-playFrom" aria-describedby="dsc-playFrom">' + rows + '</div></div></section>';
 }
+// The host opens exactly these two pages of the repository (external_link in config.rs).
+const docLink = (file, name) => '<a class="btn ghost" href="https://github.com/banana-music/banana/blob/main/' + file + '" target="_blank" rel="noopener noreferrer">' + name + '</a>';
 function appVersionLabel() {
  const version = document.documentElement.getAttribute?.('data-app-version');
  return version ? 'Banana ' + version : 'Browser preview';
@@ -249,7 +251,7 @@ export function sectionHtml(id) {
    const demo = hs ? hs.mode === 'demo' : !(Lib.data && Lib.data.demo === false);
    const canRemove = !!hs && hasOp('removeFolder');
    const folders = hs ? hs.folders.map(path => ({path, gone: !!hs.missing?.includes(path)})) : st.folders;
-   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis.';
+   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus.';
    const addBtn = hs && hasOp('addFolder') ? '<button class="btn ghost" data-act="addFolder"' + (scanning ? ' disabled' : '') + '>Add folder</button>' : '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>';
    const rescanBtn = hs && hasOp('rescan') ? '<button class="btn ghost" data-act="rescan"' + (scanning ? ' disabled' : '') + '>Rescan now</button>' : '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>';
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.gone ? '<div class="ld">Not found. Its songs stay in your library until it is back.</div>' : f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
@@ -286,7 +288,8 @@ export function sectionHtml(id) {
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub for a newer version when Banana starts. Nothing is downloaded or installed.'),
    versionRow(),
-   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
+   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
+   row('legal', 'Terms and privacy', 'Both open on GitHub, in your browser.', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
   ]);
  }
  return '';

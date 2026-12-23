@@ -109,6 +109,7 @@ pub(super) fn write_message(
         | Outbound::ProviderArtist { .. }
         | Outbound::ProviderCollection { .. }
         | Outbound::ProviderArtistTracks { .. }
+        | Outbound::ProviderRelated { .. }
         | Outbound::ProviderLibrary { .. }
         | Outbound::Error { .. } => UI,
     };
