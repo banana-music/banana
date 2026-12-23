@@ -65,6 +65,20 @@ test('with addons empty, Settings and Search stay unchanged', () => {
  selectSource('all');
 });
 
+test('search says that a stopped add-on stopped, and offers the restart from Settings', async () => {
+ resetAddons();
+ await withBridge({setAddonEnabled: () => 1}, () => {
+  onBridge({op: 'addons', payload: {addons: [{id: 'spotify-librespot', name: 'Spotify', version: '1.0.0', source: 'spotify', capabilities: ['search'], state: 'failed', problem: 'stopped', official: true}]}});
+  selectSource('spotify');
+  const html = viewSearch('night drive');
+  assert.match(html, /The Spotify add-on stopped\./);
+  assert.match(html, /data-act="turnOnAddon" data-addon="spotify-librespot">Restart</);
+  assert.doesNotMatch(html, /can't search Spotify yet/);
+ });
+ selectSource('all');
+ resetAddons();
+});
+
 test('SoundCloud add-on search renders standard search layout, handles loading/empty/error, and plays via addSoundCloudLink', async () => {
  resetAddons();
  setRoute({name: 'search', q: 'night drive'});
