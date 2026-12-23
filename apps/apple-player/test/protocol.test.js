@@ -19,6 +19,7 @@ test('every START-HERE command parses with a valid payload', () => {
     equalizer: { bands: [6, 5, 4, 2.5, 1, 0, 0, 0, -6, -12] },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
+    songLyrics: { storefront: 'br', id: '1440857781' },
     favoriteAdd: { type: 'songs', id: '1440857781' },
     favoriteRemove: { type: 'songs', id: '1440857781' },
     playlistAdd: { id: 'p.abc123', songs: ['1440857781', '1440857782'] },
@@ -143,6 +144,16 @@ test('a new playlist order is a whole, bounded list', () => {
     { id: '..' }, { id: 'p.a/tracks' }, { entries: [] }, { entries: ['i.1'] }, { entries: 'i.1' }, { entries: ['i.1', '../x'] }, { entries: ['i.1', 7] },
     { entries: Array(501).fill('i.1') }, { videos: [3] }, { videos: [-1] }, { videos: [1, 1] }, { videos: [2, 0] }, { videos: ['1'] }, { videos: [0.5] }, { videos: null }, { mode: 'all' },
   ]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
+});
+
+test('songLyrics takes one country and one song id and nothing else', () => {
+  const line = (payload) => P.parseCommand(JSON.stringify({ v: 1, id: 3, op: 'songLyrics', payload }));
+  assert.equal(line({ storefront: 'br', id: '1' }).ok, true);
+  for (const bad of [
+    {}, { id: '1' }, { storefront: 'br' }, { storefront: 'BR', id: '1' }, { storefront: 'bra', id: '1' }, { storefront: '..', id: '1' },
+    { storefront: 'br', id: '' }, { storefront: 'br', id: '../1' }, { storefront: 'br', id: '1/x' }, { storefront: 'br', id: '1?l=pt' },
+    { storefront: 'br', id: 1 }, { storefront: 'br', id: '1'.repeat(65) }, { storefront: 'br', id: '1', path: '/v1/me' },
+  ]) assert.equal(line(bad).ok, false, JSON.stringify(bad));
 });
 
 for (const op of ['favoriteAdd', 'favoriteRemove']) test(op + ' takes one catalog id of a listed type and nothing else', () => {

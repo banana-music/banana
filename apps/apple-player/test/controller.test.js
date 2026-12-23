@@ -11,3 +11,4 @@ require('./controller/browseLimits');
 require('./controller/commandQueue');
 require('./controller/writes');
 require('./controller/early');
+require('./controller/songLyrics');

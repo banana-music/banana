@@ -402,6 +402,11 @@ pub enum Command {
     BrowseRequest {
         request: BrowseRequest,
     },
+    /// The lyrics of one catalog song. The helper builds the request and passes on only the lyrics text.
+    SongLyrics {
+        storefront: String,
+        id: String,
+    },
     /// Add one item to the listener's Apple Music favorites. The helper builds the request; nothing here names one.
     FavoriteAdd {
         kind: FavoriteKind,
@@ -609,6 +614,7 @@ impl Command {
             Self::GetState => "getState",
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
+            Self::SongLyrics { .. } => "songLyrics",
             Self::FavoriteAdd { .. } => "favoriteAdd",
             Self::FavoriteRemove { .. } => "favoriteRemove",
             Self::PlaylistAdd { .. } => "playlistAdd",
@@ -671,6 +677,9 @@ impl Command {
                     })
             }
             Self::BrowseRequest { request } => request.validate(),
+            Self::SongLyrics { storefront, id } => {
+                is_storefront_code(storefront) && is_catalog_song_id(id)
+            }
             Self::FavoriteAdd { id, .. } | Self::FavoriteRemove { id, .. } => {
                 is_catalog_song_id(id)
             }
@@ -818,6 +827,13 @@ impl Command {
             Self::BrowseRequest { request } => {
                 out.push(b'{');
                 request.encode_fields(&mut out)?;
+                out.push(b'}');
+            }
+            Self::SongLyrics { storefront, id } => {
+                out.extend_from_slice(b"{\"storefront\":");
+                serde_json::to_writer(&mut *out, storefront).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"id\":");
+                serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
             Self::FavoriteAdd { kind, id } | Self::FavoriteRemove { kind, id } => {
@@ -1607,6 +1623,37 @@ mod browse_protocol_tests {
             assert!(
                 matches!(bad.encode(1), Err(ProtocolError::InvalidCommand)),
                 "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn song_lyrics_names_one_song_in_one_country() {
+        let lyrics = |storefront: &str, id: &str| Command::SongLyrics {
+            storefront: storefront.into(),
+            id: id.into(),
+        };
+        let line = lyrics("br", "1440857781").encode(7).expect("valid");
+        assert_eq!(
+            std::str::from_utf8(line.as_bytes()).expect("utf8"),
+            "{\"v\":1,\"id\":7,\"op\":\"songLyrics\",\"payload\":{\"storefront\":\"br\",\"id\":\"1440857781\"}}\n"
+        );
+        assert!(!lyrics("br", "1").needs_cdm() && !lyrics("br", "1").is_serial());
+        for (storefront, id) in [
+            ("BR", "1"),
+            ("bra", "1"),
+            ("", "1"),
+            ("br", ""),
+            ("br", "../me"),
+            ("br", "1/x"),
+            ("br", "1?l=x"),
+        ] {
+            assert!(
+                matches!(
+                    lyrics(storefront, id).encode(1),
+                    Err(ProtocolError::InvalidCommand)
+                ),
+                "{storefront:?} {id:?}"
             );
         }
     }
