@@ -20,7 +20,7 @@ const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'fai
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'tooOld', 'didNotStart', 'stopped', 'sourceTaken',
- 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'notRemoved', 'oldDataNotRemoved'
+ 'notPublished', 'unreachable', 'rateLimited', 'refused', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'notRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library', 'related']);
@@ -64,6 +64,9 @@ const PROBLEM_TEXT = {
  stopped: 'This add-on stopped unexpectedly.',
  sourceTaken: 'Another add-on already serves this source.',
  notPublished: 'Not published yet.',
+ unreachable: 'Couldn\'t reach GitHub. Check your connection and try again.',
+ rateLimited: 'GitHub is limiting requests. Try again later.',
+ refused: 'GitHub or your network refused the request. Try again later.',
  downloadFailed: 'Download failed. Check your connection and try again.',
  badSignature: 'Download could not be verified. Nothing was installed.',
  badPackage: 'The download was incomplete or invalid. Nothing was installed.',
@@ -489,6 +492,9 @@ const RISK_FALLBACK = {
 };
 const ROW_PROBLEM = {
  notPublished: 'Not available yet.',
+ unreachable: 'Couldn\'t reach GitHub. Check your connection and try again.',
+ rateLimited: 'GitHub is limiting requests. Try again later.',
+ refused: 'GitHub or your network refused the request. Try again later.',
  downloadFailed: 'Couldn\'t download. Check your connection and try again.',
  badSignature: 'Couldn\'t verify the download. Nothing was installed.',
  badPackage: 'The download was incomplete. Nothing was installed.',

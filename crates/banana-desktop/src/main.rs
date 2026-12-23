@@ -918,7 +918,8 @@ mod desktop {
 
         // Lets the core ask GitHub about newer releases: once at launch while the switch is on, and on Check now.
         let _ = core.enable_update_check(Arc::new(
-            banana_desktop::addons::install::GitHub::with_timeout(Duration::from_secs(20)),
+            banana_desktop::addons::install::GitHub::with_timeout(Duration::from_secs(20))
+                .logging_to(diag.clone()),
         ));
 
         // Sent before the page exists, so its first document finds the file ready.

@@ -4,13 +4,13 @@
 //! signed file list, downloads exactly the files it names into a staging folder and checks the result like any other
 //! add-on. The supervisor then moves it into place on the core thread ([`swap_in`]), after stopping the old process.
 
+use crate::diag_log::DiagLog;
 use banana_addon::{
     INDEX_ASSET, IndexError, MANIFEST_FILE, MAX_INDEX_BYTES, MAX_MANIFEST_BYTES, Official,
     PackageFile, PackageIndex, Release as Record, SIGNATURE_ASSET, SIGNATURE_BYTES, SignatureCheck,
     asset_url, executable_path, folder_digest, hash_file, is_download_url, is_later_version,
-    is_signed, latest_release_url, open_index, package_digest, parse_manifest,
+    is_signed, latest_release_tag, latest_release_url, open_index, package_digest, parse_manifest,
 };
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -34,7 +34,6 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The longest a check for a newer release may take: it reads three small files and at most one more.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 3;
-const MAX_RELEASE_BYTES: u64 = 256 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 /// Staging and replaced folders. A name starting with `.` is never an add-on id, so discovery skips them.
 const STAGING_PREFIX: &str = ".install-";
@@ -64,9 +63,12 @@ pub trait Releases: Send + Sync {
     fn get(&self, url: &str, accept: &str) -> io::Result<Reply>;
 }
 
-/// GitHub over HTTPS. Banana sends only the word `Banana` about itself.
+/// GitHub over HTTPS, through the proxy of the PC when one is set. Banana sends only the word `Banana` about itself.
 #[derive(Debug)]
-pub struct GitHub(ureq::Agent);
+pub struct GitHub {
+    agent: ureq::Agent,
+    log: Option<DiagLog>,
+}
 
 impl GitHub {
     pub fn new() -> Self {
@@ -75,8 +77,8 @@ impl GitHub {
 
     /// Like [`GitHub::new`], with the longest a whole request may take.
     pub fn with_timeout(longest: Duration) -> Self {
-        Self(
-            ureq::Agent::config_builder()
+        Self {
+            agent: ureq::Agent::config_builder()
                 .https_only(true)
                 .tls_config(banana_api::windows_roots())
                 .max_redirects(0)
@@ -88,7 +90,39 @@ impl GitHub {
                 .user_agent("Banana")
                 .build()
                 .new_agent(),
-        )
+            log: None,
+        }
+    }
+
+    /// Notes each request that got no usable answer in `log`: the kind of failure or the status number, no address.
+    pub fn logging_to(mut self, log: DiagLog) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    fn note(&self, what: &str, proxied: bool) {
+        if let Some(log) = &self.log {
+            let via = if proxied { " via=proxy" } else { "" };
+            log.write(
+                SystemTime::now(),
+                &format!("github_request_failed {what}{via}"),
+            );
+        }
+    }
+}
+
+/// The fixed word for why nothing came back. ureq's own text can name a host or a proxy, so it is never logged.
+fn net_word(error: &ureq::Error) -> &'static str {
+    use ureq::Error;
+    match error {
+        Error::HostNotFound => "dns",
+        Error::Timeout(_) => "timeout",
+        Error::Tls(_) | Error::Rustls(_) => "tls",
+        // A refused certificate or a broken handshake arrives as bad data.
+        Error::Io(error) if error.kind() == io::ErrorKind::InvalidData => "tls",
+        Error::Io(_) | Error::ConnectionFailed => "connect",
+        Error::ConnectProxyFailed(_) | Error::InvalidProxyUrl => "proxy",
+        _ => "other",
     }
 }
 
@@ -100,13 +134,25 @@ impl Default for GitHub {
 
 impl Releases for GitHub {
     fn get(&self, url: &str, accept: &str) -> io::Result<Reply> {
+        // Read for each request, so a proxy that was just switched on or off counts.
+        let proxy = banana_api::system_proxy();
+        let proxied = proxy.is_some();
         let response = self
-            .0
+            .agent
             .get(url)
             .header("Accept", accept)
+            .config()
+            .proxy(proxy)
+            .build()
             .call()
-            .map_err(io::Error::other)?;
+            .map_err(|error| {
+                self.note(&format!("net={}", net_word(&error)), proxied);
+                io::Error::other(error)
+            })?;
         let status = response.status().as_u16();
+        if status >= 400 {
+            self.note(&format!("status={status}"), proxied);
+        }
         let location = response
             .headers()
             .get("location")
@@ -125,7 +171,13 @@ impl Releases for GitHub {
 pub enum Failure {
     /// The repository has no release yet. A normal state.
     NotPublished,
-    /// The network, the server or the disk.
+    /// Nothing came back from GitHub: no connection, or one that was refused on the way.
+    Unreachable,
+    /// GitHub answered that there were too many requests.
+    RateLimited,
+    /// GitHub, or something between it and the PC, answered that this request is not allowed.
+    Refused,
+    /// The download broke off, the server answered something unexpected, or the disk failed.
     Download,
     /// The file list is not signed by Banana's add-on key.
     Signature,
@@ -143,12 +195,41 @@ impl Failure {
     pub fn code(self) -> &'static str {
         match self {
             Self::NotPublished => "notPublished",
+            Self::Unreachable => "unreachable",
+            Self::RateLimited => "rateLimited",
+            Self::Refused => "refused",
             Self::Download => "downloadFailed",
             Self::Signature => "badSignature",
             Self::Package => "badPackage",
             Self::Newer => "newerSchema",
             Self::TooOld => "tooOld",
         }
+    }
+
+    /// The failure an answer other than the expected one stands for.
+    fn of_status(status: u16) -> Self {
+        match status {
+            429 => Self::RateLimited,
+            403 => Self::Refused,
+            _ => Self::Download,
+        }
+    }
+}
+
+/// The tag of the newest full release of `repo`, or None when it has none.
+pub fn latest_tag(releases: &dyn Releases, repo: &str) -> Result<Option<String>, Failure> {
+    let reply = releases
+        .get(&latest_release_url(repo), "text/html")
+        .map_err(|_| Failure::Unreachable)?;
+    match reply.status {
+        301 | 302 | 303 | 307 | 308 => reply
+            .location
+            .as_deref()
+            .and_then(|to| latest_release_tag(repo, to))
+            .map(|tag| tag.map(str::to_owned))
+            .ok_or(Failure::Download),
+        404 => Ok(None),
+        status => Err(Failure::of_status(status)),
     }
 }
 
@@ -175,11 +256,9 @@ pub enum Prepared {
     },
 }
 
-/// GitHub's description of a release. Only what Banana reads.
-#[derive(Deserialize)]
+/// The newest release: its tag, which is not checked until an address is built from it.
 struct Release {
     tag_name: String,
-    assets: Vec<Asset>,
 }
 
 /// The newest release and its checked file list.
@@ -192,12 +271,7 @@ impl Release {
     /// The address of one asset of the release. It is built from the fixed repository, so an answer cannot send Banana
     /// anywhere else.
     fn address(&self, listed: &Official, name: &str) -> Result<String, Failure> {
-        let expected = asset_url(listed.repo, &self.tag_name, name).ok_or(Failure::Package)?;
-        self.assets
-            .iter()
-            .any(|asset| asset.name == name && asset.browser_download_url == expected)
-            .then_some(expected)
-            .ok_or(Failure::Package)
+        asset_url(listed.repo, &self.tag_name, name).ok_or(Failure::Package)
     }
 }
 
@@ -206,12 +280,6 @@ fn hex_sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
 }
 
 /// Fetches and checks official releases.
@@ -232,6 +300,11 @@ impl Installer {
     /// Releases from GitHub, signed with Banana's add-on key.
     pub fn github() -> Self {
         Self::new(Arc::new(GitHub::new()), is_signed)
+    }
+
+    /// Like [`Installer::github`], with failed requests noted in `log`.
+    pub fn github_logging_to(log: DiagLog) -> Self {
+        Self::new(Arc::new(GitHub::new().logging_to(log)), is_signed)
     }
 
     pub fn new(releases: Arc<dyn Releases>, signed: SignatureCheck) -> Self {
@@ -293,7 +366,7 @@ impl Installer {
 
     /// The newest release of `listed` and its file list, after the signature and every check on the list.
     fn newest(&self, listed: &Official, deadline: Instant) -> Result<Newest, Failure> {
-        let release = self.latest(listed, deadline)?;
+        let release = self.latest(listed)?;
         let index_url = release.address(listed, INDEX_ASSET)?;
         let signature_url = release.address(listed, SIGNATURE_ASSET)?;
         let bytes = self.small(
@@ -368,21 +441,10 @@ impl Installer {
         }
     }
 
-    fn latest(&self, listed: &Official, deadline: Instant) -> Result<Release, Failure> {
-        let reply = self
-            .releases
-            .get(
-                &latest_release_url(listed.repo),
-                "application/vnd.github+json",
-            )
-            .map_err(|_| Failure::Download)?;
-        match reply.status {
-            200 => {}
-            404 => return Err(Failure::NotPublished),
-            _ => return Err(Failure::Download),
-        }
-        let body = self.collect(reply.body, MAX_RELEASE_BYTES, deadline, Failure::Package)?;
-        serde_json::from_slice(&body).map_err(|_| Failure::Download)
+    fn latest(&self, listed: &Official) -> Result<Release, Failure> {
+        let tag_name =
+            latest_tag(self.releases.as_ref(), listed.repo)?.ok_or(Failure::NotPublished)?;
+        Ok(Release { tag_name })
     }
 
     /// The body of a release file, after at most [`MAX_REDIRECTS`] redirects, each to a GitHub download host.
@@ -395,11 +457,13 @@ impl Installer {
             let reply = self
                 .releases
                 .get(&url, "application/octet-stream")
-                .map_err(|_| Failure::Download)?;
+                .map_err(|_| Failure::Unreachable)?;
             match reply.status {
                 200 => return Ok(reply.body),
                 301 | 302 | 303 | 307 | 308 => url = reply.location.ok_or(Failure::Download)?,
-                _ => break,
+                // The release is there and this file of it is not.
+                404 => return Err(Failure::Package),
+                status => return Err(Failure::of_status(status)),
             }
         }
         Err(Failure::Download)
