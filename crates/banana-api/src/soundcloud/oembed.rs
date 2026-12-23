@@ -30,6 +30,7 @@ impl HttpOEmbed {
             Agent::config_builder()
                 .timeout_global(Some(TIMEOUT))
                 .https_only(true)
+                .tls_config(crate::windows_roots())
                 .max_redirects(0)
                 .max_response_header_size(16 * 1024)
                 .http_status_as_error(false)

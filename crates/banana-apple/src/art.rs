@@ -316,6 +316,7 @@ fn art_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .https_only(true)
+        .tls_config(banana_api::windows_roots())
         .max_redirects(0)
         .max_response_header_size(16 * 1024)
         .http_status_as_error(false)

@@ -78,6 +78,7 @@ impl GitHub {
         Self(
             ureq::Agent::config_builder()
                 .https_only(true)
+                .tls_config(banana_api::windows_roots())
                 .max_redirects(0)
                 .http_status_as_error(false)
                 .max_response_header_size(32 * 1024)

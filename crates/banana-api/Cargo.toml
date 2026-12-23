@@ -13,7 +13,7 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
-ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["platform-verifier", "rustls"] }
 url = "2.5"
 
 [lints]
