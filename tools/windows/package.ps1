@@ -155,6 +155,8 @@ try {
     $private = @('[a-z]:[\\/]+Users[\\/]', [regex]::Escape($env:USERNAME), [regex]::Escape($PWD.Path))
     foreach ($pattern in $private) {
         foreach ($text in $plain, $plain.Replace("`0", '')) {
+            # This address is public and meant to be in there, and its name may contain the account name.
+            if ($tokenServer) { $text = $text.Replace($tokenServer, ' ') }
             if ($text -match "(?i)$pattern") { throw "banana.exe contains a path or name from this PC ($pattern)." }
         }
     }
