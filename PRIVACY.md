@@ -63,7 +63,7 @@ Banana passes the current track's title, artist, album, duration and playback st
 
 ### Online lyrics (LRCLIB)
 
-**Find lyrics online** in Settings is off by default. When it is on, Banana asks [LRCLIB](https://lrclib.net) about every song you play that has no lyrics of its own, as soon as it starts, and about the next song in Up next, also while lyrics are closed. It sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
+**Find lyrics online** in Settings is off by default. When it is on, Banana asks [LRCLIB](https://lrclib.net) about every song you play that has no lyrics of its own, as soon as it starts, and about the next song in Up next, also while lyrics are closed. It sends the song's title, artist, album and length, over HTTPS to `lrclib.net` only. If LRCLIB doesn't know the song by those names, Banana searches there once more with just the title and the first artist. The request names the app and its version, and LRCLIB sees your IP address, as any website does.
 
 Turning the switch off drops every lookup that is still waiting; a request already on its way cannot be taken back. A song skipped before its request goes out is not sent. Nothing is looked up while a restored queue is paused and lyrics are closed.
 
