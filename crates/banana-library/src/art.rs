@@ -8,6 +8,8 @@ use std::{
 };
 
 const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
+/// The pictures a folder can give its songs, in the order they are tried.
+pub(crate) const FOLDER_COVERS: [&str; 3] = ["cover.jpg", "folder.jpg", "front.png"];
 /// Room for covers on disk. Only covers no song uses are deleted to stay under it; when all are in use, a new one is
 /// not kept.
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -179,25 +181,23 @@ impl<'a> ArtStore<'a> {
     }
 
     pub(crate) fn sidecar(&mut self, dir: &Path) -> Option<String> {
-        ["cover.jpg", "folder.jpg", "front.png"]
-            .into_iter()
-            .find_map(|name| {
-                let path = dir.join(name);
-                let metadata = fs::symlink_metadata(&path).ok()?;
-                if !metadata.is_file()
-                    || metadata.len() > MAX_ART_BYTES
-                    || super::hidden(&path, &metadata)
-                {
-                    return None;
-                }
-                let mut data = Vec::with_capacity(metadata.len() as usize);
-                File::open(path)
-                    .ok()?
-                    .take(MAX_ART_BYTES + 1)
-                    .read_to_end(&mut data)
-                    .ok()?;
-                self.persist(&data)
-            })
+        FOLDER_COVERS.into_iter().find_map(|name| {
+            let path = dir.join(name);
+            let metadata = fs::symlink_metadata(&path).ok()?;
+            if !metadata.is_file()
+                || metadata.len() > MAX_ART_BYTES
+                || super::hidden(&path, &metadata)
+            {
+                return None;
+            }
+            let mut data = Vec::with_capacity(metadata.len() as usize);
+            File::open(path)
+                .ok()?
+                .take(MAX_ART_BYTES + 1)
+                .read_to_end(&mut data)
+                .ok()?;
+            self.persist(&data)
+        })
     }
 }
 

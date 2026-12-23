@@ -440,6 +440,19 @@ fn resolve_roots(listed: &[PathBuf], previous: &ScanCache, skipped: &mut Skipped
     (unique, aliases, missing)
 }
 
+/// A file a scan or the player reads: music, a folder cover or a lyrics file.
+pub fn is_library_file(path: &Path) -> bool {
+    allowed_extension(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+        || path.file_name().is_some_and(|name| {
+            art::FOLDER_COVERS
+                .iter()
+                .any(|cover| name.eq_ignore_ascii_case(cover))
+        })
+}
+
 fn allowed_extension(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "flac", "m4a", "mp4", "alac", "aac", "mp3", "wav", "aif", "aiff", "ogg", "oga", "opus",
