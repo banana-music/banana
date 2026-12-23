@@ -271,7 +271,7 @@ export function onProviderRelated(p) {
  const list = (other.length ? other : picks).slice(0, 25);
  // A SoundCloud row is known again by its link: its song id is made only when the host shows it.
  for (const t of list) expectPick(t.identity.soundCloud, related);
- A.appendRelated(list);
+ A.appendRelated(list, related);
 }
 
 function mixFailureMessage(code) {
@@ -331,7 +331,7 @@ function appendAutoplay(ids, related = false) {
  if (!list.length || !mayAdd(related) || S.repeat !== 'off' || !nothingNext() || !S.cur) return 0;
  const before = new Set(S.up.map(e => e.key));
  for (const id of list) expectPick(id, related);
- A.appendAutoplay(list);
+ A.appendAutoplay(list, related);
  if (!live) {
   markExpected(S.up, before);
   repaint();
@@ -397,8 +397,11 @@ export function onQueueSnapshot(prev = {}) {
  for (const key of [...RADIO.marks]) if (!upKeys.has(key)) { RADIO.marks.delete(key); RADIO.relatedMarks.delete(key); }
  const prevKeys = new Set(Array.isArray(prev.upKeys) ? prev.upKeys : []);
  markExpected(S.up, prevKeys);
- // The host knows which songs are Banana's, also after a restart and after the listener moves one.
- if (live) for (const e of S.up) if (e.auto) RADIO.marks.add(e.key); else RADIO.marks.delete(e.key);
+ // The host knows which songs are Banana's and why, also after a restart and after the listener moves one.
+ if (live) for (const e of S.up) {
+  if (e.auto || e.related) RADIO.marks.add(e.key); else RADIO.marks.delete(e.key);
+  if (e.related) RADIO.relatedMarks.add(e.key); else RADIO.relatedMarks.delete(e.key);
+ }
  if (newEntry) {
   const playing = pickKey(S.cur.song);
   RADIO.removed = new Set([...RADIO.autos].filter(([key, pick]) => !upKeys.has(key) && pick !== playing).map(([, pick]) => pick));

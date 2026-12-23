@@ -57,7 +57,8 @@ pub struct AppleArtist {
     pub logo: Option<ArtworkTemplate>,
     /// An optional motion header from `editorialVideo`.
     pub motion: Option<AppleArtistMotion>,
-    /// At most [`MAX_ARTIST_SONGS`], in Apple's order. Their `artist` is this artist when the response named none.
+    /// At most [`MAX_ARTIST_SONGS`], in Apple's order. A song that came without its artists has none here: it may
+    /// have more than this artist.
     pub songs: Vec<AppleSong>,
     /// At most [`MAX_ARTIST_ALBUMS`], in Apple's order.
     pub albums: Vec<AppleAlbum>,
@@ -107,15 +108,8 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
         .unwrap_or_default();
     songs.truncate(MAX_ARTIST_SONGS);
     for song in &mut songs {
-        // A top song that came without its artists is credited to this artist; one that names this artist without its
-        // name gets the page's name, so the page can link it.
-        if song.artists.is_empty() {
-            song.artists.push(SongArtist {
-                id: id.clone(),
-                name: None,
-                artwork: None,
-            });
-        }
+        // A song that names this artist without its name gets the page's name. One that came without its artists gets
+        // none: crediting this artist alone would leave a guest's name dead.
         for credit in &mut song.artists {
             if credit.id == id
                 && credit.name.is_none()

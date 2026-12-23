@@ -18,7 +18,7 @@
 - Copy a title, artist and title, or local file path from the song menu.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
-- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default.
+- Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default. A song listed there under a slightly different name is found too, but never another version of it.
 - Follow each word as it's sung when LRCLIB has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
@@ -36,6 +36,7 @@
 
 ## Up next
 - Add songs to the end of the queue or choose Play next.
+- Autoplay also follows a SoundCloud song with similar ones when your SoundCloud add-on can name them. SoundCloud often has none for a song it only previews.
 - Choose Add only new when a playlist overlaps with what's playing or queued.
 - Clear the queue or remove individual songs.
 - Drag songs into order or move them with Alt and the arrow keys.
@@ -47,7 +48,6 @@
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
 - Turn on Autoplay in Settings under Playback to add similar songs as the last song starts. It's off by default.
-- Autoplay also follows a SoundCloud song with similar ones when your SoundCloud add-on can name them. SoundCloud often has none for a song it only previews.
 
 ## Library and local files
 - Add music folders in Settings under Library.
@@ -123,6 +123,7 @@
 - Play or shuffle tracks from an artist page, album or playlist.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
+- View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
 - See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify

@@ -99,11 +99,9 @@ fn an_artist_page_song_names_the_page_artist_and_keeps_its_other_credits() {
             ("5765".to_owned(), Some("Test Artist".to_owned()))
         ]
     );
-    // A top song without credits is the page artist's, by name.
-    assert_eq!(
-        names(1),
-        [("5765".to_owned(), Some("Test Artist".to_owned()))]
-    );
+    // A top song without credits gets none: it may have a guest Apple only names when the song is asked for.
+    assert!(names(1).is_empty());
+    assert_eq!(page.songs[1].artist, None);
 }
 
 fn artist_page(top: Value, albums: Value) -> Value {
@@ -135,8 +133,8 @@ fn an_artist_page_gives_the_name_art_top_songs_and_albums() {
     assert!(
         page.songs
             .iter()
-            .all(|s| s.artist.as_ref().map(CatalogId::as_str) == Some("5765")),
-        "a song of this page belongs to this artist"
+            .all(|s| s.artists.is_empty() && s.artist.is_none()),
+        "songs that named no artists are not credited to the page's artist alone"
     );
     let albums: Vec<_> = page
         .albums
