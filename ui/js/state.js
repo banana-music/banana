@@ -226,7 +226,7 @@ export const DEFAULT_SETTINGS = {
  preferEmbedded: true, folders: [],
  theme: 'dark', themePack: '', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
- syncPlaylists: 'launch', playFrom: 'apple', blockFor: '1w'
+ syncPlaylists: 'launch', playFrom: 'apple', blockFor: '1w', blockSimilar: false
 };
 // Where a song found on several services plays from (Settings, Accounts). The same ids as the search sources.
 export const PLAY_FROM = ['apple', 'spotify', 'soundcloud', 'local'];

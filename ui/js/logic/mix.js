@@ -46,11 +46,12 @@ const shuffleInPlace = (list, rng) => {
 
 /* Returns song ids with the seed first (unless includeSeed is false), at most max tracks, each artist capped at perArtist.
    Songs is a Map or array of songs; albums is a Map/array/object keyed by id or albumOf(id); artists likewise holds {name}; likes is a Set/array;
-   blocked(song) keeps a song out; plays is the real per-song count object; recent is the newest-first recent-play list. */
+   blocked(song) keeps a song out; thinned(song) is asked in mix order and drops the ones it answers true for; plays is the real per-song count object; recent is the newest-first recent-play list. */
 export function localMix(seedId, opts = {}) {
  const songs = toMap(opts.songs);
  const seed = songs.get(seedId);
  const blocked = typeof opts.blocked === 'function' ? opts.blocked : () => false;
+ const thinned = typeof opts.thinned === 'function' ? opts.thinned : () => false;
  if (!seed || seed.sc || seed.apple || seed.identity?.addon || seed.unplayable) return [];
  const artistKey = artistKeyIn(toMap(opts.artists));
  const albumMap = typeof opts.albumOf === 'function' ? null : toMap(opts.albums);
@@ -84,7 +85,8 @@ export function localMix(seedId, opts = {}) {
   groups.get(key).list.push(s.id);
  }
  const order = [...groups.values()].sort((a, b) => b.tier - a.tier || b.band - a.band)
-  .flatMap(g => shuffleInPlace(g.list.slice(), rng));
+  .flatMap(g => shuffleInPlace(g.list.slice(), rng))
+  .filter(id => !thinned(songs.get(id)));
  const counts = new Map();
  const picked = [];
  const take = id => {
