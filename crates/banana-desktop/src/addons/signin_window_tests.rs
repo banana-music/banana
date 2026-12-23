@@ -842,6 +842,26 @@ fn a_refused_session_and_a_forgotten_one_are_not_tried_again() {
 }
 
 #[test]
+fn a_session_windows_will_not_delete_is_not_tried_again_after_the_user_forgot_it() {
+    for sign_in in [false, true] {
+        let sessions = FakeSessions::holding(GOOD);
+        let tag = format!("restore-stuck-{sign_in}");
+        let mut harness = started(&tag, ADDON, token_never_answered, &sessions);
+        settle(&mut harness);
+        pass(&mut harness, REQUEST_TIMEOUT);
+        sessions.stuck(true);
+        ask(&mut harness, sign_in);
+        assert_eq!(
+            account_state(&mut harness),
+            (AccountState::SignedOut, Some("signOutFailed"))
+        );
+        let asked = harness.spy.account_actions.lock().unwrap().len();
+        pass(&mut harness, RESTORE_PAUSES[0]);
+        assert_eq!(harness.spy.account_actions.lock().unwrap().len(), asked);
+    }
+}
+
+#[test]
 fn a_new_window_sign_in_forgets_the_prior_session_before_opening() {
     let sessions = FakeSessions::holding(GOOD);
     let mut harness = started("restore-replace", ADDON, token_never_answered, &sessions);

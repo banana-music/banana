@@ -1215,16 +1215,19 @@ impl Addons {
 
     /// The user's sign-in or sign-out. Signing out while a sign-in waits cancels it.
     fn account(&mut self, id: &str, sign_in: bool, now: Instant) -> Vec<Outbound> {
-        let Some(running) = self.slots.get(id).and_then(|s| s.running.as_ref()) else {
+        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
             return self.views();
         };
-        let Some(account) = &running.account else {
+        let asking = running.asking_account();
+        let Some(account) = &mut running.account else {
             return self.views();
         };
         let action = if sign_in {
-            if running.asking_account() || account.view.state != AccountState::SignedOut {
+            if asking || account.view.state != AccountState::SignedOut {
                 return self.views();
             }
+            // What the user chose replaces a planned try of the kept session, also when the session cannot be deleted.
+            account.retry_at = None;
             // A new sign-in replaces a former session even if the new attempt is cancelled.
             if account.window_ok
                 && self
@@ -1244,6 +1247,7 @@ impl Addons {
             {
                 return self.views();
             }
+            account.retry_at = None;
             // The shell clears an open window. Otherwise forget any saved session before asking the add-on to sign out.
             if account.window_ok && !account.wants_window() && self.forget_session().is_err() {
                 self.set_problem(id, SIGN_OUT_FAILED);
@@ -1252,10 +1256,6 @@ impl Addons {
             AccountAction::SignOut
         };
         if let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) {
-            // What the user chose replaces a planned try of the kept session.
-            if let Some(account) = &mut running.account {
-                account.retry_at = None;
-            }
             if action == AccountAction::SignOut
                 && let Some(account) = running.account.as_mut().filter(|a| a.wait.is_some())
             {
