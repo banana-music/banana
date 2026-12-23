@@ -282,7 +282,8 @@ export const A = {
   if (!live) return Sim.now(id);
   cancelQueueJobs();
   const link = scTrackLink(song(id));
-  if (link) return playLink(link);
+  // Playing a link drops any waiting wish, so the wish for related songs follows it.
+  if (link) { const sent = playLink(link); if (ctx && ctx.solo) wantRelated(id); return sent; }
   const m = metaOf(id);
   if (m) { send('playNow', {track: m, origin: 'pick'}); if (ctx && ctx.solo) wantRelated(id); }
  },
@@ -322,6 +323,8 @@ export const A = {
   if (!live) return A.addToQueue(ids);
   for (const track of ids.map(metaOf).filter(Boolean)) send('appendAutoplay', related ? {track, related: true} : {track});
  },
+ // The same for songs an add-on named (radio.js), which the host takes only from its own copy of that answer.
+ appendRelated(tracks, related = false) { for (const track of tracks) send('appendAutoplay', related ? {track, related: true} : {track}); },
  toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
  // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
