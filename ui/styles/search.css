@@ -72,6 +72,8 @@
 .findLyric{display:block;margin-top:2px;color:var(--faint);font-size:12px;font-style:italic;line-height:16px}
 .findRow.lyric{height:72px}
 .findTop .findLyric{font-size:14px;line-height:20px;margin-top:4px}
+.findTop:has(>.findMeta) .findLyric{margin:0 0 8px}
+.findTop:has(>.findMeta) strong:has(+.findLyric){margin-top:12px}
 .findMatch{margin-top:4px;color:var(--faint);font-size:12px;font-weight:600}
 .findMatch.own{color:var(--accent-text)}
 @media(prefers-reduced-motion:no-preference){
