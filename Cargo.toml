@@ -67,7 +67,8 @@ dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 
-# Nested chapter tags are skipped: Symphonia's own fix, and the same change made to Lofty. Neither is in a release yet.
+# Nested chapter tags are skipped: Symphonia's own fix, and the same change made to Lofty. Symphonia also gets a limit
+# on chains of tables of contents. None of this is in a release yet.
 # See vendor/README.md.
 [patch.crates-io]
 lofty = { path = "vendor/lofty" }

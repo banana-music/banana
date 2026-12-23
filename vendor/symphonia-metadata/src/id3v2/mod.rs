@@ -391,6 +391,9 @@ pub(crate) fn read_id3v2<B: ReadBytes>(
     Ok(())
 }
 
+/// How many levels of tables of contents are followed.
+const MAX_TOC_DEPTH: u8 = 16;
+
 /// The chapter group builder utility validates and builds a `ChapterGroup` from a set of ID3v2
 /// chapter and table of contents frames.
 ///
@@ -464,9 +467,16 @@ impl ChapterGroupBuilder {
         /// Depth-first traversal of TOC elements to build the chapter hierarchy.
         fn dfs(
             id: &str,
+            depth: u8,
             tocs: &mut HashMap<String, Id3v2TableOfContents>,
             chaps: &mut HashMap<String, Id3v2Chapter>,
         ) -> Option<ChapterGroup> {
+            // Tables of contents can name each other in a chain as long as the tag. Following it
+            // without a limit, and dropping the result, would recurse once per link.
+            if depth == MAX_TOC_DEPTH {
+                return None;
+            }
+
             // Attempt to remove the TOC with the provided TOC ID. If it was removed, create a
             // chapter group from it.
             tocs.remove(id).map(|toc| {
@@ -481,7 +491,7 @@ impl ChapterGroupBuilder {
                         // Item is a chapter.
                         parent.items.push(ChapterGroupItem::Chapter(chap.chapter));
                     }
-                    else if let Some(child) = dfs(&child_id, tocs, chaps) {
+                    else if let Some(child) = dfs(&child_id, depth + 1, tocs, chaps) {
                         // Item is a TOC.
                         parent.items.push(ChapterGroupItem::Group(child));
                     }
@@ -501,7 +511,7 @@ impl ChapterGroupBuilder {
         }
 
         // Build a chapter group starting at top-level table of contents (TOC), if one exists.
-        let top = self.root_toc_id.and_then(|toc_id| dfs(&toc_id, &mut self.tocs, &mut self.chaps));
+        let top = self.root_toc_id.and_then(|toc_id| dfs(&toc_id, 0, &mut self.tocs, &mut self.chaps));
 
         // After building the chapter group from the top-level TOC, any remaining TOC elements are
         // unreferenced. The behaviour in this case is not specified by the standard. Therefore,

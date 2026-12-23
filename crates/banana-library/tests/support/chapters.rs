@@ -118,6 +118,23 @@ pub fn nested_with_lyrics() -> Vec<u8> {
     tag(3, 0, &[title(3), nested(3, &[CHAP], DEEP), words].concat())
 }
 
+/// Tables of contents side by side, none inside another, each naming the next one.
+pub fn chained_contents(links: usize) -> Vec<u8> {
+    let mut body = title(3);
+    for link in 0..links {
+        // The first one is the top level.
+        let flags = if link == 0 { 3 } else { 1 };
+        let data = [
+            format!("{link:x}\0").as_bytes(),
+            &[flags, 1],
+            format!("{:x}\0", link + 1).as_bytes(),
+        ]
+        .concat();
+        body.extend(frame(3, CTOC, &data));
+    }
+    tag(3, 0, &body)
+}
+
 /// Tags whose chapter frames or tables of contents sit inside each other, written the ways ID3v2 allows.
 pub fn nested_tags() -> Vec<(&'static str, Vec<u8>)> {
     let plain = |version, kinds: &[&[u8; 4]]| {
@@ -145,6 +162,7 @@ pub fn nested_tags() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("chapters", plain(3, &[CHAP])),
         ("contents", plain(3, &[CTOC])),
+        ("chained", chained_contents(DEEP)),
         ("mixed", plain(3, &[CHAP, CTOC])),
         ("chapters-four", plain(4, &[CHAP])),
         ("contents-four", plain(4, &[CTOC, CHAP])),
