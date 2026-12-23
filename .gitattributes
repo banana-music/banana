@@ -8,3 +8,4 @@ crates/banana-addon/src/fixtures/** -text whitespace=cr-at-eol
 *.woff2 binary
 *.ico binary
 *.png binary
+vendor/** -text

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
+mod chapters;
 mod opus;
 
 const RATE: u32 = 48_000;

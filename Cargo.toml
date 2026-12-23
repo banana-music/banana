@@ -16,6 +16,8 @@ members = [
     "crates/banana-apple",
     "crates/banana-addon",
 ]
+# A changed copy of a published crate (see vendor/README.md). Workspace lints, tests and formatting leave it alone.
+exclude = ["vendor/symphonia-metadata"]
 
 [workspace.package]
 version = "0.1.0"
@@ -64,6 +66,10 @@ missing_debug_implementations = "warn"
 dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
+
+# Symphonia's fix for nested chapter tags, which no release has yet. See vendor/README.md.
+[patch.crates-io]
+symphonia-metadata = { path = "vendor/symphonia-metadata" }
 
 [profile.release]
 debug = false
