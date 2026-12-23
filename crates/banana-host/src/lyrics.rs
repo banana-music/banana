@@ -49,6 +49,8 @@ enum Stage {
     /// lookup waits for it. The page is told nothing until then.
     NoLength,
     Ready(Option<Lyrics>),
+    /// Nothing was found, and the shell is reading the local song once more. The page is told what is known meanwhile.
+    Rereading,
     /// LRCLIB could not be asked. Tried again when the page asks, or when the next song becomes the current one.
     Failed,
 }
@@ -95,8 +97,10 @@ impl Router {
         }
         self.keep_around(&around);
         self.lookups.asked = Some(entry);
-        if matches!(self.lookups.stage(entry), None | Some(Stage::Failed))
-            || self.had_nothing(entry, &around.current.1)
+        if self.had_nothing(entry, &around.current.1) {
+            self.start(entry, &around.current.1);
+            self.lookups.set(entry, Stage::Rereading);
+        } else if matches!(self.lookups.stage(entry), None | Some(Stage::Failed))
             || self.length_arrived(entry, &around.current.1)
         {
             self.start(entry, &around.current.1);
@@ -148,7 +152,8 @@ impl Router {
             return Vec::new();
         };
         self.keep_around(&around);
-        if !matches!(self.lookups.stage(entry), Some(Stage::Reading)) {
+        let again = matches!(self.lookups.stage(entry), Some(Stage::Rereading));
+        if !again && !matches!(self.lookups.stage(entry), Some(Stage::Reading)) {
             return Vec::new();
         }
         let track = if around.current.0 == entry {
@@ -157,7 +162,10 @@ impl Router {
             around.next.as_ref().map(|(_, track)| track)
         };
         match (lyrics, names, track) {
-            (None, Some(names), Some(track)) => self.look_up(entry, names, track.duration_ms),
+            // A song read again was looked up the first time, so only its own lyrics can be new.
+            (None, Some(names), Some(track)) if !again => {
+                self.look_up(entry, names, track.duration_ms);
+            }
             (lyrics, _, _) => self.lookups.set(entry, Stage::Ready(lyrics)),
         }
         self.answer_and_go_on(entry)
@@ -337,7 +345,7 @@ impl Router {
                 )
         });
         self.lookups.songs.retain(|(_, stage)| match stage {
-            Stage::Reading => true,
+            Stage::Reading | Stage::Rereading => true,
             Stage::Ready(Some(lyrics)) => {
                 matches!(lyrics.source, LyricsSource::File | LyricsSource::Tags)
             }
@@ -378,7 +386,7 @@ impl Router {
     }
 
     /// A local song found to have no lyrics. Its `.lrc` file may have been added since, so it is read again when the
-    /// page asks. The online worker keeps LRCLIB's answer, so nothing is sent twice.
+    /// page asks. It is not looked up online again.
     fn had_nothing(&self, entry: EntryId, track: &TrackMeta) -> bool {
         matches!(self.lookups.stage(entry), Some(Stage::Ready(None)))
             && matches!(track.identity, TrackIdentity::Local(_))
@@ -465,6 +473,8 @@ impl Router {
                 return vec![answer(entry, None, Some(LyricsOnline::Searching))];
             }
             Some(Stage::Ready(lyrics)) => answer(entry, lyrics.clone(), None),
+            // The page stays on the list of entries waited for, in case the file has lyrics now.
+            Some(Stage::Rereading) => return vec![answer(entry, None, None)],
             Some(Stage::Failed) => answer(entry, None, Some(LyricsOnline::Unreachable)),
         };
         self.lookups.asked = None;

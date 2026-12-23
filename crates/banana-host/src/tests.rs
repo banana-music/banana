@@ -195,8 +195,8 @@ mod wave5_local {
         // Nothing reads it again on its own.
         router.tick(0);
         assert!(router.take_lyrics_request().is_none());
-        // Its .lrc file has arrived, and the listener opens Lyrics again.
-        assert!(ask(&mut router).is_empty());
+        // Its .lrc file has arrived, and the listener opens Lyrics again: what is known is said while the file is read.
+        assert_eq!(said(&ask(&mut router)), Some(None));
         router.take_lyrics_request().expect("a second read");
         let found = Lyrics {
             source: LyricsSource::File,
