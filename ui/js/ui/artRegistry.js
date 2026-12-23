@@ -43,6 +43,8 @@ export const ART = {
    A source that wants a cover only after its token is named is told when a page names covers (`pageHooks`, with the tokens). */
 export const demandSources = new Set();
 export const pageHooks = new Set();
+/* Told whenever what is on screen may have changed: a draw, a scroll, more rows or another song. */
+export const demandHooks = new Set();
 
 function forget() { ART.entries.clear(); prune(); }
 function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); goneArt.clear(); }
@@ -394,6 +396,7 @@ export function syncDemand(now = Date.now()) {
  if (later) ART.timer = wait(RELEASE_MS);
 }
 export function scheduleDemand() {
+ for (const hook of demandHooks) hook();
  if (ART.gen === null || (!ART.asked.size && !ART.spots.size && S.up.length <= UP_NEXT_CAP)) return;
  clearTimeout(ART.timer);
  ART.timer = wait(SYNC_MS);

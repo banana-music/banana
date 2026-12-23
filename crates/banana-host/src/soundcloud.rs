@@ -19,6 +19,10 @@ use banana_core::{
 };
 use banana_ipc::{IpcError, Outbound};
 
+/// Liked songs whose covers can wait at once, and how many are read together.
+const MAX_ROW_COVERS: usize = 32;
+const ROW_COVERS_AT_ONCE: usize = 3;
+
 #[derive(Debug)]
 pub struct LinkRequest {
     epoch: u64,
@@ -135,6 +139,10 @@ pub(super) struct SoundCloud {
     listing: Option<playlist::Waiting>,
     last_list: u32,
     in_flight: bool,
+    /// Liked songs whose covers the page waits for: the link as the page wrote it, and as it is looked up.
+    row_covers: std::collections::VecDeque<(String, Permalink)>,
+    /// How many of them are being read now.
+    row_reading: usize,
     /// The song the bigger cover was last considered for.
     cover_of: Option<EntryId>,
     epoch: u64,
@@ -145,6 +153,45 @@ pub(super) struct SoundCloud {
 impl Router {
     pub fn enable_soundcloud(&mut self) {
         self.soundcloud.enabled = true;
+    }
+
+    /// The page shows a liked song without a cover. A link that cannot be looked up is answered at once, with none.
+    pub(super) fn want_soundcloud_row_cover(&mut self, link: String) -> Vec<Outbound> {
+        match Permalink::parse(&link) {
+            Ok(permalink)
+                if self.soundcloud.enabled && self.soundcloud.row_covers.len() < MAX_ROW_COVERS =>
+            {
+                self.soundcloud.row_covers.push_back((link, permalink));
+                Vec::new()
+            }
+            _ => vec![Outbound::SoundCloudCover {
+                link,
+                art_url: None,
+            }],
+        }
+    }
+
+    /// The next of those lookups for the shell, a few at a time. Each is answered with
+    /// [`Self::finish_soundcloud_row_cover`].
+    pub fn take_soundcloud_row_cover(&mut self) -> Option<(String, Permalink)> {
+        if self.soundcloud.row_reading >= ROW_COVERS_AT_ONCE {
+            return None;
+        }
+        let wanted = self.soundcloud.row_covers.pop_front()?;
+        self.soundcloud.row_reading += 1;
+        Some(wanted)
+    }
+
+    pub fn finish_soundcloud_row_cover(
+        &mut self,
+        link: String,
+        path: Option<String>,
+    ) -> Vec<Outbound> {
+        self.soundcloud.row_reading = self.soundcloud.row_reading.saturating_sub(1);
+        vec![Outbound::SoundCloudCover {
+            link,
+            art_url: path.filter(|path| is_local_art(path)),
+        }]
     }
 
     pub fn take_soundcloud_link(&mut self) -> Option<LinkRequest> {
@@ -442,6 +489,39 @@ mod tests {
                 .is_empty()
         );
         router.take_soundcloud_link().unwrap()
+    }
+
+    /// Covers of liked songs: a few lookups run at once, the rest wait, and only a local art path reaches the page.
+    #[test]
+    fn liked_song_covers_are_read_a_few_at_a_time() {
+        // The one answer a message list holds, as (link, art path).
+        let answered = |out: Vec<Outbound>| match out.as_slice() {
+            [Outbound::SoundCloudCover { link, art_url }] => Some((link.clone(), art_url.clone())),
+            _ => None,
+        };
+        let none = |link: &str| Some((link.to_owned(), None));
+        let ask = |router: &mut Router, link: &str| {
+            router.relay(Inbound::SoundCloudCover { link: link.into() })
+        };
+        let link = |n: usize| format!("https://soundcloud.com/uploader/song-{n}");
+        let mut router = Router::new(HostMode::Demo);
+        assert_eq!(answered(ask(&mut router, &link(0))), none(&link(0)));
+        router.enable_soundcloud();
+        let bad = "https://example.com/uploader/song";
+        assert_eq!(answered(ask(&mut router, bad)), none(bad));
+        for n in 0..MAX_ROW_COVERS {
+            assert!(ask(&mut router, &link(n)).is_empty());
+        }
+        let over = link(MAX_ROW_COVERS);
+        assert_eq!(answered(ask(&mut router, &over)), none(&over));
+        for _ in 0..ROW_COVERS_AT_ONCE {
+            assert!(router.take_soundcloud_row_cover().is_some());
+        }
+        assert!(router.take_soundcloud_row_cover().is_none());
+        let remote = "https://i1.sndcdn.com/artworks-a.jpg";
+        let out = router.finish_soundcloud_row_cover(link(0), Some(remote.into()));
+        assert_eq!(answered(out), none(&link(0)));
+        assert!(router.take_soundcloud_row_cover().is_some());
     }
 
     fn current(router: &Router) -> Option<(banana_core::session::EntryView, bool)> {

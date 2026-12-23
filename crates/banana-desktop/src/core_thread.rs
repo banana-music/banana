@@ -190,6 +190,11 @@ pub enum CoreMsg {
         permalink: Permalink,
         path: String,
     },
+    /// The cover of a liked SoundCloud song was read, or could not be.
+    SoundCloudRowCover {
+        link: String,
+        path: Option<String>,
+    },
     /// The shell's answer to a playlist it was asked to list.
     SoundCloudListing(Listing),
     /// A listed playlist, settled song by song on its worker.
@@ -805,6 +810,22 @@ fn store_soundcloud_art(http: &HttpOEmbed, art: &MemoryArt, remote: &str) -> Opt
     Some(art.insert(remote, kind, artwork.bytes))
 }
 
+/// The cover of one liked song: oEmbed for its address, then the picture into the list covers, so a long list cannot
+/// push the covers of the queue out.
+fn read_row_cover(permalink: &Permalink, art: &MemoryArt) -> Option<String> {
+    let http = HttpOEmbed::new();
+    let remote = soundcloud::metadata(&http, permalink).ok()?.thumbnail_url?;
+    if let Some(held) = art.find_source(&remote) {
+        return Some(held);
+    }
+    let artwork = soundcloud::artwork(&http, &remote).ok()?;
+    let kind = match artwork.kind {
+        ArtworkKind::Jpeg => ArtKind::Jpeg,
+        ArtworkKind::Png => ArtKind::Png,
+    };
+    Some(art.insert_cover(&remote, kind, artwork.bytes))
+}
+
 /// Resolves one link on its own worker: oEmbed metadata, then the artwork into
 /// the in-memory store. A failed artwork download only leaves the cover blank.
 fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
@@ -1206,6 +1227,11 @@ fn run(
             }
             Ok(CoreMsg::SoundCloudCover { permalink, path }) => {
                 router.finish_soundcloud_cover(permalink, path);
+            }
+            Ok(CoreMsg::SoundCloudRowCover { link, path }) => {
+                if !deliver(&mut sink, router.finish_soundcloud_row_cover(link, path)) {
+                    break;
+                }
             }
             Ok(CoreMsg::SoundCloudListing(listing)) => {
                 let messages = match router.soundcloud_listed(listing) {
@@ -1653,6 +1679,25 @@ fn run(
                     }
                 })
                 .ok();
+        }
+        // Covers of liked songs on screen. The router hands out a few at a time.
+        if let Some((art, tx)) = &soundcloud {
+            let mut refused = Vec::new();
+            while let Some((link, permalink)) = router.take_soundcloud_row_cover() {
+                let (art, tx, asked) = (Arc::clone(art), tx.clone(), link.clone());
+                let started = thread::Builder::new()
+                    .name("banana-soundcloud-like-cover".into())
+                    .spawn(move || {
+                        let path = read_row_cover(&permalink, &art);
+                        let _ = tx.send(CoreMsg::SoundCloudRowCover { link, path });
+                    });
+                if started.is_err() {
+                    refused.extend(router.finish_soundcloud_row_cover(asked, None));
+                }
+            }
+            if !deliver(&mut sink, refused) {
+                break;
+            }
         }
         router.sync_queue_art();
         if let Some((query_id, query)) = router.take_lyrics_search() {
