@@ -630,7 +630,7 @@ test('local radio skips unplayable songs and a seed that cannot play', () => {
 });
 // ---------- Don't recommend ----------
 
-const { isBlocked, blockEntry, readBlocks, addBlockEntry } = await import('../../ui/js/logic/blocks.js');
+const { SIMILAR_KEEP, isBlocked, similarToBlocked, blockEntry, readBlocks, addBlockEntry } = await import('../../ui/js/logic/blocks.js');
 const { blockList, untilWords, unblock } = await import('../../ui/js/dontRecommend.js');
 const { queueMenuItems, queueMenuTarget, runQueuePick } = await import('../../ui/js/rowMenus.js');
 const DAY = 86400000;
@@ -682,6 +682,25 @@ test('local radio and local autoplay leave blocked songs and artists out, and th
  assert.equal(rest[0], 'd101', 'what the listener starts always plays');
  assert.equal(rest.slice(1).some(id => song(id).artistId === seedArtist), false);
  unblockAll();
+});
+
+test('with fewer similar songs on, one in four by the same artist or genre is still picked', () => {
+ const songs = new Map([['seed', { id: 'seed', artistId: 'a', albumId: 'al' }]]);
+ for (let i = 0; i < 8; i++) songs.set('r' + i, { id: 'r' + i, artistId: 'r' + i, albumId: 'al', performer: 'Rock ' + i });
+ songs.set('jazz', { id: 'jazz', artistId: 'j', performer: 'Jay', genre: 'Jazz' });
+ const albums = new Map([['al', { id: 'al', genre: 'Rock' }]]);
+ const genre = s => albums.get(s.albumId)?.genre || s.genre;
+ const entry = blockEntry('song', { title: 'Gone', artistName: 'Ana' }, { genre: 'Rock' }, 'forever', 1000);
+ assert.equal(entry.genre, 'rock');
+ assert.deepEqual(readBlocks([entry]), [entry]);
+ assert.equal(similarToBlocked([entry], { title: 'B', artistName: 'Ana' }, {}, 2000), true);
+ assert.equal(similarToBlocked([entry], { title: 'B', artistName: 'Ben' }, {}, 2000), false);
+ let n = 0;
+ const thinned = s => similarToBlocked([entry], s, { genre: genre(s) }, 2000) && n++ % SIMILAR_KEEP !== 0;
+ const ids = localMix('seed', { songs, albums, thinned, includeSeed: false, rng: () => 0.5 });
+ assert.equal(ids.filter(id => id !== 'jazz').length, 2);
+ assert.ok(ids.includes('jazz'));
+ assert.match(settings.sectionHtml('playback'), /data-set="blockSimilar" aria-checked="false"/);
 });
 
 test('the Apple mix leaves a blocked artist out, and Settings lists the choice with Undo', () => {
