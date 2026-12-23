@@ -59,6 +59,18 @@ Banana only reads your music files. It does not edit them.
 
 The first time you search for three or more words, or with `lyrics:`, Banana reads the lyrics in your songs' tags and `.lrc` files so it can find a song by a line. It keeps them in memory until it closes. It does not write them to disk or to the log, and does not send them anywhere.
 
+### What you type in Search
+
+Banana looks through your own songs, including their lyrics, on your PC. Other services get your words as you type, after a short pause, depending on the source picked at the start of the search box:
+
+- **All sources:** Apple Music, and each add-on you have turned on that offers search.
+- **Apple Music or one add-on:** only that one.
+- **On this computer:** nobody. Pick it before you type if the words should stay on your PC.
+
+Words after `lyrics:` go to Apple Music but not to add-ons. The source you picked stays until you change it or restart Banana. **Find lyrics online** has no effect on search, and searching by lyrics sends nothing to LRCLIB.
+
+Recent searches holds your last eight searches in memory. You can remove one or press **Clear all**, and the list is gone when you quit Banana.
+
 ### Windows media controls
 
 Banana passes the current track's title, artist, album, duration and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them. Banana makes no internet request for this.
