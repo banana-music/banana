@@ -150,7 +150,7 @@ export function integrationsHtml() {
   optionRow('Member list', segmented('discordName', 'Name in the member list', [['song', 'Song'], ['artist', 'Artist'], ['banana', 'Banana']])) +
   optionRow('When paused', segmented('discordPaused', 'When paused', [['show', 'Show'], ['hide', 'Hide']])) +
   optionRow('Live lyrics', toggle('discordLiveLyrics', 'Show lyrics on the card')) +
-  '<p class="ighelp">Lines from timed lyrics show on your Discord profile. They can fall out of sync, because Discord limits how often the card can change.</p>' +
+  '<p class="ighelp">Lyrics can lag, because Discord limits how often the card changes.</p>' +
   '</section><section class="iggroup" aria-label="Buttons"><h3>Buttons</h3>' +
   optionRow('Open song', toggle('discordSongButton', 'Open Song button')) +
   (valueOf('discordSongButton') ? optionRow('Open song in', dropdown('discordOpenIn', 'Open Song in', [['match', 'Match'], ...apple, ['soundcloud', 'SoundCloud'], ['spotify', 'Spotify']])) : '') +

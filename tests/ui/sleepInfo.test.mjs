@@ -85,7 +85,6 @@ test('a plain local song marks missing file details Not provided instead of inve
  const id = localSong();
  assert.equal(runSongPick(id, 'info'), true);
  assert.match(dialog.innerHTML, /<h3>File<\/h3><dl class="infoRows" aria-label="File details"><div class="infoRow"><dt>Format<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
- assert.match(dialog.innerHTML, /The library scanner has not sent file format, bitrate, sample rate or path to this page yet/);
  assert.equal(songMenuItems(id).some(x => x.id === 'copyPath'), false, 'no dead Copy file path menu item when no path exists');
  fire('click', { target: button({ act: 'closeInfo' }) });
 });
@@ -110,8 +109,6 @@ test('Apple song info lists credited artists, marks missing credits Not provided
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Artists<\/dt><dd><button class="textlink" data-act="go" data-route="appleArtist" data-id="a1">Singer<\/button>, <button class="textlink" data-act="go" data-route="appleArtist" data-id="a2">Guest<\/button><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Year<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<h3>Credits<\/h3><dl class="infoRows" aria-label="Credits"><div class="infoRow"><dt>Label<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
- assert.ok(dialog.innerHTML.includes('does not send label, writer, producer or composer credits'));
- assert.ok(dialog.innerHTML.includes('doesn\'t share the storefront with Banana'));
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Link<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
  assert.doesNotMatch(dialog.innerHTML, /href="https?:\/\//, 'no invented Apple URL appears in markup');
  info.closeSongInfo();

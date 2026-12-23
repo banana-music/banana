@@ -727,7 +727,7 @@ test('local output picker uses host devices and reports the actual stream format
   assert.deepEqual(sent, [{key: 'outputDevice', value: 'speakers'}, {key: 'outputDevice', value: ''}]);
   H.settings.audioOutput.path.streamRate = 44100;
   assert.match(sectionHtml('audio'), /No resampling by Banana/);
-  assert.match(html, /For local files, Apple Music and SoundCloud; switches while playing\.</);
+  assert.doesNotMatch(html, /id="dsc-outputDevice"/, 'nothing to say while the chosen device works');
   H.settings = cleanSettings({...H.settings, audioOutput: {...H.settings.audioOutput, webFallback: ['soundcloud', 'nonsense']}});
   assert.match(sectionHtml('audio'), /SoundCloud cannot use this device and plays on the Windows default/);
   H.settings = cleanSettings({...H.settings, audioOutput: {...H.settings.audioOutput, webFallback: ['appleMusic', 'soundcloud']}});
@@ -780,9 +780,9 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   assert.equal(lockOf('bitDepth').note, SHARED_DEPTH_NOTE);
   assert.match(html, /Takes the output device for local files; other apps go silent until paused\./);
   // Resume stays concise.
-  assert.match(sectionHtml('playback'), /Reopens your local song and Up next where you left off\./);
+  assert.match(sectionHtml('playback'), /id="dsc-resume">Remembers only songs from your folders\./);
   // In shared mode nothing claims a bit depth Windows does not report, even if a host sent one.
-  assert.match(html, /Source 44\.1 kHz 16-bit, output stream 48 kHz\. Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and does not report the bit depth it sends to the device/);
+  assert.match(html, /Source 44\.1 kHz 16-bit, output stream 48 kHz\. Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and may convert it\./);
   const pathLine = /id="dsc-outputPath">([^<]*)</.exec(html)[1];
   assert.doesNotMatch(pathLine, /24-bit|float|Bit-perfect/);
 
@@ -801,7 +801,7 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   html = sectionHtml('audio');
   assert.match(control(html, 'exclusive')[0], /aria-checked="true"/);
   assert.ok(control(html, 'bitDepth').every(c => !c.includes('disabled')), 'bit depth is live in exclusive mode');
-  assert.match(html, /Source 44\.1 kHz 16-bit, output stream 44\.1 kHz 24-bit\. No resampling by Banana\. Exclusive mode: the device receives this stream directly\. Bit-perfect: Banana sends the file&#39;s own samples to the device unchanged\./);
+  assert.match(html, /Source 44\.1 kHz 16-bit, output stream 44\.1 kHz 24-bit\. No resampling by Banana\. Exclusive mode\. Bit-perfect\./);
   // Each thing that changes the samples is named.
   assert.deepEqual(notBitPerfect(exclusivePath, {volume: 80, muted: false, sound: {...flat, eqOn: true, steps: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0], normalization: 'track'}}),
    ['the volume is below 100%', 'the equalizer is on', 'volume normalization is on']);

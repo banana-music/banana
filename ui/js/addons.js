@@ -678,7 +678,7 @@ function rowHtml(addon, label, manual = false) {
 }
 
 function checkRowHtml() {
- return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div><div class="ld">Banana checks when it opens. This button is only in test builds.</div></div>'
+ return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div></div>'
   + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update</button></div></div>';
 }
 

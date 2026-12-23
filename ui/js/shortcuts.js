@@ -31,33 +31,34 @@ const labelOf = (token, mac, spoken = false) => TOKENS[token] ? TOKENS[token](ma
 
 const CATALOG = [
  {title: 'Playback', items: [
-  {id: 'play', label: 'Play or pause', keys: [['Space']], desc: 'When focus is not on a button, link or song row.'},
+  {id: 'play', label: 'Play or pause', keys: [['Space']]},
   {id: 'next', label: 'Next song', keys: [['Mod', '→']]},
   {id: 'prev', label: 'Previous song', keys: [['Mod', '←']]},
   {id: 'mute', label: 'Mute or unmute', keys: [['M']]},
   {id: 'shuffle', label: 'Turn shuffle on or off', keys: [['Mod', 'S']]},
   {id: 'repeat', label: 'Cycle repeat', keys: [['Mod', 'R']]},
-  {id: 'like', label: 'Like or unlike the current song', keys: [['L']], desc: 'Local and catalog likes are saved on this PC.'}
+  {id: 'like', label: 'Like or unlike the current song', keys: [['L']]}
  ]},
  {title: 'Search and lists', items: [
   {id: 'search', label: 'Go to search', keys: [['Mod', 'K'], ['/']]},
-  {id: 'find', label: 'Search, or find playlists from the sidebar', keys: [['Mod', 'F']], desc: 'With focus in the sidebar, opens Find a playlist instead.'},
-  {id: 'listMove', label: 'Move between list rows', keys: [['↑'], ['↓']], desc: 'On song rows and Up next rows.'},
+  {id: 'find', label: 'Search, or find playlists from the sidebar', keys: [['Mod', 'F']]},
+  {id: 'searchFilter', label: 'Filter a search by artist:, album: or year:', keys: [[':']]},
+  {id: 'listMove', label: 'Move between list rows', keys: [['↑'], ['↓']]},
   {id: 'listEnds', label: 'First or last row in a list', keys: [['Home'], ['End']]},
   {id: 'listPage', label: 'Page up or down a long list', keys: [['PgUp'], ['PgDn']]}
  ]},
  {title: 'Songs and selection', items: [
   {id: 'select', label: 'Select or deselect a song', keys: [['Mod', 'Click']]},
   {id: 'selectRange', label: 'Select a range of songs', keys: [['Shift', 'Click']]},
-  {id: 'selectAll', label: 'Select all songs in the list or Up next', keys: [['Mod', 'A']], desc: 'Ctrl+Space toggles a song. Shift+Up or Shift+Down selects a range. Tab takes you to the actions.'},
+  {id: 'selectAll', label: 'Select all songs in the list or Up next', keys: [['Mod', 'A']], desc: 'Ctrl+Space toggles a song. Shift+Up or Shift+Down selects a range.'},
   {id: 'clearSelection', label: 'Clear the selection', keys: [['Esc']]},
   {id: 'placeSongs', label: 'Choose a playlist or a position in Up next', keys: [['Mod', 'Shift', 'Enter']], desc: 'On a song, selection, album or playlist card.'},
-  {id: 'reorder', label: 'Move a song in Up next, a playlist or the sidebar', keys: [['Alt', '↑'], ['Alt', '↓']], desc: 'Dragging a row does the same with the pointer.'}
+  {id: 'reorder', label: 'Move a song in Up next, a playlist or the sidebar', keys: [['Alt', '↑'], ['Alt', '↓']]}
  ]},
  {title: 'Interface', items: [
   {id: 'panel', label: 'Show or hide the Now playing panel', keys: [['Alt', 'Shift', 'R']]},
-  {id: 'fullscreen', label: 'Show or leave full screen Now playing', keys: [['F']], desc: 'Esc also leaves it. The mini player opens from its top bar or the Now playing panel.'},
-  {id: 'queue', label: 'Focus the Up next queue', keys: [['Alt', 'Shift', 'Q']], desc: 'Show the panel if it is hidden, then jump to the queue.'},
+  {id: 'fullscreen', label: 'Show or leave full screen Now playing', keys: [['F']], desc: 'Esc also leaves it.'},
+  {id: 'queue', label: 'Focus the Up next queue', keys: [['Alt', 'Shift', 'Q']]},
   {id: 'settings', label: 'Open or close Settings', keys: [['Mod', ',']]},
   {id: 'help', label: 'Open keyboard shortcuts', keys: [['?']]},
   {id: 'escape', label: 'Close a menu, dialog or search', keys: [['Esc']]},
@@ -104,7 +105,7 @@ export function shortcutSheetHtml(mac = isMacPlatform()) {
  const groups = shortcutGroups(mac).map(group => '<section class="sgroup sheetgroup" aria-label="' + group.title + '" data-shortcut-group="' + group.title + '"><h3>' + group.title + '</h3><div class="scard">' +
   group.items.map(it => '<div class="srow sheetrow" data-shortcut="' + it.id + '"><div class="l"><div class="lt">' + it.label + '</div>' + (it.desc ? '<div class="ld">' + it.desc + '</div>' : '') + '</div>' + keysHtml(it.keys) + '</div>').join('') +
   '</div></section>').join('');
- return '<div class="sheetwin" role="document"><div class="shead"><div class="sheadtext"><h2 id="shortcutTitle">Keyboard shortcuts</h2><p class="sheetsub">Shortcuts pause while you type, or when a menu, tab or dialog has focus.</p></div><button class="circle sheetclose" data-act="closeShortcuts" aria-label="Close keyboard shortcuts">' + icon('x', 2) + '</button></div><div class="sheetbody" tabindex="0">' + groups + '</div></div>';
+ return '<div class="sheetwin" role="document"><div class="shead"><h2 id="shortcutTitle">Keyboard shortcuts</h2><button class="circle sheetclose" data-act="closeShortcuts" aria-label="Close keyboard shortcuts">' + icon('x', 2) + '</button></div><div class="sheetbody" tabindex="0">' + groups + '</div></div>';
 }
 
 /* ---------- Target classification and key resolution (pure, so tests cover every chord) ---------- */

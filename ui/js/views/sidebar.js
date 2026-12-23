@@ -198,7 +198,7 @@ function scFailedCard() {
 const appleSkeleton = (n = 4) => '<div class="plskelrows" aria-hidden="true">' + Array.from({length: n}, () => '<div class="plskelrow"><span class="art"></span><span class="ln"><span class="t"></span><span class="s"></span></span></div>').join('') + '</div>';
 
 function emptyConnectCard() {
- return '<div class="plconnectcard" role="status"><h3>Bring your playlists in</h3><p>Connect Apple Music, Spotify or SoundCloud and your playlists show up here.</p><button class="plconnectbtn" data-act="plConnect">Connect a service</button></div>';
+ return '<div class="plconnectcard" role="status"><h3>Bring your playlists in</h3><button class="plconnectbtn" data-act="plConnect">Connect a service</button></div>';
 }
 
 function filterPill(multi, chosen) {

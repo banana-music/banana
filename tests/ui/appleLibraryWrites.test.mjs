@@ -453,7 +453,7 @@ test('a new playlist asks for its name first and sends it clean', () => {
  setup();
  const name = env.el('#applePlName');
  openNewApplePlaylist([apple(9001)]);
- assert.match(env.el('#applePl').innerHTML, /with 1 song/);
+ assert.match(env.el('#applePl').innerHTML, /New Apple Music playlist<\/h2><label/, 'the name is all it asks for');
  name.value = '   ';
  assert.equal(createApplePlaylist(), false);
  assert.deepEqual(sent, []);

@@ -273,7 +273,7 @@ function sendRemoval(entry, item, list, title) {
 }
 export function openAppleRename(ref) {
  const card = applePlaylistRights(ref).edit ? liveCard(ref) : null;
- return !!card && openPrompt({title: 'Rename playlist', text: 'The new name also shows in Apple Music.', action: 'Rename', name: card.title, run: name => {
+ return !!card && openPrompt({title: 'Rename playlist', action: 'Rename', name: card.title, run: name => {
   if (name === card.title) return false;
   const was = card.title;
   const sent = ask({action: 'renamePlaylist', playlist: ref, name}, (result, current) => {
@@ -321,11 +321,11 @@ export function openAppleDelete(ref) {
 /* One question in the Apple playlist dialog: a name to type, or a choice whose safe answer has the focus. The answer counts
    only while the same account is connected. */
 let prompt = null;
-function openPrompt({title, text, action, run, name = null}) {
+function openPrompt({title, text = '', action, run, name = null}) {
  const d = $('#applePl');
  if (!d) return false;
  prompt = {run, named: name !== null, session: likeSession()};
- d.innerHTML = '<div class="prompt"><h2 id="applePlTitle">' + esc(title) + '</h2><p>' + esc(text) + '</p>' +
+ d.innerHTML = '<div class="prompt"><h2 id="applePlTitle">' + esc(title) + '</h2>' + (text ? '<p>' + esc(text) + '</p>' : '') +
   (name !== null ? '<label class="plfield" for="applePlName"><span>Name</span><input id="applePlName" type="text" maxlength="' + PLAYLIST_NAME_MAX + '" value="' + esc(name) + '" autocomplete="off" spellcheck="false"></label>' : '') +
   '<div class="acts"><button type="button" class="btn primary" data-act="applePlOk">' + esc(action) + '</button><button type="button" class="btn ghost" data-act="applePlCancel">Cancel</button></div></div>';
  if (!d.open && typeof d.showModal === 'function') d.showModal();
@@ -375,9 +375,7 @@ export function openNewApplePlaylist(ids = []) {
  if (!d || (ids.length && !songsFor(ids))) return false;
  prompt = null;
  forSongs = ids.slice();
- const n = forSongs.length;
  d.innerHTML = '<div class="prompt"><h2 id="applePlTitle">New Apple Music playlist</h2>' +
-  '<p>' + (n ? 'Banana makes it in your Apple Music library with ' + esc(songWords(n)) + '.' : 'Banana makes it in your Apple Music library.') + '</p>' +
   '<label class="plfield" for="applePlName"><span>Name</span><input id="applePlName" type="text" maxlength="' + PLAYLIST_NAME_MAX + '" autocomplete="off" spellcheck="false"></label>' +
   '<div class="acts"><button type="button" class="btn primary" data-act="applePlCreate">Create</button><button type="button" class="btn ghost" data-act="applePlCancel">Cancel</button></div></div>';
  if (!d.open && typeof d.showModal === 'function') d.showModal();

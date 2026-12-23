@@ -14,7 +14,7 @@ export function askAppleEqualizer() {
  // Not over another question, and not under a band slider that is still held.
  if (eqDragging() || [...$$('dialog[open]')].some(other => other.id !== 'settings')) return;
  open = true;
- d.innerHTML = '<div class="prompt"><h2 id="appleEqTitle">Use the equalizer for Apple Music?</h2><p>' + esc(APPLE_EQ_RISK) + ' You can change this later in Settings, under Audio quality.</p><div class="acts"><button class="btn primary" data-apple-eq="off">Keep it off</button><button class="btn ghost" data-apple-eq="on">Use it for Apple Music</button></div></div>';
+ d.innerHTML = '<div class="prompt"><h2 id="appleEqTitle">Use the equalizer for Apple Music?</h2><p>' + esc(APPLE_EQ_RISK) + '</p><div class="acts"><button class="btn primary" data-apple-eq="off">Keep it off</button><button class="btn ghost" data-apple-eq="on">Use it for Apple Music</button></div></div>';
  d.showModal();
 }
 export function answerAppleEqualizer(answer) {

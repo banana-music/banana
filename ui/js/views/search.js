@@ -664,8 +664,7 @@ export function syncSuggest() {
   const rows = sug.rows;
   if (sug.active >= rows.length) sug.active = -1;
   const html = (rows.length ? '' : '<div class="sgquiet" role="presentation">' + (sug.waiting ? 'Searching…' : 'No suggestions yet') + '</div>') + rows.map((r, i) => '<div class="sgrow' + (i === sug.active ? ' on' : '') + '" role="option" id="qSuggest-' + i + '" aria-selected="' + (i === sug.active) + '" data-act="findSuggest" data-id="' + esc(r.query) + '">'
-   + '<span class="sgart">' + r.pic + '</span><span class="sgtext"><span class="sgtitle">' + esc(r.label) + '</span><span class="sgsub">' + esc(r.sub) + '</span></span></div>').join('')
-   + '<div class="sgdiv" aria-hidden="true"></div><div class="sghint" aria-hidden="true"><span>Type</span><kbd>:</kbd><span>to filter by artist, album or year</span></div>';
+   + '<span class="sgart">' + r.pic + '</span><span class="sgtext"><span class="sgtitle">' + esc(r.label) + '</span><span class="sgsub">' + esc(r.sub) + '</span></span></div>').join('');
   // Written only when it changed, so the covers do not blink on every redraw.
   if (wasHidden || html !== sug.html) box.innerHTML = sug.html = html;
   box.classList.toggle('fresh', wasHidden);

@@ -37,7 +37,7 @@ function footHtml(name, shown, what) {
  if (list.state === 'loading') return shown ? '<p class="scmsg" role="status">' + esc(T.loadingMore) + '</p>' : '';
  if (list.state === 'failed') return '<p class="scmsg" role="status">' + esc(scLibraryWhy(list.problem)) + ' ' + (list.problem === 'signedOut' ? settingsBtn : againBtn(name)) + '</p>';
  if (scListMore(name)) return '<button class="btn ghost scmore" data-act="scLibMore" data-list="' + name + '" data-fk="scl:more:' + name + '">Show more ' + what + '</button>';
- if (scListCapped(name)) return '<p class="scmsg" role="status">Showing the first ' + shown.toLocaleString('en-US') + ' ' + what + '. The rest are not listed here.</p>';
+ if (scListCapped(name)) return '<p class="scmsg" role="status">Showing the first ' + shown.toLocaleString('en-US') + ' ' + what + '.</p>';
  if (list.partial) return '<p class="scmsg" role="status">Some ' + what + ' could not be listed.</p>';
  return '';
 }

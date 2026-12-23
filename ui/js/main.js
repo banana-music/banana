@@ -81,7 +81,7 @@ function providerAccountAction(service, action, trusted) {
 function askClearQ() {
  const d = $('#clearQ'), n = upTotal();
  if (!d || !n) return;
- d.innerHTML = '<div class="prompt"><h2 id="clearQTitle">Clear Up next?</h2><p>' + (n === 1 ? 'This removes the 1 song waiting in Up next.' : 'This removes all ' + n + ' songs waiting in Up next.') + ' Your current song keeps playing. You can undo this right after.</p><div class="acts"><button class="btn primary" data-clear="cancel">Cancel</button><button class="btn ghost" data-clear="confirm">Clear Up next</button></div></div>';
+ d.innerHTML = '<div class="prompt"><h2 id="clearQTitle">Clear Up next?</h2><p>This removes ' + (n === 1 ? '1 song' : n + ' songs') + '. You can undo it right after.</p><div class="acts"><button class="btn primary" data-clear="cancel">Cancel</button><button class="btn ghost" data-clear="confirm">Clear Up next</button></div></div>';
  if (!d.open) d.showModal();
 }
 /* ---------- Events ---------- */

@@ -616,7 +616,6 @@ test('nothing connected shows only the connect card even with cached playlists a
  const html = listHtml();
  assert.match(html, /class="plconnectcard" role="status"/);
  assert.match(html, /<h3>Bring your playlists in<\/h3>/);
- assert.match(html, /Connect Apple Music, Spotify or SoundCloud and your playlists show up here\./);
  assert.match(html, /<button class="plconnectbtn" data-act="plConnect">Connect a service<\/button>/);
  assert.deepEqual(rowIds(html), []);
  assert.doesNotMatch(html, /Reconnect|svc-stack|svc-logo|plempty/);

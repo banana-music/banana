@@ -139,7 +139,7 @@ test('the dropdown opens under the field with no row lit, takes arrow keys and c
  assert.equal((box.innerHTML.match(/role="option"/g) || []).length, 4, 'at most four rows');
  assert.match(box.innerHTML, /Love Song<\/span><span class="sgsub">Song · Alpha</);
  assert.doesNotMatch(box.innerHTML, /class="sgrow on"/, 'nothing is lit when it opens');
- assert.match(box.innerHTML, /<kbd>:<\/kbd><span>to filter by artist, album or year<\/span>/);
+ assert.doesNotMatch(box.innerHTML, /<kbd>/, 'only suggestions; the filters are in the shortcut list');
  assert.equal(attrs['aria-expanded'], 'true');
  assert.equal(attrs['aria-activedescendant'], undefined);
 
