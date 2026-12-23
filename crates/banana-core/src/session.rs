@@ -641,6 +641,10 @@ impl Session {
                     } else {
                         0
                     };
+                    // Banana closed after the last song had ended: Play starts it over, as it did before.
+                    self.ended = self.queue.current.as_ref().is_some_and(|entry| {
+                        (entry.track.duration_ms).is_some_and(|end| self.position_ms >= end)
+                    });
                     changes.load();
                 }
             }
