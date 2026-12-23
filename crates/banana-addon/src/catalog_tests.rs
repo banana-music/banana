@@ -240,8 +240,23 @@ fn download_addresses_are_built_from_the_fixed_repository_and_stay_on_github() {
     let repo = official(ID).unwrap().repo;
     assert_eq!(
         latest_release_url(repo),
-        "https://api.github.com/repos/banana-music/banana-soundcloud/releases/latest"
+        "https://github.com/banana-music/banana-soundcloud/releases/latest"
     );
+    let releases = format!("https://github.com/{repo}/releases");
+    assert_eq!(latest_release_tag(repo, &releases), Some(None));
+    assert_eq!(
+        latest_release_tag(repo, &format!("{releases}/tag/v0.1.0")),
+        Some(Some("v0.1.0"))
+    );
+    for elsewhere in [
+        "https://github.com/someone/else/releases/tag/v1",
+        "https://github.com/banana-music/banana-soundcloud-x/releases/tag/v1",
+        "https://evil.test/banana-music/banana-soundcloud/releases/tag/v1",
+        "/banana-music/banana-soundcloud/releases/tag/v1",
+        "https://github.com/login",
+    ] {
+        assert_eq!(latest_release_tag(repo, elsewhere), None, "{elsewhere}");
+    }
     assert_eq!(
         asset_url(repo, "v0.1.0", INDEX_ASSET).unwrap(),
         "https://github.com/banana-music/banana-soundcloud/releases/download/v0.1.0/banana-addon.json"

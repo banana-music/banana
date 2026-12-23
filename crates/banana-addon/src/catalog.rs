@@ -269,9 +269,23 @@ pub fn is_later_version(installed: &str, offered: &str) -> bool {
     matches!((numbers(installed), numbers(offered)), (Some(a), Some(b)) if a > b)
 }
 
-/// GitHub's description of the newest full release of `repo`.
+/// The page that sends on to the newest full release of `repo`. It is asked rather than GitHub's API, which answers
+/// only 60 requests an hour from one IP address, and people behind a shared address use that up.
 pub fn latest_release_url(repo: &str) -> String {
-    format!("https://api.github.com/repos/{repo}/releases/latest")
+    format!("https://github.com/{repo}/releases/latest")
+}
+
+/// Reads where [`latest_release_url`] sends on to: the tag of the newest full release, or `Some(None)` when the
+/// repository has none. `None` for any other address. The tag is not checked here.
+pub fn latest_release_tag<'a>(repo: &str, location: &'a str) -> Option<Option<&'a str>> {
+    let rest = location
+        .strip_prefix("https://github.com/")?
+        .strip_prefix(repo)?
+        .strip_prefix("/releases")?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    rest.strip_prefix("/tag/").map(Some)
 }
 
 /// The download address of asset `asset` of release `tag`, or `None` for a tag or name with anything in it that could
