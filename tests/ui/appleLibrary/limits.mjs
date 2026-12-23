@@ -161,13 +161,13 @@ test('a real playlist count metadata event updates the card and sidebar row, and
  assert.match(sideHtml(), /<span class="cnt"><span class="sr">Apple Music, 12 songs<\/span><span aria-hidden="true">12 songs<\/span>/, 'the real count replaces the neutral line on the live row');
 });
 
-test('Library albums forbidden failure names the refusal with Settings and no Retry', () => {
+test('Library albums forbidden failure names the refusal with Settings and Retry', () => {
  connectApple({ ...ALL, libraryAlbums: true });
  openLibrary('albums', 'apple');
  failed(lastId('libraryAlbums'), 'libraryAlbums', 'forbidden');
  const html = view();
- assert.match(html, /<div class="amsg"><p role="status">Apple Music refused this library read with the current sign in\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button><\/div>/);
- assert.doesNotMatch(html, /browseRetry|Couldn&#39;t load Albums/);
+ assert.match(html, /<div class="amsg"><p role="status">Apple Music refused this library read with the current sign in\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button><button class="btn ghost" data-act="browseRetry" data-ai="a\d+" data-fk="retry:[^"]+">Retry<\/button><\/div>/);
+ assert.doesNotMatch(html, /Couldn&#39;t load Albums/);
 });
 
 test('library artist cards draw Apple\'s real avatar when supplied and keep the placeholder fallback', async () => {
@@ -264,6 +264,12 @@ test('a list that Apple refuses says why, and only a lost connection is called o
   const html = view();
   assert.ok(html.includes(line), code + ': ' + html.slice(0, 400));
   assert.equal(html.includes('You&#39;re offline'), code === 'offline', code);
+  // Apple can refuse in passing, so every one of them can be tried again on the spot.
+  env.take(); sentLog.length = 0;
+  browseAct('browseRetry', el(/data-act="browseRetry" data-ai="(a\d+)"/.exec(view())[1]));
+  assert.deepEqual(browses().map(b => b.view), ['libraryAlbums'], code);
+  page(lastId('libraryAlbums'), 'libraryAlbums', [card('album', 'back', 'Back again', 'Artist', { ns: 'library' })]);
+  assert.match(view(), /Back again/, code);
  }
 });
 
