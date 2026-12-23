@@ -3,14 +3,15 @@
    list, and while TOP_UP or fewer of them wait in Up next the station is asked for more, which join the same list. So gaps,
    lyrics, hearts, Next and Previous work as they do for an album. Apple counts every song it names as handed out, so a station
    is asked only for songs that will be queued: one question at a time, never while Repeat is on, and after a question that
-   brought nothing only once another song plays. Everything here is in memory. After a restart of Banana the songs already
+   brought nothing only once another song plays. Songs under "Don't recommend" are left out; an answer of only such songs is
+   asked again once, and after a second one the station is not asked any more. Everything here is in memory. After a restart of Banana the songs already
    queued play on, and no more are asked for. */
 
 import {AB} from './browse/collections.js';
 import {A, PLAY, send, songStarts} from './host.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, cleanMix, cleanMixFailed} from './logic/appleWire.js';
-import {autoplayAfterStation} from './radio.js';
+import {autoplayAfterStation, stationPicks} from './radio.js';
 import {S, song} from './state.js';
 import {toast} from './ui/toast.js';
 
@@ -56,6 +57,12 @@ function endRun(dry = false) {
 }
 export function cancelStation() { STATION.run = null; STATION.wish = null; }
 
+/* Whether the songs of this question would still be queued. */
+function stillWanted(asked) {
+ const run = asked.run;
+ return run ? STATION.run === run && songStarts.chosen === run.chosen && S.repeat === 'off' : songStarts.n === asked.starts;
+}
+
 /* The answer to the question with this id: its songs, or the code of what went wrong. */
 function settle(id, tracks, code) {
  const asked = STATION.asked;
@@ -63,12 +70,22 @@ function settle(id, tracks, code) {
  clearTimeout(asked.timer);
  STATION.asked = null;
  const current = asked.gen === AB.gen, wish = STATION.wish;
+ const picks = tracks && stationPicks(tracks);
+ // Apple counts every song it names, so an answer of only blocked songs is asked again once and no more.
+ if (tracks?.length && !picks.length && !asked.retried && current && !wish && stillWanted(asked)) {
+  const {card, starts, run} = asked;
+  if (ask((run || card).ref, {card, starts, run, retried: true})) return;
+ }
  STATION.wish = null;
  // The host may show no new queue until the last song is over, so a question that brought nothing is settled here.
- if (current && asked.run) { more(asked.run, tracks); if (!wish) stationPump(); }
+ if (current && asked.run) {
+  if (asked.retried && !picks?.length) asked.run.done = true;
+  more(asked.run, picks);
+  if (!wish) stationPump();
+ }
  // Something else was started meanwhile, or another station was clicked: the late songs never take over.
  else if (current && !wish && songStarts.n === asked.starts) {
-  if (tracks?.length) begin(asked.card, tracks);
+  if (picks?.length) begin(asked.card, picks);
   else toast(code === 'empty' ? BROWSE_LINES.stationEmpty : BROWSE_LINES.stationFailed);
  }
  if (wish && wish.gen === AB.gen && songStarts.n === wish.starts) start(wish.card, wish.starts);
@@ -86,7 +103,7 @@ function begin(card, tracks) {
  // Bounded: Autoplay adds nothing of its own while the station brings the next songs.
  const src = {kind: 'station', id: 'station:' + card.ref.id, title: card.title, bounded: true};
  const list = A.startTracks(tracks, src);
- STATION.run = {ref: card.ref, src, list, gen: AB.gen, chosen: songStarts.chosen, seen: false, ids: new Set(tracks.map(catalogOf)), joining: null, triedAt: null};
+ STATION.run = {ref: card.ref, src, list, gen: AB.gen, chosen: songStarts.chosen, seen: false, done: false, ids: new Set(tracks.map(catalogOf)), joining: null, triedAt: null};
 }
 function more(run, tracks) {
  if (STATION.run !== run) return;
@@ -116,6 +133,6 @@ export function stationPump() {
  const left = waiting.filter(id => run.ids.has(id)).length;
  if (left > TOP_UP) return;
  // Autoplay adds nothing to a paused song, so the end waits until it plays again.
- if (run.triedAt === S.cur.key) { if (!left && (S.playing || S.playPending)) endRun(true); return; }
+ if (run.done || run.triedAt === S.cur.key) { if (!left && (S.playing || S.playPending)) endRun(true); return; }
  if (!ask(run.ref, {run})) run.triedAt = S.cur.key;
 }

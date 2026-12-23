@@ -14,7 +14,7 @@ import {relatedStatus, requestProviderRelated} from './addons.js';
 import {appleConnected, appleTrackId} from './apple.js';
 import {A, PLAY, live, send} from './host.js';
 import {quiet} from './host/commands.js';
-import {isBlocked} from './logic/blocks.js';
+import {SIMILAR_KEEP, isBlocked, similarToBlocked} from './logic/blocks.js';
 import {APPLE_ID, scLink} from './logic/clean.js';
 import {WIRE, cleanMix, cleanMixFailed} from './logic/appleWire.js';
 import {localMix} from './logic/mix.js';
@@ -98,13 +98,30 @@ export function autoplayNotice() {
 }
 
 /* What logic/blocks.js needs to know about a song beyond the song itself. */
-export const blockFacts = s => ({albumArtist: (s && s.artistId && Lib.artists.get(s.artistId)?.name) || '', link: s && s.sc ? scTrackLink(s) : ''});
+export const blockFacts = s => ({
+ albumArtist: (s && s.artistId && Lib.artists.get(s.artistId)?.name) || '', link: s && s.sc ? scTrackLink(s) : '',
+ genre: (s && ((s.albumId && Lib.albums.get(s.albumId)?.genre) || s.genre)) || ''
+});
 /* A song the listener asked Banana not to pick. Only Banana's own picks are asked about. */
 const blocked = s => isBlocked(store.blocked, s, blockFacts(s), Date.now());
 
+/* For one batch, asked in the batch's order: true for the similar songs to leave out, when the setting wants fewer. */
+function thinSimilar() {
+ let n = 0;
+ return s => store.settings.blockSimilar === true && similarToBlocked(store.blocked, s, blockFacts(s), Date.now()) && n++ % SIMILAR_KEEP !== 0;
+}
+
+/* The songs of a station's answer that Banana may queue: Apple picks them, so the same rule as for a mix applies. */
+export function stationPicks(tracks) {
+ const thinned = thinSimilar();
+ return tracks.filter(t => { const s = song(appleTrackId(t)); return !blocked(s) && !thinned(s); });
+}
+/* The zone of a row that came with a station's list, also after a restart of Banana. */
+const STATION_ROW = /^[lt]:[^:]*:station:/;
+
 /* Picks already waiting in Up next leave it when their song or artist is blocked. The listener's own rows stay. */
 export function dropBlockedPicks() {
- const keys = S.up.filter(e => RADIO.marks.has(e.key) && blocked(song(e.song))).map(e => e.key);
+ const keys = S.up.filter(e => (RADIO.marks.has(e.key) || STATION_ROW.test(e.zone)) && blocked(song(e.song))).map(e => e.key);
  if (!keys.length) return 0;
  // The caller says what happened; the queue's own "removed" message would cover it.
  if (live) quiet(1, keys.length === 1 ? 'removed' : 'removedMany', '');
@@ -233,9 +250,10 @@ function mixTrackIds(tracks, mode, seedCatalog) {
  const queued = queuedAppleCatalogs();
  const catalogKey = t => t && t.identity && typeof t.identity.catalog === 'string' ? t.identity.catalog : '';
  const seedLead = (catalog, t) => mode === 'radio' && t === tracks[0] && catalog === seedCatalog;
+ const thinned = thinSimilar();
  // The seed of a mix is the song the listener asked for, so it stays.
  return freshPicks(tracks, catalogKey, (catalog, t) => !seedLead(catalog, t) && queued.has(catalog))
-  .map(t => ({t, id: appleTrackId(t)})).filter(x => seedLead(catalogKey(x.t), x.t) || !blocked(song(x.id))).map(x => x.id);
+  .map(t => ({t, id: appleTrackId(t)})).filter(x => seedLead(catalogKey(x.t), x.t) || (!blocked(song(x.id)) && !thinned(song(x.id)))).map(x => x.id);
 }
 
 const linkKey = t => scLink(t && t.identity && t.identity.soundCloud) || '';
@@ -246,7 +264,11 @@ const pickKey = id => scTrackLink(song(id)) || id;
 function relatedPicks(tracks) {
  const queued = new Set(RADIO.recentLinks);
  for (const id of [S.cur && S.cur.song, ...S.up.map(e => e.song)]) if (id) queued.add(pickKey(id));
- const unwanted = t => blocked({title: String(t.title ?? ''), artistName: String(t.artist ?? ''), sc: {link: linkKey(t)}});
+ const thinned = thinSimilar();
+ const unwanted = t => {
+  const s = {title: String(t.title ?? ''), artistName: String(t.artist ?? ''), sc: {link: linkKey(t)}};
+  return blocked(s) || thinned(s);
+ };
  return freshPicks(tracks, linkKey, (link, t) => queued.has(link) || unwanted(t)).map(t =>
   ({identity: {soundCloud: linkKey(t)}, title: String(t.title ?? ''), artist: String(t.artist ?? ''), album: null, durationMs: null}));
 }
@@ -373,7 +395,7 @@ function markExpected(up, beforeKeys) {
 export function startLocalRadio(seedId) {
  const s = song(seedId);
  if (!s || s.sc || s.apple) return false;
- const ids = localMix(seedId, {songs: Lib.songs, albums: Lib.albums, artists: Lib.artists, likes: store.likes, plays: store.songPlays, recent: store.recent, blocked});
+ const ids = localMix(seedId, {songs: Lib.songs, albums: Lib.albums, artists: Lib.artists, likes: store.likes, plays: store.songPlays, recent: store.recent, blocked, thinned: thinSimilar()});
  if (!ids.length) return false;
  A.playList(ids, 0, null, false);
  return true;
@@ -394,8 +416,10 @@ function localAutoplayBatch(seedId, avoid) {
   songs: Lib.songs, albums: Lib.albums, artists: Lib.artists, likes: store.likes, plays: store.songPlays,
   recent: store.recent, includeSeed: false, blocked
  };
- const other = avoid.size ? localMix(seedId, {...opts, songs: new Map([...Lib.songs].filter(([id]) => !avoid.has(id)))}) : [];
- return other.length ? other : localMix(seedId, opts);
+ // Each mix counts its similar songs from the start.
+ const mix = from => localMix(seedId, {...opts, ...from, thinned: thinSimilar()});
+ const other = avoid.size ? mix({songs: new Map([...Lib.songs].filter(([id]) => !avoid.has(id)))}) : [];
+ return other.length ? other : mix({});
 }
 
 /* One batch of similar songs after the song that plays. */

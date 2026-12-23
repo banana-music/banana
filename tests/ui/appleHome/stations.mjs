@@ -5,7 +5,7 @@ import {
 } from './fixture.mjs';
 
 const { PLAY, songStarts, send } = await import('../../../ui/js/host.js');
-const { resetRadioState } = await import('../../../ui/js/radio.js');
+const { dropBlockedPicks, resetRadioState } = await import('../../../ui/js/radio.js');
 const { store } = await import('../../../ui/js/state.js');
 const { STATION, STATION_TIMEOUT_MS, TOP_UP, cancelStation } = await import('../../../ui/js/appleStation.js');
 
@@ -174,6 +174,45 @@ test('a station that cannot start says why, also when no answer comes', () => {
       assert.equal(list, null);
     }
   } finally { mock.timers.reset(); }
+});
+
+test('blocked songs and artists are left out of a station, and an answer of only blocked songs is asked again once', () => {
+  const block = (name, keys) => ({ id: 'artist:' + name, kind: 'artist', keys, title: '', artist: name, genre: '', until: 0 });
+  const by = (n, artist) => ({ ...track(n), artist });
+  const nope = (from, to) => songs(from, to).map(t => ({ ...t, artist: 'Nope' }));
+  try {
+    store.blocked = [block('Nope', ['n:nope'])];
+    home(); play();
+    answer([by(501, 'Nope'), ...songs(502, 506), by(507, 'Nope')]);
+    assert.deepEqual([catalog([current.entry.track]), laneIds()], [['c502'], catalog(songs(503, 506))]);
+
+    home(); play();
+    answer(nope(511, 515));
+    assert.equal(questions.length, 2);
+    answer(nope(516, 519));
+    assert.equal(questions.length, 2, 'no third question');
+    assert.equal(list, null);
+    assert.match(env.el('#toast').innerHTML, /This station has no songs right now\./);
+
+    home(); play(); answer(songs(521, 525));
+    next();
+    assert.equal(questions.length, 2);
+    answer(nope(526, 529)); answer(nope(530, 532));
+    assert.equal(questions.length, 3);
+    next(); next(); next(); publish();
+    assert.equal(questions.length, 3, 'the station is not asked any more');
+    assert.equal(STATION.run, null);
+
+    store.blocked = [];
+    home(); play(); answer([by(541, 'Ana'), by(542, 'Nope'), by(543, 'Ana'), by(544, 'Nope'), by(545, 'Ana')]);
+    A.addTracks([by(542, 'Nope')]); env.take();
+    store.blocked = [block('Nope', ['n:nope'])];
+    env.take();
+    dropBlockedPicks();
+    const removed = env.take().filter(([op]) => op.startsWith('remove'));
+    assert.equal(removed.length, 1);
+    assert.deepEqual(removed[0][1].entries, lane.filter(e => e.entry.track.artist === 'Nope').map(e => e.entry.id));
+  } finally { store.blocked = []; }
 });
 
 test('a title that names an artist carries the picture and opens the artist; any other title stays plain', () => {
