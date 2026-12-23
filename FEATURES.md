@@ -165,9 +165,11 @@ Banana can't install this add-on because it has no published release. If you alr
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.
 - Go back and forward with Alt+Left and Alt+Right.
+- Keep a newer Banana when you open an older installer by mistake. Setup asks before it installs the older version.
 - Open Settings with Ctrl+comma. Changes save automatically.
 - Press ? for the keyboard shortcut list.
 - Quit Banana, reopen the window, pause or skip songs from the tray menu.
+- Read the Terms of Service and the Privacy Policy from Settings under System or from the installer. They open on GitHub.
 - Start Banana when you sign in to Windows by turning on the option under System. It's off by default.
 
 ## Discord
