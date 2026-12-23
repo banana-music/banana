@@ -14,7 +14,10 @@ use std::{
 
 /// The real launcher.
 #[derive(Debug, Default)]
-pub struct SandboxLauncher;
+pub struct SandboxLauncher {
+    /// [`crate::config::test_suffix`]: a test run's add-ons get sandboxes of their own.
+    pub name_suffix: &'static str,
+}
 
 /// The AppContainer name of add-on `id`.
 pub fn container_name(id: &str) -> String {
@@ -41,7 +44,7 @@ pub fn environment(system_root: OsString, data: &Path) -> Vec<(OsString, OsStrin
 impl Launcher for SandboxLauncher {
     fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched> {
         let sandbox = Sandbox::open(
-            &container_name(&found.id),
+            &(container_name(&found.id) + self.name_suffix),
             &format!("Banana add-on {}", found.id),
         )?;
         sandbox.grant_read(&found.folder)?;
@@ -73,7 +76,7 @@ impl Launcher for SandboxLauncher {
     }
 
     fn remove_sandbox(&mut self, id: &str) -> io::Result<()> {
-        banana_win32::sandbox::delete_sandbox(&container_name(id))
+        banana_win32::sandbox::delete_sandbox(&(container_name(id) + self.name_suffix))
     }
 }
 
