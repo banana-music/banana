@@ -13,7 +13,7 @@ const MAX_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const CACHE_VERSION: u32 = 1;
 /// Which tags a scan reads. A song saved under a lower number is read again even when its file is unchanged, and
 /// keeps its old record until that works. Raising this does not empty the library, unlike `CACHE_VERSION`.
-pub(crate) const TAGS_READ: u8 = 2;
+pub(crate) const TAGS_READ: u8 = 3;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +38,16 @@ pub(crate) struct Record {
     pub folder_art: Option<String>,
     #[serde(default)]
     pub tags_read: u8,
+}
+
+impl Record {
+    /// Whether an unchanged file needs no second read. 3 reads tags leniently and keeps the year of a longer date, so
+    /// it changes nothing for a song that 2 already listed with its year. Refused files are read again.
+    pub(crate) fn still_current(&self) -> bool {
+        self.tags_read >= TAGS_READ
+            || (self.tags_read == 2
+                && matches!(&self.track, Ok(track) if !track.released.is_empty()))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

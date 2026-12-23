@@ -2,7 +2,8 @@ use crate::{Failure, art};
 use banana_core::track::PlainText;
 use lofty::{
     config::{GlobalOptions, ParseOptions, ParsingMode, apply_global_options},
-    file::{AudioFile, TaggedFileExt},
+    error::{AllocationError, TooMuchDataError},
+    file::{AudioFile, TaggedFile, TaggedFileExt},
     picture::PictureType,
     probe::Probe,
     tag::{Accessor, ItemKey, Tag},
@@ -77,16 +78,12 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
     check_id3_size(&mut file)?;
     // Lofty leaves the padding of an Opus file out of its length, which Symphonia's reader counts.
     let opus = is_opus(path);
+    // Relaxed: a field written wrongly is left out instead of costing the whole song.
     let options = ParseOptions::new()
         .read_properties(opus)
-        .parsing_mode(ParsingMode::Strict);
-    // Apply Lofty's strict tag limits before the demuxer examines metadata.
-    let tagged = Probe::new(&mut file)
-        .guess_file_type()
-        .map_err(|_| Failure::Unreadable)?
-        .options(options)
-        .read()
-        .map_err(|_| Failure::Unreadable)?;
+        .parsing_mode(ParsingMode::Relaxed);
+    // Apply Lofty's tag limits before the demuxer examines metadata.
+    let tagged = read_tags(&mut file, options)?;
     file.rewind().map_err(|_| Failure::Unreadable)?;
     let duration_ms = if opus {
         u32::try_from(tagged.properties().duration().as_millis())
@@ -142,6 +139,31 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
         },
         cover,
     ))
+}
+
+/// The file as Lofty reads it. When only its tags cannot be read, it is read again without them, so that the song is
+/// listed under its file name. A tag over the size limit refuses the file, and so does a file that fails both ways.
+fn read_tags(file: &mut File, options: ParseOptions) -> Result<TaggedFile, Failure> {
+    let mut parse = |options| {
+        file.rewind()?;
+        Probe::new(&mut *file)
+            .guess_file_type()?
+            .options(options)
+            .read()
+            .map_err(std::io::Error::other)
+    };
+    parse(options).or_else(|error| {
+        if error.get_ref().is_some_and(|source| over_limit(source)) {
+            return Err(Failure::Unreadable);
+        }
+        let mut bare = options;
+        parse(bare.read_tags(false).read_cover_art(false)).map_err(|_| Failure::Unreadable)
+    })
+}
+
+fn over_limit(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source())
+        .any(|error| error.is::<TooMuchDataError>() || error.is::<AllocationError>())
 }
 
 pub(crate) fn open_media(path: &Path) -> Result<File, Failure> {
@@ -269,17 +291,26 @@ fn release_date(tag: &Tag) -> String {
         .map_or_else(String::new, |date| checked_date(&date.to_string()))
 }
 
+/// The date a tag gives, as `YYYY` or `YYYY-MM-DD`. A time after the day is dropped, and a month without a day gives
+/// the year.
 fn checked_date(date: &str) -> String {
     let date = PlainText::sanitize(date);
-    match date.as_str().as_bytes() {
-        [a, b, c, d] if [a, b, c, d].into_iter().all(u8::is_ascii_digit) => date.into(),
-        [a, b, c, d, b'-', e, f, b'-', g, h]
-            if [a, b, c, d, e, f, g, h].into_iter().all(u8::is_ascii_digit) =>
-        {
-            date.into()
-        }
-        _ => String::new(),
-    }
+    let text = date.as_str();
+    let kept = match text.as_bytes() {
+        [a, b, c, d, rest @ ..] if [a, b, c, d].into_iter().all(u8::is_ascii_digit) => match rest {
+            [] => Some(4),
+            [b'-', e, f] if e.is_ascii_digit() && f.is_ascii_digit() => Some(4),
+            [b'-', e, f, b'-', g, h, after @ ..]
+                if [e, f, g, h].into_iter().all(u8::is_ascii_digit)
+                    && matches!(after.first(), None | Some(b'T' | b' ')) =>
+            {
+                Some(10)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    kept.map_or_else(String::new, |end| text[..end].to_owned())
 }
 
 #[cfg(test)]
@@ -305,11 +336,27 @@ mod tests {
     }
 
     #[test]
-    fn dates_accept_only_year_or_full_date() {
+    fn dates_keep_the_year_and_a_full_day() {
         for date in ["1999", "1999-12-31"] {
             assert_eq!(checked_date(date), date);
         }
-        for date in ["1999-12", "12/31/1999", "1999-12-31T12:04:00", "202x"] {
+        for (date, kept) in [
+            ("1999-12", "1999"),
+            ("1999-12-31T12:04:00Z", "1999-12-31"),
+            ("1999-12-31 12:04", "1999-12-31"),
+        ] {
+            assert_eq!(checked_date(date), kept, "{date}");
+        }
+        for date in [
+            "99",
+            "12/31/1999",
+            "12/1999",
+            "202x",
+            "unknown",
+            "1999-12-3",
+            "1999-12-312",
+            "19991231",
+        ] {
             assert_eq!(checked_date(date), "");
         }
     }

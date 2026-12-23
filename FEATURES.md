@@ -56,6 +56,7 @@
 - Filter a song list and sort it by column.
 - Follow artists from pages with a Follow button.
 - Play FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus files.
+- Keep songs whose tags have small mistakes. A song whose tags can't be read is listed under its file name.
 - Remove a folder from the library without deleting its files.
 - Rescan folders in Settings under Library and check which files Banana skipped.
 - See an artist's singles and EPs apart from their albums when the files carry a release type tag.

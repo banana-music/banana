@@ -44,7 +44,11 @@ use std::{
 use walkdir::WalkDir;
 
 const MAX_DEPTH: usize = 32;
-const MAX_ENTRIES: usize = 100_000;
+/// Folders and music files one scan looks at. Other files do not count. A whole drive has far more folders than a
+/// music folder, so this sits well above the number of songs. Tests use a small one.
+const MAX_ENTRIES: usize = if cfg!(test) { 3_000 } else { 500_000 };
+/// Files a scan remembers as refused, so that the saved cache stays small enough to load.
+const MAX_REFUSED: usize = 50_000;
 const MAX_TRACKS: u32 = 50_000;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -155,6 +159,7 @@ pub fn scan_with(
     cache.missing = gone;
     cache.folder_art_first = !options.prefer_embedded;
     let mut entries = 0;
+    let mut refused = 0;
     let mut tracks = 0;
     let mut busy = 0;
     let mut folders = HashMap::new();
@@ -176,11 +181,6 @@ pub fn scan_with(
             .into_iter();
         while !cancel.load(Ordering::Relaxed) {
             let Some(entry) = walk.next() else { break };
-            if entries == MAX_ENTRIES {
-                Failure::OverCap.count(&mut cache.skipped);
-                break 'roots;
-            }
-            entries += 1;
             let Ok(entry) = entry else {
                 Failure::Unreadable.count(&mut cache.skipped);
                 continue;
@@ -192,6 +192,11 @@ pub fn scan_with(
             if !directory && (!entry.file_type().is_file() || !allowed_extension(entry.path())) {
                 continue;
             }
+            if entries == MAX_ENTRIES {
+                Failure::OverCap.count(&mut cache.skipped);
+                break 'roots;
+            }
+            entries += 1;
             let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
                 if directory {
                     walk.skip_current_dir();
@@ -199,7 +204,10 @@ pub fn scan_with(
                 Failure::Unreadable.count(&mut cache.skipped);
                 continue;
             };
-            if hidden(entry.path(), &metadata) || metadata.file_type().is_symlink() {
+            // The chosen folder is taken even when Windows marks it hidden, as it marks the top of a drive.
+            if (entry.depth() > 0 && hidden(entry.path(), &metadata))
+                || metadata.file_type().is_symlink()
+            {
                 if directory {
                     walk.skip_current_dir();
                 }
@@ -226,7 +234,7 @@ pub fn scan_with(
                 .get(&path)
                 .filter(|record| stamp.modified.is_some() && record.stamp == stamp);
             let current = reusable
-                .filter(|record| record.tags_read >= cache::TAGS_READ || record.track.is_err())
+                .filter(|record| record.still_current())
                 // Earlier builds dropped Opus files, or listed them without their channels. Read them again.
                 .filter(|record| {
                     !media::is_opus(&path)
@@ -278,7 +286,13 @@ pub fn scan_with(
                     }
                     progress(tracks);
                 }
-                Err(reason) => reason.count(&mut cache.skipped),
+                Err(reason) => {
+                    reason.count(&mut cache.skipped);
+                    if refused == MAX_REFUSED {
+                        continue;
+                    }
+                    refused += 1;
+                }
             }
             cache.records.insert(
                 path,
