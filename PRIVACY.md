@@ -69,7 +69,7 @@ Turning the switch off drops every lookup that is still waiting; a request alrea
 
 Banana does not send file paths or file names, and does not look up a local file whose tags lack a title or an artist. It does not look up a SoundCloud set, and private SoundCloud links cannot be added to Banana. Lyrics from LRCLIB are kept in memory until Banana closes. They are not written to disk or to the log. LRCLIB's handling of requests is its own; Banana does not control it.
 
-If LRCLIB has no lyrics for an Apple Music song and you are signed in to Apple Music, Banana then asks Apple for them. This uses the same switch. The request goes to `amp-api.music.apple.com` with the song's Apple Music ID, your store country and the sign-in the player already uses. These lyrics are kept in memory until you sign out or close Banana. They are not written to disk or to the log, and Banana does not show them on Discord.
+If LRCLIB has no lyrics for an Apple Music song and you are signed in to Apple Music, Banana then asks Apple for them. This covers the song playing and the next one in Up next, also while lyrics are closed. It uses the same switch: turn **Find lyrics online** off, or sign out of Apple Music, and Apple is not asked. The request goes to `amp-api.music.apple.com` with the song's Apple Music ID (not its title or artist), your store country and the sign-in the player already uses. These lyrics are kept in memory until you sign out or close Banana. They are not written to disk or to the log, and Banana does not show them on Discord.
 
 ## How to delete this information
 
