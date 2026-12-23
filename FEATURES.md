@@ -20,7 +20,8 @@
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's off by default. A song listed there under a slightly different name is found too, but never another version of it.
-- Follow each word as it's sung when LRCLIB has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
+- See Apple Music's own lyrics for its songs when LRCLIB has none. This uses the same switch and needs you to be signed in to Apple Music.
+- Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service when available.
@@ -164,6 +165,7 @@ Banana can't install this add-on because it has no published release. If you alr
 
 ## Windows and settings
 - Check the installed version in Settings under System.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub once at launch, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.

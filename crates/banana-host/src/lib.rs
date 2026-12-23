@@ -32,6 +32,7 @@ mod lyrics;
 mod queue_art;
 mod soundcloud;
 mod startup;
+mod update;
 mod web_output;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
@@ -44,6 +45,7 @@ pub use soundcloud::{
     Member, PlaylistRequest, ResolvedLink, ResolvedPlaylist, resolve_link, resolve_playlist,
 };
 pub use startup::StartupRegistration;
+pub use update::UpdateOutcome;
 
 /// Maximum number of results for a Demo search.
 pub const DEMO_SEARCH_LIMIT: u8 = 25;
@@ -124,6 +126,7 @@ pub struct Router {
     /// The newest `lyricsSearch` the shell has not taken: its message id and text.
     lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
+    updates: update::Updates,
 }
 
 impl std::fmt::Debug for Router {
@@ -238,6 +241,7 @@ impl Router {
             lyrics_request: None,
             lyrics_search: None,
             lookups: lyrics::Lookups::default(),
+            updates: update::Updates::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -574,6 +578,7 @@ impl Router {
             .filter(|setting| {
                 (startup.is_none() || *setting != LockedSetting::OpenAtStartup)
                     && (!self.discord_available || *setting != LockedSetting::Discord)
+                    && (!self.update_check_enabled() || *setting != LockedSetting::AutoUpdate)
             })
             .collect();
         SettingsSnapshot {
@@ -592,6 +597,7 @@ impl Router {
             discord: self.discord_available && self.prefs.discord,
             discord_card: self.prefs.discord_card,
             online_lyrics: self.prefs.online_lyrics,
+            auto_update: self.update_check_enabled() && self.prefs.auto_update,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -799,6 +805,12 @@ impl Router {
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
+            SettingKey::AutoUpdate => {
+                if !self.update_check_enabled() {
+                    return vec![Outbound::Settings(self.settings_snapshot())];
+                }
+                &mut self.prefs.auto_update
+            }
             SettingKey::Discord => {
                 if !self.discord_available {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -971,6 +983,7 @@ impl Router {
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 outbound.extend(self.apple_browse_state());
+                outbound.extend(self.update_status_if_enabled());
                 outbound.extend(self.queue_art_messages());
                 if self.addons.enabled {
                     self.addons.requests.push(AddonRequest::Refresh);
@@ -1071,6 +1084,9 @@ impl Router {
                 self.addons.requests.push(AddonRequest::CheckUpdates);
                 return Vec::new();
             }
+            Inbound::CheckForUpdate => return self.check_for_update(),
+            Inbound::DismissUpdate => return self.dismiss_update(),
+            Inbound::OpenReleasePage => return self.open_release_page(),
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetDiscordCard(change) => return self.set_discord_card(change),

@@ -77,6 +77,7 @@ mod browse_pages;
 mod browse_state;
 mod helper;
 mod hires;
+mod lyrics;
 mod mix;
 mod motion;
 mod page_art;
@@ -346,6 +347,7 @@ pub(crate) struct Worker<P: HelperPort> {
     artist_play_read: Option<(u32, ArtistPlayRead)>,
     artist_play_ready: Duration,
     artist_play_seeds: VecDeque<(CatalogId, ArtistRecordings, usize)>,
+    lyrics: lyrics::Lyrics,
     /// The motion headers of the last artist pages that went out, by artist.
     artist_motion: VecDeque<(CatalogId, apple_json::AppleArtistMotion)>,
     pub(crate) artist_policy: ArtistPolicy,
@@ -461,6 +463,7 @@ impl<P: HelperPort> Worker<P> {
             artist_play_read: None,
             artist_play_ready: Duration::ZERO,
             artist_play_seeds: VecDeque::new(),
+            lyrics: lyrics::Lyrics::default(),
             artist_motion: VecDeque::new(),
             artist_policy: ArtistPolicy::default(),
             hires_running: None,
@@ -608,6 +611,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_art_demand(None, out);
         self.tell_art_states(out);
         self.drive_playing_artists();
+        self.drive_lyrics(out);
         self.drive_artist_backlog();
     }
 
@@ -716,6 +720,8 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::LibraryWrite { request, write } => {
                 self.library_write(request, write, out);
             }
+            AppleRequest::Lyrics { entry, song } => self.song_lyrics(entry, song),
+            AppleRequest::CancelLyrics => self.lyrics.cancel(),
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();

@@ -39,6 +39,7 @@ use banana_apple::protocol::{
 };
 use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
 use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId};
+use banana_core::lyrics::LyricsText;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -431,6 +432,27 @@ impl Catalog {
         ids: &[CatalogId],
     ) -> Result<Pending<SongList>, CatalogError> {
         self.songs_by_id(storefront, ids, true)
+    }
+
+    /// The lyrics of one catalog song, or `None` when Apple has none that Banana can read. Apple does not document this read.
+    pub fn song_lyrics(
+        &self,
+        storefront: &StorefrontId,
+        song: &CatalogId,
+    ) -> Result<Pending<Option<LyricsText>>, CatalogError> {
+        storefront_code(storefront)?;
+        self.submit_command(
+            Command::SongLyrics {
+                storefront: storefront.as_str().to_owned(),
+                id: song.as_str().to_owned(),
+            },
+            |data| {
+                Ok(data
+                    .get("ttml")
+                    .and_then(Value::as_str)
+                    .and_then(banana_core::ttml::parse))
+            },
+        )
     }
 
     /// Adds one song to the listener's Apple Music favorites (`POST /v1/me/favorites`). Only ever for a click on a heart.
