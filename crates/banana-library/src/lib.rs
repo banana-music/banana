@@ -37,6 +37,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, Metadata},
+    io::ErrorKind,
     panic::catch_unwind,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -192,11 +193,23 @@ pub fn scan_with(
             .follow_root_links(false)
             .max_depth(MAX_DEPTH)
             .into_iter();
+        // Folders and files that are there but could not be looked at this time. Their songs stay as they were.
+        let mut unseen = Vec::new();
         while !cancel.load(Ordering::Relaxed) {
             let Some(entry) = walk.next() else { break };
-            let Ok(entry) = entry else {
-                Failure::Unreadable.count(&mut cache.skipped);
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    Failure::Unreadable.count(&mut cache.skipped);
+                    if let Some(path) = error.path()
+                        && error
+                            .io_error()
+                            .is_none_or(|io| io.kind() != ErrorKind::NotFound)
+                    {
+                        unseen.push(path.to_path_buf());
+                    }
+                    continue;
+                }
             };
             if entry.path_is_symlink() {
                 continue;
@@ -210,12 +223,18 @@ pub fn scan_with(
                 break 'roots;
             }
             entries += 1;
-            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-                if directory {
-                    walk.skip_current_dir();
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    if directory {
+                        walk.skip_current_dir();
+                    }
+                    if error.kind() != ErrorKind::NotFound {
+                        unseen.push(entry.path().to_path_buf());
+                    }
+                    Failure::Unreadable.count(&mut cache.skipped);
+                    continue;
                 }
-                Failure::Unreadable.count(&mut cache.skipped);
-                continue;
             };
             // The chosen folder is taken even when Windows marks it hidden, as it marks the top of a drive.
             if (entry.depth() > 0 && hidden(entry.path(), &metadata))
@@ -284,6 +303,12 @@ pub fn scan_with(
                 busy += 1;
                 continue;
             }
+            // A file that would not even open may be fine next time, with the same size and date: do not remember it
+            // as refused.
+            if matches!(track, Err(Failure::Unreadable)) && fs::File::open(&path).is_err() {
+                Failure::Unreadable.count(&mut cache.skipped);
+                continue;
+            }
             let mut folder_art = None;
             match &track {
                 Ok(track) => {
@@ -326,6 +351,9 @@ pub fn scan_with(
         }
         if cancel.load(Ordering::Relaxed) {
             break;
+        }
+        for hidden_from_us in &unseen {
+            keep_records(hidden_from_us, previous, &mut cache, &mut tracks);
         }
         // A drive pulled out during the walk must not take the songs it had not listed yet.
         if fs::symlink_metadata(root).is_err() {
