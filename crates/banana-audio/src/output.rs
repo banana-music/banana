@@ -133,6 +133,8 @@ pub(crate) struct Controls {
     pub(crate) playing: AtomicBool,
     pub(crate) generation: AtomicU64,
     pub(crate) gain: AtomicU32,
+    /// The share of `gain` a blend with another player's song leaves, 1 outside of one.
+    pub(crate) blend: AtomicU32,
     pub(crate) sound: SoundControls,
     /// The levels of what plays now, packed by [`crate::meter::pack`]; 0 while nothing plays.
     pub(crate) levels: AtomicU64,
@@ -162,6 +164,7 @@ impl Default for Controls {
             playing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             gain: AtomicU32::new(1.0_f32.to_bits()),
+            blend: AtomicU32::new(1.0_f32.to_bits()),
             sound: SoundControls::default(),
             levels: AtomicU64::new(0),
             #[cfg(test)]
@@ -370,18 +373,22 @@ pub(crate) struct Render {
     format: Format,
     gain: f32,
     target_gain: f32,
+    target_blend: f32,
     gain_step: f32,
     ramp_left: u32,
     shaper: Shaper,
     /// Every frame of the last block was a file's own 16-bit samples (silence counts as exact).
     exact16: bool,
+    /// The generation the last frame belonged to.
+    heard: Option<u64>,
 }
 
 impl Render {
     fn new(format: Format, controls: Arc<Controls>) -> (Self, Pipe) {
         let (ring, consumer) = RingBuffer::new((format.rate / 4) as usize);
         let progress = Arc::new(Progress::default());
-        let gain = f32::from_bits(controls.gain.load(Ordering::Relaxed));
+        let blend = f32::from_bits(controls.blend.load(Ordering::Relaxed));
+        let gain = f32::from_bits(controls.gain.load(Ordering::Relaxed)) * blend;
         let render = Self {
             consumer,
             controls,
@@ -389,10 +396,12 @@ impl Render {
             format,
             gain,
             target_gain: gain,
+            target_blend: blend,
             gain_step: 0.0,
             ramp_left: 0,
             shaper: Shaper::new(format),
             exact16: true,
+            heard: None,
         };
         (
             render,
@@ -448,6 +457,12 @@ impl Render {
                 last = Some((frame.index, offset + 1));
                 exact16 &= frame.exact16;
             }
+            // Silence and the first frame of a new song need no ramp. A song that a blend moves on to must start silent.
+            if frame.is_none() || self.heard != Some(generation) {
+                self.gain = self.target_gain;
+                self.ramp_left = 0;
+                self.heard = frame.as_ref().map(|_| generation);
+            }
             let gain = self.next_gain();
             let mut shaped = frame.as_ref().map(|frame| frame.samples);
             if let (Some(frame), Some(samples)) = (&frame, shaped.as_mut()) {
@@ -499,10 +514,14 @@ impl Render {
     }
 
     fn update_gain_target(&mut self) {
-        let target = f32::from_bits(self.controls.gain.load(Ordering::Relaxed));
+        let blend = f32::from_bits(self.controls.blend.load(Ordering::Relaxed));
+        let target = f32::from_bits(self.controls.gain.load(Ordering::Relaxed)) * blend;
         if target != self.target_gain {
             self.target_gain = target;
-            self.ramp_left = self.format.rate / 100;
+            // The steps of a blend come every 50 ms. A ramp as long as that joins them.
+            let steps = if blend == self.target_blend { 100 } else { 20 };
+            self.target_blend = blend;
+            self.ramp_left = self.format.rate / steps;
             self.gain_step = (target - self.gain) / self.ramp_left as f32;
         }
     }
