@@ -164,6 +164,19 @@ pub fn scan_with(
     let mut busy = 0;
     let mut folders = HashMap::new();
     let mut art_store = art::ArtStore::new(art_dir);
+    for (path, record) in &previous.records {
+        if !cache.roots.iter().any(|root| path.starts_with(root)) {
+            continue;
+        }
+        let embedded = record
+            .track
+            .as_ref()
+            .ok()
+            .and_then(|track| track.embedded_art.as_deref());
+        for route in embedded.into_iter().chain(record.folder_art.as_deref()) {
+            art_store.keep(route);
+        }
+    }
     if !cancel.load(Ordering::Relaxed) {
         let _ = art_store.make_room(0);
     }
@@ -239,6 +252,13 @@ pub fn scan_with(
                 .filter(|record| {
                     !media::is_opus(&path)
                         || matches!(&record.track, Ok(track) if track.opus_channels.is_some())
+                })
+                // Its own cover is gone from the art folder, as earlier builds deleted the oldest ones. Read it again.
+                .filter(|record| {
+                    !matches!(&record.track, Ok(track) if track
+                        .embedded_art
+                        .as_deref()
+                        .is_some_and(|route| old_art.get(route).is_none()))
                 });
             let mut tags_read = cache::TAGS_READ;
             let track = current

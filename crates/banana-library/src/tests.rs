@@ -679,6 +679,12 @@ fn a_song_that_cannot_be_read_again_still_gets_the_folder_cover() {
     let record = locked.cache.records.values().next().unwrap();
     assert_eq!(record.tags_read, 0);
     assert!(record.folder_art.is_some());
+
+    // Once the file can be read, a cover that is gone from the art folder is made again.
+    drop(_held);
+    let again = scan(&[temp.0.join("music")], &locked.cache, &art, &cancel, |_| {});
+    let route = again.cache.records.values().next().unwrap().track.as_ref();
+    assert!(again.art.get(route.unwrap().embedded_art.as_deref().unwrap()).is_some());
 }
 
 mod songs_that_used_to_go_missing {

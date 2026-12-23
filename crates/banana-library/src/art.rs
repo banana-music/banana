@@ -8,7 +8,9 @@ use std::{
 };
 
 const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// Room for covers on disk. Only covers no song uses are deleted to stay under it; when all are in use, a new one is
+/// not kept.
+const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
 
 #[derive(Clone, Debug)]
@@ -100,6 +102,8 @@ pub(crate) struct ArtStore<'a> {
     oldest: VecDeque<(u64, PathBuf)>,
     bytes: u64,
     limit: u64,
+    /// Routes of the covers a song of the library shows. They are never deleted to make room.
+    used: BTreeSet<String>,
 }
 
 impl<'a> ArtStore<'a> {
@@ -118,7 +122,13 @@ impl<'a> ArtStore<'a> {
             oldest,
             bytes,
             limit: MAX_CACHE_BYTES,
+            used: BTreeSet::new(),
         }
+    }
+
+    /// Marks a cover as shown by a song, so that making room never takes it.
+    pub(crate) fn keep(&mut self, route: &str) {
+        self.used.insert(route.to_owned());
     }
 
     pub(crate) fn make_room(&mut self, needed: u64) -> Option<()> {
@@ -126,14 +136,17 @@ impl<'a> ArtStore<'a> {
             return None;
         }
         while self.bytes > self.limit - needed {
-            let (size, path) = self.oldest.front()?;
+            let unused = self.oldest.iter().position(|(_, path)| {
+                route_for(path).is_none_or(|(route, _)| !self.used.contains(&route))
+            })?;
+            let (size, path) = &self.oldest[unused];
             if let Err(error) = fs::remove_file(path)
                 && error.kind() != io::ErrorKind::NotFound
             {
                 return None;
             }
             self.bytes -= size;
-            self.oldest.pop_front();
+            self.oldest.remove(unused);
         }
         Some(())
     }
@@ -149,14 +162,20 @@ impl<'a> ArtStore<'a> {
         }
         let path = self.dir.join(&name);
         let size = bytes.len() as u64;
+        let route = format!("/art/{name}");
         if let Ok(metadata) = fs::symlink_metadata(&path) {
-            return (metadata.is_file() && metadata.len() == size).then(|| format!("/art/{name}"));
+            if !metadata.is_file() || metadata.len() != size {
+                return None;
+            }
+            self.keep(&route);
+            return Some(route);
         }
         self.make_room(size)?;
         write_asset(&path, bytes).ok()?;
         self.bytes += size;
         self.oldest.push_back((size, path));
-        Some(format!("/art/{name}"))
+        self.keep(&route);
+        Some(route)
     }
 
     pub(crate) fn sidecar(&mut self, dir: &Path) -> Option<String> {
@@ -255,24 +274,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn evicts_oldest_before_writing_an_asset_that_would_overflow() {
+    fn makes_room_from_the_oldest_cover_no_song_uses() {
         let temp = crate::tests::TempDir::new();
         let mut png = [0; 33];
         png[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
         png[16..20].copy_from_slice(&64u32.to_be_bytes());
         png[20..24].copy_from_slice(&64u32.to_be_bytes());
+        let mut earlier = ArtStore::new(temp.path());
+        let used = earlier.persist(&png).unwrap();
+        png[24] = 1;
+        let unused = earlier.persist(&png).unwrap();
         let mut store = ArtStore::new(temp.path());
         store.limit = 66;
-        let old = store.persist(&png).unwrap();
-        png[24] = 1;
-        let retained = store.persist(&png).unwrap();
+        store.keep(&used);
         png[24] = 2;
         let new = store.persist(&png).unwrap();
         let index = ArtIndex::open(temp.path());
-        assert!(index.get(&old).is_none());
-        assert!(index.get(&retained).is_some());
+        assert!(index.get(&used).is_some());
+        assert!(index.get(&unused).is_none());
         assert!(index.get(&new).is_some());
         assert_eq!(store.bytes, 66);
+        // With every cover in use nothing is deleted, and the next one is not kept.
+        png[24] = 3;
+        assert!(store.persist(&png).is_none());
+        assert!(ArtIndex::open(temp.path()).get(&used).is_some());
     }
 
     #[test]
