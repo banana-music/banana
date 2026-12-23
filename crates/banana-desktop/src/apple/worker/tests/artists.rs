@@ -421,13 +421,14 @@ fn a_lookup_for_artists_that_fails_is_tried_once_more() {
 
 #[test]
 fn a_queued_song_whose_lookup_named_no_artist_is_asked_again_for_the_names() {
-    let mut rig = signed_in_rig(&["101"]);
+    let mut rig = new_rig(&["101"]);
     {
         let mut answers = rig.link.0.lock().unwrap();
         answers.lookup_artists = true;
         answers.duo_artists = true;
     }
-    rig.send(load(Some(slot(1, "101")), [None, None]));
+    // Only upcoming songs are looked up, so the song under test comes after the playing one.
+    rig.send(load(Some(slot(1, "a1")), [Some(slot(2, "101")), None]));
     // The plain lookup gives ids only; a lookup that includes the artists follows, once.
     let both = (
         "101".to_owned(),
