@@ -194,3 +194,48 @@ test('a refused sign-in that Apple does not let go of still opens the window', a
   await t.ctl.handleCommand({ id: 6, op: 'authorize', payload: {} });
   assert.deepEqual([t.calls.at(-1), t.sent.at(-1).payload.state], [['authorize'], 'signedIn']);
 });
+
+test('dropping a refused sign-in does not wait for Apple, and a drop that hangs never lets the old one back in', async () => {
+  // As in MusicKit: the sign-in is forgotten only after Apple answers the sign out, unless its own switch leaves that out.
+  const hanging = async (storekit) => {
+    let answer;
+    const t = setup({
+      isAuthorized: true,
+      ...(storekit && { services: { apiManager: { store: { storekit } } } }),
+      api: { async music() { throw refused(403); } },
+      async authorize() {
+        t.calls.push([this.isAuthorized ? 'old one back' : 'window']);
+        this.isAuthorized = true;
+      },
+      async unauthorize() {
+        t.calls.push(['unauthorize']);
+        if (!storekit || !storekit._disableLogoutURL) await new Promise((resolve) => { answer = resolve; });
+        this.isAuthorized = false;
+        t.fire('authorizationStatusDidChange');
+      },
+    }, { dropTimeoutMs: 20 });
+    await configure(t.ctl);
+    await t.ctl.handleCommand({ id: 5, op: 'browseRequest', payload: { shape: 'libraryAlbums' } });
+    t.calls.length = t.sent.length = 0;
+    return { t, answer: () => answer(), names: () => t.calls.map((c) => c[0]), states: () => t.sent.filter((e) => e.op === 'authStatus').map((e) => e.payload.state) };
+  };
+  const storekit = { _disableLogoutURL: false };
+  const quick = await hanging(storekit);
+  await quick.t.ctl.handleCommand({ id: 6, op: 'authorize', payload: {} });
+  assert.deepEqual(quick.names(), ['unauthorize', 'window']);
+  assert.deepEqual(quick.states(), ['authorizing', 'signedIn']);
+  assert.equal(storekit._disableLogoutURL, false, 'a real sign out still tells Apple');
+
+  // Without that switch: two attempts end in time, share one drop, and its late end is no sign-out.
+  const slow = await hanging(null);
+  await slow.t.ctl.handleCommand({ id: 6, op: 'authorize', payload: {} });
+  await slow.t.ctl.handleCommand({ id: 7, op: 'authorize', payload: {} });
+  assert.deepEqual(slow.names(), ['unauthorize']);
+  assert.deepEqual(slow.states(), ['authorizing', 'failed', 'authorizing', 'failed']);
+  slow.answer();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(slow.states().length, 4);
+  await slow.t.ctl.handleCommand({ id: 8, op: 'authorize', payload: {} });
+  assert.deepEqual(slow.names(), ['unauthorize', 'window']);
+  assert.equal(slow.t.sent.at(-1).payload.state, 'signedIn');
+});

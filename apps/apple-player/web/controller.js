@@ -380,6 +380,15 @@
     var staleQueue = false;
     var queueSeq = 0;
 
+    // MusicKit's own store of the sign-in, by the path Cider uses, or null.
+    function storekit() {
+      try {
+        return music.services.apiManager.store.storekit || null;
+      } catch (_) {
+        return null;
+      }
+    }
+
     // MusicKit's explicit content flag (restrictedEnabled). While it is on, MusicKit removes every explicit song from a
     // queue before Apple is asked and fails an emptied queue with CONTENT_RESTRICTED. Cider forces the flag off: current
     // Cider sets MusicKit's storekit._restrictedEnabled = false after configure, and Cider 1 called
@@ -389,8 +398,8 @@
     function forceRestrictionsOff() {
       if (!music) return;
       try {
-        var storekit = music.services && music.services.apiManager && music.services.apiManager.store && music.services.apiManager.store.storekit;
-        if (storekit) storekit._restrictedEnabled = false;
+        var kit = storekit();
+        if (kit) kit._restrictedEnabled = false;
       } catch (_) {}
       try {
         // Public fallback for a MusicKit instance without the storekit path Cider uses.
@@ -491,16 +500,36 @@
     var openSignIn = null; // { promise, startedAt }
     // MusicKit hands a stored sign-in back without a window, also one that Apple refuses. So a refused one is dropped first.
     var signInRefused = false;
-    var droppingSignIn = false;
-    async function authorizeAfresh() {
-      droppingSignIn = true;
+    var dropTimeoutMs = typeof deps.dropTimeoutMs === 'number' ? deps.dropTimeoutMs : 5000;
+    var droppingSignIn = null; // the drop under way
+    async function dropSignIn() {
+      // MusicKit tells Apple first and forgets the sign-in only after the answer, however long that takes. Apple refuses this
+      // sign-in already, so MusicKit's own switch leaves that request out.
+      var kit = storekit();
+      var before = kit && kit._disableLogoutURL;
+      if (kit) kit._disableLogoutURL = true;
       try {
         await music.unauthorize();
       } catch (_) {
-        // MusicKit forgets the sign-in even when Apple does not answer.
+        // Whether it is gone shows in isAuthorized.
       } finally {
-        droppingSignIn = false;
+        if (kit) kit._disableLogoutURL = before;
+        droppingSignIn = null;
       }
+    }
+    // Never goes on while a drop is under way: MusicKit would hand the refused sign-in back, and the late end of the drop
+    // would take the new one away. The attempt fails instead, and the next one waits for the same drop.
+    async function authorizeAfresh() {
+      if (!droppingSignIn) droppingSignIn = Promise.resolve().then(dropSignIn); // set before MusicKit's event can fire
+      var timer;
+      await Promise.race([
+        droppingSignIn,
+        new Promise(function (resolve) {
+          timer = setTimeout(resolve, dropTimeoutMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (droppingSignIn || music.isAuthorized) throw new Error('the refused sign-in could not be cleared');
       return music.authorize();
     }
     // What Apple said to a read of the account: a refusal of the sign-in, or an answer that shows it still works.
