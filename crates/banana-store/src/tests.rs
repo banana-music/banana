@@ -893,6 +893,7 @@ fn resume_state(songs: usize) -> ResumeState {
         position_ms: 61_500,
         up_next: (1..=songs).map(id).collect(),
         auto: Vec::new(),
+        related: Vec::new(),
         shuffle: true,
         repeat: RepeatMode::One,
     }
