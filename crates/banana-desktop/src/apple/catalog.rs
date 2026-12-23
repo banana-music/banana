@@ -404,6 +404,12 @@ impl Catalog {
             ),
             ("term".to_owned(), ParamValue::Text(term.to_owned())),
             ("limit".to_owned(), ParamValue::Number(f64::from(limit))),
+            // The line of the lyrics a song matched, in the same answer. The helper asks again without it when Apple
+            // refuses it.
+            (
+                "with".to_owned(),
+                ParamValue::Text("lyricHighlights,lyrics".to_owned()),
+            ),
         ]);
         self.submit(path, params, apple_json::parse_search_all)
     }

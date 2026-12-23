@@ -69,6 +69,11 @@
 .findCard.artist:not(.findTop) .findMeta{justify-content:center}
 .findOpen strong{display:block;font-size:15px;margin:14px 0 4px;font-weight:600}
 .findMeta,.findMatch{display:flex;gap:6px;align-items:center;color:var(--text2);font-size:13px}
+.findLyric{display:block;margin-top:2px;color:var(--faint);font-size:12px;font-style:italic;line-height:16px}
+.findRow.lyric{height:72px}
+.findTop .findLyric{font-size:14px;line-height:20px;margin-top:4px}
+.findTop:has(>.findMeta) .findLyric{margin:0 0 8px}
+.findTop:has(>.findMeta) strong:has(+.findLyric){margin-top:12px}
 .findMatch{margin-top:4px;color:var(--faint);font-size:12px;font-weight:600}
 .findMatch.own{color:var(--accent-text)}
 @media(prefers-reduced-motion:no-preference){
@@ -173,8 +178,6 @@
 .genrechip>span{font-size:11px;font-weight:600;color:var(--faint)}
 .genrechip.skel{width:78px;background:var(--hover);opacity:.55;pointer-events:none}
 .genredisc .genrechips{margin-top:0}
-.findLyricsUnavailable{max-width:560px;margin-left:auto;margin-right:auto}
-.findLyricsUnavailable p{font-size:14px;line-height:1.5}
 /* The suggestions dropdown (search header handoff, A1) and the Artist, Year and Genre pills (C). Dark values are the handoff's:
    panel #1A1814, line #2A2620, highlight #24211A, open pill line #4A4232, chosen pill fill 14% yellow. */
 .qsuggest,.fmenu,.findPills{--sg-line:#2A2620;--sg-open:#4A4232;--pill-set-bg:rgba(255,210,63,.14)}

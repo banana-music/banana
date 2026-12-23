@@ -242,6 +242,7 @@ fn page_covers_go_only_to_items_of_a_page_the_host_still_holds() {
             availability: AppleRowAvailability::Playable,
             art_key: AppleBrowseArtKey::new("b3c-0"),
             year: None,
+            lyric: None,
         })],
         next_cursor: None,
         total: None,

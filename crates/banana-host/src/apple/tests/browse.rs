@@ -231,6 +231,7 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
                 availability: AppleRowAvailability::Playable,
                 art_key: None,
                 year: None,
+                lyric: None,
             })
         })
         .collect();
