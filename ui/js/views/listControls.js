@@ -49,7 +49,6 @@ export function listToolbarHtml(key, label, info, partial = false) {
 export function listEmptyHtml(key, query) {
   const q = String(query || '').trim();
   return '<div class="listempty" role="status"><p class="listempty-t">' + (q ? 'No songs match "' + esc(q) + '".' : 'No songs to show.') + '</p>' +
-    '<p>Try fewer words or clear the filter to see the full list.</p>' +
     (q ? '<button class="btn ghost" data-act="listClearFilter" data-list="' + esc(key) + '" data-fk="listEmptyClear:' + esc(key) + '">Clear filter</button>' : '') +
     '</div>';
 }

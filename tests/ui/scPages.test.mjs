@@ -517,7 +517,7 @@ test('a song list that was cut short says so, and no button asks for more that c
   assert.equal(asked.length, 40);
   assert.equal(songRows(html), 120);
   assert.doesNotMatch(html, /Show more songs|scArtistSongs|scmore/, 'no button that would send nothing');
-  assert.match(html, /Showing the first 120 of 76 songs|Showing the first 120 songs\. The rest are not listed here\./);
+  assert.match(html, /Showing the first 120 of 76 songs|Showing the first 120 songs\.</);
   requestProviderArtistTracks('soundcloud', ref);
   assert.equal(asked.length, 40, 'nothing is sent past the limit');
  }, {feed: true});

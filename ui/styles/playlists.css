@@ -40,8 +40,7 @@
 .plsyncbtn.primary{border-color:var(--text);background:var(--text);color:var(--bg)}
 .plsyncbtn.primary:hover{background:var(--text);filter:brightness(.95)}
 .plconnectcard{margin-top:8px;padding:14px 14px 16px;border:1px solid var(--b2);border-radius:10px;background:var(--s2)}
-.plconnectcard h3{font:600 14px/1.2 var(--ui);color:var(--text);margin:0 0 8px}
-.plconnectcard p{margin:0 0 12px;font-size:12px;line-height:17px;color:var(--text2)}
+.plconnectcard h3{font:600 14px/1.2 var(--ui);color:var(--text);margin:0 0 12px}
 .plconnectbtn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border-radius:16px;background:var(--text);color:var(--bg);font-size:12px;font-weight:600;white-space:nowrap;transition:filter var(--t-fast)}
 .plconnectbtn:hover{filter:brightness(.95)}
 /* Grouped by service, measured from reference 27: header centres 44px apart when collapsed, 19px above the first row and

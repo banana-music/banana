@@ -64,7 +64,7 @@ fn a_forwarded_notice_never_reaches_the_log_with_its_content() {
 }
 
 /// The runtime source of the worker, each of its modules, and the engine.
-const RUNTIME_SOURCES: [(&str, &str); 23] = [
+const RUNTIME_SOURCES: [(&str, &str); 24] = [
     ("worker.rs", include_str!("../../worker.rs")),
     ("worker/art.rs", include_str!("../art.rs")),
     ("worker/artist.rs", include_str!("../artist.rs")),
@@ -79,6 +79,7 @@ const RUNTIME_SOURCES: [(&str, &str); 23] = [
     ("worker/lyrics.rs", include_str!("../lyrics.rs")),
     ("worker/mix.rs", include_str!("../mix.rs")),
     ("worker/motion.rs", include_str!("../motion.rs")),
+    ("worker/moved.rs", include_str!("../moved.rs")),
     ("worker/page_art.rs", include_str!("../page_art.rs")),
     (
         "worker/playlist_counts.rs",

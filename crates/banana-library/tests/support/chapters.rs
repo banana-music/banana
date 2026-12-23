@@ -149,6 +149,67 @@ pub fn compressed_title(version: u8) -> Vec<u8> {
     tag(version, 0, &[title, artist].concat())
 }
 
+/// A title that claims to unpack to `length` bytes, then an ordinary artist.
+pub fn packed_title_from(length: usize, packed: &[u8]) -> Vec<u8> {
+    let size = u32::try_from(length).unwrap().to_be_bytes();
+    let data = [&size[..], packed].concat();
+    let title = [header(3, b"TIT2", data.len(), 0x80), data].concat();
+    let artist = frame(3, b"TPE1", b"\0Good artist");
+    tag(3, 0, &[title, artist].concat())
+}
+
+/// One ID3v2.4 artist field holding `count` names.
+pub fn many_artists(count: u32) -> Vec<u8> {
+    let names: Vec<_> = (0..count).map(|number| format!("n{number}")).collect();
+    let data = [b"\0".as_slice(), names.join("\0").as_bytes()].concat();
+    tag(4, 0, &frame(4, b"TPE1", &data))
+}
+
+/// One compressed ID3v2.3 genre field holding `text`.
+pub fn packed_genres(text: &str) -> Vec<u8> {
+    let content = [b"\0".as_slice(), text.as_bytes()].concat();
+    let size = u32::try_from(content.len()).unwrap().to_be_bytes();
+    let data = [&size[..], &zlib(&content)].concat();
+    tag(3, 0, &[header(3, b"TCON", data.len(), 0x80), data].concat())
+}
+
+/// `count` tags, each holding one field of its own.
+pub fn one_tag_each(count: u32) -> Vec<Vec<u8>> {
+    (0..count)
+        .map(|number| {
+            let data = format!("\0key {number}\0value {number}");
+            tag(3, 0, &frame(3, b"TXXX", data.as_bytes()))
+        })
+        .collect()
+}
+
+/// An APE tag holding a title, far more items than a song has, and then an artist.
+pub fn too_many_ape_items() -> Vec<u8> {
+    let item = |key: &str, value: &str| {
+        let size = u32::try_from(value.len()).unwrap().to_le_bytes();
+        [&size[..], &[0; 4], key.as_bytes(), &[0], value.as_bytes()].concat()
+    };
+    let mut items = item("Title", "Good title");
+    for number in 0..2_500 {
+        items.extend(item(&format!("k{number}"), "v"));
+    }
+    items.extend(item("Artist", "Late artist"));
+    let bytes = |value: usize| u32::try_from(value).unwrap().to_le_bytes();
+    let edge = |flags: u32| {
+        [
+            b"APETAGEX".as_slice(),
+            &bytes(2_000),
+            &bytes(items.len() + 32),
+            &bytes(2_502),
+            &flags.to_le_bytes(),
+            &[0; 8],
+        ]
+        .concat()
+    };
+    // Flags: there is a header, and which of the two this is.
+    [edge(0xA000_0000), items.clone(), edge(0x8000_0000)].concat()
+}
+
 /// Small frames that are all different.
 fn fillers(numbers: std::ops::Range<u32>) -> Vec<u8> {
     numbers

@@ -14,6 +14,9 @@ use std::io::{Read, Seek, SeekFrom};
 
 use byteorder::{LittleEndian, ReadBytesExt};
 
+/// The items kept from one tag. Those after them are read past.
+const MAX_ITEMS: u32 = 2_000;
+
 /// Attempt to read an APE tag from the current position with the provided header
 ///
 /// This assumes that the reader immediately follows the end of the header
@@ -69,6 +72,8 @@ where
 	}
 
 	let mut tag = ApeTag::default();
+	// Each new item is compared with every one before it, so the time grows with the square of their number.
+	let mut items = 0;
 	let mut remaining_size = header.size;
 
 	for _ in 0..header.item_count {
@@ -94,13 +99,16 @@ where
 
 		let key = utf8_decode(key).map_err(ApeTagItemParseError::from)?;
 
-		if APE_PICTURE_TYPES.contains(&&*key) && !parse_options.read_cover_art {
+		if items == MAX_ITEMS
+			|| (APE_PICTURE_TYPES.contains(&&*key) && !parse_options.read_cover_art)
+		{
 			reader.seek(SeekFrom::Current(i64::from(value_size)))?;
 			continue;
 		}
 
 		let item = parse_item_with_key(reader, key, flags, value_size)?;
 		tag.insert(item);
+		items += 1;
 	}
 
 	// Skip over footer

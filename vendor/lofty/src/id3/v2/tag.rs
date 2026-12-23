@@ -6,6 +6,7 @@ use super::frame::list::FrameList;
 use super::frame::{EMPTY_CONTENT_DESCRIPTOR, Frame};
 use super::header::{Id3v2TagFlags, Id3v2Version};
 use crate::config::{ParsingMode, WriteOptions, global_options};
+use crate::tag::MAX_VALUES;
 use crate::error::{FileEncodingError, TagEncodingError};
 use crate::id3::v1::GENRES;
 use crate::id3::v2::frame::MUSICBRAINZ_UFID_OWNER;
@@ -700,7 +701,7 @@ fn handle_tag_split(tag: &mut Tag, frame: &mut Frame<'_>) -> bool {
 			value: content,
 			..
 		}) if id.as_str() == "TCON" => {
-			let genres = GenresIter::new(content, false);
+			let genres = GenresIter::new(content, false).take(MAX_VALUES);
 			for genre in genres {
 				tag.items.push(TagItem::new(
 					ItemKey::Genre,
@@ -744,7 +745,7 @@ fn handle_tag_split(tag: &mut Tag, frame: &mut Frame<'_>) -> bool {
 				return FRAME_RETAINED;
 			};
 
-			for c in content.split(V4_MULTI_VALUE_SEPARATOR) {
+			for c in content.split(V4_MULTI_VALUE_SEPARATOR).take(MAX_VALUES) {
 				tag.items.push(TagItem::new(
 					item_key,
 					ItemValue::Text(c.to_string()),
@@ -762,7 +763,7 @@ fn handle_tag_split(tag: &mut Tag, frame: &mut Frame<'_>) -> bool {
 				return FRAME_RETAINED;
 			};
 
-			for c in content.split(V4_MULTI_VALUE_SEPARATOR) {
+			for c in content.split(V4_MULTI_VALUE_SEPARATOR).take(MAX_VALUES) {
 				tag.items.push(TagItem::new(
 					item_key,
 					ItemValue::Locator(c.to_string()),
@@ -814,7 +815,7 @@ fn handle_tag_split(tag: &mut Tag, frame: &mut Frame<'_>) -> bool {
 		}) => {
 			let item_key = ItemKey::from_key(TagType::Id3v2, id.as_str()).expect("both of these frames map to valid ItemKeys");
 
-			for c in content.split(V4_MULTI_VALUE_SEPARATOR) {
+			for c in content.split(V4_MULTI_VALUE_SEPARATOR).take(MAX_VALUES) {
 				let mut item = TagItem::new(item_key, ItemValue::Text(c.to_string()));
 
 				item.set_lang(*language);
@@ -872,7 +873,7 @@ fn handle_tag_split(tag: &mut Tag, frame: &mut Frame<'_>) -> bool {
 				return FRAME_RETAINED;
 			};
 
-			for c in content.split(V4_MULTI_VALUE_SEPARATOR) {
+			for c in content.split(V4_MULTI_VALUE_SEPARATOR).take(MAX_VALUES) {
 				tag.items.push(TagItem::new(
 					item_key,
 					ItemValue::Text(c.to_string()),

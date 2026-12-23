@@ -15,14 +15,16 @@ const wordHit = (word, query) => word === query || word.startsWith(query);
 const TAGS = 'artist|album|title|genre|year|lyrics';
 const NEXT = '(?:' + TAGS + ')\\s*:';
 /* After the colon: a quoted value (an unfinished quote runs to the end of the input), a value that starts after spaces
-   and runs to the next tag or the end, or a value that touches the colon and ends at whitespace. "lyrics :" may have a
+   and runs to the next tag or the end, or a value that touches the colon and ends at whitespace (a lyrics: value that
+   touches the colon runs on too). "lyrics :" may have a
    space before its colon. */
-const TAG_RE = new RegExp('(^|\\s)(' + TAGS + ')(?::|(?<=lyrics)\\s+:)(?:\\s*"((?:\\\\.|[^"\\\\])*)(?:"|\\\\?$)|\\s+((?!' + NEXT + ')\\S+(?:\\s+(?!' + NEXT + ')\\S+)*)|((?!' + NEXT + ')\\S+))?', 'gi');
+const TAG_RE = new RegExp('(^|\\s)(' + TAGS + ')(?::|(?<=lyrics)\\s+:)(?:\\s*"((?:\\\\.|[^"\\\\])*)(?:"|\\\\?$)|(?:\\s+|(?<=lyrics:))((?!' + NEXT + ')\\S+(?:\\s+(?!' + NEXT + ')\\S+)*)|((?!' + NEXT + ')\\S+))?', 'gi');
 const unescapeValue = s => s.replace(/\\(.)/g, '$1');
 
 /* Parses `artist:`, `album:`, `title:`, `genre:`, `year:` and `lyrics:` tags anywhere in the query. Spaces may follow
    the colon, an unquoted value then runs to the next tag or the end of the input (a year is one word); without a space it
-   ends at whitespace. Quoted values keep spaces and an unfinished quote takes the rest of the input. Unknown words with a colon stay ordinary
+   ends at whitespace. A lyrics: value is a line of a song, so it runs
+   on with or without that space. Quoted values keep spaces and an unfinished quote takes the rest of the input. Unknown words with a colon stay ordinary
    free text. A known tag with no value is stripped from the free text; any `lyrics:` tag, even empty, searches lyrics
    only. `tags` keeps source offsets so an active filter chip can remove exactly its own token. */
 export function parseSearchQuery(raw) {

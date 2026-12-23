@@ -208,7 +208,7 @@ test('Clear asks for confirmation before sending clearQueue, and Cancel keeps th
  npEl.querySelector = sel => sel === '[data-act="hideNP"]' ? hide : realNpQuery ? realNpQuery.call(npEl, sel) : null;
  fire('click', { target: button({ act: 'clearQ' }) });
  assert.equal(dialog.open, true, 'Clear opens the confirmation dialog');
- assert.match(dialog.innerHTML, /<h2 id="clearQTitle">Clear Up next\?<\/h2><p>This removes all 5 songs waiting in Up next\. Your current song keeps playing\. You can undo this right after\.<\/p>/);
+ assert.match(dialog.innerHTML, /<h2 id="clearQTitle">Clear Up next\?<\/h2><p>This removes 5 songs\. You can undo it right after\.<\/p>/);
  assert.match(dialog.innerHTML, /<button class="btn primary" data-clear="cancel">Cancel<\/button><button class="btn ghost" data-clear="confirm">Clear Up next<\/button>/);
  assert.deepEqual(env.take(), [], 'opening the dialog sends nothing');
  fire('click', { target: button({ clear: 'cancel' }) });
@@ -225,7 +225,7 @@ test('Clear asks for confirmation before sending clearQueue, and Cancel keeps th
  assert.equal(hide.focused, 1, 'after keyboard Clear the emptied panel focuses its hide button instead of dropping focus to the body');
  env.take();
  fire('click', { target: button({ act: 'clearQ' }) });
- assert.match(dialog.innerHTML, /This removes the 1 song waiting in Up next\./);
+ assert.match(dialog.innerHTML, /This removes 1 song\./);
  fire('click', { target: button({ clear: 'cancel' }) });
  npEl.querySelector = realNpQuery;
 });

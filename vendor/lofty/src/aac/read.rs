@@ -4,7 +4,7 @@ use crate::aac::error::AacParseError;
 use crate::config::{ParseOptions, ParsingMode};
 use crate::error::{SizeMismatchError, TagParseError};
 use crate::id3::v2::header::Id3v2Header;
-use crate::id3::v2::read::parse_id3v2;
+use crate::id3::v2::read::{MAX_TAGS_IN_FILE, parse_id3v2};
 use crate::id3::{ID3FindResults, find_id3v1};
 use crate::mpeg::header::{HeaderCmpResult, cmp_header, search_for_frame_sync};
 
@@ -38,6 +38,7 @@ where
 	reader.seek(SeekFrom::Start(pos))?;
 
 	let mut header = [0; 4];
+	let mut tags_read = 0;
 
 	while let Ok(()) = reader.read_exact(&mut header) {
 		match header {
@@ -56,7 +57,10 @@ where
 
 				stream_len = new_stream_len;
 
-				if parse_options.read_tags {
+				if parse_options.read_tags && tags_read >= MAX_TAGS_IN_FILE {
+					reader.seek(SeekFrom::Current(i64::from(header.size)))?;
+				} else if parse_options.read_tags {
+					tags_read += 1;
 					let id3v2 =
 						parse_id3v2(reader, header, parse_options).map_err(TagParseError::from)?;
 					if let Some(existing_tag) = &mut file.id3v2_tag {

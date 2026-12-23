@@ -861,6 +861,22 @@ impl HelperLink for Link {
                 })
                 .collect();
             answer(id, a.refs_status, json!({"data": items}))
+        } else if let Some(ParamValue::Text(gone)) = params.get("filter[equivalents]") {
+            a.equivalents_sent.push(gone.clone());
+            answer(id, None, json!({"data": a.equivalents}))
+        } else if !path.starts_with(&format!(
+            "/v1/catalog/{}/",
+            a.storefront.unwrap_or(FAKE_STOREFRONT)
+        )) {
+            let Some(ParamValue::Text(ids)) = params.get("ids") else {
+                panic!("a lookup names its ids");
+            };
+            let there = ids.split(',').filter(|id| a.elsewhere.contains(id));
+            answer(
+                id,
+                None,
+                json!({"data": there.map(song).collect::<Vec<_>>()}),
+            )
         } else {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");

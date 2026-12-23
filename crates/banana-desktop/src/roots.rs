@@ -28,6 +28,18 @@ pub enum RootError {
     TooMany,
 }
 
+impl From<RootError> for banana_ipc::FolderRefusal {
+    fn from(error: RootError) -> Self {
+        match error {
+            RootError::AlreadyCovered => Self::AlreadyListed,
+            RootError::CoversExisting => Self::ContainsListed,
+            RootError::NotADirectory => Self::NotAFolder,
+            RootError::TooMany => Self::ListFull,
+            RootError::NotAbsolute | RootError::BadText => Self::BadPath,
+        }
+    }
+}
+
 /// Validates `candidate` against the roots already saved (`existing`, as stored
 /// in `library.json`). On success returns the text to append: the same folder
 /// without a trailing separator.

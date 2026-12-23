@@ -305,13 +305,13 @@ test('appearance zoom clamps to 90-120% in 5% steps and fills the logical viewpo
   }
 });
 
-test('Appearance renders the zoom control, steps it in 5% limits and the Settings footer says auto-saved', () => {
+test('Appearance renders the zoom control, and steps it in 5% limits', () => {
   const settingsEl = env.el('#settings');
   settingsEl.querySelector = sel => sel === '.sbody' ? {scrollTop: 0} : null;
   const oldZoom = store.settings.zoom;
   try {
    setSetting('zoom', 100);
-   let html = sectionHtml('appearance');
+   const html = sectionHtml('appearance');
    assert.match(html, /id="lbl-zoom">Zoom<\/div>/);
    assert.match(html, /class="stepbtn" data-act="zoomOut" aria-label="Zoom out">-<\/button>/);
    assert.match(html, /<input type="range" id="zoomRange" min="90" max="120" step="5" data-set="zoom" value="100" aria-labelledby="lbl-zoom">/);
@@ -338,10 +338,6 @@ test('Appearance renders the zoom control, steps it in 5% limits and the Setting
     assert.equal(env.el('[data-act="zoomIn"]').disabled, value === '120');
     assert.equal(env.el('[data-act="zoomOut"]').disabled, value === '90');
    }
-   renderSettings();
-   html = settingsEl.innerHTML;
-   assert.match(html, /<div class="foot">Settings are auto-saved\.<\/div>/);
-   assert.doesNotMatch(html, /Changes save as you go/);
   } finally { setSetting('zoom', oldZoom); }
 });
 

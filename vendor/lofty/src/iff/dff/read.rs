@@ -1,5 +1,6 @@
 use crate::config::{ParseOptions, ParsingMode};
 use crate::error::{TagParseError, UnknownFormatError};
+use crate::id3::v2::read::MAX_TAGS_IN_FILE;
 use crate::id3::v2::Id3v2Tag;
 use crate::iff::chunk::{Chunk, Chunks64};
 use crate::iff::dff::error::DffParseError;
@@ -49,6 +50,7 @@ where
 
 	let mut text_chunks = DffTextChunks::default();
 	let mut id3v2_tag: Option<Id3v2Tag> = None;
+	let mut tags_read = 0;
 	let mut properties = DffProperties::default();
 	let mut audio_data_info = None;
 
@@ -69,7 +71,10 @@ where
 			},
 
 			// Tag chunks
-			b"ID3 " | b"id3 " if parse_options.read_tags => {
+			b"ID3 " | b"id3 "
+				if parse_options.read_tags && tags_read < MAX_TAGS_IN_FILE =>
+			{
+				tags_read += 1;
 				let Some(tag) = chunk
 					.id3_chunk(parse_options)
 					.map_err(TagParseError::from)?

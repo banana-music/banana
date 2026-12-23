@@ -679,6 +679,55 @@ fn a_song_that_cannot_be_read_again_still_gets_the_folder_cover() {
     let record = locked.cache.records.values().next().unwrap();
     assert_eq!(record.tags_read, 0);
     assert!(record.folder_art.is_some());
+
+    // Once the file can be read, a cover that is gone from the art folder is made again.
+    drop(_held);
+    let again = scan(
+        &[temp.0.join("music")],
+        &locked.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    let route = again.cache.records.values().next().unwrap().track.as_ref();
+    assert!(
+        again
+            .art
+            .get(route.unwrap().embedded_art.as_deref().unwrap())
+            .is_some()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn songs_stay_when_their_subfolder_cannot_be_listed_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const OPEN_A_FOLDER: u32 = 0x0200_0000;
+    let temp = TempDir::new();
+    let music = temp.path().join("music");
+    let inner = music.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("01.ogg"), wav()).unwrap();
+    let art = temp.path().join("art");
+    let cancel = AtomicBool::new(false);
+    let roots = std::slice::from_ref(&music);
+    let first = scan(roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(first.library.songs.len(), 1);
+
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(OPEN_A_FOLDER)
+        .open(&inner)
+        .unwrap();
+    let during = scan(roots, &first.cache, &art, &cancel, |_| {});
+    assert_eq!(during.library.songs.len(), 1);
+    assert_eq!(during.skipped.unreadable, 1);
+    drop(held);
+
+    fs::remove_dir_all(&inner).unwrap();
+    let deleted = scan(roots, &during.cache, &art, &cancel, |_| {});
+    assert_eq!(deleted.library.songs.len(), 0);
 }
 
 mod songs_that_used_to_go_missing {

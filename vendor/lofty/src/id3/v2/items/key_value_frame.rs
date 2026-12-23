@@ -138,6 +138,13 @@ impl<'a> KeyValueFrame<'a> {
 			}
 
 			values.push((Cow::Owned(key.content), Cow::Owned(value.content)));
+			if values.len() >= crate::tag::MAX_VALUES {
+				// What follows is still part of this frame, so it is read past.
+				if let Err(e) = std::io::copy(reader, &mut std::io::sink()) {
+					return Err(FrameParseError::new(Some(id.into_owned()), Box::new(e)));
+				}
+				break;
+			}
 		}
 
 		let header = FrameHeader::new(id, frame_flags);

@@ -499,3 +499,54 @@ fn the_log_gets_a_short_code_and_nothing_else_of_the_message() {
         assert_eq!(failure_code(message), code, "{message}");
     }
 }
+
+#[test]
+fn a_song_the_player_did_not_find_waits_for_the_catalog_before_its_second_try() {
+    use CatalogAnswer::{Gone, Missing, Playable, Unclear};
+    let failing = || {
+        let (mut engine, mut helper) = next_song(1_000, 0);
+        let out = engine.notice(ms(2_000), failed("NOT_FOUND: x"), &mut helper);
+        assert_eq!(reports(&out), LOADING);
+        assert!(out.iter().any(|out| matches!(out,
+            EngineOut::Lookup { items, .. } if *items == [(entry(2), "a2".to_owned())])));
+        engine.tick(ms(2_500), &mut helper);
+        assert_eq!(
+            helper.take(),
+            ["pause", "target a2 0 playing"],
+            "no blind try"
+        );
+        (engine, helper)
+    };
+    for answer in [Playable, Unclear] {
+        let (mut engine, mut helper) = failing();
+        assert!(engine.confirmed(WindowRev(1), entry(2), answer).is_empty());
+        engine.tick(ms(2_900), &mut helper);
+        assert!(helper.take().is_empty(), "the short wait first");
+        engine.tick(ms(3_000), &mut helper);
+        assert_eq!(
+            helper.take(),
+            ["target a2 0 playing", "setQueue a2", "play"]
+        );
+    }
+    for (answer, reason) in [
+        (Missing, UnavailableReason::NotInStorefront),
+        (Gone, UnavailableReason::Unknown),
+    ] {
+        let (mut engine, mut helper) = failing();
+        engine.confirmed(WindowRev(1), entry(2), answer);
+        assert_eq!(
+            reports(&engine.tick(ms(4_100), &mut helper)),
+            gave_up(reason)
+        );
+        assert_eq!(helper.take(), ["target a2 0 stopped"]);
+        engine.tick(ms(60_000), &mut helper);
+        assert!(helper.take().is_empty(), "no loop");
+    }
+    // Without an answer the second try goes out all the same.
+    let (mut engine, mut helper) = failing();
+    engine.tick(ms(10_000), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a2 0 playing", "setQueue a2", "play"]
+    );
+}

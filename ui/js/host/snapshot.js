@@ -74,7 +74,7 @@ export function applyPosition(p) {
 }
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
- const prevKey = S.cur && S.cur.key;
+ const prevKey = S.cur && S.cur.key, prevFailed = !!(S.cur && S.cur.unavailable);
  const prevSong = curSong();
  const prevSongId = prevSong ? prevSong.id : null;
  const prevPlaying = S.playing, prevPending = S.playPending;
@@ -93,8 +93,10 @@ export function applySnapshot(p) {
  S.upMore = open ? Math.max(0, (+field(p, 'upcomingCount', 'upcoming_count') || 0) - S.up.length) : 0;
  // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
  // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
- // that changes the song (those default to Next).
- if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
+ // that changes the song (those default to Next). A song that could not play goes back there too, now with its reason, and
+ // the music went on past it.
+ const back = open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId ? S.up.find(e => e.key === prevKey) : null;
+ if (back) hintSongDirection(back.unavailable && !prevFailed ? 'next' : 'prev');
  const queueArtChanged = endQueueArt(), artChanged = settleQueueArt() || queueArtChanged;
  if (open) onLinkQueued([p.current].concat(p.picks || [], p.lane || [], p.tail || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;

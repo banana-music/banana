@@ -29,7 +29,7 @@ export function shellHtml() {
   '<div class="mini-foot">' + ctrlsHtml() + '<div class="mini-win" data-mini="win"></div></div>';
 }
 export function headHtml(s) {
- if (!s) return '<div class="mini-ti"><div class="mini-title">Nothing playing</div><div class="mini-by">Pick a song to start listening.</div></div>';
+ if (!s) return '<div class="mini-ti"><div class="mini-title">Nothing playing</div></div>';
  return '<div class="mini-ti"><div class="mini-title ellipsis">' + esc(s.title) + '</div><div class="mini-by ellipsis">' + artistLinkHtml(s) + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'miniheart') : '');
 }
 export function winHtml() {

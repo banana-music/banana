@@ -10,7 +10,7 @@ import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
-import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
+import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
 import {activeTheme, themeNote, themeOptions} from '../themes.js';
 import {UPDATE, updateLine} from '../updates.js';
@@ -208,7 +208,7 @@ function versionRow() {
  return row('version', 'Version', line, '<div class="verctl"><span class="val">' + esc(appVersionLabel()) + '</span>' + open + check + '</div>');
 }
 
-const NORMALIZATION_NOTE = 'Evens out loudness between songs. Track matches every song; Album keeps each album\'s dynamics.';
+const NORMALIZATION_NOTE = 'Track evens out every song; Album keeps each album\'s dynamics.';
 function normalizationRow() {
  // Where the loudness of the song playing comes from is only said while the setting can apply to it.
  const line = isLocked('normalization') || nextSongNote('normalization') ? '' : loudnessLine(soundOf());
@@ -218,9 +218,8 @@ const appleEqShown = () => appleOn() && !!soundOf()?.appleEq;
 // Ten sliders, one per band, each from -12 to +12 decibels in half-decibel steps. A slider that moves switches to Custom.
 function eqBandsRow() {
  const sound = soundOf(), off = isLocked('eqBands'), values = valueOf('eqBands'), hz = sound ? sound.bands : DEFAULT_BAND_HZ;
- const d = describe('eqBands', 'Moving a band switches to Custom.');
  const cols = hz.map((f, i) => '<div class="eqband"><output id="eqo-' + i + '" for="eqb-' + i + '">' + gainText(values[i]) + '</output><input type="range" class="eqrange" id="eqb-' + i + '" min="-' + EQ_MAX + '" max="' + EQ_MAX + '" step="1" value="' + values[i] + '" data-set="eqBands" data-band="' + i + '" aria-label="' + bandWords(f) + '" aria-valuetext="' + gainWords(values[i]) + '"' + (off ? ' disabled data-locked="true"' : '') + '><label class="hz" for="eqb-' + i + '">' + bandLabel(f) + '</label></div>').join('');
- return '<div class="srow eqrow' + (off ? ' off' : '') + '"><div class="l"><div class="lt" id="lbl-eqBands">Bands</div><div class="ld" id="dsc-eqBands">' + d + '</div></div><div class="eqgrid" role="group" aria-labelledby="lbl-eqBands" aria-describedby="dsc-eqBands">' + cols + '</div></div>';
+ return '<div class="srow eqrow' + (off ? ' off' : '') + '"><div class="l"><div class="lt" id="lbl-eqBands">Bands</div></div><div class="eqgrid" role="group" aria-labelledby="lbl-eqBands">' + cols + '</div></div>';
 }
 /* What Banana was asked not to pick, and for how long a new choice lasts. */
 function blockHtml() {
@@ -242,13 +241,13 @@ export function sectionHtml(id) {
    seg('syncPlaylists', 'Sync playlists', '', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
   ]);
   case 'playback': return group('Between songs', [
-   sw('gapless', 'Gapless playback', 'No silence between tracks.'),
-   sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
+   sw('gapless', 'Gapless playback', ''),
+   sw('autoplay', 'Autoplay', 'Adds similar songs when Up next runs out.'),
    sw('crossfade', 'Crossfade', crossfadeText(appleOn())),
    crossfadeLengthRow()
   ]) + blockHtml() + group('Volume', [
    normalizationRow(),
-   sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
+   sw('resume', 'Resume where you left off', 'Remembers only songs from your folders.')
   ]) + group('Lyrics', [
    sw('onlineLyrics', 'Find lyrics online', 'Sends the title, artist, album and length of each song you play, and of the next one, to LRCLIB (lrclib.net).' + (appleOn() ? ' While you\'re signed in to Apple Music, Apple is asked about its songs that LRCLIB has no lyrics for.' : ''))
   ]);
@@ -257,73 +256,71 @@ export function sectionHtml(id) {
    sw('exclusive', 'Exclusive mode', qualityOf() ? EXCLUSIVE_NOTE : ''),
    audioPathRow()
   ]) + group('Format', [
-   seg('sampleRate', 'Sample rate', qualityOf() ? 'Matches each file\'s rate when possible; fixed rates resample.' : 'Matches the file rate when supported.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
-   seg('bitDepth', 'Bit depth', qualityOf() ? 'Matches the file depth or widens it without loss.' : '', [['source', 'Match source'], ['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
+   seg('sampleRate', 'Sample rate', qualityOf() ? 'Fixed rates resample.' : '', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
+   seg('bitDepth', 'Bit depth', '', [['source', 'Match source'], ['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
    seg('resampler', 'Resampler quality', 'Used when file and device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
   ]) + group('Sound', [
-   sw('eq', 'Equalizer', 'Ten bands, 31 Hz to 16 kHz, for local files' + (appleEqShown() ? ' and, if you turn it on below, Apple Music' : '') + '. SoundCloud songs play without it.'),
+   sw('eq', 'Equalizer', 'Not used for SoundCloud songs.'),
    pick('eqPreset', 'Preset', '', EQ_PRESETS),
    eqBandsRow(),
    ...(appleEqShown() ? [sw('appleEq', 'Equalizer for Apple Music', esc(APPLE_EQ_RISK))] : [])
   ]);
   case 'library': {
    const hs = H.settings, scanning = !!(hs && hs.scan && hs.scan.state === 'scanning');
-   const demo = hs ? hs.mode === 'demo' : !(Lib.data && Lib.data.demo === false);
    const canRemove = !!hs && hasOp('removeFolder');
    const folders = hs ? hs.folders.map(path => ({path, gone: !!hs.missing?.includes(path)})) : st.folders;
-   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus.';
+   const formats = 'FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus.';
    const addBtn = hs && hasOp('addFolder') ? '<button class="btn ghost" data-act="addFolder"' + (scanning ? ' disabled' : '') + '>Add folder</button>' : '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>';
    const rescanBtn = hs && hasOp('rescan') ? '<button class="btn ghost" data-act="rescan"' + (scanning ? ' disabled' : '') + '>Rescan now</button>' : '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>';
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.gone ? '<div class="ld">Not found. Its songs stay in your library until it is back.</div>' : f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
-    row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
+    row('addFolder', 'Add a folder', formats, addBtn) + '</div></section>' +
     group('Scanning', [
-     sw('watchFolders', 'Watch folders for changes', 'Updates your library when folder files change.'),
-     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses embedded art before cover.jpg; rescans on change.'),
+     sw('watchFolders', 'Watch folders for changes', ''),
+     sw('preferEmbedded', 'Prefer embedded artwork', 'Used before cover.jpg; changing this rescans your library.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]) + appleCardHtml();
   }
   case 'appearance': {
    const z = cleanZoom(valueOf('zoom'));
-   const zoom = row('zoom', 'Zoom', 'Scales the app while this panel stays put.', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
+   const zoom = row('zoom', 'Zoom', '', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
    return group('Look', [
     seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
     pick('themePack', 'Color theme', themeNote(), themeOptions()),
-    seg('accent', 'Accent color', 'Uses colors from the current cover.', [['banana', activeTheme() ? 'From the theme' : 'Banana yellow'], ['art', 'From album art']]),
+    seg('accent', 'Accent color', '', [['banana', activeTheme() ? 'From the theme' : 'Banana yellow'], ['art', 'From album art']]),
     zoom
    ]) + group('Layout and motion', [
-   sw('showNowPlaying', 'Show Now playing panel', 'Cover and Up next sidebar.'),
-   sw('reduceMotion', 'Reduce animations', 'Turns off lifts, fades, and playing bars.')
+   sw('showNowPlaying', 'Show Now playing panel', ''),
+   sw('reduceMotion', 'Reduce animations', '')
   ]);
   }
   case 'shortcuts': {
    const groups = shortcutGroups(isMacPlatform()).map(g => group(g.title, g.items.map(it => row('sc-' + it.id, it.label, it.desc, keysHtml(it.keys)))));
    return group('Shortcut sheet', [
-    row('scSheet', 'Keyboard shortcut sheet', 'Press ? to open the shortcut list.', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
-   ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Control playback from the background.')]);
+    row('scSheet', 'Keyboard shortcut sheet', '', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
+   ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', '')]);
   }
   case 'integrations': return integrationsHtml();
   case 'system': return group('Window', [
-   sw('openAtStartup', 'Open Banana when Windows starts', 'Launch when you sign in to Windows.'),
-   sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.')
+   sw('openAtStartup', 'Open Banana when Windows starts', ''),
+   sw('keepInTray', 'Keep playing in the tray when closed', '')
   ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub for a newer version when Banana starts. Nothing is downloaded or installed.'),
+   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub when Banana starts; downloads nothing.'),
    versionRow(),
    H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
-   row('legal', 'Terms and privacy', 'Both open on GitHub, in your browser.', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
+   row('legal', 'Terms and privacy', '', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
   ]);
  }
  return '';
 }
 const WEB_PLAYERS = {appleMusic: 'Apple Music', soundcloud: 'SoundCloud'};
-/* What the Output device row says: what it applies to, and where the sound goes when the chosen device cannot be used. */
+/* What the Output device row says: where the sound goes when the chosen device cannot be used. */
 export function outputNote() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
- const base = 'For local files, Apple Music and SoundCloud; switches while playing.';
- if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return base + ' The saved device is not connected, so Banana plays on the Windows default.';
+ if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on the Windows default.';
  const names = audio.webFallback.map(k => WEB_PLAYERS[k]);
- if (!names.length) return base;
- return base + ' ' + joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on the Windows default. Another program may be holding it.';
+ if (!names.length) return '';
+ return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on the Windows default. Another program may be holding it.';
 }
 export function outputDevices() {
  const audio = H.settings?.audioOutput;
@@ -374,11 +371,11 @@ function audioPathRow() {
   (exclusive ? (p.streamFloat ? ' 32-bit float' : p.streamBits ? ' ' + p.streamBits + '-bit' : '') : '') + '.'];
  parts.push(p.sourceRate === p.streamRate ? 'No resampling by Banana.' : 'Resampled by Banana.');
  if (exclusive) {
-  parts.push('Exclusive mode: the device receives this stream directly.');
+  parts.push('Exclusive mode.');
   const why = notBitPerfect(p, H.settings);
-  parts.push(why.length ? 'Not bit-perfect because ' + joinWords(why) + '.' : 'Bit-perfect: Banana sends the file\'s own samples to the device unchanged.');
+  parts.push(why.length ? 'Not bit-perfect because ' + joinWords(why) + '.' : 'Bit-perfect.');
  } else {
-  parts.push('Shared mode: Windows mixes this stream with other apps and does not report the bit depth it sends to the device. The system mixer may still convert the stream.');
+  parts.push('Shared mode: Windows mixes this stream with other apps and may convert it.');
   if (p.exclusiveRefused) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
  }
  if (audio.switchFailed) parts.push('Could not switch output. Playback is still on the previous device.');
@@ -392,7 +389,7 @@ export function renderSettings(focusTab) {
  // A menu opened over Settings lives inside the dialog; the redraw below would delete it.
  const menu = $('#menu'), seated = !!menu && typeof d.contains === 'function' && d.contains(menu) && typeof d.removeChild === 'function';
  if (seated) d.removeChild(menu);
- d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Settings are auto-saved.</div></div>' +
+ d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div></div>' +
   '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
  if (seated) seatMenu(menu);
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;

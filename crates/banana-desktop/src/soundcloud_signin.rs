@@ -73,7 +73,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// with SmartScreen left on, because a popup can reach sites other than SoundCloud, plus no scrollbars.
 /// SoundCloud's page sets `overflow-y: scroll` on its body, so a sized window still showed a grey bar; mouse wheel and
 /// keyboard scrolling still work.
-fn browser_arguments() -> String {
+pub(crate) fn browser_arguments() -> String {
     format!(
         "--disable-features=msWebOOUI,msPdfOOUI,{} --hide-scrollbars",
         banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES
@@ -234,8 +234,9 @@ pub enum WindowOutcome {
 }
 
 /// The window a social sign-in popup is shown in, and the web view in it while a popup is open.
+/// The Spotify sign-in window hosts its provider popups with this too.
 #[derive(Default)]
-struct Popup {
+pub(crate) struct Popup {
     window: Option<Window>,
     webview: Option<WebView>,
     /// Set by the popup page's `window.close()`; the web view is dropped on the next poll, outside its own handler.
@@ -251,6 +252,53 @@ impl Popup {
             window.set_visible(false);
             window.set_title(POPUP_TITLE);
         }
+    }
+}
+
+impl Popup {
+    /// A popup host with its hidden window ready, owned by `owner`.
+    pub(crate) fn host<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self {
+            window: popup_window(target, owner),
+            ..Self::default()
+        }))
+    }
+
+    /// Whether `id` is the popup's window.
+    pub(crate) fn owns(&self, id: WindowId) -> bool {
+        self.window.as_ref().is_some_and(|window| window.id() == id)
+    }
+
+    /// An event of the popup's window. Closing it puts the popup away; a destroyed window is replaced by a new hidden
+    /// one, so the next social button still works.
+    pub(crate) fn window_event<T>(
+        &mut self,
+        target: &EventLoopWindowTarget<T>,
+        owner: &Window,
+        event: &WindowEvent<'_>,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => self.put_away(),
+            WindowEvent::Destroyed => {
+                self.webview = None;
+                self.closed = false;
+                self.window = popup_window(target, owner);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts away a popup that closed itself. Called on the event loop's beat, outside the popup's own handler.
+    pub(crate) fn tidy(&mut self) {
+        if self.closed {
+            self.put_away();
+        }
+    }
+
+    /// Drops the popup's web view and window, before the web view that shares its profile.
+    pub(crate) fn discard(&mut self) {
+        self.webview = None;
+        self.window = None;
     }
 }
 
@@ -289,11 +337,15 @@ fn popup_window<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Option<
 
 /// Hosts a popup the sign-in page asked for in the popup window, as a web view of the opener's own environment.
 /// Refused while another popup is open, or when its web view cannot be made.
-fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWindowResponse {
+pub(crate) fn open_popup(
+    host: &Rc<RefCell<Popup>>,
+    features: NewWindowFeatures,
+) -> NewWindowResponse {
     let Ok(mut popup) = host.try_borrow_mut() else {
         return NewWindowResponse::Deny;
     };
-    if popup.webview.is_some() {
+    // One that closed itself and waits for the next beat is no longer in the way: the new web view replaces it.
+    if popup.webview.is_some() && !popup.closed {
         return NewWindowResponse::Deny;
     }
     let Some(window) = popup.window.as_ref() else {
@@ -366,10 +418,7 @@ impl SignInWindow {
             .map_err(|_| SignInError::Window)?;
         app_icon::apply(&window, window.scale_factor());
         signin_window::fit_to_work_area(&window, WINDOW_SIZE);
-        let popup = Rc::new(RefCell::new(Popup {
-            window: popup_window(target, &window),
-            ..Popup::default()
-        }));
+        let popup = Popup::host(target, &window);
         let mut context = WebContext::new(Some(profile.clone()));
         let opened_at = Instant::now();
         let host = Rc::clone(&popup);
@@ -436,15 +485,7 @@ impl SignInWindow {
         let Ok(mut popup) = self.popup.try_borrow_mut() else {
             return WindowOutcome::Handled;
         };
-        match event {
-            WindowEvent::CloseRequested => popup.put_away(),
-            WindowEvent::Destroyed => {
-                popup.webview = None;
-                popup.closed = false;
-                popup.window = popup_window(target, &self.window);
-            }
-            _ => {}
-        }
+        popup.window_event(target, &self.window, event);
         WindowOutcome::Handled
     }
 
@@ -459,10 +500,8 @@ impl SignInWindow {
     /// value; a later `oauth_token` that appears or differs from it is a sign-in.
     pub fn poll(&self) -> SignInPoll {
         // A popup that closed itself since the last poll is put away here, outside its own event handler.
-        if let Ok(mut popup) = self.popup.try_borrow_mut()
-            && popup.closed
-        {
-            popup.put_away();
+        if let Ok(mut popup) = self.popup.try_borrow_mut() {
+            popup.tidy();
         }
         if self.opened_at.elapsed() < SETTLE {
             return SignInPoll::Waiting;
@@ -493,8 +532,7 @@ impl SignInWindow {
         let cleared = webview.clear_all_browsing_data();
         // The popup's web view shares the profile, so it goes first; then the page, its handlers, and the windows.
         if let Ok(mut popup) = popup.try_borrow_mut() {
-            popup.webview = None;
-            popup.window = None;
+            popup.discard();
         }
         drop(webview);
         drop(popup);

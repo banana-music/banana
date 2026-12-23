@@ -64,6 +64,7 @@ fn a_failed_search_is_a_calm_failure_that_says_whether_to_ask_again() {
 #[test]
 fn upcoming_items_are_confirmed_or_rejected_by_a_catalog_lookup() {
     let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().elsewhere = vec!["a3"];
     rig.send(load(
         Some(slot(1, "a1")),
         [Some(slot(2, "a2")), Some(slot(3, "a3"))],
@@ -80,8 +81,11 @@ fn upcoming_items_are_confirmed_or_rejected_by_a_catalog_lookup() {
         matches!(events[0], AppleEvent::Tracks(tracks) if tracks.len() == 1),
         "the playable one fills the allowlist first: {events:?}"
     );
+    let reports: Vec<_> = (events.into_iter())
+        .filter(|event| matches!(event, AppleEvent::Report(_)))
+        .collect();
     assert_eq!(
-        events[1..],
+        reports,
         [
             &AppleEvent::Report(PlayerReport::Accepted {
                 rev: WindowRev(1),
@@ -97,7 +101,7 @@ fn upcoming_items_are_confirmed_or_rejected_by_a_catalog_lookup() {
     assert_eq!(rig.port.take(), ["setQueue", "play"]);
 }
 
-/// "Not in your region" is said only when the storefront's answer leaves the song out.
+/// "Not in your region" is said only when Apple has the song in another storefront.
 #[test]
 fn a_lookup_answer_that_is_not_about_the_region_does_not_say_so() {
     let item = |id: &str, plays: &str| {
@@ -118,9 +122,11 @@ fn a_lookup_answer_that_is_not_about_the_region_does_not_say_so() {
             Some(slot(1, "a1")),
             [Some(slot(3, "a3")), Some(slot(2, "a2"))],
         ));
-        // The answers go out in the order of the queue, so nothing about the first song comes after the second.
-        let accepted = |e: &&AppleEvent| matches!(e, AppleEvent::Report(PlayerReport::Accepted { entry, .. }) if *entry == EntryId::from_raw(2));
-        let out = rig.until(|seen| events(seen).iter().any(accepted));
+        let out = rig.until(|seen| {
+            logs(seen).iter().any(|line| {
+                line.ends_with("listed without playback") || line.contains("no clear answer")
+            })
+        });
         let said: Vec<_> = events(&out)
             .into_iter()
             .filter_map(|e| match e {
@@ -182,6 +188,51 @@ fn only_the_current_item_gets_art_and_each_image_is_fetched_once_at_a_time() {
             .any(|e| matches!(e, AppleEvent::Art { .. })),
         "{late:?}"
     );
+}
+
+/// The player names a song it ran into by itself while the queue still has the one before it.
+#[test]
+fn a_song_the_player_ran_into_gets_its_cover_and_artists_once_it_is_current() {
+    let art = |song: &str| format!("https://is1-ssl.mzstatic.com/image/thumb/{song}/300x300bb.jpg");
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(1, Ordering::SeqCst);
+    rig.send(load(Some(slot(1, "a1")), [Some(slot(2, "a2")), None]));
+    rig.send(now_playing("a1", Some(&art("a1"))));
+    rig.until(|seen| !arts(seen).is_empty());
+    let next = CatalogId::new("a2").unwrap();
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::PrepareNext(Some(
+        (EntryId::from_raw(2), next.clone()),
+    ))]));
+    let mut out = rig.send(now_playing("a2", Some(&art("a2"))));
+    assert!(
+        events(&out).contains(&&AppleEvent::Report(PlayerReport::Ended {
+            entry: EntryId::from_raw(1)
+        }))
+    );
+    assert!(arts(&out).is_empty(), "the queue still has the first song");
+    out.extend(rig.send(load(Some(slot(2, "a2")), [None, None])));
+    assert_eq!(rig.worker.playing_artists, Some(next));
+    out.extend(rig.drain(Duration::from_millis(200)));
+    let arts = arts(&out);
+    assert_eq!(arts.len(), 1, "{out:?}");
+    assert_eq!(arts[0].0, EntryId::from_raw(2));
+    assert_eq!(rig.worker.art.store.address_of(&arts[0].1), Some(art("a2")));
+    assert_eq!(fetched(&rig), [art("a1"), art("a2")]);
+}
+
+/// Several versions of a song often share the cover of their single.
+#[test]
+fn a_cover_still_downloading_for_the_song_before_goes_to_the_one_that_plays_now() {
+    const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/single/300x300bb.jpg";
+    let mut rig = new_rig(&[]);
+    rig.send(load(Some(slot(1, "a1")), [None, None]));
+    rig.send(now_playing("a1", Some(ART)));
+    rig.send(load(Some(slot(2, "a2")), [None, None]));
+    rig.send(now_playing("a2", Some(ART)));
+    let out = rig.drain(Duration::from_millis(400));
+    let entries: Vec<_> = arts(&out).into_iter().map(|(entry, _)| entry).collect();
+    assert_eq!(entries, [EntryId::from_raw(2)]);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1);
 }
 
 /// A rate-limited storefront read does not orphan an upcoming item; the retry confirms it.

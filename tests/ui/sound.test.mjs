@@ -130,7 +130,7 @@ test('the normalization row says where the loudness of the song playing comes fr
   assert.ok(!sectionHtml('playback').includes('No album tag'));
   send({ normalization: 'off', loudness: { source: 'tags', albumFallback: false } });
   assert.ok(!sectionHtml('playback').includes('ReplayGain tags.'), 'nothing is claimed while normalization is off');
-  assert.ok(sectionHtml('playback').includes('Evens out loudness between songs.'));
+  assert.ok(sectionHtml('playback').includes('Track evens out every song;'));
 });
 
 test('the controls send one message each and the page keeps no copy of the choice', () => {
@@ -366,12 +366,11 @@ test('the output device picker and the equalizer share the Audio page and keep t
   assert.equal(control(page, 'eq').length, 1, 'the equalizer switch is on the same page');
   assert.equal(control(page, 'eqBands').length, 10);
   assert.doesNotMatch(control(page, 'eq')[0], /disabled/);
-  // While Apple Music plays the equalizer locks and says why; the device picker still names its own scope.
+  // While Apple Music plays the equalizer locks and says why; the device picker stays.
   onBridge({ op: 'settings', payload: payload(hostSound({ lock: 'apple', eqOn: true, preset: 'rock', steps: ROCK.slice() })) });
   page = sectionHtml('audio');
   assert.ok(control(page, 'eq').every(tag => /disabled|data-locked/.test(tag)), 'the equalizer switch is locked');
   assert.match(page, /data-set="outputDevice"/);
-  assert.match(page, /For local files, Apple Music and SoundCloud;/);
   assert.match(page, new RegExp(esc(sound.SOUND_NOTES.apple).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
 
@@ -508,7 +507,7 @@ test('Settings names the risk where Apple Music is there, and an older host has 
     send({ appleEq: 'ask' });
     assert.ok(html().includes(esc(sound.APPLE_EQ_RISK)));
     assert.equal(control(html(), 'appleEq').length, 1);
-    assert.ok(html().includes('SoundCloud songs play without it.'));
+    assert.ok(html().includes('Not used for SoundCloud songs.'));
     send({});
     assert.equal(control(html(), 'appleEq').length, 0);
     AP.status = null;

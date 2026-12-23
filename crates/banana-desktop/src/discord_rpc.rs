@@ -922,6 +922,28 @@ fn send_activity(
     ))
 }
 
+/// Asks Discord to answer. A restarted Discord has closed the pipe, which shows only when something is sent.
+fn ping(pipe: &mut (impl Read + Write)) -> io::Result<()> {
+    pipe.write_all(&encode_frame(OP_PING, &json!({}))?)?;
+    pipe.flush()?;
+    for _ in 0..MAX_REPLY_FRAMES {
+        let (op, reply) = read_frame(pipe)?;
+        match op {
+            OP_PONG => return Ok(()),
+            OP_PING => {
+                pipe.write_all(&encode_frame(OP_PONG, &reply)?)?;
+                pipe.flush()?;
+            }
+            OP_FRAME => {}
+            _ => break,
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::ConnectionReset,
+        "discord did not answer the ping",
+    ))
+}
+
 /// Coalesced state passed from the core thread to the Discord RPC thread.
 #[derive(Default)]
 struct SharedState {
@@ -996,6 +1018,26 @@ impl DiscordPresence {
             })
             .ok();
         Self { shared, thread }
+    }
+
+    /// Shows what the queue is at. While a song is still starting the card stays as it is: the song is not heard yet, and
+    /// calling it paused would be wrong.
+    pub(crate) fn show(
+        &self,
+        enabled: bool,
+        snapshot: Option<&QueueSnapshot>,
+        track: Option<PresenceTrack>,
+    ) {
+        let starting = matches!(
+            snapshot,
+            Some(QueueSnapshot::Open {
+                play_pending: true,
+                ..
+            })
+        );
+        if !(enabled && starting) {
+            self.update(enabled, track);
+        }
     }
 
     /// Updates the desired state without ever blocking on the pipe.
@@ -1113,6 +1155,8 @@ fn run_worker<P: Read + Write + Send + 'static>(
     // Numbers each request, so its reply can be told from others. Discord calls the field `nonce`; it protects nothing.
     let mut request: u64 = 1;
     let mut next_connect = Instant::now();
+    // When the pipe was last known to work.
+    let mut last_heard = Instant::now();
 
     loop {
         let now_unix = unix_now_ms();
@@ -1150,9 +1194,17 @@ fn run_worker<P: Read + Write + Send + 'static>(
                     ))
             {
                 let seen = state.version;
-                state = cv
-                    .wait_while(state, |s| !s.stop && s.version == seen)
-                    .unwrap_or_else(|e| e.into_inner());
+                let changed = |s: &mut SharedState| !s.stop && s.version == seen;
+                state = if pipe.is_some() && last_sent.is_some() {
+                    // A card is up: wake to check the connection even when nothing changes.
+                    let wait = reconnect_interval.saturating_sub(last_heard.elapsed());
+                    cv.wait_timeout_while(state, wait, changed)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                } else {
+                    cv.wait_while(state, changed)
+                        .unwrap_or_else(|e| e.into_inner())
+                };
             }
             (state.enabled, state.current_track(), state.stop)
         };
@@ -1202,6 +1254,20 @@ fn run_worker<P: Read + Write + Send + 'static>(
 
         let send_unix = unix_now_ms();
         if !needs_update(sent_once, &last_sent, last_sent_start, &track, send_unix) {
+            if last_sent.is_some()
+                && last_heard.elapsed() >= reconnect_interval
+                && let Some(handle) = pipe.as_mut()
+            {
+                if ping(handle).is_ok() {
+                    last_heard = Instant::now();
+                } else {
+                    // Connect again at once; the card is sent anew to the new connection.
+                    pipe = None;
+                    last_sent = None;
+                    last_sent_start = None;
+                    sent_once = false;
+                }
+            }
             continue;
         }
 
@@ -1237,6 +1303,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
             };
             match send_activity(handle, track.as_ref(), &mut request, send_unix, &mut slot) {
                 Ok(true) => {
+                    last_heard = Instant::now();
                     last_sent_start = track.as_ref().and_then(|track| start_ms(track, send_unix));
                     last_sent = track;
                     sent_once = true;
@@ -2352,7 +2419,14 @@ mod tests {
             let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
                 .expect("encode ready");
             pipe.write_all(&ready).expect("write ready");
-            while let Ok((_, message)) = read_frame(&mut pipe) {
+            while let Ok((op, message)) = read_frame(&mut pipe) {
+                if op == OP_PING {
+                    let pong = encode_frame(OP_PONG, &message).expect("encode pong");
+                    if pipe.write_all(&pong).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let ack = encode_frame(
                     OP_FRAME,
                     &json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": message["nonce"]}),
@@ -2383,6 +2457,71 @@ mod tests {
             title: format!("Song {number}"),
             ..song()
         }
+    }
+
+    #[test]
+    fn the_card_stays_as_it_is_while_the_next_song_starts() {
+        let (presence, updates) = paced(Duration::from_secs(2));
+        let wait = Duration::from_secs(10);
+        presence.update(true, Some(numbered(1)));
+        assert_eq!(
+            updates.recv_timeout(wait).expect("first")["details"],
+            "Song 1"
+        );
+        let mut snapshot = sample_snapshot("Song 2", "Artist", None, false, 0, None);
+        if let QueueSnapshot::Open { play_pending, .. } = &mut snapshot {
+            *play_pending = true;
+        }
+        let paused = PresenceTrack {
+            playing: false,
+            elapsed_ms: None,
+            ..numbered(2)
+        };
+        presence.show(true, Some(&snapshot), Some(paused));
+        assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
+        presence.show(true, None, Some(numbered(2)));
+        assert_eq!(
+            updates.recv_timeout(wait).expect("next")["details"],
+            "Song 2"
+        );
+    }
+
+    #[test]
+    fn a_card_comes_back_after_discord_restarts_with_nothing_new_to_send() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            // The first Discord goes away after one card; the second is the restarted one.
+            for _ in 0..2 {
+                let (mut pipe, _) = listener.accept().expect("accept client");
+                read_frame(&mut pipe).expect("handshake");
+                let ready = encode_frame(OP_FRAME, &json!({"cmd": "DISPATCH", "evt": "READY"}))
+                    .expect("encode ready");
+                pipe.write_all(&ready).expect("write ready");
+                let (_, message) = read_frame(&mut pipe).expect("card");
+                let ack = encode_frame(OP_FRAME, &json!({"nonce": message["nonce"]}))
+                    .expect("encode ack");
+                pipe.write_all(&ack).expect("ack");
+                let _ = tx.send(message["args"]["activity"]["details"].clone());
+            }
+        });
+        let presence = DiscordPresence::start_with(
+            Some("1234567890".into()),
+            Box::new(move || std::net::TcpStream::connect(addr).ok()),
+            Duration::from_millis(100),
+        );
+        presence.update(
+            true,
+            Some(PresenceTrack {
+                playing: false,
+                elapsed_ms: None,
+                ..numbered(1)
+            }),
+        );
+        let wait = Duration::from_secs(10);
+        assert_eq!(rx.recv_timeout(wait).expect("first"), "Song 1");
+        assert_eq!(rx.recv_timeout(wait).expect("again"), "Song 1");
     }
 
     #[test]

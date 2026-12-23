@@ -4,7 +4,7 @@ use crate::ape::tag::header::read_ape_header;
 use crate::config::{ParseOptions, ParsingMode};
 use crate::error::{FakeTagError, SizeMismatchError, TagParseError};
 use crate::id3::v2::header::Id3v2Header;
-use crate::id3::v2::read::parse_id3v2;
+use crate::id3::v2::read::{MAX_TAGS_IN_FILE, parse_id3v2};
 use crate::id3::{ID3FindResults, Lyrics3Tag, find_id3v1, find_lyrics3};
 use crate::io::SeekStreamLen;
 use crate::mpeg::error::MpegParseError;
@@ -32,6 +32,7 @@ where
 	reader.seek(SeekFrom::Current(-1))?;
 
 	let mut header = [0; 4];
+	let mut tags_read = 0;
 
 	while let Ok(()) = reader.read_exact(&mut header) {
 		match header {
@@ -47,7 +48,8 @@ where
 					Id3v2Header::parse(reader, parse_options).map_err(TagParseError::from)?;
 				let skip_footer = header.flags.footer;
 
-				if parse_options.read_tags {
+				if parse_options.read_tags && tags_read < MAX_TAGS_IN_FILE {
+					tags_read += 1;
 					let id3v2 =
 						parse_id3v2(reader, header, parse_options).map_err(TagParseError::from)?;
 					if let Some(existing_tag) = &mut file.id3v2_tag {

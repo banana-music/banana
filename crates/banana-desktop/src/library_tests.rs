@@ -1687,6 +1687,16 @@ mod folder_watch_tests {
         fs::remove_file(&renamed).unwrap();
         wait_ready(&mut watch, "deleting a file");
 
+        // Downloads and other files change nothing in the library.
+        let other_file = album.join("setup.part");
+        fs::write(&other_file, b"half").unwrap();
+        stays_quiet(&mut watch, "a new file that is no music");
+        fs::write(&other_file, b"more").unwrap();
+        fs::remove_file(&other_file).unwrap();
+        stays_quiet(&mut watch, "writing and deleting it");
+        fs::write(album.join("one.lrc"), b"").unwrap();
+        wait_ready(&mut watch, "a lyrics file");
+
         // The drive goes away and comes back: no crash, and a scan when it is back.
         let away = scratch.0.join("unplugged");
         fs::rename(&root, &away).unwrap();
@@ -1852,7 +1862,7 @@ mod folder_watch_tests {
         );
 
         // New activity in the folders gives it a fresh set of tries.
-        fs::write(music.0.join("new.txt"), b"x").unwrap();
+        fs::write(music.0.join("new.flac"), b"x").unwrap();
         let end = Instant::now() + WAIT;
         while !runtime.watch_for_changes(true, Instant::now()) {
             assert!(Instant::now() < end, "a change still starts a scan");

@@ -47,6 +47,7 @@
 - Retry or skip a song that couldn't play.
 - Keep listening when a song can't play. Banana skips it, tells you why and leaves it in Up next so you can try again.
 - See how many more songs follow when Up next is too long to show them all.
+- Skip SoundCloud songs that only play as a preview. Banana says so before the song starts.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
 - Spot related songs added after a search pick by the "Related" tag, shown when you point at them in Up next.
 - Tell Banana not to recommend a song or an artist, from a song's menu or in Up next, for a week, a month, three months or until you undo it. Autoplay, related songs, Start radio, the Similar artists mix and Apple Music stations then leave it out, and Settings under Playback lists your choices with Undo. What you play or queue yourself still plays. A switch there, off at first, also picks fewer songs by the same artist and in the same genre.

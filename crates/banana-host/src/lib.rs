@@ -491,6 +491,7 @@ impl Router {
         let mut snapshot = self.session.snapshot_of_current();
         self.apple_art(&mut snapshot);
         self.addons.soundcloud_art(&mut snapshot);
+        self.queue_cover(&mut snapshot);
         snapshot
     }
 

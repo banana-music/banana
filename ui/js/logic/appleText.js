@@ -167,7 +167,6 @@ export const LIBRARY_LINES = {
 /* The signed-in SoundCloud account on Library, Liked songs and the sidebar. */
 export const SC_LIBRARY_LINES = {
  sectionLabel: 'SoundCloud library',
- likesNote: 'Your likes on SoundCloud',
  ownPlaylists: 'Your playlists',
  likedPlaylists: 'Liked playlists',
  loading: 'Loading from SoundCloud',

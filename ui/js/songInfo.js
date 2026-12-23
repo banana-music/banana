@@ -163,11 +163,8 @@ export function songInfoHtml(id, s = song(id)) {
   ((m.apple || m.sc || m.link) ? row('Link', linkValue) : '') + '</dl>' +
   '<h3>Credits</h3><dl class="infoRows" aria-label="Credits">' +
   textRow('Label', m.label) + textRow('Writers', m.writers) + textRow('Producers', m.producers) + textRow('Composers', m.composers) + '</dl>';
- if (m.apple && !m.label && !m.writers && !m.producers && !m.composers) html += '<p class="infoNote">Apple Music\'s helper does not send label, writer, producer or composer credits to Banana, so these fields stay Not provided rather than guessed.</p>';
- if (m.apple && !m.link) html += '<p class="infoNote">Apple Music doesn\'t share the storefront with Banana here, so there is no provider link to copy and none is invented.</p>';
  if (m.local) {
   html += '<h3>File</h3><dl class="infoRows" aria-label="File details">' + textRow('Format', m.format) + textRow('Bitrate', m.bitrate) + textRow('Sample rate', m.sampleRate) + textRow('File path', m.filePath) + '</dl>';
-  if (!m.format && !m.bitrate && !m.sampleRate && !m.filePath) html += '<p class="infoNote">The library scanner has not sent file format, bitrate, sample rate or path to this page yet, so these fields stay Not provided.</p>';
  }
  const button = (act, label) => '<button class="btn ghost" data-act="' + act + '" data-id="' + esc(m.id) + '">' + esc(label) + '</button>';
  html += '<div class="infoActions">' + button('copyInfo', 'Copy song info') + button('copyTitle', 'Copy title') + button('copyArtistTitle', 'Copy artist and title');

@@ -259,6 +259,50 @@ test('only a local playlist page reorders: a provider playlist, the library and 
  } finally { store.playlists.splice(store.playlists.findIndex(x => x.id === p.id), 1); loadLibrary(Lib.data); setRoute({ name: 'home' }); }
 });
 
+test('a sorted playlist says why a song cannot be moved only when somebody drags it over another row or presses Alt+Arrow', () => {
+ const p = { id: 'local.pl.sorted', title: 'Mine', source: 'banana', cover: ['orb', '#1', '#2', '#3'], songIds: songIds.slice(0, 2) };
+ const key = 'playlist:' + p.id, table = '.tt[data-ctx="' + key + '"]';
+ store.playlists.push(p); loadLibrary(Lib.data);
+ const body = {}, rows = p.songIds.map((id, i) => {
+  const r = { dataset: { song: id, i: String(i) }, parentElement: body, classList: { add() {}, remove() {} }, getBoundingClientRect: () => ({ left: 0, top: i * 64 }) };
+  r.closest = sel => sel === table || /tbody tr/.test(sel) ? r : null;
+  return r;
+ });
+ const toast = env.el('#toast'), under = document.elementFromPoint, append = document.body.appendChild;
+ document.body.appendChild = el => { el.remove = () => {}; };
+ const drag = onto => {
+  document.elementFromPoint = () => onto;
+  dd.transferRow(rows[0], { clientX: 5, clientY: 5 });
+  win('pointerup', { clientX: 5, clientY: 70 });
+ };
+ try {
+  setRoute({ name: 'playlist', id: p.id });
+  assert.equal(reorder.reorderBlock(rows[0]), '', 'the playlist is in its own order');
+  store.listSort = { [key]: { key: 'title', dir: 'asc' } };
+  assert.equal(reorder.reorderBlock(rows[0]), 'Choose Original order to move songs.');
+  toast.innerHTML = '';
+  drag(rows[0]);
+  assert.equal(toast.innerHTML, '', 'let go where it was picked up');
+  drag(null);
+  assert.equal(toast.innerHTML, '', 'let go outside the table');
+  drag(rows[1]);
+  assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  toast.innerHTML = '';
+  const bound = [], view = env.el('#view'), add = view.addEventListener;
+  view.addEventListener = (type, f) => { if (type === 'keydown') bound.push(f); };
+  try { reorder.initReorder(); } finally { view.addEventListener = add; }
+  let prevented = false;
+  for (const f of bound) f({ key: 'ArrowDown', altKey: true, target: rows[0], preventDefault() { prevented = true; }, stopPropagation() {} });
+  assert.equal(prevented, true);
+  assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  setRoute({ name: 'library', source: 'pc' });
+  assert.equal(reorder.reorderBlock(rows[0]), '', 'other lists have no order of their own to go back to');
+ } finally {
+  document.elementFromPoint = under; document.body.appendChild = append; store.listSort = {};
+  store.playlists.splice(store.playlists.findIndex(x => x.id === p.id), 1); loadLibrary(Lib.data); setRoute({ name: 'home' });
+ }
+});
+
 /* ---------- Dragging songs onto targets ---------- */
 test('the drop tips say what the drop does, per target, and refuse what cannot happen', () => {
  const [a, b] = songIds;

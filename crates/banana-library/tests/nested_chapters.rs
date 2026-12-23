@@ -1,13 +1,17 @@
 use banana_core::lyrics::LyricsText;
 use banana_library::{ScanCache, ScanOptions, ScanOutput, read_lyrics, scan_with};
+use flate2::{Compression, write::ZlibEncoder};
 use lofty::{
     config::{ParseOptions, ParsingMode},
-    file::AudioFile,
+    file::{AudioFile, TaggedFileExt},
     id3::v2::Frame,
+    iff::wav::WavFile,
     mpeg::MpegFile,
+    tag::ItemKey,
 };
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -143,15 +147,86 @@ fn listed(name: &str, tag: &[u8]) -> (String, String) {
 }
 
 #[test]
-fn a_compressed_frame_is_skipped_and_the_frames_after_it_are_read() {
+fn a_compressed_frame_is_read_and_so_are_the_frames_after_it() {
     for version in [3, 4] {
         let (title, artist) = listed(
             &format!("compressed-{version}"),
             &chapters::compressed_title(version),
         );
-        assert_ne!(title, "Packed title", "2.{version}");
+        assert_eq!(title, "Packed title", "2.{version}");
         assert_eq!(artist, "Good artist", "2.{version}");
     }
+}
+
+#[test]
+fn a_compressed_frame_that_would_unpack_past_the_limit_is_skipped() {
+    // 17 MiB of one letter, a few KiB in the file.
+    let mut content = vec![b'a'; 17 * 1024 * 1024];
+    content[0] = 0;
+    let mut packed = ZlibEncoder::new(Vec::new(), Compression::best());
+    packed.write_all(&content).unwrap();
+    let tag = chapters::packed_title_from(content.len(), &packed.finish().unwrap());
+    let (title, artist) = listed("unpack-limit", &tag);
+    assert_eq!(title, "one");
+    assert_eq!(artist, "Good artist");
+}
+
+#[test]
+fn a_field_of_very_many_values_gives_only_the_first_hundred() {
+    let scratch = Scratch::new("values");
+    let music = scratch.0.join("music");
+    let tag = chapters::many_artists(5_000);
+    let [mp3, ..] = chapters::write_songs(&tones(), &music, "one", &tag);
+    let file = lofty::read_from_path(music.join(mp3)).unwrap();
+    let artists = file.tags()[0].get_strings(ItemKey::TrackArtist).count();
+    assert_eq!(artists, 100);
+}
+
+#[test]
+fn a_field_of_very_many_genres_gives_only_the_first_hundred() {
+    for (name, genre) in [("numbered", "(1)"), ("separated", "a\0")] {
+        let scratch = Scratch::new(&format!("genres-{name}"));
+        let music = scratch.0.join("music");
+        let tag = chapters::packed_genres(&genre.repeat(5_000));
+        let [mp3, ..] = chapters::write_songs(&tones(), &music, "one", &tag);
+        let file = lofty::read_from_path(music.join(mp3)).unwrap();
+        let genres = file.tags()[0].get_strings(ItemKey::Genre).count();
+        assert_eq!(genres, 100, "{name}");
+    }
+}
+
+#[test]
+fn only_the_first_tags_of_one_file_are_read() {
+    let scratch = Scratch::new("tags-across");
+    let music = scratch.0.join("music");
+    let tags = chapters::one_tag_each(6);
+    chapters::write_wav(&tones(), &music.join("one.wav"), &tags);
+    let mp3 = [tags.concat(), fs::read(tones().join("tone.mp3")).unwrap()].concat();
+    fs::write(music.join("one.mp3"), mp3).unwrap();
+    let options = || ParseOptions::new().parsing_mode(ParsingMode::BestAttempt);
+    let open = |name: &str| fs::File::open(music.join(name)).unwrap();
+    let wav = WavFile::read_from(&mut open("one.wav"), options()).unwrap();
+    let mp3 = MpegFile::read_from(&mut open("one.mp3"), options()).unwrap();
+    for tag in [wav.id3v2().unwrap(), mp3.id3v2().unwrap()] {
+        for number in 0..6 {
+            let value = tag.get_user_text(&format!("key {number}"));
+            assert_eq!(value.is_some(), number < 4, "tag {number}");
+        }
+    }
+}
+
+#[test]
+fn ape_items_past_the_limit_are_ignored() {
+    let scratch = Scratch::new("ape-items");
+    let path = scratch.0.join("music/one.mp3");
+    let tone = fs::read(tones().join("tone.mp3")).unwrap();
+    fs::write(&path, [tone, chapters::too_many_ape_items()].concat()).unwrap();
+    let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+    let file = MpegFile::read_from(&mut fs::File::open(&path).unwrap(), options).unwrap();
+    let ape = file.ape().unwrap();
+    assert!(ape.get("Title").is_some());
+    assert!(ape.get("Artist").is_none());
+    assert_eq!(ape.into_iter().count(), 2_000);
 }
 
 #[test]

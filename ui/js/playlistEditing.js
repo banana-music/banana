@@ -238,7 +238,7 @@ function editorHtml(p) {
   return '<div class="prompt pledit" role="document">' +
     '<h2 id="plEditTitle">Edit playlist</h2>' +
     '<p class="pledit-sub">' + esc(p.title) + '</p>' +
-    '<label class="plfield" for="plEditDesc"><span>Description <small>optional</small></span><textarea id="plEditDesc" rows="3" maxlength="' + PLAYLIST_DESC_MAX + '" placeholder="What is this playlist for?">' + esc(p.description || '') + '</textarea></label>' +
+    '<label class="plfield" for="plEditDesc"><span>Description <small>optional</small></span><textarea id="plEditDesc" rows="3" maxlength="' + PLAYLIST_DESC_MAX + '">' + esc(p.description || '') + '</textarea></label>' +
     '<fieldset class="plfield plcoverfield"><legend>Cover <small>optional</small></legend>' +
     '<div class="plcoverrow"><div class="pleditpreview" id="plEditPreview">' + artHtml({cover: [picked.kind, ...picked.colors]}) + '</div><div class="plcoverctl">' +
     '<div class="plcoverkinds" id="plEditKinds" role="group" aria-label="Cover style">' + presets + '</div>' +
@@ -248,7 +248,7 @@ function editorHtml(p) {
     '<input type="hidden" id="plEditCoverKind" value="' + esc(picked.kind) + '">' +
     '</fieldset>' +
     '<div class="plfolderpick"><label class="plfield" for="plEditFolder"><span>Folder <small>optional</small></span><select id="plEditFolder">' + options + '</select></label>' +
-    '<label class="plfield" for="plEditNewFolder"><span>New folder</span><input id="plEditNewFolder" type="text" maxlength="' + FOLDER_TITLE_MAX + '" placeholder="Create and move here" autocomplete="off" spellcheck="false"></label></div>' +
+    '<label class="plfield" for="plEditNewFolder"><span>New folder</span><input id="plEditNewFolder" type="text" maxlength="' + FOLDER_TITLE_MAX + '" autocomplete="off" spellcheck="false"></label></div>' +
     '<div class="acts"><button type="button" class="btn primary" data-act="plEditSave">Save</button><button type="button" class="btn ghost" data-act="plEditCancel">Cancel</button></div></div>';
 }
 export function openPlaylistEditor(id) {

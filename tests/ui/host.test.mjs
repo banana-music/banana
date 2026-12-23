@@ -215,3 +215,11 @@ test('Songs that cannot play never start or join the queue, and a library or art
  assert.ok(!artistSent.some(([op]) => op === 'startCollection'));
  assert.deepEqual(eachSong(artistSent).map(([, p]) => p.track.identity.local).sort(), [localId(2), localId(3), localId(4)].sort());
 });
+
+test('a folder that was not added says why', () => {
+ const shown = () => env.el('#toast').innerHTML;
+ for (const [reason, words] of [['alreadyListed', 'already in your library'], ['containsListed', 'Remove that one first'], ['notAFolder', 'shortcut'], ['listFull', 'list is full'], ['somethingNew', 'add that folder']]) {
+  onBridge({ op: 'folderRefused', payload: { reason } });
+  assert.match(shown(), new RegExp(words));
+ }
+});

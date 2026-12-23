@@ -92,6 +92,8 @@ pub enum WidgetError {
     WidgetTimeout,
     WidgetError,
     IncompletePlayback,
+    /// SoundCloud plays only the first 30 seconds of the song here.
+    Preview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

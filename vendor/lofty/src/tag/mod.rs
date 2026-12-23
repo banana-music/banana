@@ -25,6 +25,10 @@ use std::io::Write;
 // Exports
 pub(crate) use crate::tag::tag_ext::{TagRef, TagRefExt, TagWriteExt};
 pub use accessor::Accessor;
+
+/// The values taken from one field that holds several. Each becomes an item of its own, so millions of them would take
+/// all the memory.
+pub(crate) const MAX_VALUES: usize = 100;
 pub use item::{ItemKey, ItemValue, TagItem};
 pub use split_merge_tag::{MergeTag, SplitTag};
 pub use tag_ext::TagExt;

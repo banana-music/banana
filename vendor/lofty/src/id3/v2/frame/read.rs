@@ -27,6 +27,8 @@ impl ParsedFrame<'static> {
 		tag_flags: Id3v2TagFlags,
 		parse_options: ParseOptions,
 		nested: bool,
+		// What compressed frames may still unpack to
+		unpack_left: &mut usize,
 	) -> Result<Self, FrameParseError>
 	where
 		R: Read + ?Sized,
@@ -67,8 +69,9 @@ impl ParsedFrame<'static> {
 			return Ok(Self::Skip);
 		}
 
-		// Unpacking a compressed frame has no size limit, so it is skipped before anything is unpacked.
-		if flags.compression {
+		// A compressed frame is unpacked only while the tag has room for it, so that a small file can't take all the
+		// memory. An encrypted one can't be read anyway.
+		if flags.compression && (*unpack_left == 0 || flags.encryption.is_some()) {
 			log::warn!("Skipping a compressed '{}' frame", id.as_str());
 			skip_frame(Some(id), reader, size)?;
 			return Ok(Self::Skip);
@@ -178,16 +181,9 @@ impl ParsedFrame<'static> {
 				let mut unsynchronized_reader = UnsynchronizedStream::new(reader);
 
 				if flags.compression {
-					let (id, mut compression_reader) =
-						handle_compression(id, unsynchronized_reader)?;
-
-					if flags.encryption.is_some() {
-						return handle_encryption(&mut compression_reader, size, id, flags);
-					}
-
-					return parse_frame(
-						&mut compression_reader,
-						size,
+					return parse_compressed_frame(
+						&mut unsynchronized_reader,
+						unpack_left,
 						id,
 						flags,
 						version,
@@ -215,15 +211,9 @@ impl ParsedFrame<'static> {
 			FrameFlags {
 				compression: true, ..
 			} => {
-				let (id, mut compression_reader) = handle_compression(id, reader)?;
-
-				if flags.encryption.is_some() {
-					return handle_encryption(&mut compression_reader, size, id, flags);
-				}
-
-				return parse_frame(
-					&mut compression_reader,
-					size,
+				return parse_compressed_frame(
+					&mut reader,
+					unpack_left,
 					id,
 					flags,
 					version,
@@ -245,6 +235,45 @@ impl ParsedFrame<'static> {
 			},
 		}
 	}
+}
+
+/// Unpacks a compressed frame and reads it. A frame that would take more than is left, or that is broken, is skipped,
+/// and what was unpacked of it counts all the same.
+fn parse_compressed_frame<R: Read>(
+	reader: &mut R,
+	unpack_left: &mut usize,
+	id: FrameId<'static>,
+	flags: FrameFlags,
+	version: Id3v2Version,
+	parse_options: ParseOptions,
+) -> Result<ParsedFrame<'static>, FrameParseError> {
+	let mut content = Vec::new();
+	let (id, decoder) = handle_compression(id, &mut *reader)?;
+	let whole = decoder
+		.take(*unpack_left as u64 + 1)
+		.read_to_end(&mut content)
+		.is_ok();
+	let fits = content.len() <= *unpack_left;
+	*unpack_left = unpack_left.saturating_sub(content.len());
+
+	// The frame's own bytes are all read past, whatever was made of them.
+	if let Err(e) = std::io::copy(reader, &mut std::io::sink()) {
+		return Err(FrameParseError::io(Some(id), e));
+	}
+	if !whole || !fits {
+		log::warn!("Skipping a compressed '{}' frame", id.as_str());
+		return Ok(ParsedFrame::Skip);
+	}
+
+	let size = content.len() as u32;
+	parse_frame(
+		&mut content.as_slice(),
+		size,
+		id,
+		flags,
+		version,
+		parse_options,
+	)
 }
 
 #[cfg(feature = "id3v2_compression_support")]

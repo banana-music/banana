@@ -190,10 +190,22 @@
       if (player.ready) return;
       player.ready = true;
       clearTimeout(player.timeout);
+      // SoundCloud plays only 30 seconds of some songs, and the widget still gives the length of the whole song. It knows
+      // at once, so such a song is refused before it is heard. The start does not wait for this answer.
+      if (!playlist) {
+        widget.getCurrentSound(sound => {
+          player.preview = !!sound && typeof sound === "object" && access(sound) === "preview";
+          if (player.preview && current === player) fail("preview");
+        });
+      }
       if (current === player) player.start();
     });
     // The song is this player's now, and the widget is up.
     player.start = () => {
+      if (player.preview) {
+        fail("preview");
+        return;
+      }
       widget.setVolume(player.volume / 10);
       publish("ready");
       if (playlist) {

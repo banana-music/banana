@@ -616,7 +616,6 @@ test('nothing connected shows only the connect card even with cached playlists a
  const html = listHtml();
  assert.match(html, /class="plconnectcard" role="status"/);
  assert.match(html, /<h3>Bring your playlists in<\/h3>/);
- assert.match(html, /Connect Apple Music, Spotify or SoundCloud and your playlists show up here\./);
  assert.match(html, /<button class="plconnectbtn" data-act="plConnect">Connect a service<\/button>/);
  assert.deepEqual(rowIds(html), []);
  assert.doesNotMatch(html, /Reconnect|svc-stack|svc-logo|plempty/);
@@ -651,7 +650,6 @@ test('single-service and mixed playlist pages show the right chips, songs, foote
  html = viewPlaylist('pl.everything-i-love');
  assert.match(html, /<div class="chips"><span class="chip">Mixed<\/span><span class="chip">8 songs<\/span><span class="chip">37 min<\/span><button[^>]*class="chip plgenrechip"[^>]*>[\s\S]*?What's the Genre\?<\/button><\/div>/);
  assert.ok(html.endsWith('<div class="albfoot plfoot">Made in Banana ' + DOT + ' songs from Apple Music, Spotify and SoundCloud</div>'));
- assert.match(html, /<p class="plnote">Adding songs to mixed playlists is coming in a later update\.<\/p>/);
  assert.doesNotMatch(html, /data-act="addSongs"|addSongsNote/);
  assert.doesNotMatch(html, /libToggle|Add to library/);
  assert.equal((html.match(/class="tr-svc"/g) || []).length, 8);

@@ -127,7 +127,9 @@ impl FolderWatch {
             };
             match polled {
                 Ok(Some(Changes::Paths(paths))) => {
-                    if paths.iter().any(|path| !inside(path, &self.excluded)) {
+                    if paths.iter().any(|(path, written)| {
+                        !inside(path, &self.excluded) && matters(path, *written)
+                    }) {
                         self.changes.note(now);
                     }
                 }
@@ -146,6 +148,30 @@ impl FolderWatch {
     /// True once when changes were seen and have settled.
     pub(crate) fn take_ready(&mut self, now: Instant) -> bool {
         self.changes.take_ready(now)
+    }
+}
+
+/// Can this change alter the library? Music files, covers and lyrics files can, and so can a folder that came, went or
+/// was renamed. Other files cannot, or a folder of downloads would be scanned without end.
+fn matters(path: &Path, written: bool) -> bool {
+    if banana_library::is_library_file(path) {
+        return true;
+    }
+    // A write to a folder only says that something inside it changed, which is reported by itself.
+    if written {
+        return false;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.is_dir(),
+        // What is gone cannot be asked. A short plain ending with a letter in it is a file's; "Vol. 2" is not.
+        Err(_) => !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ext.len() <= 11
+                    && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && ext.bytes().any(|byte| byte.is_ascii_alphabetic())
+            }),
     }
 }
 

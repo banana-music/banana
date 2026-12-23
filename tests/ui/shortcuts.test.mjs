@@ -57,7 +57,7 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
 
  const all = ITEMS(win);
  assert.deepEqual(displays(win, 'placeSongs'), [['Ctrl', 'Shift', 'Enter']]);
- assert.equal(all.length, 27);
+ assert.equal(all.length, 28);
  for (const it of all) {
   assert.ok(it.label, 'label for ' + it.id);
   assert.ok(it.keys.length >= 1 && it.keys.every(c => c.display.length >= 1 && c.spoken.length === c.display.length), 'keys for ' + it.id);
@@ -75,7 +75,6 @@ test('the shortcut sheet lists every catalog item with keycaps and no inline cod
  for (const mac of [false, true]) {
   const html = shortcutSheetHtml(mac), groups = shortcutGroups(mac), items = ITEMS(groups);
   assert.match(html, /<h2 id="shortcutTitle">Keyboard shortcuts<\/h2>/);
-  assert.match(html, /Shortcuts pause while you type, or when a menu, tab or dialog has focus\./);
   assert.match(html, /data-act="closeShortcuts" aria-label="Close keyboard shortcuts"/);
   for (const g of groups) {
    assert.ok(html.includes('aria-label="' + g.title + '"'), g.title);

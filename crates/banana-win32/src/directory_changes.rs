@@ -17,11 +17,11 @@ use windows::{
     Win32::{
         Foundation::{ERROR_IO_INCOMPLETE, ERROR_NOTIFY_ENUM_DIR, HANDLE},
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
-            FILE_FLAGS_AND_ATTRIBUTES, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME,
-            FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
-            ReadDirectoryChangesW,
+            BY_HANDLE_FILE_INFORMATION, FILE_ACTION_MODIFIED, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_LIST_DIRECTORY,
+            FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+            FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, ReadDirectoryChangesW,
         },
         System::{
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -37,7 +37,8 @@ const BUFFER_BYTES: usize = 64 * 1024;
 /// The next batch, or a request to enumerate again after a notification gap.
 #[derive(Debug)]
 pub enum Changes {
-    Paths(Vec<PathBuf>),
+    /// Each changed path, and whether something there was only written to: not added, removed or renamed.
+    Paths(Vec<(PathBuf, bool)>),
     /// Notifications were dropped (the buffer overflowed or was empty): the folder has to be read again.
     Lost,
 }
@@ -223,7 +224,11 @@ fn read_paths(mut records: &[u8], root: &Path) -> Changes {
             .chunks_exact(2)
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
-        paths.push(root.join(OsString::from_wide(&wide)));
+        let action = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        paths.push((
+            root.join(OsString::from_wide(&wide)),
+            action == FILE_ACTION_MODIFIED.0,
+        ));
         if next == 0 {
             return Changes::Paths(paths);
         }

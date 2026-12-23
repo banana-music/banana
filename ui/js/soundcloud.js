@@ -424,5 +424,5 @@ export function linkPanel(q) {
   '<div class="scbox"><span class="scurl ellipsis">' + esc(shown) + '</span>' +
   '<button class="btn primary" data-act="scAdd"' + (adding || problem ? ' disabled' : '') + (adding ? ' aria-busy="true"' : '') + '>' + (adding ? 'Adding' : 'Add to queue') + '</button></div>' +
   '<p class="scmsg' + (warn ? ' warn' : '') + '" role="status">' + esc(msg) + '</p>' + (mine ? skippedList(SC.result) : '') +
-  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '<span>Plays through SoundCloud\'s own player. Search inside SoundCloud isn\'t available, so paste a link to a public track or playlist.</span></p></section>';
+  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '</p></section>';
 }

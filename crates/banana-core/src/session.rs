@@ -31,6 +31,9 @@ pub struct SessionConfig {
 /// Songs that may fail in a row before playback stops at one. A song that can't play is passed over, but a wider fault, such
 /// as SoundCloud out of reach or a drive that is gone, must not run through the whole queue.
 const MAX_FAILS_IN_A_ROW: u8 = 3;
+/// The same for a song SoundCloud only previews. That says nothing about the next song, and one batch of Autoplay can hold
+/// many, so this only ends a round of Repeat all that has nothing else.
+const MAX_PREVIEWS_IN_A_ROW: u8 = 25;
 
 /// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +236,11 @@ pub enum Input {
     Command(Command),
     Player(PlayerReport),
     Account(AccountEvent),
+    /// Apple keeps the song `from` under another id now.
+    SongMoved {
+        from: TrackIdentity,
+        to: TrackIdentity,
+    },
     Tick {
         now_ms: u64,
     },
@@ -511,6 +519,8 @@ pub struct Session {
     open_list: Option<OpenList>,
     /// Songs that failed in a row, see [`MAX_FAILS_IN_A_ROW`].
     fails_in_a_row: u8,
+    /// See [`MAX_PREVIEWS_IN_A_ROW`].
+    previews_in_a_row: u8,
     /// The song the listener started by hand, until it plays. When it fails it stays, with its reason.
     by_hand: Option<EntryId>,
     /// The catalog said before the turn of the current song that the storefront does not have it.
@@ -577,6 +587,11 @@ impl Session {
             }
             Input::Tick { .. } => self.replaying_current = false,
             Input::Player(_) => {}
+            Input::SongMoved { from, to } => {
+                if self.account == AccountState::Active {
+                    self.song_moved(&from, &to, &mut changes);
+                }
+            }
             Input::RestorePaused {
                 current,
                 position_ms,
@@ -1250,6 +1265,7 @@ impl Session {
     ) {
         self.open_list = None;
         self.fails_in_a_row = 0;
+        self.previews_in_a_row = 0;
         // Repeat all starts this collection again, not the songs of the one before it.
         self.take_back_next_round();
         let replaced = std::mem::take(&mut self.round);
@@ -1957,6 +1973,8 @@ impl Session {
         let warned = self.unavailable.remove(&entry.track.identity);
         self.foretold_missing = warned == Some(UnavailableReason::NotInStorefront);
         self.queue.passed.remove(&id);
+        // Its mark is gone from every row of the song, so a row that was passed over would look like one that waits.
+        self.drop_passed(&entry.track.identity);
         self.by_hand = None;
         if let Some(old) = self.queue.current.replace(entry) {
             self.history
@@ -2376,6 +2394,50 @@ impl Session {
         }
     }
 
+    /// Every row of the song takes its new id and is checked again. Its title, artist and library id stay the listener's.
+    fn song_moved(&mut self, from: &TrackIdentity, to: &TrackIdentity, changes: &mut Changes) {
+        let is_current =
+            (self.queue.current.as_ref()).is_some_and(|current| current.track.identity == *from);
+        // It plays after all: another id would only load it again.
+        if from == to || is_current && self.apple_started {
+            return;
+        }
+        let queue = &mut self.queue;
+        let mut moved = Vec::new();
+        for entry in (queue.current.iter_mut())
+            .chain(&mut queue.picks)
+            .chain(&mut queue.lane)
+            .chain(&mut queue.tail)
+            .filter(|entry| entry.track.identity == *from)
+        {
+            entry.track.identity = to.clone();
+            moved.push(entry.id);
+        }
+        for id in &moved {
+            self.slot_status.remove(id);
+            self.queue.passed.remove(id);
+        }
+        self.history.edit(|played| {
+            for entry in played {
+                if entry.track.identity == *from {
+                    entry.track.identity = to.clone();
+                }
+            }
+        });
+        for entry in &mut self.round.songs {
+            if entry.track.identity == *from {
+                entry.track.identity = to.clone();
+            }
+        }
+        self.unavailable.remove(from);
+        if is_current {
+            self.foretold_missing = false;
+        }
+        if !moved.is_empty() {
+            changes.load();
+        }
+    }
+
     fn current_is(&self, entry: EntryId) -> bool {
         self.queue
             .current
@@ -2388,6 +2450,7 @@ impl Session {
             && self.current_is(*entry)
         {
             self.fails_in_a_row = 0;
+            self.previews_in_a_row = 0;
             self.by_hand = None;
         }
         match report {
@@ -2545,9 +2608,14 @@ impl Session {
         if !goes_on {
             return;
         }
-        self.fails_in_a_row += 1;
-        if self.fails_in_a_row >= MAX_FAILS_IN_A_ROW {
-            self.fails_in_a_row = 0;
+        let (count, max) = if reason == UnavailableReason::SoundCloudPreview {
+            (&mut self.previews_in_a_row, MAX_PREVIEWS_IN_A_ROW)
+        } else {
+            (&mut self.fails_in_a_row, MAX_FAILS_IN_A_ROW)
+        };
+        *count += 1;
+        if *count >= max {
+            *count = 0;
             return;
         }
         let Some(entry) = self.queue.current.take() else {
@@ -2561,19 +2629,22 @@ impl Session {
 
     /// Keeps the song in Up next without another turn. One row for each song is enough, however often it comes round.
     fn pass_over(&mut self, entry: Entry) {
-        let older: Vec<EntryId> = self
+        self.drop_passed(&entry.track.identity);
+        self.queue.pass_over(entry);
+    }
+
+    /// Takes the rows of a song that were passed over out of Up next.
+    fn drop_passed(&mut self, identity: &TrackIdentity) {
+        let rows: Vec<EntryId> = self
             .queue
             .upcoming()
-            .filter(|item| {
-                self.queue.passed.contains(&item.id) && item.track.identity == entry.track.identity
-            })
+            .filter(|item| self.queue.passed.contains(&item.id) && item.track.identity == *identity)
             .map(|item| item.id)
             .collect();
-        for id in older {
+        for id in rows {
             self.queue.remove(id);
             self.queue.passed.remove(&id);
         }
-        self.queue.pass_over(entry);
     }
 
     fn reject(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {

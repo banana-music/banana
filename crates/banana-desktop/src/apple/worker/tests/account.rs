@@ -951,6 +951,30 @@ fn a_sign_in_apple_keeps_refusing_sets_the_account_aside() {
     }
 }
 
+/// The sign-in expires while Banana is open: a refused library read leads to a check of the sign-in. A refusal that
+/// lasts offers Sign in; a read refused on its own changes nothing.
+#[test]
+fn a_refused_library_read_checks_the_sign_in_again() {
+    for (expired, status) in [(true, 401), (true, 403), (false, 403)] {
+        let mut rig = signed_in_rig(&[]);
+        rig.link.0.lock().unwrap().storefront_status = expired.then_some(status);
+        rig.script_browse([BrowseReply::Status(status), BrowseReply::Status(status)]);
+        let mut out = rig.browse(7, req(AppleBrowseView::LibrarySongs));
+        let end = Instant::now() + Duration::from_secs(5);
+        while rig.worker.recheck.is_some() {
+            assert!(Instant::now() < end, "the check never ended");
+            out.extend(rig.drain(Duration::from_millis(20)));
+        }
+        out.extend(rig.drain(Duration::from_millis(40)));
+        assert_eq!(evidence_events(&out), 0, "no account is compared: {out:?}");
+        assert_eq!(
+            events(&out).contains(&&AppleEvent::Account(AppleAccount::Expired)),
+            expired,
+            "{status}: {out:?}"
+        );
+    }
+}
+
 /// Reads sent to a helper that is gone are never answered. They must not hold the slots the next sign-in check needs.
 #[test]
 fn reads_of_a_lost_helper_free_their_slots_at_once() {

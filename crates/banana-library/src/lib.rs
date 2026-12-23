@@ -37,6 +37,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, Metadata},
+    io::ErrorKind,
     panic::catch_unwind,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -164,6 +165,19 @@ pub fn scan_with(
     let mut busy = 0;
     let mut folders = HashMap::new();
     let mut art_store = art::ArtStore::new(art_dir);
+    for (path, record) in &previous.records {
+        if !cache.roots.iter().any(|root| path.starts_with(root)) {
+            continue;
+        }
+        let embedded = record
+            .track
+            .as_ref()
+            .ok()
+            .and_then(|track| track.embedded_art.as_deref());
+        for route in embedded.into_iter().chain(record.folder_art.as_deref()) {
+            art_store.keep(route);
+        }
+    }
     if !cancel.load(Ordering::Relaxed) {
         let _ = art_store.make_room(0);
     }
@@ -179,11 +193,23 @@ pub fn scan_with(
             .follow_root_links(false)
             .max_depth(MAX_DEPTH)
             .into_iter();
+        // Folders and files that are there but could not be looked at this time. Their songs stay as they were.
+        let mut unseen = Vec::new();
         while !cancel.load(Ordering::Relaxed) {
             let Some(entry) = walk.next() else { break };
-            let Ok(entry) = entry else {
-                Failure::Unreadable.count(&mut cache.skipped);
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    Failure::Unreadable.count(&mut cache.skipped);
+                    if let Some(path) = error.path()
+                        && error
+                            .io_error()
+                            .is_none_or(|io| io.kind() != ErrorKind::NotFound)
+                    {
+                        unseen.push(path.to_path_buf());
+                    }
+                    continue;
+                }
             };
             if entry.path_is_symlink() {
                 continue;
@@ -197,12 +223,18 @@ pub fn scan_with(
                 break 'roots;
             }
             entries += 1;
-            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-                if directory {
-                    walk.skip_current_dir();
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    if directory {
+                        walk.skip_current_dir();
+                    }
+                    if error.kind() != ErrorKind::NotFound {
+                        unseen.push(entry.path().to_path_buf());
+                    }
+                    Failure::Unreadable.count(&mut cache.skipped);
+                    continue;
                 }
-                Failure::Unreadable.count(&mut cache.skipped);
-                continue;
             };
             // The chosen folder is taken even when Windows marks it hidden, as it marks the top of a drive.
             if (entry.depth() > 0 && hidden(entry.path(), &metadata))
@@ -239,6 +271,13 @@ pub fn scan_with(
                 .filter(|record| {
                     !media::is_opus(&path)
                         || matches!(&record.track, Ok(track) if track.opus_channels.is_some())
+                })
+                // Its own cover is gone from the art folder, as earlier builds deleted the oldest ones. Read it again.
+                .filter(|record| {
+                    !matches!(&record.track, Ok(track) if track
+                        .embedded_art
+                        .as_deref()
+                        .is_some_and(|route| old_art.get(route).is_none()))
                 });
             let mut tags_read = cache::TAGS_READ;
             let track = current
@@ -262,6 +301,12 @@ pub fn scan_with(
             if matches!(track, Err(Failure::Busy)) {
                 Failure::Busy.count(&mut cache.skipped);
                 busy += 1;
+                continue;
+            }
+            // A file that would not even open may be fine next time, with the same size and date: do not remember it
+            // as refused.
+            if matches!(track, Err(Failure::Unreadable)) && fs::File::open(&path).is_err() {
+                Failure::Unreadable.count(&mut cache.skipped);
                 continue;
             }
             let mut folder_art = None;
@@ -306,6 +351,9 @@ pub fn scan_with(
         }
         if cancel.load(Ordering::Relaxed) {
             break;
+        }
+        for hidden_from_us in &unseen {
+            keep_records(hidden_from_us, previous, &mut cache, &mut tracks);
         }
         // A drive pulled out during the walk must not take the songs it had not listed yet.
         if fs::symlink_metadata(root).is_err() {
@@ -390,6 +438,19 @@ fn resolve_roots(listed: &[PathBuf], previous: &ScanCache, skipped: &mut Skipped
     }
     unique.sort_unstable();
     (unique, aliases, missing)
+}
+
+/// A file a scan or the player reads: music, a folder cover or a lyrics file.
+pub fn is_library_file(path: &Path) -> bool {
+    allowed_extension(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+        || path.file_name().is_some_and(|name| {
+            art::FOLDER_COVERS
+                .iter()
+                .any(|cover| name.eq_ignore_ascii_case(cover))
+        })
 }
 
 fn allowed_extension(path: &Path) -> bool {
