@@ -223,7 +223,9 @@ pub enum AppleEvent {
         motion: bool,
         banner: bool,
         /// Reads the artist's singles and EPs; `None` when browse reads are not ready.
-        singles: Option<ResourceRef>,
+        singles: Option<Box<ResourceRef>>,
+        /// Reads the albums by others the artist appears on; `None` when browse reads are not ready.
+        appears_on: Option<Box<ResourceRef>>,
     },
     /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
     ArtistMotion {

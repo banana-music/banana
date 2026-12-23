@@ -98,6 +98,24 @@ function singlesHtml(e, entry) {
  return shelfHtml(ARTIST_LINES.singles, (cards.length ? cardsHtml(cards) : '') + appleMoreHtml(entry, ARTIST_LINES.singles));
 }
 
+/* "Appears on": albums by other artists, each card naming the album's own artist. It is read after the singles, so that a
+   release already in one of the shelves above is not shown again. Play and Shuffle of the artist do not include them. */
+function appearsOnHtml(e, entry, single) {
+ if (!entry || entry.state === 'loading' || entry.state === 'idle') return '';
+ if (entry.state === 'failed') return entry.error === 'notFound' ? '' : shelfHtml(ARTIST_LINES.appearsOn, failureHtml([entry], BROWSE_LINES.listFailed(ARTIST_LINES.appearsOn)));
+ const shown = new Set([...e.albums.map(a => a.id), ...(single?.items || []).map(it => it.catalogId)]);
+ const cards = [];
+ entry.items.forEach((it, i) => {
+  if (shown.has(it.catalogId)) return;
+  shown.add(it.catalogId);
+  cards.push({it, i});
+ });
+ if (!cards.length && !entry.cursor) return '';
+ cards.sort((x, y) => (y.it.year || 0) - (x.it.year || 0));
+ const html = cards.map(({it, i}) => appleCard({...it, subtitle: [it.subtitle, it.year].filter(Boolean).join(' · ')}, entry, 'o' + i));
+ return shelfHtml(ARTIST_LINES.appearsOn, (html.length ? cardsHtml(html) : '') + appleMoreHtml(entry, ARTIST_LINES.appearsOn));
+}
+
 /* The wide header holds Apple's motion artwork, else Apple's banner. The page knows from the start that a banner is coming,
    so it never draws the round picture first; a banner that cannot be had or drawn gives the centred page back. */
 const showsBanner = e => !showsMotion(e) && !!(e.hasBanner || e.banner) && !(e.banner && artBroken(e.banner)) && !goneArt.has(e.bannerToken);
@@ -154,8 +172,10 @@ export function viewAppleArtist(id) {
   : artHtml(src, 'avatar') + named;
  let html = '<div class="arthead' + (hero ? ' wide' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  const single = e.singles ? ensureCol('artistSingles', e.singles) : null, singles = singlesHtml(e, single);
+ const singlesSettled = !e.singles || !single || single.state === 'done' || single.state === 'failed';
+ const appears = e.appearsOn && singlesSettled ? ensureCol('artistAppearsOn', e.appearsOn) : null, appearsOn = appearsOnHtml(e, appears, single);
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
- if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + (singles || note(single?.state === 'loading' ? ARTIST_LINES.loading : ARTIST_LINES.empty));
+ if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + (singles + appearsOn || note(single?.state === 'loading' || appears?.state === 'loading' ? ARTIST_LINES.loading : ARTIST_LINES.empty));
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';
  const rows = ids.slice(0, TOP_ROWS).map(sid => topRow(sid, ctx, e.years)).join('');
  const songs = '<section aria-label="' + esc(ARTIST_LINES.songs) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.songs) + '</h2></div>' + (rows ? '<div class="topsongs" role="list">' + rows + '</div>' : '<p class="scmsg">' + esc(ARTIST_LINES.noSongs) + '</p>') + '</section>';
@@ -165,7 +185,7 @@ export function viewAppleArtist(id) {
   const cards = e.albums.map(a => albumCardHtml(a, e.name, 'appleArtist:' + id + ':album:' + a.id));
   html += shelfHtml(ARTIST_LINES.albums, cardsHtml(cards));
  }
- html += singles;
+ html += singles + appearsOn;
  // Fans also like: only what the host named, one row. Each circle opens that artist's page.
  const fans = e.similar.slice(0, circleCols);
  if (fans.length) {

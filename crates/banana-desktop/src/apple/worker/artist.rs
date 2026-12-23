@@ -267,6 +267,11 @@ impl<P: HelperPort> Worker<P> {
             scope,
             DetailTarget::ArtistSingles(page.id.as_str().to_owned()),
         );
+        let appears_on = self.browse.artist_page_ref(
+            &owner,
+            scope,
+            DetailTarget::ArtistAppearsOn(page.id.as_str().to_owned()),
+        );
         let similar: Vec<AppleSimilarArtist> = page
             .similar
             .iter()
@@ -298,7 +303,8 @@ impl<P: HelperPort> Worker<P> {
             play_excluded,
             motion: self.remember_motion(&page),
             banner: editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false).is_some(),
-            singles,
+            singles: singles.map(Box::new),
+            appears_on: appears_on.map(Box::new),
         }));
         self.remember_albums(&page.songs);
         self.remember_artists(&artist_pairs(&page.songs));

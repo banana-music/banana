@@ -16,6 +16,8 @@ pub(super) enum DetailTarget {
     CatalogArtist(String),
     /// The singles and EPs of a catalog artist whose page is open.
     ArtistSingles(String),
+    /// The albums by others that the artist of an open page appears on.
+    ArtistAppearsOn(String),
     /// One kind's shelf of a search page (`songs`, `artists`, `albums`, `playlists`). Never read on its own.
     SearchShelf(&'static str),
     /// One catalog genre of the genres page. Opening it reads its most-played songs chart.
@@ -32,6 +34,7 @@ impl DetailTarget {
             Self::LibraryAlbum(_) | Self::CatalogAlbum(_) => AppleBrowseView::AlbumTracks,
             Self::LibraryArtist(_) | Self::CatalogArtist(_) => AppleBrowseView::ArtistAlbums,
             Self::ArtistSingles(_) => AppleBrowseView::ArtistSingles,
+            Self::ArtistAppearsOn(_) => AppleBrowseView::ArtistAppearsOn,
             Self::RecommendationGroup(_) | Self::Station(_) => AppleBrowseView::Recommendations,
             Self::SearchShelf(_) => AppleBrowseView::Search,
             Self::Genre(_) => AppleBrowseView::Charts,
@@ -63,7 +66,7 @@ impl DetailTarget {
             Self::CatalogAlbum(_) => (ResourceNamespace::Catalog, ResourceKind::Album),
             Self::LibraryArtist(_) => (ResourceNamespace::Library, ResourceKind::Artist),
             Self::RecommendationGroup(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
-            Self::CatalogArtist(_) | Self::ArtistSingles(_) => {
+            Self::CatalogArtist(_) | Self::ArtistSingles(_) | Self::ArtistAppearsOn(_) => {
                 (ResourceNamespace::Catalog, ResourceKind::Artist)
             }
             Self::SearchShelf(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
@@ -470,7 +473,7 @@ impl Browse {
         (owner, scope)
     }
 
-    /// A reference to an album or the singles of one artist page, owned by it. None while browse is not connected.
+    /// A reference to an album or a shelf of one artist page, owned by it. None while browse is not connected.
     pub(super) fn artist_page_ref(
         &mut self,
         owner: &BrowseCollectionKey,

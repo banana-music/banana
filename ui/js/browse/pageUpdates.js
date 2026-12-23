@@ -43,6 +43,7 @@ export function pageRegion(entry) {
   return entry.view === 'favorites' ? 'liked' : null;
  }
  if (route.name === 'appleArtist' && entry.view === 'artistSingles') return sameRef(appleArtistOf(route.id)?.singles, entry.detail) ? entry.key : null;
+ if (route.name === 'appleArtist' && entry.view === 'artistAppearsOn') return sameRef(appleArtistOf(route.id)?.appearsOn, entry.detail) ? entry.key : null;
  return null;
 }
 export const repaintFor = entry => {

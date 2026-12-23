@@ -1026,3 +1026,18 @@ test('an artist on this PC shows Albums, then Singles and EPs, and only the file
  load([release(1, 'Album', '2001')]);
  assert.deepEqual(shelves(), [['Albums', ['Album']]], 'no empty shelf');
 });
+
+test('an artist on this PC gets Appears on for albums of others that name them, and Play leaves those out', () => {
+ const id = n => 'loc.' + String(n).repeat(32);
+ const artist = (aid, name) => ({ id: aid, name, avatar: ['#111111', '#222222', '#333333'] });
+ const album = (n, title, artistId) => ({ id: 'al.g' + n, title, artistId, genre: '', released: '2020', added: '', cover: ['orb', '#111111', '#222222', '#333333'], songIds: [id(n)] });
+ const song = (n, artistId, performer) => ({ id: id(n), title: 'Song ' + n, artistId, albumId: 'al.g' + n, performer, durationMs: 1000, identity: { local: 'l.' + String(n).repeat(32) } });
+ onBridge({ op: 'library', payload: { artists: [artist('ar.m', 'Marina'), artist('ar.o', 'Other'), artist('ar.d', 'Marina and the Diamonds')],
+  albums: [album(1, 'Own', 'ar.m'), album(2, 'Guest spot', 'ar.o'), album(3, 'Not theirs', 'ar.d')],
+  songs: [song(1, 'ar.m'), song(2, 'ar.o', 'Other feat. Marina'), song(3, 'ar.d', 'Marina and the Diamonds')], playlists: [] } });
+ const html = viewArtist('ar.m');
+ const shelf = /<h2>Appears on<\/h2><\/div>([^]*?)<\/section>/.exec(html)?.[1] || '';
+ assert.deepEqual([...shelf.matchAll(/aria-label="Open ([^"]+)"/g)].map(x => x[1]), ['Guest spot']);
+ assert.match(shelf, /Other/);
+ assert.doesNotMatch(viewArtist('ar.o'), /Appears on/);
+});

@@ -20,6 +20,19 @@ export function guestCredit(performer, albumArtist) {
  const line = String(performer || ''), main = String(albumArtist || '');
  return !!main && line.slice(0, main.length).toLowerCase() === main.toLowerCase() && GUESTS.test(line.slice(main.length));
 }
+/* What separates the names of a track artist line, before and after one name. */
+const BEFORE_NAME = /(?:^|[,;([]|\s(?:&|\/|and|x|×|with|vs\.?|feat\.?|ft\.?|featuring))\s*$/u;
+const AFTER_NAME = /^\s*(?:$|[,;)\]([]|(?:&|\/|and|x|×|with|vs\.?|feat\.?|ft\.?|featuring)(?:\s|$))/u;
+
+/* True when a track artist line names this artist as one of its artists, not just as part of a longer name. */
+export function namesArtist(line, name) {
+ const hay = String(line || '').toLowerCase(), needle = String(name || '').toLowerCase();
+ if (!needle) return false;
+ for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
+  if (BEFORE_NAME.test(hay.slice(0, at)) && AFTER_NAME.test(hay.slice(at + needle.length))) return true;
+ }
+ return false;
+}
 const WORD = /[\p{L}\p{N}]/u;
 /* Separators that mark a line of several artists. Used only to refuse a single unnamed credit, never to split names. */
 const SEVERAL = /\s(?:&|and|x|×|with|vs\.?|feat\.?|ft\.?|featuring)\s|,\s|\s\/\s|;\s/iu;
