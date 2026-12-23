@@ -283,7 +283,7 @@ test('a SoundCloud song menu plays, queues and opens through the host paths', ()
   reset();
   const s = scSong();
   const items = songMenuItems(s.id);
-  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
+  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
   for (const hidden of ['lib', 'radio', 'album', 'artist']) assert.equal(items.some(x => x && x.id === hidden), false, hidden);
   assert.equal(items.some(x => x && String(x.id).startsWith('pl:')), false, 'never a local playlist');
 
@@ -316,7 +316,7 @@ test('a SoundCloud song menu plays, queues and opens through the host paths', ()
 test('a SoundCloud song with no canonical link offers no play items', () => {
   reset();
   const s = scSong('sc.bad', 'https://evil.test/a/b');
-  assert.deepEqual(labelsOf(songMenuItems(s.id)), ['Song info and credits', 'Copy title', 'Copy artist and title', 'Share']);
+  assert.deepEqual(labelsOf(songMenuItems(s.id)), ['Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share']);
   assert.equal(runSongPick(s.id, 'play'), false);
   assert.deepEqual(sent(), []);
   Lib.songs.delete(s.id);

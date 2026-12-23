@@ -1,4 +1,5 @@
 import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
+import {unblock} from './dontRecommend.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
@@ -124,6 +125,7 @@ document.addEventListener('click', e => {
   case 'showCover': toggleCoverInSidebar(true, {focus: keyboardFocus()}); break;
   case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
+  case 'unblock': if (unblock(b.dataset.id)) refreshSettings(); break;
   // Playing or Paused only switches the Discord preview in Settings; it changes nothing else.
   case 'discordPreview': setDiscordPreviewMode(b.dataset.val); refreshSettings(); break;
   // Line order opens the app's menu under its button, with the current choice checked.
