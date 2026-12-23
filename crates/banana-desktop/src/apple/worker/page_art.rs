@@ -210,6 +210,7 @@ impl<P: HelperPort> Worker<P> {
             DetailTarget::CatalogArtist(id) => {
                 (Catalog, ArtResource::Artist, id, ArtRole::Portrait)
             }
+            DetailTarget::Station(id) => (Catalog, ArtResource::Station, id, ArtRole::Cover),
             DetailTarget::ArtistSingles(_)
             | DetailTarget::RecommendationGroup(_)
             | DetailTarget::SearchShelf(_)

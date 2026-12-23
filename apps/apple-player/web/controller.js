@@ -354,6 +354,19 @@
     libraryAdd: libraryAddCall,
   };
 
+  // What the host reads of a station's song. The rest, such as Apple's addresses of the sound files, stays in the player.
+  var STATION_TRACKS = 10;
+  var STATION_SONG_FIELDS = ['name', 'artistName', 'albumName', 'durationInMillis', 'isrc', 'releaseDate', 'playParams'];
+  function stationSong(item) {
+    var from = (item && item.attributes) || {};
+    var attributes = {};
+    STATION_SONG_FIELDS.forEach(function (name) {
+      if (from[name] !== undefined) attributes[name] = from[name];
+    });
+    if (from.artwork && from.artwork.url) attributes.artwork = { url: from.artwork.url };
+    return { id: item && item.id, type: item && item.type, attributes: attributes };
+  }
+
   // The HTTP status of a failed call. MusicKit keeps the response in the `data` of its error, not in a `status` of its own.
   function failedStatus(e) {
     var found = [e && e.status, e && e.data && e.data.status].filter(function (v) {
@@ -772,6 +785,22 @@
       send('apiResult', { ok: true, data: { ttml: null } }, id);
     }
 
+    // The next songs of a station, as Apple's own player asks for them. Apple counts them as handed out, so the request is
+    // sent once: a second one would skip ten songs nobody heard. Apple does not document it.
+    async function sendStationTracks(id, station) {
+      try {
+        var path = '/v1/me/stations/next-tracks/' + station;
+        var res = await music.api.music(path, { limit: STATION_TRACKS }, { fetchOptions: { method: 'POST' } });
+        var list = res && res.data && res.data.data;
+        send('apiResult', { ok: true, data: { data: (Array.isArray(list) ? list : []).slice(0, STATION_TRACKS).map(stationSong) } }, id);
+      } catch (e) {
+        var out = { ok: false, code: 'api-failed' };
+        var status = failedStatus(e);
+        if (status !== undefined) out.status = status;
+        send('apiResult', out, id);
+      }
+    }
+
     // One write. It is sent once and never again from here. Apple's answer body stays in the helper: the host learns only
     // that Apple took the write (an empty `data`), or the status it refused it with. A failure without a status means nobody
     // knows whether Apple took it.
@@ -1000,6 +1029,19 @@
               return;
             }
             await sendSongLyrics(id, p.storefront, p.id);
+            return;
+          }
+          case 'stationTracks': {
+            if (!needMusic(id)) return;
+            if (!onlyKeys(p, ['id']) || !browseIdValid(p.id) || p.id.indexOf('ra.') !== 0) {
+              send('error', { code: 'bad-payload', message: 'unsupported station request' }, id);
+              return;
+            }
+            if (!music.isAuthorized) {
+              send('apiResult', { ok: false, code: 'api-failed', status: 401 }, id);
+              return;
+            }
+            await sendStationTracks(id, p.id);
             return;
           }
           case 'favoriteAdd':

@@ -10,6 +10,7 @@ import {onLinkQueued, runPump, scSong} from '../soundcloud.js';
 import {trimScQueueSongs} from '../scQueueSongs.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../apple.js';
 import {onQueueSnapshot} from '../radio.js';
+import {stationPump} from '../appleStation.js';
 import {settleQueueArt} from '../ui/artRegistry.js';
 import {played} from './preview.js';
 import {askAppleEqualizer} from '../appleEqualizer.js';
@@ -113,6 +114,7 @@ export function applySnapshot(p) {
  if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
  if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
  runPump();
+ stationPump();
  onQueueSnapshot({upKeys: prevUpKeys});
  onPlayerChange();
  trimScQueueSongs();
