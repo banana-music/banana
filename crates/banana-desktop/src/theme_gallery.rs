@@ -121,7 +121,7 @@ fn parse_index(bytes: &[u8]) -> Fetched {
         file.push(b'\n');
         // A gallery theme may not pass for one of Banana's own. A hand-made one may keep such a name.
         let theme = themes::parse(&file, id).and_then(|theme| {
-            if ["banana", "blackout"]
+            if ["banana", "blackout", "christmas"]
                 .iter()
                 .any(|own| theme.name.eq_ignore_ascii_case(own))
             {

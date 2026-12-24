@@ -199,7 +199,7 @@ fn bad_entries_are_shown_but_not_installed_and_bad_ids_are_not_shown() {
 #[test]
 fn a_gallery_theme_cannot_take_the_name_of_a_built_in_one() {
     let temp = Temp::new();
-    for name in ["Banana", "BLACKOUT"] {
+    for name in ["Banana", "BLACKOUT", "Christmas"] {
         let mut copy = theme("sea", "1.0.0");
         copy["name"] = json!(name);
         let mut gallery = gallery_with(&temp, &[copy]);
