@@ -509,6 +509,33 @@ fn file_backend_round_trips_and_a_missing_file_is_none() {
 }
 
 #[test]
+fn a_damaged_settings_file_is_copied_aside_and_stays() {
+    let scratch = Scratch::new("damaged-copy");
+    std::fs::create_dir_all(&scratch.0).expect("make the folder");
+    let backend = FileBackend::new(scratch.file("prefs.json"));
+    assert!(backend.keep_damaged_copy().is_err(), "nothing to copy");
+    std::fs::write(scratch.file("prefs.json"), b"{ first").expect("write");
+    backend.keep_damaged_copy().expect("copied");
+    std::fs::write(scratch.file("prefs.json"), b"{ second").expect("write");
+    backend.keep_damaged_copy().expect("copied again");
+    assert_eq!(
+        std::fs::read(scratch.file("prefs.json.damaged")).unwrap(),
+        b"{ second",
+        "one copy, the newest"
+    );
+    assert_eq!(
+        std::fs::read(scratch.file("prefs.json")).unwrap(),
+        b"{ second"
+    );
+    std::fs::write(
+        scratch.file("prefs.json"),
+        vec![b' '; MAX_PREFS_BYTES * 16 + 1],
+    )
+    .expect("write");
+    assert!(backend.keep_damaged_copy().is_err(), "too large");
+}
+
+#[test]
 fn file_backend_reopens_playlist_genres_and_keeps_the_newest_512() {
     let scratch = Scratch::new("playlist-genres");
     let path = scratch.file("prefs.json");

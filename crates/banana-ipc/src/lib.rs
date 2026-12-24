@@ -815,6 +815,9 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// The settings file could not be used at this start, so the defaults apply. Sent once, when the page has loaded.
+    /// The page owns the wording; there is no payload.
+    SettingsReset,
     /// A folder the user picked was not added to the library. The page owns the wording.
     FolderRefused {
         reason: FolderRefusal,
