@@ -609,7 +609,6 @@ fn account_calls_go_through_the_proxy_they_are_given() {
             "/api/v1/device/state",
             None,
             Some("key"),
-            None,
         )
         .0
     });
