@@ -198,7 +198,14 @@ export function closeGuide() {
  const box = $('#solKey');
  if (box) box.value = '';
  d.close();
+ focusSettings();
  ask('soloistGuideClosed');
+}
+// The guide can open over Settings by itself, and Settings is redrawn under it: focus goes back into Settings.
+function focusSettings() {
+ const settings = $('#settings'), a = document.activeElement;
+ if (!settings.open || (a && a !== document.body && settings.contains?.(a))) return;
+ ($('#settings [data-act="solSetup"]') || $('#settings [data-act="solToggle"]') || $('#setPanel'))?.focus?.();
 }
 
 // The key goes from its box to the host, once. The box is emptied before anything else happens.
@@ -254,7 +261,7 @@ export function rowStatus(v) {
   if (v.refused) return 'Spotify won\'t play your songs here. Soloist can fix that.';
   return v.program || v.keySaved ? 'Setup isn\'t finished.' : 'Not set up. Only needed if Spotify won\'t play your songs.';
  }
- return v.state === 'ready' ? 'Ready.' : 'Set up.';
+ return v.state === 'ready' ? 'Ready.' : 'Set up. It starts when Spotify refuses a song.';
 }
 function ageLine(v) {
  if (!v.program || expired(v) || v.daysLeft === null) return '';
