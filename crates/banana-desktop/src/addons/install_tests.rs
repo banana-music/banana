@@ -1225,7 +1225,12 @@ fn an_old_copy_still_in_use_does_not_bring_a_removed_add_on_back() {
 impl Harness {
     /// Runs an update check now and feeds its events until it is finished.
     fn check(&mut self, manual: bool) -> Vec<Outbound> {
-        self.addons.check_updates(manual);
+        self.addons.check_updates(manual, self.now);
+        self.finish_check()
+    }
+
+    /// Feeds the events of the check that is running until it is finished.
+    fn finish_check(&mut self) -> Vec<Outbound> {
         let mut out = Vec::new();
         let give_up = Instant::now() + Duration::from_secs(5);
         while self.addons.checking {
@@ -1397,7 +1402,7 @@ fn a_check_that_cannot_reach_github_says_nothing() {
 }
 
 #[test]
-fn only_the_debug_check_reports_what_it_found() {
+fn only_the_button_reports_what_it_found() {
     let github = FakeGitHub::default();
     Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("check-manual", &github);
@@ -1415,29 +1420,166 @@ fn only_the_debug_check_reports_what_it_found() {
 }
 
 #[test]
-fn the_debug_button_is_offered_only_when_there_is_an_installer_and_a_debug_build() {
+fn the_button_is_offered_only_with_an_installer_and_an_installed_official_add_on() {
+    let offered = |out: &[Outbound]| {
+        out.iter().any(|message| {
+            matches!(
+                message,
+                Outbound::Addons {
+                    can_check_updates: true,
+                    ..
+                }
+            )
+        })
+    };
     let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
     let mut harness = harness("check-flag", &github);
-    let out = harness.request(AddonRequest::CheckUpdates);
-    let flag = out.iter().any(|message| {
-        matches!(
-            message,
-            Outbound::Addons {
-                can_check_updates: true,
-                ..
-            }
-        )
-    });
-    assert_eq!(flag, cfg!(debug_assertions));
+    assert!(!offered(&harness.request(AddonRequest::CheckUpdates)));
+    assert!(github.asked.lock().unwrap().is_empty());
+    harness.installed(ID);
+    assert!(offered(&harness.request(AddonRequest::Refresh)));
     harness.addons.installer = None;
-    let out = harness.request(AddonRequest::Refresh);
-    assert!(!out.iter().any(|message| matches!(
-        message,
-        Outbound::Addons {
-            can_check_updates: true,
+    assert!(!offered(&harness.request(AddonRequest::Refresh)));
+}
+
+/// How often the newest release was asked for so far.
+fn looked_up(github: &FakeGitHub) -> usize {
+    github
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|url| *url == LATEST)
+        .count()
+}
+
+#[test]
+fn a_running_banana_looks_again_about_once_a_day_and_when_settings_opens() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("check-again", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    harness.check(false);
+    let before = looked_up(&github);
+
+    // Settings opened just after a check asks nothing.
+    harness.request(AddonRequest::Refresh);
+    harness.now += SETTINGS_CHECKS_AFTER - Duration::from_secs(1);
+    harness.request(AddonRequest::Refresh);
+    harness.addons.tick(harness.now);
+    assert!(!harness.addons.checking);
+
+    harness.now += Duration::from_secs(1);
+    harness.request(AddonRequest::Refresh);
+    assert!(harness.addons.checking);
+    harness.finish_check();
+    assert_eq!(looked_up(&github), before + 1);
+
+    // A release that came out meanwhile shows up a day later. Days of sleep make one check, not one each.
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.now += CHECK_EVERY * 4;
+    harness.addons.tick(harness.now);
+    let out = harness.finish_check();
+    assert!(view_of(&out, ID).update);
+    harness.addons.tick(harness.now);
+    assert!(!harness.addons.checking);
+    assert_eq!(looked_up(&github), before + 2);
+}
+
+#[test]
+fn a_check_with_no_answer_is_tried_again_after_an_hour_or_so() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("check-retry", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    set(&github, LATEST, Answer::Offline);
+    assert!(list(&harness.check(false)).is_none());
+
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.now += RETRY_AFTER - Duration::from_secs(1);
+    harness.addons.tick(harness.now);
+    assert!(!harness.addons.checking);
+    harness.now += RETRY_SPREAD + Duration::from_secs(2);
+    harness.addons.tick(harness.now);
+    let out = harness.finish_check();
+    assert!(view_of(&out, ID).update);
+}
+
+#[test]
+fn with_automatic_checks_off_only_the_button_asks() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("check-switch", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    set(&github, LATEST, Answer::Offline);
+    harness.check(false);
+    let before = looked_up(&github);
+
+    // Off: not at start, not daily, not for Settings, and no retry of the one that failed.
+    harness.addons.allow_auto_checks(false);
+    harness.addons.start(harness.now);
+    harness.now += CHECK_EVERY + CHECK_SPREAD;
+    harness.addons.tick(harness.now);
+    harness.request(AddonRequest::Refresh);
+    assert!(!harness.addons.checking);
+    assert_eq!(looked_up(&github), before);
+
+    harness.request(AddonRequest::CheckUpdates);
+    harness.finish_check();
+    assert_eq!(looked_up(&github), before + 1);
+    harness.now += RETRY_AFTER + RETRY_SPREAD;
+    harness.addons.tick(harness.now);
+    assert!(!harness.addons.checking);
+
+    // On again: the one that is due goes out.
+    harness.addons.allow_auto_checks(true);
+    harness.addons.tick(harness.now);
+    harness.finish_check();
+    assert_eq!(looked_up(&github), before + 2);
+}
+
+#[test]
+fn the_button_pressed_during_another_check_still_answers() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("check-queued", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    set(&github, LATEST, Answer::Offline);
+
+    let gate = Arc::clone(&github.gate);
+    let held = gate.lock().unwrap();
+    harness.addons.check_updates(false, harness.now);
+    let out = harness.request(AddonRequest::CheckUpdates);
+    assert!(matches!(
+        out.last(),
+        Some(Outbound::Addons {
+            checking_updates: true,
             ..
-        }
-    )));
+        })
+    ));
+    drop(held);
+    let out = harness.finish_check();
+    assert_eq!(
+        state_of(&out, ID),
+        Some((AddonState::On, Some("unreachable")))
+    );
+    assert!(matches!(
+        out.last(),
+        Some(Outbound::Addons {
+            checking_updates: false,
+            ..
+        })
+    ));
+
+    // The next check that gets through takes the message away.
+    Release::new("0.2.0", b"first program").publish(&github);
+    let out = harness.check(false);
+    assert_eq!(state_of(&out, ID), Some((AddonState::On, None)));
 }
 
 #[test]
@@ -1570,4 +1712,21 @@ fn a_program_changed_while_the_old_one_still_ends_is_not_turned_on() {
     assert_eq!(state_of(&out, ID), Some((AddonState::Changed, None)));
     assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
     assert!(!harness.addons.is_verified(ID));
+}
+
+#[test]
+fn uninstalling_the_spotify_add_on_asks_for_soloist_to_be_removed() {
+    let mut harness = Harness::new("spotify-gone", &[("mine", "spotify", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.addons.take_spotify_news();
+    harness.uninstall("mine");
+    assert_eq!(
+        harness.addons.take_spotify_news(),
+        [SpotifyNews::Uninstalled]
+    );
+    // Another source's add-on leaves Soloist alone.
+    let mut harness = Harness::new("other-gone", &[("mine", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.uninstall("mine");
+    assert_eq!(harness.addons.take_spotify_news(), []);
 }

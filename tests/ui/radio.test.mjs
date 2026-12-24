@@ -640,7 +640,7 @@ test('a blocked song or artist is known by its ids and names until its time is o
  const song1 = { id: 'x1', apple: true, identity: { catalog: '111' }, title: 'One', artistName: 'Ana', appleArtists: [{ id: 'art9', name: 'Ana' }] };
  const entry = blockEntry('song', song1, {}, '1w', 1000);
  assert.equal(entry.until, 1000 + 7 * DAY);
- const same = { id: 'l.0000000000000001', title: ' one ', artistName: 'ANA' };
+ const same = { id: 'l.' + '0'.repeat(31) + '1', title: ' one ', artistName: 'ANA' };
  assert.equal(isBlocked([entry], same, {}, 2000), true, 'the same song from another source');
  assert.equal(isBlocked([entry], { ...same, title: 'Two' }, {}, 2000), false);
  assert.equal(isBlocked([entry], same, {}, 1000 + 7 * DAY), false, 'over after a week');
@@ -656,6 +656,11 @@ test('a blocked song or artist is known by its ids and names until its time is o
  assert.equal(isBlocked([artist], { title: 'Other', artistName: 'Anabel' }, {}, 2000), false);
  assert.equal(isBlocked([artist], { title: 'Other', performer: 'Dee', artistName: 'Dee' }, { albumArtist: 'Various Artists' }, 2000), false);
 
+ // A song on this PC is also known by its file, so it stays blocked after its tags change.
+ const file = { id: 'l.' + 'a'.repeat(32), title: 'Track 01', artistName: 'Unknown Artist' };
+ const local = blockEntry('song', file, {}, '1w', 1000);
+ assert.deepEqual(local.keys, ['l:' + file.id, 't:unknown artist|track 01']);
+ assert.equal(isBlocked([local], { ...file, title: 'Renamed' }, {}, 2000), true, 'retagged');
  assert.deepEqual(readBlocks(JSON.parse(JSON.stringify([entry, artist, { kind: 'x' }, null, { ...entry, keys: [] }]))), [entry, artist]);
  assert.deepEqual(addBlockEntry([entry, artist], { ...artist, until: 5 }, 1000 + 8 * DAY).map(e => e.id), [artist.id], 'entries that ran out go');
 });
@@ -746,5 +751,11 @@ test('blocking a waiting Autoplay pick from Up next takes it out and leaves the 
  assert.equal(runQueuePick(target, 'blockArtist'), true);
  const sent = env.take().filter(([op]) => op === 'remove' || op === 'removeMany');
  assert.deepEqual(sent, [['remove', { entry: 2 }]]);
+ // The host's notice for the removal stays quiet, and the toast's Undo takes back both the block and the removal.
+ onBridge({ op: 'notice', payload: { kind: { kind: 'removed', title: 'x' }, undo: 41 } });
+ assert.match(toastEl.innerHTML, /pick songs by Artist One/);
+ toastEl._undo();
+ assert.equal(store.blocked.length, 0);
+ assert.deepEqual(env.take().filter(([op]) => op === 'undo'), [['undo', { scope: { kind: 'notice', token: 41 } }]]);
  unblockAll();
 });

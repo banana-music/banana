@@ -8,7 +8,7 @@ import {cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} f
 
 export const LIB_SOURCES = ['pc', 'apple', 'soundcloud'];
 export const LIB_SECTIONS = ['songs', 'albums', 'artists', 'playlists'];
-export const LIKED_FILTERS = ['all', 'pc', 'apple', 'soundcloud'];
+export const LIKED_FILTERS = ['all', 'pc', 'apple', 'soundcloud', 'spotify'];
 /* The signed-in SoundCloud account's sections. Its liked songs are on Liked songs. */
 export const SC_LIB_SECTIONS = ['playlists', 'artists'];
 export const SECTION_VIEWS = {songs: 'librarySongs', albums: 'libraryAlbums', artists: 'libraryArtists', playlists: 'libraryPlaylists'};

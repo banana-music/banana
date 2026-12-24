@@ -437,6 +437,12 @@ export const NOTICE = {
   : k.reason === 'accountUnmatched' ? 'Banana could not confirm this is the same Apple Music account' + (k.removed ? ', so the earlier Apple songs were removed from your queue.' : '.')
   : k.removed ? 'Signed out of Apple Music. Its songs were removed from your queue.' : 'Signed out of Apple Music.'
 };
+/* Takes back the change of a group from quiet(), once its notice has come. False when there is nothing to take back yet. */
+export function undoQuiet(group) {
+ if (!live || !group || group.undo == null) return false;
+ send('undo', {scope: {kind: 'notice', token: group.undo}});
+ return true;
+}
 export function onNotice(p) {
  const k = p && p.kind; if (!k || !NOTICE[k.kind]) return;
  const now = performance.now();
@@ -445,6 +451,8 @@ export function onNotice(p) {
  for (let i = 0; i < quietGroups.length; i++) {
   const q = quietGroups[i];
   if (k.kind !== q.kind) continue;
+  // Kept for an Undo the caller offers itself.
+  if (p.undo != null) q.undo = p.undo;
   if (--q.left <= 0) {
    quietGroups.splice(i, 1); Q = quietGroups[quietGroups.length - 1] || null;
    if (q.text) toast(q.text);

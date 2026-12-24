@@ -163,16 +163,41 @@ fn matters(path: &Path, written: bool) -> bool {
     }
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata.is_dir(),
-        // What is gone cannot be asked. A short plain ending with a letter in it is a file's; "Vol. 2" is not.
-        Err(_) => !path
+        // What is gone cannot be asked, and a folder can have a name like "Dr.Dre". So only the files that programs
+        // make and delete all the time, such as half downloads, lock and temporary files, are left out.
+        Err(_) => !passing(path),
+    }
+}
+
+/// Endings of files that come and go by themselves while a program works.
+const PASSING: [&str; 15] = [
+    "tmp",
+    "temp",
+    "part",
+    "partial",
+    "crdownload",
+    "download",
+    "opdownload",
+    "!ut",
+    "!qb",
+    "aria2",
+    "bak",
+    "swp",
+    "lock",
+    "log",
+    "db",
+];
+
+/// A temporary or hidden file's name, which no folder of music has.
+fn passing(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name.starts_with(['~', '.'])
+        || path
             .extension()
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                ext.len() <= 11
-                    && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                    && ext.bytes().any(|byte| byte.is_ascii_alphabetic())
-            }),
-    }
+            .is_some_and(|ext| PASSING.iter().any(|one| ext.eq_ignore_ascii_case(one)))
 }
 
 fn open(root: &Path, excluded: &Path) -> Option<DirectoryWatch> {

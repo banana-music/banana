@@ -45,6 +45,7 @@ pub mod start_watch;
 pub mod startup;
 #[cfg(windows)]
 pub mod taskbar;
+pub mod theme_gallery;
 pub mod themes;
 #[cfg(windows)]
 pub mod tray;

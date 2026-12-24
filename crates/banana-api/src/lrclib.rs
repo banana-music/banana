@@ -134,7 +134,13 @@ impl Lrclib {
 
 /// The body of an answer, or what its status says.
 fn read(request: RequestBuilder<WithoutBody>, cap: u64) -> Result<Vec<u8>, Answer> {
-    let response = request.call().map_err(|_| Answer::Failed)?;
+    // Read for each request, as the agent lives as long as Banana: a proxy switched on or off meanwhile counts.
+    let response = request
+        .config()
+        .proxy(crate::system_proxy())
+        .build()
+        .call()
+        .map_err(|_| Answer::Failed)?;
     match response.status().as_u16() {
         200 => {}
         404 => return Err(Answer::Unknown),
