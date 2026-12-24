@@ -26,6 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod addons;
 mod apple;
 mod demo_library;
+mod listen;
 mod listener;
 mod local;
 mod lyrics;
@@ -37,6 +38,7 @@ mod update;
 mod web_output;
 pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use listen::{ListenEvent, ListenSong};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
 pub use lyrics::{LyricsRequest, OnlineRequest};
@@ -141,6 +143,7 @@ pub struct Router {
     lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
     updates: update::Updates,
+    listen: listen::Listen,
 }
 
 impl std::fmt::Debug for Router {
@@ -258,6 +261,7 @@ impl Router {
             lyrics_search: None,
             lookups: lyrics::Lookups::default(),
             updates: update::Updates::default(),
+            listen: listen::Listen::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -615,6 +619,7 @@ impl Router {
             discord_card: self.prefs.discord_card,
             online_lyrics: self.prefs.online_lyrics,
             auto_update: self.update_check_enabled() && self.prefs.auto_update,
+            lastfm_now_playing: self.prefs.lastfm_now_playing,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -822,6 +827,7 @@ impl Router {
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
+            SettingKey::LastfmNowPlaying => &mut self.prefs.lastfm_now_playing,
             SettingKey::AutoUpdate => {
                 if !self.update_check_enabled() {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -1253,6 +1259,7 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        self.tick_listen(now_ms);
         outbound.extend(self.soundcloud_covers());
         self.tick_online_lyrics();
         let audio_output = self.audio_output();
@@ -1738,6 +1745,7 @@ impl Router {
             let current = matches!(report, PlayerReport::Ended { entry } if self.session.is_visible_current(*entry));
             self.stream_fade
                 .report(report, current, self.session.continues());
+            self.listen.ends += u64::from(current);
         }
         // Clearing the queue also clears what was saved, and what was still waiting to come back.
         if self.mode == HostMode::Local

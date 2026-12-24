@@ -32,7 +32,7 @@ export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // Banana does not do this yet, so it shows what it really does and cannot be changed.
-export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {value: false, note: 'Not available yet.'}};
+export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
@@ -558,6 +558,6 @@ export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
 $('#settings').addEventListener('close', () => { bandEnd(); releaseRange(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
+export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts' || t === 'integrations') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

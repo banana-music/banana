@@ -97,6 +97,7 @@ fn save_then_load_round_trips() {
         },
         online_lyrics: true,
         auto_update: false,
+        lastfm_now_playing: true,
         dismissed_update: Some("9.0.0".into()),
         playlist_genres: Vec::new(),
         apple_sign_out_owed: false,

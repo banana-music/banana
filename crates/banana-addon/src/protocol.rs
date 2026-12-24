@@ -236,6 +236,39 @@ pub enum HostMessage {
         id: u32,
         percent: u8,
     },
+    /// Only to an add-on with `listen`: a song is heard from `positionMs`. `id` names this play, and the four messages
+    /// below carry it. `startedAt` is in seconds since 1970. `nowPlaying` is true when the listener also wants it shown
+    /// as what they play now. None of these has an answer.
+    ListenStart {
+        id: u32,
+        title: String,
+        artist: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        album: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u32>,
+        position_ms: u32,
+        started_at: u64,
+        now_playing: bool,
+    },
+    ListenPause {
+        id: u32,
+        position_ms: u32,
+    },
+    ListenResume {
+        id: u32,
+        position_ms: u32,
+    },
+    /// The position moved from `fromMs` to `positionMs` without the part between being heard.
+    ListenSeek {
+        id: u32,
+        from_ms: u32,
+        position_ms: u32,
+    },
+    ListenEnd {
+        id: u32,
+        position_ms: u32,
+    },
     Shutdown,
 }
 
@@ -350,6 +383,9 @@ pub enum AddonMessage {
         #[serde(default)]
         duration_ms: Option<u32>,
     },
+    /// Only from an add-on with `listen`, and not an answer: the service no longer takes the sign-in, so the listener
+    /// has to connect again.
+    SignedOut {},
     Error {
         id: u32,
         code: ErrorCode,
@@ -480,7 +516,7 @@ impl AddonMessage {
                 *position_ms <= MAX_DURATION_MS
                     && duration_ms.is_none_or(|duration| duration <= MAX_DURATION_MS)
             }
-            Self::Error { .. } => true,
+            Self::SignedOut {} | Self::Error { .. } => true,
         };
         if bounded {
             Ok(message)
@@ -492,7 +528,7 @@ impl AddonMessage {
     /// The request this message answers, if any.
     pub fn answers(&self) -> Option<u32> {
         match self {
-            Self::Hello { .. } | Self::Playback { .. } => None,
+            Self::Hello { .. } | Self::Playback { .. } | Self::SignedOut {} => None,
             Self::Results { id, .. }
             | Self::Catalog { id, .. }
             | Self::Artist { id, .. }

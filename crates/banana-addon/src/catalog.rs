@@ -52,6 +52,14 @@ pub const CATALOG: &[Official] = &[
         // 0.1.0 is the first public release (2026-12-23).
         min_version: "0.1.0",
     },
+    Official {
+        id: "lastfm",
+        repo: "banana-music/banana-lastfm",
+        name: "Last.fm",
+        source: "lastfm",
+        disclaimer: "Sends the Apple Music and Spotify songs you play to Last.fm.",
+        min_version: "0.1.0",
+    },
 ];
 
 /// The official add-on with `id`, if Banana lists one.

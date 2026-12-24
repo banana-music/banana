@@ -47,6 +47,10 @@ pub enum Capability {
     /// Names songs similar to one of its tracks (`related`), which Autoplay and a search pick add to Up next. A Banana
     /// that does not know it refuses the manifest, and its update check never offers such an add-on.
     Related,
+    /// Is told when an Apple Music or Spotify song starts, pauses, resumes, jumps and ends. Needs `account`, and Banana
+    /// tells only a signed official release, while its account is signed in. A Banana that does not know it refuses the
+    /// manifest.
+    Listen,
 }
 
 #[derive(Deserialize)]
@@ -208,6 +212,12 @@ pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, Manif
     // Artists and albums only ever add to the tracks of a search.
     if provider.capabilities.contains(&Capability::CatalogSearch)
         && !provider.capabilities.contains(&Capability::Search)
+    {
+        return Err(bad);
+    }
+    // Plays are told only to a connected account.
+    if provider.capabilities.contains(&Capability::Listen)
+        && !provider.capabilities.contains(&Capability::Account)
     {
         return Err(bad);
     }

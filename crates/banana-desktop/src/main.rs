@@ -1047,6 +1047,7 @@ mod desktop {
                 view.core.addon_sink(),
             )
             .with_covers(Covers::new(addon_art))
+            .trusting_test_copies(cfg!(feature = "cdp-test"))
             .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix))),
         ));
         let status = event_loop.run_return(|event, target, control_flow| {

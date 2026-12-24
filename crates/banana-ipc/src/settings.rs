@@ -33,6 +33,8 @@ pub enum SettingKey {
     OnlineLyrics,
     /// Ask GitHub at launch whether a newer Banana is released.
     AutoUpdate,
+    /// Also show a song on Last.fm while it plays, through the Last.fm add-on.
+    LastfmNowPlaying,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -155,6 +157,9 @@ pub struct SettingsSnapshot {
     pub online_lyrics: bool,
     /// Ask GitHub at launch whether a newer Banana is released. False, and listed in `locked`, where the host cannot ask.
     pub auto_update: bool,
+    /// Also show a song on Last.fm while it plays. Left out while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lastfm_now_playing: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

@@ -151,7 +151,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.match(discordSw(), /aria-checked="true"/);
 });
 
-test('Integrations holds Discord and its choices, which the host owns, and a Last.fm row that does nothing', () => {
+test('Integrations holds Discord and its choices, which the host owns, and the Last.fm add-on\'s row', () => {
  const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
@@ -222,10 +222,11 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  }
  env.take();
  press('discordCover');
- press('lastfm');
  assert.deepEqual(env.take(), [], 'a locked control sends nothing');
- assert.match(controls('lastfm')[0], /aria-checked="false"[^>]* disabled data-locked="true"/);
- assert.match(page(), /Last\.fm[\s\S]*Not available yet/);
+ // Without its add-on the row offers Install, and nothing about what plays now.
+ assert.match(page(), /data-addon-row="lastfm"[\s\S]*Not installed[\s\S]*Scrobbles [^<]*Spotify songs only\./);
+ assert.deepEqual(controls('lastfmNowPlaying'), []);
+ assert.match(page(), /href="https:\/\/www\.last\.fm\/"[^>]*>Powered by AudioScrobbler/);
 });
 
 test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {

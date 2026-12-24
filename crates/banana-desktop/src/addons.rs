@@ -50,6 +50,7 @@ pub mod install;
 pub mod launch;
 mod library;
 mod listed;
+mod listen;
 mod playback;
 
 /// An add-on must answer `hello` within this time after it starts.
@@ -94,6 +95,8 @@ const SOURCE_TAKEN: &str = "sourceTaken";
 const SIGN_IN_FAILED: &str = "signInFailed";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
+/// An add-on that listens said its service no longer takes the sign-in.
+const RECONNECT: &str = "reconnect";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
 /// The row `problem` of an Uninstall that could not move the add-on's folder, because something still uses it.
@@ -248,6 +251,8 @@ pub struct Addons {
     unsigned: BTreeSet<String>,
     /// A check for newer releases is running on its thread.
     checking: bool,
+    /// Test builds only: a hand-copied folder under an official id may listen ([`Addons::trusting_test_copies`]).
+    trust_test_copies: bool,
     /// The running check was asked for with the debug button, so its answers are shown, errors included.
     manual_check: bool,
     /// A sign-in link the user asked to open, for the shell to take.
@@ -345,6 +350,8 @@ struct Running {
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
     events: (Instant, u32),
+    /// The play whose start this listening add-on was told.
+    hearing: Option<u32>,
 }
 
 struct Pending {
@@ -863,6 +870,7 @@ impl Addons {
             updates: BTreeSet::new(),
             unsigned: BTreeSet::new(),
             checking: false,
+            trust_test_copies: false,
             manual_check: false,
             open_link: None,
             window_shown: None,
@@ -1370,6 +1378,16 @@ impl Addons {
                 self.views()
             }
             _ if !running.ready() => self.stop_failed(&id, DID_NOT_START, now),
+            AddonMessage::SignedOut {} => {
+                let listens = running.capabilities.contains(&Capability::Listen);
+                match running.account.as_mut().filter(|_| listens) {
+                    Some(account) => {
+                        account.signed_out(Some(RECONNECT));
+                        self.views()
+                    }
+                    None => self.stop_failed(&id, STOPPED, now),
+                }
+            }
             AddonMessage::Results {
                 id: request,
                 tracks,
@@ -2254,6 +2272,7 @@ impl Addons {
             sign_in_window,
             plays: BTreeSet::new(),
             events: (now, 0),
+            hearing: None,
         })
     }
 

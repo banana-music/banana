@@ -1491,7 +1491,11 @@ fn run(
                 .try_into()
                 .unwrap_or(u64::MAX);
             let mut messages = router.tick(now_ms);
+            let heard = router.take_listen_events();
             if let Some(supervisor) = addons.as_mut() {
+                for event in &heard {
+                    supervisor.listen(event);
+                }
                 messages.extend(supervisor.tick(now));
                 // A window sign-in that timed out closes its window.
                 if !sync_soundcloud_sign_in(supervisor, &mut sink) {

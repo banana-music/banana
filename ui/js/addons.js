@@ -1,3 +1,4 @@
+import {appleOn} from './apple.js';
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
@@ -82,6 +83,7 @@ const NOTICE_TEXT = {
 const ACCOUNT_PROBLEM_TEXT = {
  signInFailed: 'Sign-in did not work. Try again.',
  signOutFailed: 'Sign-out did not work. Try again.',
+ reconnect: 'Last.fm needs you to connect again.',
  sessionRestoreFailed: 'The saved SoundCloud sign-in could not be restored.'
 };
 // A service that needs Premium does not say why it turned an account away, so the row names the likely reason.
@@ -484,11 +486,12 @@ function sourceInfo(sourceId) {
    small More menu. A hand-copied add-on gets a plain row of its own, marked "Not from Banana". One copied in under an
    official id keeps the service's row, because it takes that add-on's place, with the same mark. */
 const ROW_SOURCES = ['spotify', 'soundcloud'];
-const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
-const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
+const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud', lastfm: 'Last.fm'};
+const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web', 'last.fm': 'lastfm'};
 const RISK_FALLBACK = {
  spotify: 'Unofficial. Needs Premium.',
- soundcloud: 'Unofficial. Use at your own risk.'
+ soundcloud: 'Unofficial. Use at your own risk.',
+ get 'last.fm'() { return appleOn() ? 'Scrobbles Apple Music and Spotify songs only.' : 'Scrobbles Spotify songs only.'; }
 };
 const ROW_PROBLEM = {
  notPublished: 'Not available yet.',
@@ -646,7 +649,7 @@ function rowModel(addon, label) {
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
  } else {
   model.status = account.problem ? accountProblemText(account) : 'Not connected';
-  accountMain = rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct});
+  accountMain = rowBtn('addonSignIn', account.problem === 'reconnect' ? 'Connect again' : 'Connect', id, {disabled: !canAct});
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
   if (canAct && canForgetSession(addon)) {
    accountMain += rowBtn('addonSignOut', 'Forget saved sign-in', id);
@@ -699,6 +702,10 @@ export function addonRowsHtml() {
  if (ADDONS.canCheck && hasOp('checkAddonUpdates')) rows.push(checkRowHtml());
  return rows.join('');
 }
+
+// Last.fm's row, on Integrations: the same states and buttons as a music service's.
+export const lastfmRowHtml = () => rowHtml(serviceAddon('lastfm'), 'Last.fm');
+export const lastfmConnected = () => serviceAddon('lastfm')?.account?.state === 'signedIn';
 
 // Debug builds only: the host tells the page, and answers only then.
 export function checkAddonUpdates() {

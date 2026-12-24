@@ -108,6 +108,8 @@ struct Spy {
     hellos: Mutex<Vec<Value>>,
     /// The `action` of every `account` request, in the order the add-on read them.
     account_actions: Mutex<Vec<String>>,
+    /// Every message about playback, as a listening add-on read it.
+    heard: Mutex<Vec<Value>>,
     /// Set to have add-ons ignore `shutdown`, so only force ends them.
     stubborn: AtomicBool,
     /// Set to have Windows refuse to remove a sandbox.
@@ -195,6 +197,12 @@ impl Launcher for FakeLauncher {
                 }
                 if message["type"] == "hello" {
                     spy.hellos.lock().unwrap().push(message.clone());
+                }
+                if message["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("listen"))
+                {
+                    spy.heard.lock().unwrap().push(message.clone());
                 }
                 if message["type"] == "account" {
                     let action = message["action"].as_str().unwrap_or_default();
@@ -460,6 +468,7 @@ fn without_add_ons_nothing_is_written_or_started_and_settings_gets_the_official_
         [
             ("soundcloud-web", AddonState::Available, true),
             ("spotify-librespot", AddonState::Available, true),
+            ("lastfm", AddonState::Available, true),
         ]
     );
     assert_eq!(harness.store.saved(), None);
@@ -962,9 +971,9 @@ fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_o
         std::fs::remove_dir_all(harness.folder(id)).unwrap();
     }
     let out = harness.request(AddonRequest::Refresh);
-    // Nothing is installed any more, so only the two official cards are left.
+    // Nothing is installed any more, so only the official cards are left.
     let left: Vec<_> = list(&out).unwrap().iter().map(|view| view.state).collect();
-    assert_eq!(left, [AddonState::Available, AddonState::Available]);
+    assert_eq!(left, [AddonState::Available; 3]);
     // Each sandbox goes once its own process has ended, in either order.
     harness.settled();
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
@@ -3306,4 +3315,116 @@ fn turning_a_crashed_add_on_off_cancels_its_restart() {
     harness.switch("crasher", false);
     harness.addons.tick(harness.now + RESTART_PAUSES[0]);
     assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+}
+
+/// A connected add-on with `listen`, whose service refuses the sign-in once the first play has ended.
+fn listener(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["account", "listen"]})]
+        }
+        Some("account") => {
+            vec![
+                json!({"type": "account", "id": message["id"], "signedIn": true, "display": "nate"}),
+            ]
+        }
+        Some("listenEnd") => vec![json!({"type": "signedOut"})],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn only_a_signed_and_connected_add_on_hears_what_plays() {
+    use banana_host::{ListenEvent, ListenSong};
+
+    let start = |id| ListenEvent::Start {
+        id,
+        song: ListenSong {
+            artist: "Artist".into(),
+            title: "Title".into(),
+            album: None,
+            duration_ms: Some(200_000),
+        },
+        position_ms: 0,
+        ago_ms: 0,
+        now_playing: false,
+    };
+    let signed_in = |out: &[Outbound]| {
+        account_of(out, "lastfm").is_some_and(|account| account.state == AccountState::SignedIn)
+    };
+    for signed in [false, true] {
+        let tag = if signed {
+            "listen-signed"
+        } else {
+            "listen-copied"
+        };
+        let mut harness = Harness::new(tag, &[("lastfm", "lastfm", listener)]);
+        std::fs::write(
+            harness.folder("lastfm").join(MANIFEST_FILE),
+            serde_json::to_vec(&json!({
+                "schema": 1, "id": "lastfm", "name": "Last.fm", "version": "0.1.0", "kind": "provider",
+                "disclaimer": "Sends what you play to Last.fm.",
+                "provider": {"source": "lastfm", "executable": "bin/addon.exe", "capabilities": ["account", "listen"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        harness.addons.start(harness.now);
+        if signed {
+            harness.record_release("lastfm");
+        }
+        harness.switch("lastfm", true);
+        harness.until(signed_in);
+
+        harness.addons.listen(&start(1));
+        if !signed {
+            // A folder copied in by hand is told nothing. A test build may let it listen, which the next play shows.
+            harness.addons = harness.addons.trusting_test_copies(true);
+        }
+        harness.addons.listen(&start(2));
+        harness.addons.listen(&ListenEvent::Pause {
+            id: 2,
+            position_ms: 9,
+        });
+        // Not the play it heard the start of.
+        harness.addons.listen(&ListenEvent::Resume {
+            id: 7,
+            position_ms: 9,
+        });
+        harness.addons.listen(&ListenEvent::End {
+            id: 2,
+            position_ms: 10,
+        });
+        let out = harness.until(|out| {
+            account_of(out, "lastfm")
+                .is_some_and(|account| account.state == AccountState::SignedOut)
+        });
+        assert_eq!(
+            account_of(&out, "lastfm").unwrap().problem,
+            Some("reconnect")
+        );
+
+        let heard: Vec<_> = harness
+            .spy
+            .heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                (
+                    message["type"].as_str().unwrap().to_owned(),
+                    message["id"].clone(),
+                )
+            })
+            .collect();
+        let mut expected = vec![
+            ("listenStart".to_owned(), json!(2)),
+            ("listenPause".to_owned(), json!(2)),
+            ("listenEnd".to_owned(), json!(2)),
+        ];
+        if signed {
+            expected.insert(0, ("listenStart".to_owned(), json!(1)));
+        }
+        assert_eq!(heard, expected, "signed={signed}");
+    }
 }
