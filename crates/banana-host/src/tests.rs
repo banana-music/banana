@@ -3689,3 +3689,60 @@ fn the_spotify_library_is_held_back_until_the_listener_lets_banana_show_it() {
     assert!(router.handle(Sender::Ui, &ask(83)).is_empty());
     assert_eq!(router.take_addon_requests().len(), 1);
 }
+
+#[test]
+fn a_spotify_playlist_and_its_songs_are_held_back_with_the_library() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let playlist = r#""source":"spotify","ref":"spotify:playlist:MadeUpPlaylist00000001""#;
+    let page = |id| wire("ui", id, "providerCollection", &format!("{{{playlist}}}"));
+    let songs = |id| wire("ui", id, "providerArtistTracks", &format!("{{{playlist}}}"));
+    let reply = router.handle(Sender::Ui, &page(90));
+    assert!(
+        matches!(
+            reply.as_slice(),
+            [Outbound::ProviderCollection {
+                failed: true,
+                query_id: 90,
+                problem: Some(banana_ipc::BrowseProblem::Off),
+                ..
+            }]
+        ),
+        "{reply:?}"
+    );
+    let reply = router.handle(Sender::Ui, &songs(91));
+    assert!(
+        matches!(
+            reply.as_slice(),
+            [Outbound::ProviderArtistTracks {
+                failed: true,
+                query_id: 91,
+                ..
+            }]
+        ),
+        "{reply:?}"
+    );
+    assert!(
+        router.take_addon_requests().is_empty(),
+        "nothing reaches the add-on"
+    );
+    // An album is not part of the library.
+    let album = wire(
+        "ui",
+        92,
+        "providerCollection",
+        r#"{"source":"spotify","ref":"spotify:album:4aawyAB9vmqN3uQ7FjRGTy"}"#,
+    );
+    assert!(router.handle(Sender::Ui, &album).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 1);
+    let on = wire(
+        "ui",
+        93,
+        "setSetting",
+        r#"{"key":"spotifyLibrary","value":true}"#,
+    );
+    router.handle(Sender::Ui, &on);
+    assert!(router.handle(Sender::Ui, &page(94)).is_empty());
+    assert!(router.handle(Sender::Ui, &songs(95)).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 2);
+}

@@ -173,6 +173,13 @@ fn idle_scan() -> ScanStatus {
 }
 
 impl Router {
+    /// Whether a request for `target` of `source` is a Spotify playlist that the listener does not let Banana show yet.
+    fn spotify_playlist_held(&self, source: &str, target: &str) -> bool {
+        source == "spotify"
+            && target.trim().starts_with("spotify:playlist:")
+            && !self.prefs.spotify_library
+    }
+
     pub fn new(mode: HostMode) -> Self {
         match mode {
             HostMode::Demo => {
@@ -1064,6 +1071,35 @@ impl Router {
                     target,
                 });
                 return Vec::new();
+            }
+            // A Spotify playlist is part of the account's library: while the listener does not let Banana show it, neither the
+            // playlist nor its songs are asked for.
+            Inbound::ProviderCollection { source, target }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderCollection {
+                    source,
+                    query_id: id,
+                    collection: None,
+                    tracks: Vec::new(),
+                    credits: Vec::new(),
+                    dates: Vec::new(),
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
+            Inbound::ProviderArtistTracks { source, target, .. }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderArtistTracks {
+                    source,
+                    query_id: id,
+                    tracks: Vec::new(),
+                    dates: Vec::new(),
+                    next: None,
+                    partial: false,
+                    failed: true,
+                }];
             }
             Inbound::ProviderCollection { source, target } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Collection {
