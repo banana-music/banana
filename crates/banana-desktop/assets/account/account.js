@@ -65,6 +65,20 @@
         }
     }
 
+    // The Apple Music and SoundCloud like lists keep their newest likes only: a full list drops its oldest one by
+    // itself. Such a drop is not the listener's unlike, so it must not reach the website.
+    function trimmed(key, song, now, cap) {
+        const kind = key.slice(0, 2);
+        if (kind !== "a:" && kind !== "s:") return false;
+        let count = 0, oldest = Infinity;
+        for (const [k, s] of now) {
+            if (!k.startsWith(kind)) continue;
+            count += 1;
+            if (s && s.at && s.at < oldest) oldest = s.at;
+        }
+        return count >= cap && (!song.at || song.at <= oldest);
+    }
+
     // Likes and unlikes made in Banana since the last look. Only keys that come and go count, so a library that
     // finishes loading sends nothing.
     async function watchLikes() {
@@ -73,9 +87,10 @@
         if (!m) return;
         const now = likesNow(m);
         if (!snap) { snap = now; return; }
+        const cap = Number(m.state.APPLE_LIKES_MAX) || 500;
         const changes = [];
         for (const [key, song] of now) if (!snap.has(key) && song) changes.push({ ...song, liked: true, at: song.at || Date.now() });
-        for (const [key, song] of snap) if (!now.has(key) && song) changes.push({ ...song, liked: false, at: Date.now() });
+        for (const [key, song] of snap) if (!now.has(key) && song && !trimmed(key, song, now, cap)) changes.push({ ...song, liked: false, at: Date.now() });
         const before = snap;
         snap = new Map([...now].map(([key, song]) => [key, song ?? before.get(key) ?? null]));
         if (changes.length) sendChanges("likes", changes);
@@ -84,38 +99,66 @@
     const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const firstArtist = (a) => fold(String(a || "").split(/,|&|;| feat| ft\./i)[0]);
 
-    // A like from the website goes in Banana's own lists, and nowhere else.
+    // One look-up of the PC's songs by title and first artist, built once for each batch.
+    function pcIndex(state) {
+        const index = new Map();
+        for (const x of state.Lib.songs.values()) {
+            if (!x.identity || x.identity.local === undefined) continue;
+            const k = fold(x.title) + "\u001f" + firstArtist(state.artistName(x));
+            const list = index.get(k);
+            if (list) list.push(x); else index.set(k, [x]);
+        }
+        return index;
+    }
+
+    // The streamed list a like belongs in: Apple Music by catalog id, SoundCloud by link.
+    function putInList(state, list, key, like, s) {
+        const has = !!list[key];
+        if (like.liked && !has) {
+            const rec = { title: s.title, artist: s.artist, durationMs: s.lengthMs || 0, likedAt: state.nextAppleLikeAt(list) };
+            list[key] = list === state.store.appleLikes ? { catalog: key, album: text(s.album), ...rec } : rec;
+            state.trimAppleLikes(list);
+        } else if (!like.liked && has) delete list[key];
+        else return;
+        if (list === state.store.appleLikes) state.ensureAppleLikeSongs(); else state.ensureScLikeSongs();
+        state.save();
+    }
+
+    // A like from the website goes in Banana's own lists, and nowhere else. Every like handed over is answered: put in
+    // place, or with no place on this PC, so none waits in the host for good.
     async function applyIncoming(list) {
         if (!list.length) return;
         const m = await load().catch(() => null);
-        if (!m) return;
+        if (!m || !m.state.Lib.data) return;
         const { state, actions } = m;
         const done = [];
+        let index = null;
         for (const like of list) {
             const seen = like.songId + ":" + !!like.liked;
             if (applied.has(seen)) continue;
             const s = like.song || {};
+            const own = typeof like.key === "string" ? like.key : "";
             let key = null;
-            if (s.source === "apple" && s.ref) {
-                const has = !!state.store.appleLikes[s.ref];
-                if (like.liked && !has) {
-                    state.store.appleLikes[s.ref] = { catalog: s.ref, title: s.title, artist: s.artist, album: text(s.album), durationMs: s.lengthMs || 0, likedAt: state.nextAppleLikeAt() };
-                    state.trimAppleLikes();
-                    state.ensureAppleLikeSongs();
-                } else if (!like.liked && has) delete state.store.appleLikes[s.ref];
-                state.save();
+            if (own.startsWith("soundcloud:")) {
+                const link = own.slice("soundcloud:".length);
+                putInList(state, state.store.scLikes, link, like, s);
+                key = "s:" + link;
+            } else if (s.source === "apple" && s.ref) {
+                putInList(state, state.store.appleLikes, s.ref, like, s);
                 actions.drawHearts(s.ref);
                 key = "a:" + s.ref;
+            } else if (own.startsWith("spotify:")) {
+                const id = own.slice("spotify:".length);
+                const found = [...state.store.likes].map((x) => state.Lib.songs.get(x)).find((x) => x && x.identity && x.identity.addon
+                    && x.identity.addon.source === "spotify" && String(x.identity.addon.id).split(":").pop() === id);
+                if (found && !like.liked) { actions.setLiked(found.id, false); key = "p:" + found.id; }
             } else {
-                const want = fold(s.title), by = firstArtist(s.artist);
-                const found = [...state.Lib.songs.values()].find((x) => x.identity && x.identity.local !== undefined
-                    && fold(x.title) === want && firstArtist(state.artistName(x)) === by
-                    && (!s.lengthMs || !x.durationMs || Math.abs(x.durationMs - s.lengthMs) <= 3000));
-                if (!found) continue;
-                actions.setLiked(found.id, !!like.liked);
-                key = "p:" + found.id;
+                index = index || pcIndex(state);
+                const found = (index.get(fold(s.title) + "\u001f" + firstArtist(s.artist)) || [])
+                    .find((x) => !s.lengthMs || !x.durationMs || Math.abs(x.durationMs - s.lengthMs) <= 3000);
+                if (found) { actions.setLiked(found.id, !!like.liked); key = "p:" + found.id; }
             }
-            if (snap) { if (like.liked) snap.set(key, describe(state.Lib.songs.get(key.slice(2)), state) || snap.get(key) || null); else snap.delete(key); }
+            if (key && snap) { if (like.liked) snap.set(key, describe(state.Lib.songs.get(key.slice(2)), state) || snap.get(key) || null); else snap.delete(key); }
             applied.add(seen);
             done.push(like.songId);
         }

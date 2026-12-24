@@ -181,3 +181,237 @@ fn a_cursor_reaches_the_query_only_as_plain_characters() {
     assert_eq!(query_text("c_12"), "c_12");
     assert_eq!(query_text("a&b=c d/"), "a%26b%3Dc%20d%2F");
 }
+
+fn signed_in() -> (Account, mpsc::Receiver<net::Job>) {
+    let (tx, rx) = mpsc::channel();
+    let mut account = Account::blank(Site::local("http://localhost:8080"), Some(tx), None);
+    account.phase = Phase::SignedIn;
+    account.token = Some(Zeroizing::new("key".to_owned()));
+    account.saved.sync = true;
+    account.sync_told = true;
+    (account, rx)
+}
+
+fn router() -> Router {
+    Router::new(banana_host::HostMode::Demo)
+}
+
+#[test]
+fn an_idle_signed_in_account_lets_the_core_thread_sleep() {
+    let (mut account, _jobs) = signed_in();
+    let now = Instant::now();
+    // Due, but nothing waits to go: these must not wake anything.
+    account.next_plays = Some(now);
+    account.next_likes_up = Some(now);
+    account.next_state = Some(now + STATE_EVERY);
+    account.next_likes_down = Some(now + LIKES_EVERY);
+    assert_eq!(account.wake(now), Some(now + LIKES_EVERY));
+
+    // With Sync off only the state call is left.
+    account.saved.sync = false;
+    account.next_likes_down = Some(now);
+    assert_eq!(account.wake(now), Some(now + STATE_EVERY));
+
+    // While a call is out, its answer wakes the thread.
+    account.saved.sync = true;
+    account.busy = Some(Kind::State);
+    assert_eq!(account.wake(now), None);
+
+    // A wait after a failure comes first.
+    account.busy = None;
+    account.next_try = Some(now + Duration::from_secs(60));
+    assert_eq!(account.wake(now), Some(now + Duration::from_secs(60)));
+}
+
+#[test]
+fn a_signed_out_account_wakes_only_to_cancel_a_key() {
+    let (mut account, _jobs) = signed_in();
+    let now = Instant::now();
+    account.phase = Phase::SignedOut;
+    account.token = None;
+    account.next_state = Some(now);
+    assert_eq!(account.wake(now), None);
+    account.revoke = Some(Zeroizing::new("old".to_owned()));
+    assert_eq!(account.wake(now), Some(now));
+}
+
+#[test]
+fn step_with_nothing_waiting_starts_no_call_and_wake_agrees() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.next_plays = Some(now);
+    account.next_likes_up = Some(now);
+    account.next_state = Some(now + STATE_EVERY);
+    account.next_likes_down = Some(now + LIKES_EVERY);
+    account.step(&mut router, now);
+    assert!(jobs.try_recv().is_err());
+    assert!(account.wake(now).is_some_and(|at| at > now));
+}
+
+fn sign_in_attempt(
+    account: &mut Account,
+    router: &mut Router,
+    jobs: &mpsc::Receiver<net::Job>,
+) -> (u32, Arc<AtomicBool>) {
+    account.page(PageRequest::SignIn, router);
+    match jobs.try_recv() {
+        Ok(net::Job::SignIn { attempt, cancel }) => (attempt, cancel),
+        other => panic!("no sign-in job: {other:?}"),
+    }
+}
+
+#[test]
+fn a_cancelled_sign_in_cannot_end_the_next_one() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.phase = Phase::SignedOut;
+    account.token = None;
+    let (first, first_cancel) = sign_in_attempt(&mut account, &mut router, &jobs);
+    account.page(PageRequest::Cancel, &mut router);
+    assert!(first_cancel.load(Ordering::SeqCst));
+    assert_eq!(account.phase, Phase::SignedOut);
+
+    let (second, second_cancel) = sign_in_attempt(&mut account, &mut router, &jobs);
+    assert_ne!(first, second);
+    assert!(
+        !second_cancel.load(Ordering::SeqCst),
+        "a new attempt starts with its own switch"
+    );
+    account.done(Done::SignInFailed { attempt: first }, &mut router);
+    assert_eq!(
+        account.phase,
+        Phase::Waiting,
+        "the first attempt's end is old news"
+    );
+    account.done(
+        Done::Connect {
+            attempt: first,
+            url: "http://localhost:8080/connect?old".to_owned(),
+        },
+        &mut router,
+    );
+    assert_eq!(account.connect_url, None);
+}
+
+#[test]
+fn a_key_that_arrives_after_a_cancel_is_cancelled_on_the_site() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.phase = Phase::SignedOut;
+    account.token = None;
+    let (first, _) = sign_in_attempt(&mut account, &mut router, &jobs);
+    account.page(PageRequest::Cancel, &mut router);
+    account.done(
+        Done::SignedIn {
+            attempt: first,
+            token: Zeroizing::new("late".to_owned()),
+            handle: "h".to_owned(),
+            name: "n".to_owned(),
+        },
+        &mut router,
+    );
+    assert_eq!(account.phase, Phase::SignedOut);
+    assert!(account.token.is_none());
+    let waiting: Vec<&str> = account
+        .revoke
+        .iter()
+        .chain(account.discard.iter())
+        .map(|t| t.as_str())
+        .collect();
+    assert!(waiting.contains(&"late"), "{waiting:?}");
+    assert!(
+        account.wake(Instant::now()).is_some(),
+        "the key to cancel wakes the thread"
+    );
+}
+
+#[test]
+fn a_site_song_is_read_in_the_shape_the_site_sends() {
+    let apple = serde_json::json!({"id": "k3v9x2m1qa", "title": "A", "artist": "B", "album": "C", "lengthMs": 200000, "refs": {"apple": "1440857781"}});
+    let song = site_song(&apple).expect("a song");
+    assert_eq!(song.source, Source::Apple);
+    assert_eq!(song.reference.as_deref(), Some("1440857781"));
+    let plain = serde_json::json!({"id": "k3v9x2m1qb", "title": "A", "artist": "B", "album": null, "lengthMs": 200000});
+    let song = site_song(&plain).expect("a song");
+    assert_eq!(song.source, Source::Pc);
+    assert_eq!(song.reference, None);
+}
+
+fn change(n: usize) -> serde_json::Value {
+    serde_json::json!({"songId": format!("s{n:09}"), "liked": true, "at": "2026-12-24T10:00:00.000Z",
+        "song": {"id": format!("s{n:09}"), "title": format!("Song {n}"), "artist": "Band", "lengthMs": 200000}})
+}
+
+#[test]
+fn site_likes_wait_for_the_page_and_none_is_dropped() {
+    let (mut account, _jobs) = signed_in();
+    let now = Instant::now();
+    let page: Vec<serde_json::Value> = (0..SITE_PAGE).map(change).collect();
+    account.likes_down(
+        &serde_json::json!({"changes": page, "cursor": "c_1", "more": true}),
+        now,
+    );
+    assert_eq!(account.saved.incoming.len(), SITE_PAGE);
+    assert_eq!(account.saved.cursor.as_deref(), Some("c_1"));
+    // No room for another whole page: it isn't asked for, and one that comes anyway changes nothing.
+    assert!(!account.room_for_site_page());
+    let next: Vec<serde_json::Value> = (SITE_PAGE..SITE_PAGE * 2).map(change).collect();
+    account.likes_down(
+        &serde_json::json!({"changes": next, "cursor": "c_2", "more": false}),
+        now,
+    );
+    assert_eq!(account.saved.incoming.len(), SITE_PAGE);
+    assert_eq!(account.saved.cursor.as_deref(), Some("c_1"));
+    // The status hands over a part at a time, and the page's answers free the room.
+    let status: serde_json::Value = serde_json::from_str(&account.take_status().unwrap()).unwrap();
+    assert_eq!(
+        status["likesIn"].as_array().unwrap().len(),
+        INCOMING_PER_STATUS
+    );
+    let mut router = router();
+    let ids: Vec<String> = account.saved.incoming[..INCOMING_PER_STATUS]
+        .iter()
+        .map(|i| i.song_id.clone())
+        .collect();
+    account.page(PageRequest::Applied(ids), &mut router);
+    assert_eq!(
+        account.saved.incoming.len(),
+        SITE_PAGE - INCOMING_PER_STATUS
+    );
+}
+
+#[test]
+fn an_unlike_on_the_site_of_a_song_banana_sent_carries_banana_s_key() {
+    let (mut account, _jobs) = signed_in();
+    account.saved.merged = true;
+    account.saved.site_keys.insert(
+        "s000000001".to_owned(),
+        "soundcloud:https://soundcloud.com/band/song".to_owned(),
+    );
+    account.saved.book.local(
+        "op".to_owned(),
+        Song::new(
+            "Song 1",
+            "Band",
+            None,
+            Some(200_000),
+            Source::Soundcloud,
+            Some("https://soundcloud.com/band/song"),
+        )
+        .unwrap(),
+        true,
+        1,
+    );
+    let mut unlike = change(1);
+    unlike["liked"] = serde_json::json!(false);
+    account.likes_down(
+        &serde_json::json!({"changes": [unlike], "cursor": "c_3", "more": false}),
+        Instant::now(),
+    );
+    let incoming = account.saved.incoming.last().expect("handed to the page");
+    assert_eq!(
+        incoming.key.as_deref(),
+        Some("soundcloud:https://soundcloud.com/band/song")
+    );
+}

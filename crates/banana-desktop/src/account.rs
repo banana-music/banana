@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
@@ -45,6 +46,12 @@ const STATE_EVERY: Duration = Duration::from_secs(900);
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 /// The most like changes one page frame may carry.
 const MAX_PAGE_CHANGES: usize = 50;
+/// The most site likes a page of `/me/likes/changes` holds.
+const SITE_PAGE: usize = 2000;
+/// Site likes waiting for the page. The next page is asked for only while there is room for a whole one.
+const MAX_INCOMING: usize = 2500;
+/// Site likes handed to the page in one status, so a long list doesn't go along with every change.
+const INCOMING_PER_STATUS: usize = 100;
 
 /// Where the site is. Fixed when Banana is built (`BANANA_ACCOUNT_SITE`, https only). A `cdp-test` build may point it
 /// at a server on this PC (`http://localhost:<port>` or `http://127.0.0.1:<port>`) through the environment; that build
@@ -125,7 +132,7 @@ pub enum PageRequest {
     /// The answer to "Also add the songs you already like?", with those likes when the answer is yes.
     Old(bool, Vec<PageLike>),
     Likes(Vec<PageLike>),
-    /// Site likes the page has put in Banana's own lists, by the site's song id.
+    /// Site likes the page is done with, by the site's song id: put in Banana's own lists, or with no place on this PC.
     Applied(Vec<String>),
     /// The PC's offset from UTC in minutes, from the page's clock.
     Tz(i16),
@@ -215,7 +222,7 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         }
         ("likes", None, Some(changes), None, None) => Some(PageRequest::Likes(changes)),
         ("applied", None, None, Some(ids), None)
-            if ids.len() <= 500 && ids.iter().all(|id| site_id(id)) =>
+            if ids.len() <= INCOMING_PER_STATUS && ids.iter().all(|id| site_id(id)) =>
         {
             Some(PageRequest::Applied(ids))
         }
@@ -241,6 +248,10 @@ struct Incoming {
     song_id: String,
     song: Song,
     liked: bool,
+    /// Banana's own key for a song it sent itself (`soundcloud:…`, `spotify:…`), so the page finds that song and not
+    /// one with the same title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 /// What survives a restart, in `account.json`. The key is not in it.
@@ -266,6 +277,8 @@ struct Saved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Revoke,
+    /// Cancels a key Banana got but doesn't keep. Its answer changes nothing.
+    Discard,
     State,
     SetSync,
     Plays,
@@ -338,6 +351,11 @@ pub struct Account {
     problem: Option<Problem>,
     connect_url: Option<String>,
     busy: Option<Kind>,
+    /// The sign-in that waits for the browser: its number and its own cancel switch.
+    sign_in: Option<(u32, Arc<AtomicBool>)>,
+    attempts: u32,
+    /// Keys to cancel on the site that couldn't wait in Credential Manager because one already waits there.
+    discard: Vec<Zeroizing<String>>,
     failures: usize,
     next_try: Option<Instant>,
     next_plays: Option<Instant>,
@@ -411,37 +429,10 @@ pub fn song_of(song: &ListenSong) -> Option<Song> {
 impl Account {
     pub fn new(back: mpsc::Sender<CoreMsg>, data_dir: Option<&Path>) -> Self {
         let site = Site::from_build();
-        let suffix = credential_suffix();
-        let mut account = Self {
-            jobs: site
-                .as_ref()
-                .and_then(|site| net::start(site.clone(), back)),
-            site,
-            key_target: format!("{KEY_TARGET}{suffix}"),
-            revoke_target: format!("{REVOKE_TARGET}{suffix}"),
-            file: data_dir.map(|dir| dir.join(STATE_FILE)),
-            phase: Phase::SignedOut,
-            token: None,
-            revoke: None,
-            saved: Saved::default(),
-            history_paused: false,
-            problem: None,
-            connect_url: None,
-            busy: None,
-            failures: 0,
-            next_try: None,
-            next_plays: None,
-            next_likes_up: None,
-            next_likes_down: None,
-            next_state: None,
-            sync_told: true,
-            tracker: None,
-            following: None,
-            tz: 0,
-            dirty: false,
-            last_save: None,
-            shown: None,
-        };
+        let jobs = site
+            .as_ref()
+            .and_then(|site| net::start(site.clone(), back));
+        let mut account = Self::blank(site, jobs, data_dir);
         if account.jobs.is_none() {
             return account;
         }
@@ -457,6 +448,45 @@ impl Account {
             account.next_likes_up = Some(now);
         }
         account
+    }
+
+    fn blank(
+        site: Option<Site>,
+        jobs: Option<mpsc::Sender<net::Job>>,
+        data_dir: Option<&Path>,
+    ) -> Self {
+        let suffix = credential_suffix();
+        Self {
+            jobs,
+            site,
+            key_target: format!("{KEY_TARGET}{suffix}"),
+            revoke_target: format!("{REVOKE_TARGET}{suffix}"),
+            file: data_dir.map(|dir| dir.join(STATE_FILE)),
+            phase: Phase::SignedOut,
+            token: None,
+            revoke: None,
+            saved: Saved::default(),
+            history_paused: false,
+            problem: None,
+            connect_url: None,
+            busy: None,
+            sign_in: None,
+            attempts: 0,
+            discard: Vec::new(),
+            failures: 0,
+            next_try: None,
+            next_plays: None,
+            next_likes_up: None,
+            next_likes_down: None,
+            next_state: None,
+            sync_told: true,
+            tracker: None,
+            following: None,
+            tz: 0,
+            dirty: false,
+            last_save: None,
+            shown: None,
+        }
     }
 
     fn available(&self) -> bool {
@@ -476,7 +506,7 @@ impl Account {
         saved
             .incoming
             .retain(|i| site_id(&i.song_id) && i.song.checked().is_some());
-        saved.incoming.truncate(500);
+        saved.incoming.truncate(MAX_INCOMING);
         saved
     }
 
@@ -535,13 +565,18 @@ impl Account {
             PageRequest::SignIn if self.phase == Phase::SignedOut => {
                 self.problem = None;
                 self.phase = Phase::Waiting;
-                self.send(net::Job::SignIn);
+                self.attempts = self.attempts.wrapping_add(1);
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.sign_in = Some((self.attempts, Arc::clone(&cancel)));
+                self.send(net::Job::SignIn {
+                    attempt: self.attempts,
+                    cancel,
+                });
             }
             PageRequest::SignIn => {}
             PageRequest::Cancel if self.phase == Phase::Waiting => {
-                net::cancel_sign_in();
+                self.stop_sign_in();
                 self.phase = Phase::SignedOut;
-                self.connect_url = None;
             }
             PageRequest::Cancel => {}
             PageRequest::SignOut => self.sign_out(router, true),
@@ -556,7 +591,8 @@ impl Account {
                 self.dirty = true;
             }
             PageRequest::Sync(_) => {}
-            PageRequest::Old(add, likes) if self.signed_in() => {
+            // With Sync off the question waits: nothing could be added now.
+            PageRequest::Old(add, likes) if self.signed_in() && self.saved.sync => {
                 self.saved.asked_old = true;
                 if add {
                     self.likes(likes, now);
@@ -615,18 +651,15 @@ impl Account {
         if let Some(token) = self.token.take() {
             let _ = banana_win32::delete_generic_credential(&self.key_target);
             if ask_site {
-                // Kept apart until the site has heard it, so a sign-out cut short finishes at the next start.
-                let _ = banana_win32::write_generic_credential(
-                    &self.revoke_target,
-                    "Banana account sign-out",
-                    token.as_bytes(),
-                );
-                self.revoke = Some(token);
+                self.cancel_on_site(token);
             }
         }
-        if self.phase == Phase::Waiting {
-            net::cancel_sign_in();
-        }
+        self.stop_sign_in();
+        // The next account starts its own times.
+        self.next_plays = None;
+        self.next_likes_up = None;
+        self.next_likes_down = None;
+        self.next_state = None;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
         self.history_paused = false;
@@ -635,21 +668,55 @@ impl Account {
         self.save(Instant::now(), true);
     }
 
+    /// Stops the sign-in that waits for the browser, if there is one. Only that attempt's own switch is set.
+    fn stop_sign_in(&mut self) {
+        if let Some((_, cancel)) = self.sign_in.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.connect_url = None;
+    }
+
+    /// Whether `attempt` is the sign-in that waits now. An older one's news is out of date.
+    fn current_sign_in(&self, attempt: u32) -> bool {
+        self.phase == Phase::Waiting && self.sign_in.as_ref().is_some_and(|(id, _)| *id == attempt)
+    }
+
+    /// A key Banana won't keep is cancelled on the site, so it doesn't stay valid there. The first waits in Credential
+    /// Manager, so a quit doesn't lose it; any further one waits in memory.
+    fn cancel_on_site(&mut self, token: Zeroizing<String>) {
+        if self.revoke.is_none() {
+            let _ = banana_win32::write_generic_credential(
+                &self.revoke_target,
+                "Banana account sign-out",
+                token.as_bytes(),
+            );
+            self.revoke = Some(token);
+        } else if self.discard.len() < 8 {
+            self.discard.push(token);
+        }
+    }
+
     fn done(&mut self, done: Done, router: &mut Router) {
         let now = Instant::now();
         match done {
-            Done::Connect(url) => {
-                self.connect_url = self.site.as_ref().filter(|s| s.local).map(|_| url)
+            Done::Connect { attempt, url } => {
+                if self.current_sign_in(attempt) {
+                    self.connect_url = self.site.as_ref().filter(|s| s.local).map(|_| url);
+                }
             }
             Done::SignedIn {
+                attempt,
                 token,
                 handle,
                 name,
             } => {
-                self.connect_url = None;
-                if self.phase != Phase::Waiting {
+                if !self.current_sign_in(attempt) {
+                    // Cancelled, or another attempt took its place: the site gave a key nobody waits for.
+                    self.cancel_on_site(token);
                     return;
                 }
+                self.sign_in = None;
+                self.connect_url = None;
                 if banana_win32::write_generic_credential(
                     &self.key_target,
                     "Banana account",
@@ -659,6 +726,7 @@ impl Account {
                 {
                     self.phase = Phase::SignedOut;
                     self.problem = Some(Problem::SignInFailed);
+                    self.cancel_on_site(token);
                     return;
                 }
                 self.token = Some(token);
@@ -675,9 +743,10 @@ impl Account {
                 self.next_likes_down = Some(now);
                 self.dirty = true;
             }
-            Done::SignInFailed => {
-                self.connect_url = None;
-                if self.phase == Phase::Waiting {
+            Done::SignInFailed { attempt } => {
+                if self.current_sign_in(attempt) {
+                    self.sign_in = None;
+                    self.connect_url = None;
                     self.phase = Phase::SignedOut;
                     self.problem = Some(Problem::SignInFailed);
                 }
@@ -707,6 +776,14 @@ impl Account {
             }
             return;
         }
+        if kind == Kind::Discard {
+            if matches!(status, 200..=299 | 401) {
+                self.discard.pop();
+            } else {
+                self.failed(now);
+            }
+            return;
+        }
         if !self.signed_in() {
             return;
         }
@@ -730,8 +807,8 @@ impl Account {
                 self.dirty = true;
                 return;
             }
-            400 if kind == Kind::Plays => {
-                // A batch the site can't read at all would block every later play.
+            // A batch the site can't read at all, or too big, would block every later call: it goes.
+            400 | 413 if kind == Kind::Plays => {
                 let batch: Vec<String> = self
                     .saved
                     .outbox
@@ -740,6 +817,18 @@ impl Account {
                     .map(|p| p.id)
                     .collect();
                 self.saved.outbox.confirm_plays(&batch);
+                self.dirty = true;
+                return;
+            }
+            400 | 413 if kind == Kind::LikesUp => {
+                let batch: Vec<String> = self
+                    .saved
+                    .outbox
+                    .likes_batch()
+                    .into_iter()
+                    .map(|c| c.op_id)
+                    .collect();
+                self.saved.outbox.confirm_likes(&batch);
                 self.dirty = true;
                 return;
             }
@@ -758,7 +847,7 @@ impl Account {
             self.set_history_paused(paused);
         }
         match kind {
-            Kind::Revoke => {}
+            Kind::Revoke | Kind::Discard => {}
             Kind::State | Kind::SetSync => {
                 if kind == Kind::SetSync {
                     self.sync_told = true;
@@ -783,8 +872,15 @@ impl Account {
                     })
                     .map(str::to_owned)
                     .collect();
+                let before = self.saved.outbox.waiting_plays();
                 self.saved.outbox.confirm_plays(&ids);
-                self.next_plays = (self.saved.outbox.waiting_plays() > 0).then_some(now);
+                let after = self.saved.outbox.waiting_plays();
+                // An answer that confirms none of them is not asked again right away.
+                self.next_plays = (after > 0).then_some(if after < before {
+                    now
+                } else {
+                    now + LONGEST_WAIT
+                });
                 self.dirty = true;
             }
             Kind::LikesUp => {
@@ -812,8 +908,14 @@ impl Account {
                             .insert(song_id.to_owned(), change.song.key());
                     }
                 }
+                let before = self.saved.outbox.waiting_likes();
                 self.saved.outbox.confirm_likes(&done);
-                self.next_likes_up = (self.saved.outbox.waiting_likes() > 0).then_some(now);
+                let after = self.saved.outbox.waiting_likes();
+                self.next_likes_up = (after > 0).then_some(if after < before {
+                    now
+                } else {
+                    now + LONGEST_WAIT
+                });
                 self.next_likes_down = Some(now);
                 self.dirty = true;
             }
@@ -833,12 +935,16 @@ impl Account {
 
     fn likes_down(&mut self, value: &serde_json::Value, now: Instant) {
         let first = !self.saved.merged;
-        for change in value
+        let changes = value
             .get("changes")
             .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+            .map_or(&[][..], Vec::as_slice);
+        if self.saved.incoming.len() + changes.len() > MAX_INCOMING {
+            // No room for all of them: none is taken, the cursor stays, and the page is asked again once it caught up.
+            self.next_likes_down = Some(now + SEND_AFTER);
+            return;
+        }
+        for change in changes {
             let Some(song_id) = change
                 .get("songId")
                 .and_then(serde_json::Value::as_str)
@@ -857,12 +963,8 @@ impl Account {
             let Some(song) = change.get("song").and_then(site_song) else {
                 continue;
             };
-            let key = self
-                .saved
-                .site_keys
-                .get(song_id)
-                .cloned()
-                .unwrap_or_else(|| song.key());
+            let own = self.saved.site_keys.get(song_id).cloned();
+            let key = own.clone().unwrap_or_else(|| song.key());
             if self
                 .saved
                 .book
@@ -870,13 +972,12 @@ impl Account {
                 .is_some()
             {
                 self.saved.incoming.retain(|i| i.song_id != song_id);
-                if self.saved.incoming.len() < 500 {
-                    self.saved.incoming.push(Incoming {
-                        song_id: song_id.to_owned(),
-                        song,
-                        liked,
-                    });
-                }
+                self.saved.incoming.push(Incoming {
+                    song_id: song_id.to_owned(),
+                    song,
+                    liked,
+                    key: own,
+                });
             }
         }
         if let Some(cursor) = value
@@ -897,23 +998,49 @@ impl Account {
         self.dirty = true;
     }
 
-    /// The next moment [`Account::step`] has something to do.
+    /// The next moment [`Account::step`] has a call to start: only what it would really start then, and nothing while a
+    /// call is out, whose answer wakes the core thread by itself. Plays are followed on the core thread's own tick.
     pub fn wake(&self, now: Instant) -> Option<Instant> {
-        if !self.signed_in() && self.revoke.is_none() {
+        if self.busy.is_some() || !self.available() {
             return None;
         }
-        // Plays are followed on the core thread's own tick; this only wakes for calls.
-        [
-            self.next_try,
-            self.next_plays,
-            self.next_likes_up,
-            self.next_likes_down,
-            self.next_state,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .map(|at| at.max(now))
+        let at = self.next_call(now)?;
+        Some(
+            self.next_try
+                .map_or(at, |next_try| at.max(next_try))
+                .max(now),
+        )
+    }
+
+    /// When the next call is due, by the same rules as [`Account::step`], ignoring the wait after a failure.
+    fn next_call(&self, now: Instant) -> Option<Instant> {
+        if self.revoke.is_some() || !self.discard.is_empty() {
+            return Some(now);
+        }
+        if !self.signed_in() {
+            return None;
+        }
+        if !self.sync_told {
+            return Some(now);
+        }
+        let mut due = vec![self.next_state];
+        if self.saved.sync {
+            due.push(
+                self.next_plays
+                    .filter(|_| self.saved.outbox.waiting_plays() > 0 && !self.history_paused),
+            );
+            due.push(
+                self.next_likes_up
+                    .filter(|_| self.saved.outbox.waiting_likes() > 0),
+            );
+            due.push(self.next_likes_down.filter(|_| self.room_for_site_page()));
+        }
+        due.into_iter().flatten().min()
+    }
+
+    /// Whether a whole page of site likes fits behind those the page hasn't taken yet.
+    fn room_for_site_page(&self) -> bool {
+        self.saved.incoming.len() + SITE_PAGE <= MAX_INCOMING
     }
 
     /// Follows the current song and starts the next call that is due.
@@ -931,6 +1058,16 @@ impl Account {
             let token = token.clone();
             return self.send(net::Job::call(
                 Kind::Revoke,
+                "POST",
+                "/api/v1/device/revoke",
+                None,
+                token,
+            ));
+        }
+        if let Some(token) = self.discard.last() {
+            let token = token.clone();
+            return self.send(net::Job::call(
+                Kind::Discard,
                 "POST",
                 "/api/v1/device/revoke",
                 None,
@@ -998,7 +1135,7 @@ impl Account {
                 token,
             ));
         }
-        if due(self.next_likes_down) {
+        if due(self.next_likes_down) && self.room_for_site_page() {
             let path = match &self.saved.cursor {
                 Some(cursor) => format!("/api/v1/me/likes/changes?since={}", query_text(cursor)),
                 None => "/api/v1/me/likes/changes".to_owned(),
@@ -1097,10 +1234,10 @@ impl Account {
                 Problem::SignedOutOnSite => "signedOutOnSite",
                 Problem::SignInFailed => "signInFailed",
             }),
-            ask_old: self.signed_in() && !self.saved.asked_old,
+            ask_old: self.signed_in() && self.saved.sync && !self.saved.asked_old,
             connect_url: self.connect_url.as_deref(),
             likes_in: if self.signed_in() {
-                &self.saved.incoming
+                &self.saved.incoming[..self.saved.incoming.len().min(INCOMING_PER_STATUS)]
             } else {
                 &[]
             },
@@ -1154,11 +1291,15 @@ fn read_text(target: &str) -> Option<Zeroizing<String>> {
 /// A song the site sent, checked like any input.
 fn site_song(value: &serde_json::Value) -> Option<Song> {
     let text = |k: &str| value.get(k).and_then(serde_json::Value::as_str);
-    let source = match text("source") {
-        Some("apple") => Source::Apple,
-        Some("spotify") => Source::Spotify,
-        Some("soundcloud") => Source::Soundcloud,
-        _ => Source::Pc,
+    // The site keeps only Apple Music's ids, as `refs.apple`. Anything else is matched by its text.
+    let apple = value
+        .get("refs")
+        .and_then(|refs| refs.get("apple"))
+        .and_then(serde_json::Value::as_str);
+    let source = if apple.is_some() {
+        Source::Apple
+    } else {
+        Source::Pc
     };
     let length = value
         .get("lengthMs")
@@ -1170,7 +1311,7 @@ fn site_song(value: &serde_json::Value) -> Option<Song> {
         text("album"),
         length,
         source,
-        text("ref"),
+        apple,
     )
 }
 
