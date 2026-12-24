@@ -58,6 +58,7 @@ import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
 import {initAutoTip} from './ui/autoMark.js';
 import {initTitleAlign} from './ui/titleAlign.js';
+import {hideScHomeOffer, retryScHome, setScHome} from './views/scHome.js';
 import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
@@ -281,6 +282,9 @@ document.addEventListener('click', e => {
   case 'spotifyLikesMore': if (moreSpotifyLikes()) renderView({keepFocus: true}); break;
   case 'spotifyLikesRetry': if (retrySpotifyLikes()) renderView({keepFocus: true}); break;
   case 'showSpotifyLibrary': setSpotifyLibrary(true); break;
+  case 'scHomeShow': setScHome(true); break;
+  case 'scHomeHide': hideScHomeOffer(); break;
+  case 'scHomeRetry': retryScHome(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
   // Apple Music Home and list controls (appleBrowse.js).
   default: browseAct(act, b);

@@ -308,6 +308,18 @@ impl Router {
             .start_at_volume(self.prefs.volume, self.prefs.muted);
     }
 
+    /// The desktop just installed the SoundCloud add-on for the first time (`true`), or uninstalled it (`false`).
+    /// Installing turns SoundCloud on Home on; uninstalling resets the choice and brings its button back.
+    pub fn soundcloud_home_installed(&mut self, installed: bool) -> Vec<Outbound> {
+        if self.prefs.soundcloud_home == installed && !self.prefs.soundcloud_home_hidden {
+            return Vec::new();
+        }
+        self.prefs.soundcloud_home = installed;
+        self.prefs.soundcloud_home_hidden = false;
+        self.prefs_dirty = true;
+        vec![Outbound::Settings(self.settings_snapshot())]
+    }
+
     /// The add-on requests the page sent since the last call, in order.
     pub fn take_addon_requests(&mut self) -> Vec<AddonRequest> {
         std::mem::take(&mut self.addons.requests)
@@ -644,6 +656,8 @@ impl Router {
             discord_card: self.prefs.discord_card,
             online_lyrics: self.prefs.online_lyrics,
             spotify_library: self.prefs.spotify_library,
+            soundcloud_home: self.prefs.soundcloud_home,
+            soundcloud_home_hidden: self.prefs.soundcloud_home_hidden,
             auto_update: self.update_check_enabled() && self.prefs.auto_update,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
@@ -853,6 +867,8 @@ impl Router {
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
             SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
+            SettingKey::SoundcloudHome => &mut self.prefs.soundcloud_home,
+            SettingKey::SoundcloudHomeHidden => &mut self.prefs.soundcloud_home_hidden,
             SettingKey::AutoUpdate => {
                 if !self.update_check_enabled() {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -1124,6 +1140,28 @@ impl Router {
                 });
                 return Vec::new();
             }
+            // SoundCloud's Home shelves are asked for only while the listener has it shown there.
+            Inbound::ProviderHome { source, shelf }
+                if self.addons.enabled && source == "soundcloud" && !self.prefs.soundcloud_home =>
+            {
+                return vec![Outbound::ProviderHome {
+                    source,
+                    query_id: id,
+                    shelf,
+                    tracks: Vec::new(),
+                    rows: Vec::new(),
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
+            Inbound::ProviderHome { source, shelf } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Home {
+                    query_id: id,
+                    source,
+                    shelf,
+                });
+                return Vec::new();
+            }
             Inbound::SetAddonEnabled { id, enabled } if self.addons.enabled => {
                 self.addons
                     .requests
@@ -1270,6 +1308,7 @@ impl Router {
             | Inbound::ProviderArtistTracks { .. }
             | Inbound::ProviderRelated { .. }
             | Inbound::ProviderLibrary { .. }
+            | Inbound::ProviderHome { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }

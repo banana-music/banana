@@ -17,12 +17,13 @@ use crate::soloist::route::{SPOTIFY_SOURCE, ask_removal, cancel_removal};
 use crate::update_check::spread_out;
 use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
-    AddonCollection, AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG,
-    Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FailReason, FrameReader,
-    HostMessage, LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView,
-    ProviderCollectionSummaryView, ProviderCollectionView, browse_ref, catalog_view, discover,
-    executable_path, hash_file, is_account_token, is_later_version, official, to_artist_view,
-    to_collection_summary_view, to_collection_view, version_at_least, view, write_message,
+    AddonCollection, AddonCollectionSummary, AddonHomeRow, AddonMessage, AddonState, BrowseKind,
+    CATALOG, Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FailReason,
+    FrameReader, HomeShelf, HostMessage, LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState,
+    ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView, browse_ref,
+    catalog_view, discover, executable_path, hash_file, is_account_token, is_later_version,
+    official, to_artist_view, to_collection_summary_view, to_collection_view, version_at_least,
+    view, write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -33,6 +34,7 @@ use banana_host::AddonRequest;
 use banana_ipc::{BrowseProblem, CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
 use covers::{Covers, Wanted};
+use home::home_page;
 use install::{Failure, Installer, Prepared};
 use library::library_page;
 use listed::{ForPage, Listed};
@@ -47,6 +49,7 @@ use std::{
 };
 
 pub mod covers;
+mod home;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
@@ -271,6 +274,11 @@ pub struct Addons {
     /// Add-ons whose queued install is to leave them on once it has passed every check: a new install, and an update of
     /// one that was on. Decided at the click, for that click only.
     start_on: BTreeSet<String>,
+    /// The install under way is SoundCloud's first one, not an update.
+    new_soundcloud: bool,
+    /// SoundCloud was just installed for the first time (`true`) or uninstalled (`false`); see
+    /// [`Addons::take_soundcloud_change`].
+    soundcloud_change: Option<bool>,
     /// Installed official add-ons for which the last check found a newer release this Banana can run.
     updates: BTreeSet<String>,
     /// Add-ons with an official id whose files are not a signed release that Banana installed, as of the last
@@ -421,6 +429,12 @@ enum Request {
         query_id: u32,
         list: LibraryList,
         epoch: u32,
+    },
+    /// A shelf of Home, with the page's query id. An account shelf carries the account's `epoch`, as a library page does.
+    Home {
+        query_id: u32,
+        shelf: HomeShelf,
+        epoch: Option<u32>,
     },
     /// An account request. Its answer counts only while `epoch` is still the account's.
     Account { action: AccountAction, epoch: u32 },
@@ -704,7 +718,8 @@ impl Running {
             | Request::Collection(_)
             | Request::ArtistTracks(_)
             | Request::Related(_)
-            | Request::Library { .. } => false,
+            | Request::Library { .. }
+            | Request::Home { .. } => false,
         })
     }
 
@@ -722,6 +737,13 @@ impl Running {
         self.pending
             .values()
             .filter(|pending| matches!(pending.request, Request::Library { .. }))
+            .count()
+    }
+
+    fn home_out(&self) -> usize {
+        self.pending
+            .values()
+            .filter(|pending| matches!(pending.request, Request::Home { .. }))
             .count()
     }
 
@@ -825,6 +847,23 @@ fn failed_library(
     }
 }
 
+fn failed_home(
+    source: &str,
+    query_id: u32,
+    shelf: HomeShelf,
+    problem: Option<BrowseProblem>,
+) -> Outbound {
+    Outbound::ProviderHome {
+        source: source.to_owned(),
+        query_id,
+        shelf,
+        tracks: Vec::new(),
+        rows: Vec::new(),
+        failed: true,
+        problem,
+    }
+}
+
 fn failed_collection(source: &str, query_id: u32, problem: Option<BrowseProblem>) -> Outbound {
     Outbound::ProviderCollection {
         source: source.to_owned(),
@@ -916,6 +955,8 @@ impl Addons {
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
             start_on: BTreeSet::new(),
+            new_soundcloud: false,
+            soundcloud_change: None,
             updates: BTreeSet::new(),
             unsigned: BTreeSet::new(),
             checking: false,
@@ -1092,6 +1133,7 @@ impl Addons {
                 | AddonRequest::ArtistTracks { .. }
                 | AddonRequest::Related { .. }
                 | AddonRequest::Library { .. }
+                | AddonRequest::Home { .. }
         ) {
             self.up_to_date.clear();
         }
@@ -1128,6 +1170,11 @@ impl Addons {
                 list,
                 cursor,
             } => self.library(query_id, &source, list, cursor, now),
+            AddonRequest::Home {
+                query_id,
+                source,
+                shelf,
+            } => self.home(query_id, &source, shelf, now),
             AddonRequest::Related {
                 query_id,
                 source,
@@ -1564,6 +1611,19 @@ impl Addons {
                 },
                 now,
             ),
+            AddonMessage::Home {
+                id: request,
+                tracks,
+                rows,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Home {
+                    tracks: &tracks,
+                    rows: &rows,
+                },
+                now,
+            ),
             AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
             AddonMessage::Error {
                 id: request, code, ..
@@ -1658,6 +1718,12 @@ impl Addons {
                     Request::Library { query_id, list, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_library(&running.source, query_id, list, why));
+                    }
+                    Request::Home {
+                        query_id, shelf, ..
+                    } => {
+                        let why = Some(BrowseProblem::TimedOut);
+                        out.push(failed_home(&running.source, query_id, shelf, why));
                     }
                     Request::Account { action, epoch } => {
                         if let Some(account) = &mut running.account
@@ -1940,6 +2006,9 @@ impl Addons {
             self.install_problems.remove(id);
             self.check_problems.remove(id);
             let installed = self.found.iter().any(|one| one.id == id);
+            if !installed && id == SIGN_IN_WINDOW_ADDON {
+                self.new_soundcloud = true;
+            }
             if !installed || self.enabled.pinned(id).is_some() {
                 self.start_on.insert(id.to_owned());
             } else {
@@ -2084,6 +2153,9 @@ impl Addons {
                         cancel_removal(data_dir);
                     }
                     self.updates.remove(id);
+                    if id == SIGN_IN_WINDOW_ADDON && std::mem::take(&mut self.new_soundcloud) {
+                        self.soundcloud_change = Some(true);
+                    }
                     // Recorded only here, after the release passed every check and its files are in place, and for
                     // what the signed list vouched for. It is what makes the add-on count as official.
                     let signed = release.executable.clone();
@@ -2123,6 +2195,12 @@ impl Addons {
         if let Some(hash) = hashed.filter(|hash| hash == signed) {
             self.enabled.turn_on(id, hash);
         }
+    }
+
+    /// Whether SoundCloud was installed for the first time or uninstalled since the last call. The preferences that
+    /// follow from it are the core thread's.
+    pub fn take_soundcloud_change(&mut self) -> Option<bool> {
+        self.soundcloud_change.take()
     }
 
     /// Removes an installed add-on: its process, its saved choice, its folder and its sandbox with the data in it.
@@ -2192,6 +2270,9 @@ impl Addons {
             self.install_problems.insert(id.to_owned(), NOT_REMOVED);
         }
         let out = self.refresh();
+        if id == SIGN_IN_WINDOW_ADDON && !self.found.iter().any(|one| one.id == id) {
+            self.soundcloud_change = Some(false);
+        }
         // Soloist goes with the last Spotify add-on.
         let left = self.found.iter().any(|one| self.is_spotify(&one.id));
         if spotify && !left {
@@ -2751,6 +2832,47 @@ impl Addons {
         }
     }
 
+    /// One shelf of Home, from an add-on that listed `home` in its hello. An account shelf is asked for only while its
+    /// account is signed in.
+    fn home(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        shelf: HomeShelf,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Home)
+            })
+        }) else {
+            let why = Some(BrowseProblem::Off);
+            return vec![failed_home(source, query_id, shelf, why)];
+        };
+        let epoch = if shelf.needs_account() {
+            let Some(epoch) = running.library_epoch() else {
+                let why = Some(BrowseProblem::SignedOut);
+                return vec![failed_home(source, query_id, shelf, why)];
+            };
+            Some(epoch)
+        } else {
+            None
+        };
+        let message = |id| HostMessage::Home { id, shelf };
+        let request = Request::Home {
+            query_id,
+            shelf,
+            epoch,
+        };
+        if running.home_out() < MAX_IN_FLIGHT && running.send(request, message, now) {
+            Vec::new()
+        } else {
+            vec![failed_home(source, query_id, shelf, None)]
+        }
+    }
+
     /// Songs similar to one track, from an add-on that listed `related` in its hello. One that did not, or none at all,
     /// fails the request at once.
     fn related(
@@ -3034,6 +3156,40 @@ impl Addons {
                 let problem = running.browse_problem(code);
                 out.push(failed_library(&source, query_id, list, problem));
             }
+            (
+                Request::Home {
+                    query_id,
+                    shelf,
+                    epoch,
+                },
+                Reply::Home { tracks, rows },
+            ) => {
+                // An account shelf of an account that was signed out on the way never reaches the page.
+                if epoch.is_none_or(|epoch| running.library_epoch() == Some(epoch)) {
+                    let page = home_page(&source, shelf, tracks, rows, plays);
+                    let (message, wanted) = page.fit(&source, query_id);
+                    out.push(message);
+                    out.extend(browse_covers(
+                        self.covers.as_ref(),
+                        &source,
+                        query_id,
+                        &wanted,
+                        &self.sink,
+                    ));
+                } else {
+                    let why = Some(BrowseProblem::SignedOut);
+                    out.push(failed_home(&source, query_id, shelf, why));
+                }
+            }
+            (
+                Request::Home {
+                    query_id, shelf, ..
+                },
+                Reply::Error(code),
+            ) => {
+                let problem = running.browse_problem(code);
+                out.push(failed_home(&source, query_id, shelf, problem));
+            }
             (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
                 if let Some(view) = to_collection_view(&source, collection) {
                     let tracks = listed::from_addon(&source, tracks, plays);
@@ -3248,6 +3404,10 @@ enum Reply<'a> {
         artists: &'a [AddonArtist],
         next: Option<String>,
         incomplete: bool,
+    },
+    Home {
+        tracks: &'a [banana_addon::AddonTrack],
+        rows: &'a [AddonHomeRow],
     },
     Account {
         signed_in: bool,
@@ -3516,6 +3676,12 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
             Request::Library { query_id, list, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_library(&source, query_id, list, why))
+            }
+            Request::Home {
+                query_id, shelf, ..
+            } => {
+                let why = Some(BrowseProblem::Off);
+                Some(failed_home(&source, query_id, shelf, why))
             }
             Request::Account { .. } | Request::Token { .. } => None,
         })

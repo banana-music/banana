@@ -35,6 +35,10 @@ pub enum SettingKey {
     AutoUpdate,
     /// Show the Spotify account's library. Requests for it are held back while this is off.
     SpotifyLibrary,
+    /// Show SoundCloud on Home. Requests for its Home shelves are held back while this is off.
+    SoundcloudHome,
+    /// The button that offers SoundCloud on Home was put away. The menu on the SoundCloud row still turns it on.
+    SoundcloudHomeHidden,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -159,6 +163,10 @@ pub struct SettingsSnapshot {
     pub auto_update: bool,
     /// Whether the page may ask for the Spotify account's library.
     pub spotify_library: bool,
+    /// Whether Home shows SoundCloud.
+    pub soundcloud_home: bool,
+    /// Whether the button that offers it was put away.
+    pub soundcloud_home_hidden: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,
