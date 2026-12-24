@@ -2311,7 +2311,11 @@ fn a_song_of_another_rate_keeps_the_stream_on_a_mac_and_opens_a_new_one_elsewher
     let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
     let mut reopened = 0;
     let mut paths = Vec::new();
-    // The device asks for 10 ms at a time until the second song is heard.
+    // The device asks for 10 ms at a time until the second song is heard. Before it goes on, the worker takes a whole turn
+    // that began after the block, so it has looked at what was played. On a busy machine the worker can be held back for
+    // longer than the first song lasts. It then finds both songs played at once, and the first path is gone before the
+    // test reads it.
+    let turns = &engine.controls.feed.turns;
     wait(|| {
         if let Ok((_, next)) = fake.opened.try_recv() {
             render = next;
@@ -2319,6 +2323,8 @@ fn a_song_of_another_rate_keeps_the_stream_on_a_mac_and_opens_a_new_one_elsewher
         }
         let mut block = [0.0_f32; RATE as usize / 100];
         render.write(&mut block, Duration::ZERO);
+        let played = turns.load(Ordering::Acquire);
+        wait(|| turns.load(Ordering::Acquire) >= played + 2);
         if let Some(path) = engine.native_output().unwrap().path {
             let path = (path.entry, path.source_rate, path.stream_rate);
             if paths.last() != Some(&path) {
