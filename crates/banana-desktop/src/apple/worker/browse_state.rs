@@ -56,6 +56,21 @@ impl DetailTarget {
         matches!(self, Self::Genre(_) | Self::Station(_))
     }
 
+    /// Whether this is something the listener opens from a card. The page keeps such a card for longer than the worker
+    /// keeps the list it came from: the sidebar shows the playlists all the time. So a reference to it stays until the
+    /// account changes or [`KEPT_REFS`] others were used after it, and it is the same one each time the item is listed.
+    pub(super) fn kept(&self) -> bool {
+        matches!(
+            self,
+            Self::LibraryPlaylist(_)
+                | Self::CatalogPlaylist(_)
+                | Self::LibraryAlbum(_)
+                | Self::CatalogAlbum(_)
+                | Self::LibraryArtist(_)
+                | Self::RecommendationGroup(_)
+        )
+    }
+
     /// The provider, namespace and kind a typed reference to this target carries. Library and catalog namespaces
     /// stay distinct even when the resource kind and raw ID text are the same.
     pub(super) fn reference_kind(&self) -> (ResourceNamespace, ResourceKind) {
@@ -365,6 +380,13 @@ pub(super) struct Browse {
     pub(super) cursors: HashMap<String, CursorRecord>,
     pub(super) detail_refs: HashMap<String, DetailRefRecord>,
     pub(super) targets: HashMap<DetailTarget, String>,
+    /// The references of [`DetailTarget::kept`], with when each was last used. Those of the library are counted apart, so
+    /// that no amount of searching pushes the listener's own playlists out.
+    pub(super) kept_library: HashMap<String, u64>,
+    pub(super) kept_catalog: HashMap<String, u64>,
+    pub(super) kept_tick: u64,
+    /// Makes the handles of kept references. New for each account.
+    pub(super) handle_salt: std::hash::RandomState,
     /// The library playlists Apple says the listener may edit, by library id.
     pub(super) editable: HashSet<String>,
     /// The ones Apple says the listener may delete.
@@ -404,6 +426,10 @@ pub(super) struct Browse {
     pub(super) song_album_order: VecDeque<String>,
 }
 
+/// How many references of [`DetailTarget::kept`] stay, for the library and for the catalog each; the one unused for the
+/// longest goes first. More than the page can show at once, with the sidebar and all the lists it holds.
+pub(super) const KEPT_REFS: usize = 4096;
+
 /// How many albums of songs keep a reference; the oldest goes first.
 pub(super) const SONG_ALBUM_REFS: usize = 4096;
 
@@ -420,6 +446,10 @@ impl Default for Browse {
             cursors: HashMap::new(),
             detail_refs: HashMap::new(),
             targets: HashMap::new(),
+            kept_library: HashMap::new(),
+            kept_catalog: HashMap::new(),
+            kept_tick: 0,
+            handle_salt: std::hash::RandomState::new(),
             editable: HashSet::new(),
             deletable: HashSet::new(),
             edits: HashMap::new(),
@@ -523,6 +553,64 @@ impl Browse {
         Some(reference)
     }
 
+    /// The handle of a kept reference. The same item gets the same one for as long as the account stays, also after its
+    /// reference was dropped, so the page finds a playlist again in a fresh list without going by its name. It tells
+    /// nothing about Apple's id, because it is a keyed hash with a key that never leaves the worker.
+    pub(super) fn kept_handle(&mut self, target: &DetailTarget) -> String {
+        use std::hash::BuildHasher;
+        let handle = format!("d{:016x}", self.handle_salt.hash_one(target));
+        match self.detail_refs.get(&handle) {
+            Some(record) if record.target != *target => self.handle("d"),
+            _ => handle,
+        }
+    }
+
+    /// Notes that a kept reference was listed or opened, and drops the one unused for the longest beyond [`KEPT_REFS`].
+    pub(super) fn keep_ref(&mut self, handle: &str, target: &DetailTarget) {
+        self.kept_tick += 1;
+        let kept = match target.reference_kind().0 {
+            ResourceNamespace::Library => &mut self.kept_library,
+            _ => &mut self.kept_catalog,
+        };
+        kept.insert(handle.to_owned(), self.kept_tick);
+        if kept.len() <= KEPT_REFS {
+            return;
+        }
+        let oldest = kept
+            .iter()
+            .min_by_key(|(_, used)| **used)
+            .map(|(handle, _)| handle.clone());
+        if let Some(oldest) = oldest {
+            kept.remove(&oldest);
+            self.drop_ref(&oldest);
+        }
+    }
+
+    /// Whether this reference stays when the page that showed it goes.
+    fn is_kept(&self, handle: &str) -> bool {
+        self.kept_library.contains_key(handle) || self.kept_catalog.contains_key(handle)
+    }
+
+    /// Notes that the page used this reference, if it is one that is kept.
+    pub(super) fn touch_ref(&mut self, handle: &str) {
+        if self.is_kept(handle)
+            && let Some(target) = self.detail_refs.get(handle).map(|r| r.target.clone())
+        {
+            self.keep_ref(handle, &target);
+        }
+    }
+
+    fn drop_ref(&mut self, handle: &str) {
+        if let Some(record) = self.detail_refs.remove(handle)
+            && self
+                .targets
+                .get(&record.target)
+                .is_some_and(|h| h == handle)
+        {
+            self.targets.remove(&record.target);
+        }
+    }
+
     pub(super) fn enabled(&self) -> AppleBrowseEnabled {
         if self.connected {
             AppleBrowseEnabled::CONNECTED
@@ -616,21 +704,17 @@ impl Browse {
         }
     }
 
-    /// The references of [`DetailTarget::lasting`] stay. They end with the account.
+    /// The references of [`DetailTarget::lasting`] and [`DetailTarget::kept`] stay. They end with the account.
     pub(super) fn drop_detail_refs(&mut self, owner: &BrowseCollectionKey, owner_scope: u64) {
         let stale: Vec<String> = self
             .detail_refs
             .iter()
             .filter(|(_, r)| &r.owner == owner && r.owner_scope == owner_scope)
-            .filter(|(_, r)| !r.target.lasting())
+            .filter(|(name, r)| !r.target.lasting() && !self.is_kept(name))
             .map(|(name, _)| name.clone())
             .collect();
         for name in stale {
-            if let Some(record) = self.detail_refs.remove(&name)
-                && self.targets.get(&record.target) == Some(&name)
-            {
-                self.targets.remove(&record.target);
-            }
+            self.drop_ref(&name);
         }
     }
 }
