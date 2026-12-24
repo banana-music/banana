@@ -394,6 +394,27 @@ fn a_file_that_cannot_be_used_leaves_online_lyrics_off() {
 }
 
 #[test]
+fn a_reset_keeps_the_update_check_off_when_the_file_says_so() {
+    let load = |bytes: &[u8]| {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(bytes).expect("write works");
+        load_prefs(&backend)
+    };
+    // A value this build does not know, and a file from a later schema.
+    for bytes in [
+        br#"{"schema":1,"librarySync":"later","onlineLyrics":true,"autoUpdate":false}"#.as_slice(),
+        br#"{"schema":2,"autoUpdate":false}"#,
+    ] {
+        let (prefs, warning) = load(bytes);
+        assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+        assert!(!prefs.auto_update);
+        assert!(!prefs.online_lyrics, "lyrics stay off after any reset");
+    }
+    let (prefs, _) = load(b"not json");
+    assert!(prefs.auto_update && !prefs.online_lyrics);
+}
+
+#[test]
 fn read_failure_resets_to_defaults_and_write_failure_propagates() {
     let failing = FailingBackend;
     let (prefs, warning) = load_prefs(&failing);

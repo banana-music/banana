@@ -217,27 +217,34 @@ pub enum PrefsWarning {
 /// files load [`Preferences::reset`] and return the warning. Values are clamped.
 pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
     let defaults = Preferences::default();
-    let reset = || (Preferences::reset(), Some(PrefsWarning::ResetToDefaults));
+    // The update check asks GitHub, so a file that still says it is off keeps it off.
+    let reset = |bytes: &[u8]| {
+        let mut prefs = Preferences::reset();
+        if let Ok(saved) = serde_json::from_slice::<serde_json::Value>(bytes) {
+            prefs.auto_update = saved["autoUpdate"] != false;
+        }
+        (prefs, Some(PrefsWarning::ResetToDefaults))
+    };
     match b.read() {
         Ok(None) => (defaults, None),
         Ok(Some(bytes)) => {
             if bytes.len() > MAX_PREFS_BYTES {
-                return reset();
+                return reset(&[]);
             }
             match serde_json::from_slice::<Preferences>(&bytes) {
                 Ok(mut prefs) => {
                     if prefs.schema != defaults.schema {
-                        return reset();
+                        return reset(&bytes);
                     }
                     prefs.volume = prefs.volume.min(100);
                     prefs.sound = prefs.sound.sanitized();
                     prefs.normalize_playlist_genres();
                     (prefs, None)
                 }
-                Err(_) => reset(),
+                Err(_) => reset(&bytes),
             }
         }
-        Err(_) => reset(),
+        Err(_) => reset(&[]),
     }
 }
 
