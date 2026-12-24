@@ -320,7 +320,7 @@ test('a hidden Now playing cover asks for nothing, the visible sidebar cover sti
   // The breakpoint is the one the stylesheet hides the panel at.
   assert.equal(np.NP_NARROW, '(max-width:1180px)');
   assert.match(read('ui/styles/responsive.css'), /@media \(max-width:1180px\)\{[^\n]*\.app \.np\{display:none\}/);
-  assert.match(read('ui/styles/layout.css'), /\.app\.no-np \.np\{display:none\}/);
+  assert.match(read('ui/styles/layout.css'), /\.app\.no-np\.np-gone \.np\{display:none\}/);
   appleSong('hr9', A4);
   store.settings.showNowPlaying = false; store.coverInSidebar = false;
   S.cur = { song: 'hr9', key: 'q9' };
@@ -347,7 +347,7 @@ test('a hidden Now playing cover asks for nothing, the visible sidebar cover sti
     assert.equal(askedFor(A5).length, 1, 'the sidebar cover asks');
     assert.ok(!env.el('#np').innerHTML.includes('data-big'), 'the panel draws no cover of its own then');
     // The setting turned back on goes through applySettings, which tells the panel.
-    assert.match(read('ui/js/appearance.js'), /\$\('#app'\)\.classList\.toggle\('no-np', !st\.showNowPlaying\);(?:\n [^\n]*){0,4}\n syncNPShown\(\);/);
+    assert.match(read('ui/js/appearance.js'), / setPanelShown\(!!st\.showNowPlaying\);(?:\n [^\n]*){0,4}\n syncNPShown\(\);/);
   } finally {
     S.cur = null; store.settings.showNowPlaying = true; store.coverInSidebar = false; env.os.set(np.NP_NARROW, false);
     np.onPlayerChange(); hiRes.dropHiRes();

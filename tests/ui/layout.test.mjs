@@ -216,7 +216,7 @@ test('the shell grid is 240px sidebar, flexible main, 340px Now playing and an 8
   assert.equal(find('.app', 'grid-template-areas'), '"side main np" "bar bar bar"');
   // Turning the panel off gives main its space.
   assert.equal(find('.app.no-np', 'grid-template-columns'), 'var(--sidebar) minmax(0,1fr) 0');
-  assert.ok(all.some(([m, s, b]) => m === null && s.includes('.app.no-np .np') && decl(b, 'display') === 'none'));
+  assert.ok(all.some(([m, s, b]) => m === null && s.includes('.app.no-np.np-gone .np') && decl(b, 'display') === 'none'));
 });
 
 test('only the main area scrolls', () => {
