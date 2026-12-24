@@ -512,27 +512,25 @@ const rowOf = (html, n, top = false) => {
  return [at('kind'), at('id'), at('link'), at('top') === '1'];
 };
 
-test('a song clicked in the list of an artist plays, and the songs below it follow, also from later pages', () => {
+test('a song clicked in the list of an artist plays, the songs below it follow, and no page is read for it', () => {
  const {answer} = setup({tracks: range(1, 8)});
  answer({tracks: range(20, 69), next: 'p2'});
  playPageFrom(...rowOf(viewScArtist(REF), 30));
  settleHost();
  assert.equal(linkAt(current), link(30));
  assert.deepEqual(laneLinks(), linksOf(range(31, 69)), 'the list as shown, without the top songs above it');
- assert.deepEqual(asked[1], {source: 'soundcloud', ref: REF, cursor: 'p2'});
- answer({tracks: range(70, 75)});
- settleHost();
- assert.deepEqual(laneLinks(), linksOf(range(31, 75)));
+ playToTheEnd();
+ assert.equal(asked.length, 1, 'only the page that the artist page itself asked for');
  assert.deepEqual(earlier, linksOf(range(20, 29)), 'the ones above it wait for Repeat all');
 });
 
-test('a click in Top songs goes on with the other top songs and then with every song', () => {
+test('a click in Top songs goes on with the other top songs only', () => {
  const {answer} = setup({tracks: range(1, 8)});
  answer({tracks: range(20, 25)});
  playPageFrom(...rowOf(viewScArtist(REF), 5, true));
  settleHost();
  assert.equal(linkAt(current), link(5));
- assert.deepEqual(laneLinks(), linksOf([track(6), ...range(20, 25)]));
+ assert.deepEqual(laneLinks(), linksOf([track(6)]));
 });
 
 test('with words in the filter box a click plays on through the songs that match', () => {
@@ -573,4 +571,36 @@ test('a song clicked on a release plays on through the release', () => {
  settleHost();
  assert.equal(linkAt(current), link(2));
  assert.deepEqual(laneLinks(), linksOf(range(3, 5)));
+});
+
+test('a long playlist is read to its end, one page a second, from Play, Shuffle or a clicked song', t => {
+ t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1e6});
+ for (const start of [() => playPage('collection', SET, false), () => playPage('collection', SET, true), () => playPageFrom('collection', SET, link(3))]) {
+  const {answerPage} = setupRelease();
+  // The fixture's release says it has 74 songs, but its pages go on.
+  start();
+  settleHost();
+  const page = n => answerPage({tracks: range(n * 50 + 1, n * 50 + 50), ...(n < 5 && {next: 'set~' + n})});
+  page(0); publish(); settleHost();
+  for (let n = 1; n <= 5; n++) {
+   if (asked.length === n) t.mock.timers.tick(999);
+   if (n > 3) assert.equal(asked.length, n, 'page ' + n + ' waits its second');
+   t.mock.timers.tick(1001);
+   assert.equal(asked.length, n + 1);
+   page(n); settleHost();
+  }
+  t.mock.timers.tick(5000);
+  assert.equal(asked.length, 6);
+  assert.equal(SC.run, null);
+  assert.equal(new Set([linkAt(current), ...laneLinks(), ...earlier]).size, 300, 'every song of the playlist');
+ }
+ // Something else that plays ends the reading.
+ const {answerPage} = setupRelease();
+ playPage('collection', SET, false); settleHost();
+ answerPage({tracks: range(1, 50), next: 'a'}); publish();
+ answerPage({tracks: range(51, 100), next: 'b'}); settleHost();
+ const before = asked.length;
+ other();
+ t.mock.timers.tick(9000);
+ assert.equal(asked.length, before);
 });

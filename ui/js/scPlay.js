@@ -106,22 +106,36 @@ export function playHomeRow(key, link) {
 }
 
 /* Play and Shuffle play what the page lists: with words in its filter box that is the songs that match them, as of the moment
-   the button was pressed. `from` is the link of a song that was clicked instead. An artist's Top songs have no filter box and
-   come before the whole list, and a song of that list is followed by the ones below it: `top` says which was clicked. */
-export function playPage(kind, ref, shuffle, {from = null, top = false} = {}) {
+   the button was pressed. `from` is the link of a song that was clicked instead: the list goes on behind it. */
+export function playPage(kind, ref, shuffle, from = null) {
  if (!ref) return false;
  const how = {shuffle: !!shuffle, from};
  if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {kind: 'scLiked', id: 'soundcloud-likes', title: 'Liked songs'}, how);
  const artist = kind === 'artist';
- const query = top ? '' : listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
+ const query = listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
+ const src = pageSource(kind, ref);
+ return artist ? playRun(artistRunSource(ref, SC_ARTIST_TOP_ROWS, query), src, how) : playRun(collectionRunSource(ref, query), src, {...how, whole: true});
+}
+function pageSource(kind, ref) {
+ const artist = kind === 'artist';
  const entry = artist ? providerArtistState('soundcloud', ref) : providerCollectionState('soundcloud', ref);
  const page = (artist ? entry?.artist : entry?.collection) || {};
- const src = {kind: artist ? 'scArtist' : page.kind === 'playlist' ? 'scPlaylist' : 'scAlbum', id: ref, title: String((artist ? page.name : page.title) || '')};
- return playRun(artist ? artistRunSource(ref, from && !top ? 0 : SC_ARTIST_TOP_ROWS, query) : collectionRunSource(ref, query), src, how);
+ return {kind: artist ? 'scArtist' : page.kind === 'playlist' ? 'scPlaylist' : 'scAlbum', id: ref, title: String((artist ? page.name : page.title) || '')};
 }
 
-/* A clicked song of a page plays, and the rest of its list follows. One the page does not hold any more plays by itself. */
-export function playPageFrom(kind, ref, link, top) {
+/* A clicked song of a page plays, and the rest of its list follows; one the page does not hold any more plays by itself. An
+   album, a playlist and the liked songs go on to their end, like Play. An artist has two lists, Top songs (`top`) and Songs, and
+   only the songs that the clicked one shows follow: nothing more is asked of SoundCloud. */
+export function playPageFrom(kind, ref, link, top = false) {
  const from = scLink(link);
- if (from && !playPage(kind, ref, false, {from, top})) playLink(from);
+ if (!from) return;
+ if (kind === 'artist') playRowFrom(songsOf(artistSongs(ref, top)), from, pageSource(kind, ref));
+ else if (!playPage(kind, ref, false, from)) playLink(from);
+}
+/* The songs one of an artist's two lists shows, as the page draws them (views/scArtist.js). */
+function artistSongs(ref, top) {
+ const entry = providerArtistState('soundcloud', ref), own = entry?.tracks || [];
+ if (top) return own.slice(0, SC_ARTIST_TOP_ROWS);
+ const listed = (canBrowseTracks('soundcloud') && entry?.feed?.pages || []).flatMap(page => page.tracks);
+ return keeping(listQueryOf('scSongs:' + ref), entry?.artist?.name)(listed.length ? listed : own);
 }

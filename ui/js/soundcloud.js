@@ -259,10 +259,12 @@ export function onLinkQueued(entries) {
    is there at once and nothing is asked of SoundCloud for it. The host has their titles from the add-on already, and SoundCloud's
    player reads a song only when it is its turn. The list may be paged: while fewer than RUN_AHEAD of its songs wait, the next
    page is asked for, one at a time, and joins the list when it arrives. An artist with a few pages is there in full after a
-   moment; a catalog of thousands grows as it plays. `source(wantMore)` answers {tracks, state} with every song the page has so
+   moment; a catalog of thousands grows as it plays. An album or playlist (`whole`) is read to its end instead, one page a second,
+   so Shuffle mixes all of it: up to 40 pages of 50 songs, the same as a Spotify playlist (spotifyRun.js). `source(wantMore)` answers {tracks, state} with every song the page has so
    far, in order: state is wait (a page is on its way and wakes the run), more (there is more, asked for only with `wantMore`),
    failed, or end. */
 export const RUN_AHEAD = 100;
+const PAGE_PACE_MS = 1000;
 const START_FAILED = 'Couldn\'t load the songs. Try again in a moment.';
 const PAGE_FAILED = 'Couldn\'t load the rest of the songs. The ones already added will still play.';
 const linkOf = track => scLink(track && track.identity && track.identity.soundCloud);
@@ -296,12 +298,12 @@ function startRun(run, tracks) {
  // Everything is there: nothing is left to wait for.
  SC.run = run.source ? run : null;
 }
-export function cancelRun() { SC.run = null; }
+export function cancelRun() { clearTimeout(SC.run?.timer); SC.run = null; }
 /* `src` names the page: {kind, id, title}. `from` is the link of the song the listener clicked: it plays, and the list goes on
    behind it. False when the page does not hold that song any more. */
-export function playRun(source, src, {shuffle = false, from = null} = {}) {
+export function playRun(source, src, {shuffle = false, from = null, whole = false} = {}) {
  cancelRun();
- const run = newRun(source, {src, shuffle, from, list: null, seen: false, starts: songStarts.n});
+ const run = newRun(source, {src, shuffle, from, whole, asked: Date.now(), timer: 0, list: null, seen: false, starts: songStarts.n});
  const tracks = takeSongs(run);
  if (from && !tracks.some(track => linkOf(track) === from)) return false;
  if (!tracks.length && !run.loading) return false;
@@ -345,9 +347,17 @@ export function runPump(woken = false) {
  run.seen = true;
  if (run.loading && !woken) return;
  const waiting = S.up.filter(e => run.links.has(entryLink(e))).length;
- const tracks = takeSongs(run, waiting < RUN_AHEAD);
+ const tracks = takeSongs(run, waiting < RUN_AHEAD || nextPageDue(run));
  if (tracks.length) A.extendTracks(run.list, tracks);
- if (!run.source) SC.run = null;
+ if (!run.source) cancelRun();
+}
+/* Whether a list that is read to its end may ask for its next page yet. When not, the run looks again a second later. */
+function nextPageDue(run) {
+ if (!run.whole || run.timer) return false;
+ if (Date.now() - run.asked >= PAGE_PACE_MS) { run.asked = Date.now(); return true; }
+ run.timer = setTimeout(() => { run.timer = 0; if (SC.run === run) runPump(); }, PAGE_PACE_MS);
+ run.timer.unref?.();
+ return false;
 }
 
 /* ---------- Add to queue for a whole page ----------
