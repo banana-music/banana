@@ -72,6 +72,7 @@ pub(super) fn write_message(
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
         | Outbound::PlaylistGenre { .. }
+        | Outbound::LyricsOffset { .. }
         | Outbound::Themes(_)
         | Outbound::ThemeGallery(_)
         | Outbound::SettingsSaveFailed
