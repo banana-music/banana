@@ -35,6 +35,8 @@ pub enum Job {
         path: String,
         body: Option<String>,
         token: Zeroizing<String>,
+        /// Sent as `If-None-Match`, for an answer that may not have changed.
+        etag: Option<String>,
     },
 }
 
@@ -52,7 +54,16 @@ impl Job {
             path: path.to_owned(),
             body,
             token,
+            etag: None,
         }
+    }
+
+    /// The same call, asking for an answer only when it changed since `etag`.
+    pub fn with_etag(mut self, tag: Option<String>) -> Self {
+        if let Self::Call { etag, .. } = &mut self {
+            *etag = tag;
+        }
+        self
     }
 
     pub fn kind(&self) -> Option<Kind> {
@@ -84,6 +95,8 @@ pub enum Done {
         kind: Kind,
         status: u16,
         body: String,
+        /// The answer's `ETag`, when it had a short plain one.
+        etag: Option<String>,
     },
 }
 
@@ -104,7 +117,7 @@ fn client() -> String {
     format!("banana-desktop/{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// One call. Returns the status (0 when the site couldn't be reached) and the body.
+/// One call. Returns the status (0 when the site couldn't be reached), the body and the answer's ETag.
 fn call(
     agent: &ureq::Agent,
     site: &Site,
@@ -112,14 +125,23 @@ fn call(
     path: &str,
     body: Option<&str>,
     token: Option<&str>,
-) -> (u16, String) {
+    etag: Option<&str>,
+) -> (u16, String, Option<String>) {
     let url = format!("{}{path}", site.base);
     let bearer = token.map(|t| Zeroizing::new(format!("Bearer {t}")));
     let result = match (method, body) {
-        ("GET", None) => {
-            let mut request = agent.get(&url).header("Banana-Client", client());
+        ("GET" | "DELETE", None) => {
+            let mut request = if method == "GET" {
+                agent.get(&url)
+            } else {
+                agent.delete(&url)
+            }
+            .header("Banana-Client", client());
             if let Some(bearer) = &bearer {
                 request = request.header("Authorization", bearer.as_str());
+            }
+            if let Some(etag) = etag {
+                request = request.header("If-None-Match", etag);
             }
             request.call()
         }
@@ -139,15 +161,21 @@ fn call(
     match result {
         Ok(mut response) => {
             let status = response.status().as_u16();
+            let etag = response
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| v.len() <= 100 && v.bytes().all(|b| b.is_ascii_graphic()))
+                .map(str::to_owned);
             let text = response
                 .body_mut()
                 .with_config()
                 .limit(MAX_ANSWER)
                 .read_to_string()
                 .unwrap_or_default();
-            (status, text)
+            (status, text, etag)
         }
-        Err(_) => (0, String::new()),
+        Err(_) => (0, String::new(), None),
     }
 }
 
@@ -169,10 +197,23 @@ pub fn start(site: Site, back: mpsc::Sender<CoreMsg>) -> Option<mpsc::Sender<Job
                         path,
                         body,
                         token,
+                        etag,
                     } => {
-                        let (status, body) =
-                            call(&agent, &site, method, &path, body.as_deref(), Some(&token));
-                        Done::Answer { kind, status, body }
+                        let (status, body, etag) = call(
+                            &agent,
+                            &site,
+                            method,
+                            &path,
+                            body.as_deref(),
+                            Some(&token),
+                            etag.as_deref(),
+                        );
+                        Done::Answer {
+                            kind,
+                            status,
+                            body,
+                            etag,
+                        }
                     }
                 };
                 if back.send(CoreMsg::Account(AccountMsg::Net(done))).is_err() {
@@ -185,15 +226,16 @@ pub fn start(site: Site, back: mpsc::Sender<CoreMsg>) -> Option<mpsc::Sender<Job
 }
 
 /// One last call at quit, waiting at most 2 seconds.
-pub fn send_now(site: Option<&Site>, path: &str, body: &str, token: &str) {
+pub fn send_now(site: Option<&Site>, method: &str, path: &str, body: Option<&str>, token: &str) {
     if let Some(site) = site {
         let _ = call(
             &agent(site, Duration::from_secs(2)),
             site,
-            "POST",
+            method,
             path,
-            Some(body),
+            body,
             Some(token),
+            None,
         );
     }
 }
@@ -248,12 +290,13 @@ fn sign_in(
     drop(listener);
     let body =
         serde_json::json!({"code": code.as_str(), "verifier": verifier.as_str()}).to_string();
-    let (status, text) = call(
+    let (status, text, _) = call(
         agent,
         site,
         "POST",
         "/api/v1/device/token",
         Some(&body),
+        None,
         None,
     );
     if status != 200 {
