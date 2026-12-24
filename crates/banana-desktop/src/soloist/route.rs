@@ -128,6 +128,11 @@ impl SpotifyRoute {
         }
     }
 
+    /// Makes the next [`SpotifyRoute::take_view`] give the view even when nothing changed, for a page that asks.
+    pub fn show_again(&mut self) {
+        self.shown = None;
+    }
+
     /// The view, when it changed since the last call.
     pub fn take_view(&mut self) -> Option<RouteView> {
         let view = self.view();

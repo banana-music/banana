@@ -14,6 +14,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,8 @@ pub enum Problem {
     StartFailed,
     /// Soloist ended by itself.
     Ended,
+    /// Banana's Soloist folder could not be deleted, so the key may still be on this PC.
+    RemoveFailed,
 }
 
 /// What Settings and the guide show. Holds no key, no account and no device name.
@@ -496,10 +499,13 @@ impl Soloist {
     /// Keeps the "Use Soloist" choice.
     pub fn remove(&mut self) -> io::Result<()> {
         self.stop();
-        let result = match fs::remove_dir_all(&self.dir) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        // The data folder first: it holds the key.
+        if let Err(error) = delete(&self.data_dir()).and_then(|()| delete(&self.dir)) {
+            // Settings goes on saying that there is something to remove.
+            self.save();
+            self.problem = Some(Problem::RemoveFailed);
+            return Err(error);
+        }
         self.settings = Settings {
             use_soloist: self.settings.use_soloist,
             ..Settings::default()
@@ -509,7 +515,12 @@ impl Soloist {
         }
         self.problem = None;
         self.state = self.resting();
-        result
+        Ok(())
+    }
+
+    /// Forgets the last problem, so that a Soloist that ended by itself may be started again.
+    pub fn clear_problem(&mut self) {
+        self.problem = None;
     }
 
     /// The volume Soloist starts with next time, 0 to 100.
@@ -747,6 +758,22 @@ impl Soloist {
 impl Drop for Soloist {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Deletes `dir`, trying again for a moment: a program that just ended, or a virus scanner, can still hold a file.
+fn delete(dir: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if tries == 10 => return Err(error),
+            Err(_) => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
     }
 }
 

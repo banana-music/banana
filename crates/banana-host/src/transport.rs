@@ -105,6 +105,7 @@ pub(super) fn write_message(
         | Outbound::SoundCloudPlaylist { .. }
         | Outbound::SoundCloudCover { .. }
         | Outbound::Addons { .. }
+        | Outbound::Soloist(_)
         | Outbound::UpdateStatus { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }
