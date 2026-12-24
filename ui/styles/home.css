@@ -6,13 +6,14 @@
 .srchead h2{font-size:30px;line-height:1.15}
 .srchead+.sec{margin-top:0}
 .sechead h3{font-size:24px;font-weight:700}
-/* Apple Music Home: one monochrome inline lockup as the section heading, then subordinate shelf headings. */
-.applesrc .srchead{padding-top:20px;margin-bottom:24px}
-.applesrc .srchead+.amsg{margin-top:0}
-.srchead h2.applelock{display:flex;align-items:center;gap:6px;font-size:26px;line-height:1;font-weight:600;color:var(--apple-ink);letter-spacing:-.01em}
-.applelock .applemark{display:block;flex:none;width:24px;height:24px}
-.applelock .amword{font-family:var(--ui);font-size:26px;line-height:1;font-weight:600}
-.applesrc .sechead h3{font-size:18px;font-weight:600;color:var(--text2)}
+/* A music service on Home (Apple Music, Spotify, SoundCloud): one monochrome inline lockup of the service's mark and name
+   as the section heading, then subordinate shelf headings. Every service uses the same size, place and spacing. */
+.svcsrc .srchead{padding-top:20px;margin-bottom:24px}
+.svcsrc .srchead+.amsg{margin-top:0}
+.srchead h2.svclock{display:flex;align-items:center;gap:6px;font-size:26px;line-height:1;font-weight:600;color:var(--apple-ink);letter-spacing:-.01em}
+.svclock .svcmark{display:block;flex:none;width:24px;height:24px}
+.svclock .svcword{font-family:var(--ui);font-size:26px;line-height:1;font-weight:600}
+.svcsrc .sechead h3{font-size:18px;font-weight:600;color:var(--text2)}
 /* A shelf title that names an artist: one button with the round picture beside two lines. */
 .sechead:has(.artisthead){align-items:center}
 .sechead h3:has(>.artisthead){min-width:0}
