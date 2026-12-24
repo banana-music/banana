@@ -9,7 +9,7 @@ const {A, onBridge} = await import('../../ui/js/host.js');
 const {resetAddons} = await import('../../ui/js/addons.js');
 const {listenerDocument, store} = await import('../../ui/js/state.js');
 const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
-const {SPX, spotifyHomeDraw} = await import('../../ui/js/views/spotifyHome.js');
+const {SPX, onSpotifyHomeArt, spotifyHomeDraw} = await import('../../ui/js/views/spotifyHome.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {ctxs, measureCols} = await import('../../ui/js/views/shared.js');
 env.el('#view').clientWidth = 1340;
@@ -149,4 +149,39 @@ test('pressing Show my Spotify library redraws an open Home: the button goes and
  settings(false);
  assert.match(env.el('#view').innerHTML, /data-act="showSpotifyLibrary"/, 'Hide brings the button back');
  assert.doesNotMatch(env.el('#view').innerHTML, /data-ctx="spx:/);
+});
+
+test('the question beside Show my Spotify library names the lists played lately and most only for an add-on that reads them', () => {
+ start({library: false});
+ assert.match(env.el('#view').innerHTML, /Your Spotify playlists, liked songs, and what you(&#39;|')ve played lately and most can show in Banana too\./);
+ start({library: false, addon: spotify({capabilities: CAPS.filter(c => c !== 'home')})});
+ assert.match(env.el('#view').innerHTML, /Your Spotify playlists and liked songs can show in Banana too\./);
+});
+
+test('a song keeps its own cover on Home and in the queue, the bar and the panel, with or without a picture', async () => {
+ const {artHtml, songCover} = await import('../../ui/js/ui/art.js');
+ const {coverArt, bigCoverArt} = await import('../../ui/js/player/cover.js');
+ const {song, songFromMeta} = await import('../../ui/js/state.js');
+ start();
+ spotifyHomeDraw();
+ asked();
+ const from = (n, album) => ({...track(n), album});
+ const recentRequest = nextRequest;
+ answer('recent', {tracks: [from(41, 'First Album'), from(42, 'Second Album'), from(43, 'Third Album')]});
+ const picture = '/art/' + 'a'.repeat(32) + '.jpg';
+ assert.equal(onSpotifyHomeArt({source: 'spotify', query_id: recentRequest, covers: [{index: 2, art_url: picture}]}), true);
+ const html = spotifyHomeDraw().body;
+ const ids = ctxs.get('spx:recent').ids;
+ for (const id of ids) assert.ok(html.includes(artHtml(songCover(id))), 'the Home card draws the same cover as the player for ' + song(id).title);
+ assert.match(artHtml(songCover(ids[1])), new RegExp(picture), 'the song with a picture shows it');
+ assert.equal(new Set(ids.map(id => artHtml(songCover(id)))).size, 3, 'songs from different albums look different');
+ env.take();
+ A.playSong(ids[0], ctxs.get('spx:recent'));
+ const [list] = env.take().filter(([op]) => op === 'startList').map(([, p]) => p);
+ // The queue, the bar and the panel get these songs back from the host as the same page songs, so with the same covers.
+ const back = list.tracks.map(t => songFromMeta(t));
+ assert.deepEqual(back, ids);
+ assert.match(coverArt(song(back[1])), new RegExp(picture), 'the queue and the bar show the picture of the song that has one');
+ assert.equal(coverArt(song(back[2])), artHtml(songCover(ids[2])), 'and the same placeholder for one without');
+ assert.equal(bigCoverArt(song(ids[2])), artHtml(songCover(ids[2])), 'the panel draws the same cover');
 });

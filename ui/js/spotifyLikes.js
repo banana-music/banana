@@ -31,6 +31,8 @@ export const spotifyLibraryChosen = () => H.settings?.spotifyLibrary === true;
 export const spotifyLibraryAsk = () => !!spotifyLibraryAddon() && !spotifyLibraryChosen();
 export function setSpotifyLibrary(on) { return send('setSetting', {key: 'spotifyLibrary', value: on === true}); }
 /* The add-on that may list the likes now, or null. */
+/* Whether the add-on that would show the library also reads what the account played lately and most (`home`). */
+export const spotifyLibraryReadsHistory = () => !!spotifyLibraryAddon()?.capabilities?.includes('home');
 export const spotifyLikesAddon = () => spotifyLibraryChosen() ? spotifyLibraryAddon() : null;
 export const spotifyLikesOn = () => !!spotifyLikesAddon();
 

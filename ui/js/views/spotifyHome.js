@@ -11,12 +11,11 @@ import {SPOTIFY_BROWSE, browseStatus, providerArtistState, requestProviderArtist
 import {send} from '../host.js';
 import {SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {artPath} from '../logic/clean.js';
-import {fallbackCover} from '../logic/color.js';
 import {spotifyId} from '../logic/spotify.js';
 import {route} from '../router.js';
-import {spotifyLibraryAsk, spotifyLikesAddon} from '../spotifyLikes.js';
+import {spotifyLibraryAsk, spotifyLibraryReadsHistory, spotifyLikesAddon} from '../spotifyLikes.js';
 import {Lib, addonSong, song, songFromMeta, store} from '../state.js';
-import {artHtml} from '../ui/art.js';
+import {artHtml, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {artistLinkHtml, spotifyCredits} from '../ui/links.js';
@@ -178,7 +177,7 @@ function historySongs(entry) {
 }
 function historySongCard(id, name) {
  const s = song(id);
- return '<div class="card" data-song="' + esc(id) + '"><button class="open" data-act="playTop" data-ctx="spx:' + name + '" data-id="' + esc(id) + '" data-fk="spx:' + name + ':' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + artHtml({cover: fallbackCover(s.title || id), art: s.art}) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button><span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
+ return '<div class="card" data-song="' + esc(id) + '"><button class="open" data-act="playTop" data-ctx="spx:' + name + '" data-id="' + esc(id) + '" data-fk="spx:' + name + ':' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + artHtml(songCover(id)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button><span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
 }
 function historySongShelf(name, title) {
  const entry = SPX.shelves.get(name);
@@ -223,6 +222,6 @@ export function spotifyHomeDraw() {
  let body = history + shelves.join('');
  // Until the first shelf is there, one placeholder holds its place.
  if (!body && loading) body = skeletonShelf('spshk', artists.length ? 'More from ' + artists[0].name : HISTORY[0][1]);
- if (spotifyLibraryAsk()) body += serviceLineHtml('Your Spotify playlists and liked songs can show in Banana too.', 'showSpotifyLibrary', SP.show);
+ if (spotifyLibraryAsk()) body += serviceLineHtml(spotifyLibraryReadsHistory() ? SP.askHistory : SP.ask, 'showSpotifyLibrary', SP.show);
  return body ? {body, busy: loading} : null;
 }

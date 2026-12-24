@@ -714,3 +714,17 @@ test('a list refresh does not pull focus back when the user moved elsewhere, and
   resetAddons();
  }
 });
+
+test('before the yes, the Spotify row says what Show my Spotify library lets Banana read, and the lists played lately and most only from an add-on that reads them', () => {
+ const settings = spotifyLibrary => onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: {state: 'idle', songs: 0, skipped: {}}, spotifyLibrary}});
+ const LIB = ['search', 'account', 'play', 'library'];
+ settings(false);
+ const out = (caps, state) => rowOf(show([spotify({capabilities: caps, account: state === 'in' ? {state: 'signedIn', display: 'nate'} : {state: 'signedOut'}})]), SP);
+ assert.match(out(LIB, 'out'), /Connecting also shows your Spotify library in Banana\.</);
+ assert.match(out([...LIB, 'home'], 'out'), /Connecting also shows your Spotify library in Banana, with what you&#39;ve played lately and most\.|Connecting also shows your Spotify library in Banana, with what you've played lately and most\./);
+ assert.match(out(LIB, 'in'), /Your Spotify playlists and liked songs can show in Banana too\./);
+ assert.match(out([...LIB, 'home'], 'in'), /Your Spotify playlists, liked songs, and what you(&#39;|')ve played lately and most can show in Banana too\./);
+ settings(true);
+ assert.doesNotMatch(out([...LIB, 'home'], 'in'), /can show in Banana too/, 'no question once the library shows');
+ settings(false);
+});
