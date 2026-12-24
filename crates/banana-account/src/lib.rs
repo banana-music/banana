@@ -14,7 +14,7 @@ mod song;
 #[cfg(test)]
 mod tests;
 
-pub use likes::{LikeBook, LikeChange, LikeMark};
+pub use likes::{LikeBook, LikeChange, LikeMark, MAX_MARKS};
 pub use link::{LINK_SCHEME, SongLink, parse_link};
 pub use outbox::{BATCH, MAX_LIKES_WAITING, MAX_PLAYS_WAITING, Outbox};
 pub use play::{

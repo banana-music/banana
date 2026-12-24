@@ -27,3 +27,8 @@ pub fn write_generic_credential(_target: &str, _comment: &str, _value: &[u8]) ->
 pub fn delete_generic_credential(_target: &str) -> io::Result<bool> {
     Err(unsupported())
 }
+
+/// No system random source without Windows here.
+pub fn random_bytes<const N: usize>() -> Option<zeroize::Zeroizing<[u8; N]>> {
+    None
+}

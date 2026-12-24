@@ -34,6 +34,9 @@ struct Remote {
     at_ms: u64,
 }
 
+/// The most songs the book remembers. Past this the oldest change is forgotten, so the file stays small.
+pub const MAX_MARKS: usize = 20_000;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LikeBook {
     marks: BTreeMap<String, LikeMark>,
@@ -50,11 +53,28 @@ impl LikeBook {
         mark.liked = liked;
         // A clock that went back must not make this change older than the one it replaces.
         mark.at_ms = at_ms.max(mark.at_ms);
+        let at_ms = mark.at_ms;
+        self.trim();
         LikeChange {
             op_id,
             song,
             liked,
-            at_ms: mark.at_ms,
+            at_ms,
+        }
+    }
+
+    /// Forgets the oldest changes past [`MAX_MARKS`].
+    fn trim(&mut self) {
+        while self.marks.len() > MAX_MARKS {
+            let Some(oldest) = self
+                .marks
+                .iter()
+                .min_by_key(|(_, mark)| mark.at_ms)
+                .map(|(key, _)| key.clone())
+            else {
+                return;
+            };
+            self.marks.remove(&oldest);
         }
     }
 
@@ -103,6 +123,7 @@ impl LikeBook {
                 site_id: Some(site_id.to_owned()),
             },
         );
+        self.trim();
         (before != Some(change.liked)).then_some(change.liked)
     }
 

@@ -132,10 +132,39 @@ impl PathResolver for Indexes {
 /// The audio engine for Local mode, resolving ids through the shared indexes.
 /// It looks for an output device on its own thread, so building it is cheap.
 pub fn native_engine(indexes: &Arc<Indexes>) -> Box<dyn PlaybackEngine + Send> {
-    Box::new(NativeEngine::new(
-        Arc::clone(indexes) as _,
-        SinkFactory::Cpal,
-    ))
+    Box::new(NativeEngine::new(Arc::clone(indexes) as _, sink()))
+}
+
+#[cfg(not(feature = "cdp-test"))]
+fn sink() -> SinkFactory {
+    SinkFactory::Cpal
+}
+
+/// A test copy given `BANANA_TEST_SILENT_OUTPUT` plays into nothing at normal speed, so songs play on a computer
+/// whose sound device cannot be opened, and nothing is heard.
+#[cfg(feature = "cdp-test")]
+fn sink() -> SinkFactory {
+    if std::env::var_os("BANANA_TEST_SILENT_OUTPUT").is_none() {
+        return SinkFactory::Cpal;
+    }
+    let clock = banana_audio::ManualClock::default();
+    let ticks = clock.clone();
+    let _ = thread::Builder::new()
+        .name("banana-test-clock".into())
+        .spawn(move || {
+            let mut last = Instant::now();
+            loop {
+                thread::sleep(Duration::from_millis(5));
+                let now = Instant::now();
+                ticks.advance(now - last);
+                last = now;
+            }
+        });
+    SinkFactory::Null {
+        rate: 48_000,
+        channels: 2,
+        clock,
+    }
 }
 
 /// Builds the Local-mode audio engine over the shared indexes.

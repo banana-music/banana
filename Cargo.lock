@@ -226,6 +226,7 @@ dependencies = [
 name = "banana-desktop"
 version = "0.1.1"
 dependencies = [
+ "banana-account",
  "banana-addon",
  "banana-api",
  "banana-apple",
