@@ -1175,6 +1175,53 @@ fn untagged_songs_follow_each_other_without_a_gap_while_they_are_being_measured(
 }
 
 #[test]
+fn the_playhead_is_where_the_song_was_heard_and_stops_with_a_pause() {
+    let files = Fixtures::new();
+    let song = files.write("playhead.wav", &wav(RATE, RATE * 3, |_| 1000));
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let (send, opened) = channel();
+    engine
+        .output_settings
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .test_output = Some(Arc::new(move |request, controls| {
+        let (stream, pipe, render) = output::LiveStream::fake(request.source_rate, controls);
+        send.send(render).unwrap();
+        Some((stream, pipe))
+    }));
+    assert_eq!(engine.playhead(), None);
+    engine
+        .apply(&PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(1),
+            current: Some(slot(1)),
+            next: [None, None],
+            playing: true,
+            position_ms: 0,
+        }))
+        .unwrap();
+    let mut render = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let before = Instant::now();
+    let mut block = vec![0.0_f32; RATE as usize / 4];
+    render.write(&mut block, Duration::ZERO);
+    wait(|| {
+        engine
+            .playhead()
+            .is_some_and(|head| head.position_ms == 250)
+    });
+    let head = engine.playhead().unwrap();
+    assert_eq!(head.entry, slot(1).entry);
+    assert!(head.playing);
+    assert!(head.at >= before && head.at <= Instant::now());
+
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    wait(|| engine.playhead().is_some_and(|head| !head.playing));
+    assert_eq!(engine.playhead().unwrap().position_ms, 250);
+}
+
+#[test]
 fn selecting_an_output_while_playing_moves_the_current_song() {
     let files = Fixtures::new();
     let song = files.write(
