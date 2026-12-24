@@ -222,11 +222,14 @@ pub enum PrefsWarning {
 /// files load [`Preferences::reset`] and return the warning. Values are clamped.
 pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
     let defaults = Preferences::default();
-    // The update check asks GitHub, so a file that still says it is off keeps it off.
+    // The update check asks GitHub, so a file that still says it is off keeps it off. A sign-out of Apple Music that Banana
+    // still owes is kept, and so is what the player last said about a sign-in; without them the sign-out never happens.
     let reset = |bytes: &[u8]| {
         let mut prefs = Preferences::reset();
         if let Ok(saved) = serde_json::from_slice::<serde_json::Value>(bytes) {
             prefs.auto_update = saved["autoUpdate"] != false;
+            prefs.apple_sign_out_owed = saved["appleSignOutOwed"] == true;
+            prefs.apple_signed_in = saved["appleSignedIn"].as_bool();
         }
         (prefs, Some(PrefsWarning::ResetToDefaults))
     };

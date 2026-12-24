@@ -1738,6 +1738,10 @@ fn settings_serialize_to_the_agreed_json() {
         json!({"op": "settingsSaveFailed"})
     );
     assert_eq!(
+        serde_json::to_value(Outbound::SettingsReset).unwrap(),
+        json!({"op": "settingsReset"})
+    );
+    assert_eq!(
         serde_json::to_value(Outbound::DiscordPreview(json!({"playing": {"type": 2}}))).unwrap(),
         json!({"op": "discordPreview", "payload": {"playing": {"type": 2}}})
     );
@@ -4298,6 +4302,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: false,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": []}})
@@ -4306,6 +4311,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: true,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})

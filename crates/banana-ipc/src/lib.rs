@@ -815,6 +815,9 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// The settings file could not be used at this start, so the defaults apply. Sent once, when the page has loaded.
+    /// The page owns the wording; there is no payload.
+    SettingsReset,
     /// A folder the user picked was not added to the library. The page owns the wording.
     FolderRefused {
         reason: FolderRefusal,
@@ -875,9 +878,12 @@ pub enum Outbound {
     /// nothing new.
     Addons {
         addons: Vec<banana_addon::AddonView>,
-        /// True only in a debug build, which shows a manual "Check for update" button.
+        /// True while an official add-on is installed: Settings then shows "Check for update".
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         can_check_updates: bool,
+        /// True while a check that button asked for runs.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        checking_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
     /// `credits` holds the credited artists of each track, in the order of `tracks`, and is left out when no track has any.

@@ -429,6 +429,23 @@ fn a_reset_keeps_the_update_check_off_when_the_file_says_so() {
 }
 
 #[test]
+fn a_reset_keeps_an_owed_apple_sign_out() {
+    let mut backend = MemoryPrefsBackend::default();
+    backend
+        .write_atomic(br#"{"schema":1,"volume":"0","appleSignOutOwed":true,"appleSignedIn":true}"#)
+        .expect("write works");
+    let (prefs, warning) = load_prefs(&backend);
+    assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+    assert!(prefs.apple_sign_out_owed);
+    assert_eq!(prefs.apple_signed_in, Some(true));
+    // A file that is not JSON says nothing: the player is asked, as at a first start.
+    backend.write_atomic(b"{ not json").expect("write works");
+    let (prefs, _) = load_prefs(&backend);
+    assert!(!prefs.apple_sign_out_owed);
+    assert_eq!(prefs.apple_signed_in, None);
+}
+
+#[test]
 fn read_failure_resets_to_defaults_and_write_failure_propagates() {
     let failing = FailingBackend;
     let (prefs, warning) = load_prefs(&failing);
@@ -520,6 +537,33 @@ fn file_backend_round_trips_and_a_missing_file_is_none() {
     save_prefs(&mut backend, &changed).expect("save creates the folder and the file");
     let reopened = FileBackend::new(scratch.file("prefs.json"));
     assert_eq!(load_prefs(&reopened), (changed, None));
+}
+
+#[test]
+fn a_damaged_settings_file_is_copied_aside_and_stays() {
+    let scratch = Scratch::new("damaged-copy");
+    std::fs::create_dir_all(&scratch.0).expect("make the folder");
+    let backend = FileBackend::new(scratch.file("prefs.json"));
+    assert!(backend.keep_damaged_copy().is_err(), "nothing to copy");
+    std::fs::write(scratch.file("prefs.json"), b"{ first").expect("write");
+    backend.keep_damaged_copy().expect("copied");
+    std::fs::write(scratch.file("prefs.json"), b"{ second").expect("write");
+    backend.keep_damaged_copy().expect("copied again");
+    assert_eq!(
+        std::fs::read(scratch.file("prefs.json.damaged")).unwrap(),
+        b"{ second",
+        "one copy, the newest"
+    );
+    assert_eq!(
+        std::fs::read(scratch.file("prefs.json")).unwrap(),
+        b"{ second"
+    );
+    std::fs::write(
+        scratch.file("prefs.json"),
+        vec![b' '; MAX_PREFS_BYTES * 16 + 1],
+    )
+    .expect("write");
+    assert!(backend.keep_damaged_copy().is_err(), "too large");
 }
 
 #[test]

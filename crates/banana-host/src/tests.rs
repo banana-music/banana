@@ -3594,6 +3594,35 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
 }
 
 #[test]
+fn a_quiet_update_check_shows_only_an_answer() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_update_check();
+    // Not before the check at launch, which it would otherwise double.
+    router.queue_quiet_update_check();
+    assert!(router.take_update_check());
+    assert!(!router.take_update_check());
+    router.finish_update_check(UpdateOutcome::Newer("9.0.0".into()));
+
+    router.queue_quiet_update_check();
+    assert!(router.take_update_check());
+    assert!(router.finish_update_check(UpdateOutcome::Failed).is_empty());
+    // The notice is still there to open.
+    router.relay(Inbound::OpenReleasePage);
+    assert_eq!(router.take_release_page().as_deref(), Some("9.0.0"));
+
+    // Pressed by hand, a failure is told.
+    router.relay(Inbound::CheckForUpdate);
+    assert!(router.take_update_check());
+    assert!(!router.finish_update_check(UpdateOutcome::Failed).is_empty());
+
+    // With the switch off nothing asks by itself.
+    let off = r#"{"key":"autoUpdate","value":false}"#;
+    router.handle(Sender::Ui, &wire("ui", 1, "setSetting", off));
+    router.queue_quiet_update_check();
+    assert!(!router.take_update_check());
+}
+
+#[test]
 fn soloist_requests_are_queued_only_where_the_desktop_runs_add_ons() {
     let frame = wire("ui", 90, "setUseSoloist", r#"{"on":false}"#);
     let mut router = Router::new(HostMode::Demo);

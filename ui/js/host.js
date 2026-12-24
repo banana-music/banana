@@ -266,6 +266,7 @@ export function onBridge(m) {
    case 'listenerSaved': listenerSaver?.answer(m.payload); break;
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
+   case 'settingsReset': toast('Your settings couldn\'t be read, so they were reset.'); break;
    case 'folderRefused': { const why = m.payload && m.payload.reason; toast(Object.hasOwn(FOLDER_REFUSED, why) ? FOLDER_REFUSED[why] : FOLDER_REFUSED.badPath); break; }
    // A host without a library answers the request with an error; that is not the user's doing.
    case WIRE.out.status: onAppleStatus(m.payload); onRadioConnection(); break;
