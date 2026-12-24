@@ -1284,6 +1284,35 @@ impl Worker {
         }
     }
 
+    /// Keeps [`Controls::playhead`] up to date: a new position when a block was heard, and the play state when it changed.
+    fn publish_playhead(&self, heard_at: Option<Instant>, now: Instant) {
+        let started = self
+            .spans
+            .front()
+            .filter(|span| span.started && Some(span.entry) == self.current);
+        let mut slot = self
+            .controls
+            .playhead
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = started.map(|span| span.entry) else {
+            *slot = None;
+            return;
+        };
+        let at = match (*slot, heard_at) {
+            (_, Some(at)) => at,
+            (Some(kept), None) if kept.entry == entry && kept.playing == self.playing => return,
+            // Paused or resumed with nothing new heard: the position stands from now.
+            _ => now,
+        };
+        *slot = Some(banana_playback::Playhead {
+            entry,
+            position_ms: self.position_ms,
+            at,
+            playing: self.playing,
+        });
+    }
+
     fn observe(&mut self) {
         let Some(pipe) = &self.pipe else { return };
         let now = Instant::now();
@@ -1293,9 +1322,11 @@ impl Worker {
             let delay = Duration::from_nanos(pipe.progress.latency_ns.load(Ordering::Relaxed));
             self.latency.push_back((now + delay, submitted));
         }
+        let mut heard_at = None;
         while self.latency.front().is_some_and(|(due, _)| *due <= now) {
-            if let Some((_, played)) = self.latency.pop_front() {
+            if let Some((due, played)) = self.latency.pop_front() {
                 self.played = played;
+                heard_at = Some(due);
             }
         }
         let rate = u64::from(pipe.format.rate);
@@ -1358,6 +1389,7 @@ impl Worker {
                 break;
             }
         }
+        self.publish_playhead(heard_at, now);
         let interval = rate * POSITION_INTERVAL.as_millis() as u64 / 1000;
         let intervals = self.played.saturating_sub(self.last_position) / interval;
         if self.playing

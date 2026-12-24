@@ -216,9 +216,10 @@ fn ui_assets() {
 }
 
 #[cfg(windows)]
-const ICONS: [&str; 11] = [
+const ICONS: [&str; 12] = [
     "../../assets/brand/app-icons/windows/icon-yellow.ico",
     "../../assets/brand/app-icons/windows/icon-dark.ico",
+    "../../assets/brand/seasonal/christmas-ice/app-icons/windows/icon-frozen-app.ico",
     "../../assets/brand/app-icons/windows/taskbar-previous.ico",
     "../../assets/brand/app-icons/windows/taskbar-play.ico",
     "../../assets/brand/app-icons/windows/taskbar-pause.ico",

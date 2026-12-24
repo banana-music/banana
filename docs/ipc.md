@@ -161,6 +161,10 @@ The page asks when its window gets the focus, at most once a second. For the fir
 
 The page shows the gallery only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
 
+## Listen together (test builds only)
+
+Only builds with the `listen-together` feature of `banana-desktop` have this; normal builds carry none of it. Its button in the player bar (between the Now playing button and the volume) and the panel above it are a second injected script (`crates/banana-desktop/assets/listen/panel.js`), not a file in `ui/`. The script uses the page's own modules for the cover, the toast and the zoom, and does not use `window.banana`. It posts its own frame, `{v: 1, id, sender: "ui", op: "listenTogether", payload: {do}}`, with `do` one of `host`, `join` (with `code`), `leave` or `status`. `bridge.rs` takes it before the router does. The answer is the panel's status, passed to `window.__bananaListen(status)`: `state` (`off`, `waiting`, `joining`, `together` or `ended`), `role`, `code`, `connected` (the host's guests on paired, open links), `left`, `title`, `artist`, `missing`, `unshared`, `offMs` and `reason`. The network messages between two Bananas are in `crates/banana-listen/src/wire.rs`.
+
 ## Adding a command
 
 A command from the page touches these places, in this order:

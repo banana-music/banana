@@ -105,6 +105,9 @@ mod desktop {
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
+        /// Listen together's status for its panel.
+        #[cfg(feature = "listen-together")]
+        Listen(String),
         SoundCloud(Vec<PlayerCommand>),
         SoundCloudFade(Vec<banana_host::SoundCloudFade>),
         SoundCloudOutput(banana_playback::WebOutput),
@@ -389,7 +392,7 @@ mod desktop {
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.frame).background;
             let window = self.modes.active_window(&self.window);
-            let webview = WebViewBuilder::new_with_web_context(&mut self.context)
+            let builder = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(background)
                 .with_incognito(true)
                 .with_devtools(false)
@@ -465,7 +468,11 @@ mod desktop {
                         );
                     }
                 })
-                .with_initialization_script(BRIDGE_INIT_SCRIPT)
+                .with_initialization_script(BRIDGE_INIT_SCRIPT);
+            // Listen together's panel, only in builds with the feature.
+            #[cfg(feature = "listen-together")]
+            let builder = builder.with_initialization_script(banana_desktop::listen::PANEL_SCRIPT);
+            let webview = builder
                 .with_on_page_load_handler(move |event, url| {
                     if is_ui_page(&url) {
                         let _ = proxy.send_event(UserEvent::PageLoad {
@@ -516,6 +523,16 @@ mod desktop {
             }
             if let Some(webview) = &self.webview {
                 let _ = webview.set_background_color(background);
+            }
+            // The Christmas theme brings its own icon for the title bar, the taskbar button and the tray.
+            app_icon::apply(&self.window, self.window.scale_factor(), frame);
+            if let Some(mini) = self.modes.mini() {
+                app_icon::apply(mini, mini.scale_factor(), frame);
+            }
+            if let Some(tray) = self.tray.as_mut()
+                && let Err(error) = tray.set_christmas(frame == Frame::Christmas)
+            {
+                log(&format!("tray icon failed: {error}"));
             }
         }
 
@@ -936,7 +953,7 @@ mod desktop {
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, Frame::Dark);
-        app_icon::apply(&window, window.scale_factor());
+        app_icon::apply(&window, window.scale_factor(), Frame::Dark);
 
         let taskbar = attach_taskbar(&window, &proxy, false);
 
@@ -960,6 +977,8 @@ mod desktop {
                 core_proxy
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
+                        #[cfg(feature = "listen-together")]
+                        CoreEvent::Listen(status) => UserEvent::Listen(status),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
                         CoreEvent::SoundCloudFade(steps) => UserEvent::SoundCloudFade(steps),
                         CoreEvent::SoundCloudOutput(output) => UserEvent::SoundCloudOutput(output),
@@ -1016,6 +1035,18 @@ mod desktop {
             log(&format!("listener data start={listener_start:?}"));
         }
         let saved = listener.page();
+        // Christmas saved as the theme: its frame and icons from the start, so the yellow icon never shows first. The
+        // window is still hidden here.
+        let start_frame = if listener.starts_in_christmas() {
+            Frame::Christmas
+        } else {
+            Frame::Dark
+        };
+        if start_frame == Frame::Christmas {
+            window_chrome::apply(&window, start_frame);
+            window.set_background_color(Some(window_chrome::for_theme(start_frame).background));
+            app_icon::apply(&window, window.scale_factor(), start_frame);
+        }
         let _ = core.send(CoreMsg::Listener(Box::new(listener)));
 
         start.step("media controls");
@@ -1048,9 +1079,12 @@ mod desktop {
         start.step("tray");
         // Built once, on this thread: the tray handler slot accepts one registration.
         let tray_proxy = proxy.clone();
-        let tray = match Tray::new(move |action| {
-            let _ = tray_proxy.send_event(UserEvent::Tray(action));
-        }) {
+        let tray = match Tray::new(
+            move |action| {
+                let _ = tray_proxy.send_event(UserEvent::Tray(action));
+            },
+            start_frame == Frame::Christmas,
+        ) {
             Ok(tray) => Some(tray),
             Err(_) => {
                 log("tray unavailable");
@@ -1084,7 +1118,7 @@ mod desktop {
             art: Arc::new(art),
             saved,
             themes: InstalledThemes::new(&themes::read(&app_dir), gallery_on),
-            frame: Frame::Dark,
+            frame: start_frame,
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1213,6 +1247,14 @@ mod desktop {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    }
+                }
+                #[cfg(feature = "listen-together")]
+                Event::UserEvent(UserEvent::Listen(status)) => {
+                    if ready && let Some(webview) = &view.webview {
+                        let script =
+                            format!("window.__bananaListen && window.__bananaListen({status})");
+                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
                     }
                 }
                 Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
@@ -1539,7 +1581,7 @@ mod desktop {
                         },
                     ..
                 } if window_id == view.active_window().id() => {
-                    app_icon::apply(view.active_window(), scale_factor);
+                    app_icon::apply(view.active_window(), scale_factor, view.frame);
                     view.resize(*new_inner_size);
                 }
                 Event::WindowEvent {

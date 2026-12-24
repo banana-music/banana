@@ -116,7 +116,7 @@ impl WindowModes {
         }
         let window = builder.build(target).map_err(|_| "create mini window")?;
         window_chrome::apply(&window, frame);
-        app_icon::apply(&window, window.scale_factor());
+        app_icon::apply(&window, window.scale_factor(), frame);
         if let Some((left, top, right, bottom)) = banana_win32::work_area::of_window(&window) {
             let size = window.outer_size();
             let right_edge = right.saturating_sub(size.width as i32).max(left);

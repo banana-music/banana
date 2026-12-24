@@ -1,0 +1,352 @@
+// Listen together: the player bar button and its panel, only in builds with the `listen-together` feature. Injected next to
+// the bridge, so normal builds carry none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
+// surface, `.btn`, `.plfield`, the Up next row and the toast), and adds only the few layout rules those parts lack.
+// It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
+(() => {
+    "use strict";
+
+    if (location.origin !== "https://banana.localhost" || window.top !== window) {
+        return;
+    }
+
+    // Two people, in the stroke of the bar's other icons (icons.js: 24 box, 1.8 stroke, round ends).
+    const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-6A3.5 3.5 0 0 0 3 18.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M21 20v-1.5a3.5 3.5 0 0 0-2.6-3.4"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg>';
+
+    const css = `
+#ltBtn .dot{transform:scale(0)}
+#ltBtn.live .dot{transform:scale(1)}
+.ltpanel{width:320px;padding:14px 16px 16px;cursor:default}
+.ltpanel:focus{outline:none}
+.ltpanel .mh{padding:0 0 8px}
+.ltpanel .lt-code{margin:2px 0 4px;font:700 34px/1.15 var(--display);letter-spacing:.1em;color:var(--text);user-select:all;font-variant-numeric:tabular-nums}
+.ltpanel .lt-line{margin:0 0 4px;font-size:13px;line-height:18px;color:var(--text2)}
+.ltpanel .lt-warn{color:var(--accent-text)}
+.ltpanel .uprow{min-height:56px;margin:4px 0 2px;cursor:default;gap:12px}
+.ltpanel .uprow .art{width:56px;height:56px;border-radius:6px}
+.ltpanel .uprow .tl{font-size:15px;line-height:19px}
+.ltpanel .uprow .ar{font-size:13px;line-height:18px}
+.ltpanel .lt-foot{display:flex;align-items:center;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--b2)}
+.ltpanel .lt-who{display:flex;align-items:center;gap:8px;flex:1;min-width:0;font-size:13px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ltpanel .lt-who svg{flex:none;width:16px;height:16px}
+.ltpanel .lt-who.on{color:var(--text)}
+.ltpanel .lt-who.on svg{color:var(--accent-text)}
+.ltpanel .btn{height:36px;padding:0 16px;font-size:14px}
+.ltpanel .btn.wide{width:100%}
+.ltpanel .lt-or{height:1px;margin:14px 0 12px;background:var(--b2)}
+.ltpanel .lt-join{display:flex;gap:8px}
+.ltpanel .lt-join .plfield{flex:1;min-width:0;margin:0}
+.ltpanel .lt-join .btn{height:auto}
+.ltpanel .lt-join input{text-transform:uppercase;letter-spacing:.08em;font-weight:600}
+.ltpanel .lt-join input::placeholder{text-transform:none;letter-spacing:0;font-weight:400}
+`;
+
+    const reasons = {
+        left: { host: "They left.", guest: "The host ended the session." },
+        lost: "Lost the connection.",
+        tooManyTries: "Too many wrong codes. Start again.",
+        expired: "The code ran out. Start again.",
+        notFound: "No session found on this network.",
+        wrongCode: "That code didn't work.",
+        portBusy: "Another session is open on this PC.",
+        failed: "Couldn't open a session.",
+    };
+    const reasonText = (s) => {
+        const said = reasons[s.reason];
+        return typeof said === "object" ? said[s.role === "host" ? "host" : "guest"] : said || "The session ended.";
+    };
+
+    let nextId = 0x40000000;
+    let status = { state: "off" };
+    let before = status;
+    let button = null;
+    let panel = null;
+    let drawn = "";
+    let mods = null;
+    let said = null;
+
+    const SMALL_ICON = ICON.replace('viewBox', 'width="16" height="16" viewBox');
+    const people = (n) => n === 0 ? "No one connected" : n === 1 ? "1 person connected" : `${n} people connected`;
+    // The connection as the session knows it now. Only paired, open links count; nothing is shown that is not true now.
+    function who() {
+        const host = status.role === "host";
+        if (status.state === "joining") return { text: "Joining…", on: false };
+        if (status.state === "waiting") return { text: people(0), on: false };
+        if (status.state === "together") {
+            return host ? { text: people(status.connected || 0), on: (status.connected || 0) > 0 } : { text: "Connected to the host", on: true };
+        }
+        return null;
+    }
+    // The row at the bottom of a running session: who is connected, then its buttons.
+    function foot(buttons) {
+        const row = el("div", "lt-foot");
+        const state = who();
+        const line = el("span", "lt-who" + (state && state.on ? " on" : ""));
+        line.insertAdjacentHTML("afterbegin", SMALL_ICON);
+        line.append(el("span", "", state ? state.text : ""));
+        row.append(line, ...buttons);
+        return row;
+    }
+
+    // Banana's own modules, for the cover, the toast and the zoom. Loaded once, when first needed.
+    const load = () => mods || (mods = Promise.all([
+        import("/js/state.js"), import("/js/player/cover.js"), import("/js/ui/toast.js"), import("/js/shellZoom.js"), import("/js/ui/art.js"), import("/js/logic/color.js"),
+    ]).then(([state, cover, toast, zoom, art, color]) => ({ state, cover, toast, zoom, art, color })));
+
+    function send(payload) {
+        const id = nextId;
+        nextId = nextId >= 0x7fffffff ? 0x40000000 : nextId + 1;
+        window.ipc.postMessage(JSON.stringify({ v: 1, id, sender: "ui", op: "listenTogether", payload }));
+    }
+
+    function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+    }
+
+    function btn(label, kind, onClick) {
+        const node = el("button", "btn " + kind, label);
+        node.type = "button";
+        node.addEventListener("click", onClick);
+        return node;
+    }
+
+    const isOpen = () => !!panel && !panel.hidden;
+    const live = () => status.state === "waiting" || status.state === "together";
+
+    function joinForm() {
+        const form = el("form", "lt-join");
+        const field = el("div", "plfield");
+        const input = el("input");
+        input.type = "text";
+        input.placeholder = "Code";
+        input.maxLength = 7;
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        input.setAttribute("aria-label", "Code");
+        field.append(input);
+        const join = el("button", "btn ghost", "Join");
+        join.type = "submit";
+        form.append(field, join);
+        form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            if (input.value.trim()) send({ do: "join", code: input.value });
+        });
+        return form;
+    }
+
+    function songRow(m) {
+        const row = el("div", "uprow");
+        const cur = m && m.state.curSong();
+        // This side's own copy may be tagged a little differently ("neon coast", "Song (feat. X)").
+        const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const a = fold(cur && cur.title), b = fold(status.title);
+        const mine = cur && !status.missing && a && b && (a.startsWith(b) || b.startsWith(a));
+        // The cover comes from Banana's own cover code: this side's copy of the song, with the page's colours from it.
+        // Without a copy here, Banana's own drawn cover for that title stands in, as for any song without artwork.
+        const drawn = m ? m.art.artHtml({ cover: m.color.fallbackCover((status.title || "") + "\u0000" + (status.artist || "")) }) : '<span class="art"></span>';
+        row.insertAdjacentHTML("afterbegin", mine ? m.cover.coverArt(cur) : drawn);
+        const tx = el("span", "tx");
+        tx.append(el("span", "tl db", status.title || ""), el("span", "ar ellipsis db", status.artist || ""));
+        row.append(tx);
+        return row;
+    }
+
+    function content(m) {
+        const host = status.role === "host";
+        const parts = [];
+        switch (status.state) {
+            case "waiting": {
+                parts.push(el("div", "mh", "Your code"), el("div", "lt-code", status.code || ""));
+                if (typeof status.left === "number") parts.push(el("p", "lt-line lt-warn", `Wrong code tried. ${status.left} left.`));
+                const copy = btn("Copy", "ghost", async () => {
+                    try {
+                        await navigator.clipboard.writeText(status.code || "");
+                        copy.textContent = "Copied";
+                        setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+                    } catch { /* the code stays on screen to read out */ }
+                });
+                parts.push(foot([copy, btn("End", "ghost", () => send({ do: "leave" }))]));
+                break;
+            }
+            case "joining":
+                parts.push(el("div", "mh", "Listen together"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
+                break;
+            case "together": {
+                parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
+                if (status.title) parts.push(songRow(m));
+                if (status.missing) parts.push(el("p", "lt-line lt-warn", host ? "They don't have this song" : "You don't have this song"));
+                else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
+                parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
+                break;
+            }
+            default: {
+                parts.push(el("div", "mh", "Listen together"));
+                if (status.state === "ended") parts.push(el("p", "lt-line lt-warn", reasonText(status)));
+                parts.push(btn("Start a session", "primary wide", () => send({ do: "host" })), el("div", "lt-or"), joinForm());
+            }
+        }
+        return parts;
+    }
+
+    // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
+    const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist,
+        status.missing, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
+
+    function place(m) {
+        if (!isOpen() || !button) return;
+        // Under the page's zoom, rectangles are in visual pixels and left/top in CSS pixels (the same sum as menu.js).
+        const z = (m && m.zoom.zoomFactor(m.state.store.settings.zoom)) || 1;
+        const r = button.getBoundingClientRect();
+        // Above the whole bar, so it never covers the play button in a narrow window.
+        const bar = document.querySelector("#bar")?.getBoundingClientRect() || r;
+        const vw = innerWidth / z;
+        const w = panel.offsetWidth, h = panel.offsetHeight;
+        const x = Math.min(Math.max(8, r.right / z - w), vw - w - 8);
+        const y = Math.max(8, bar.top / z - 8 - h);
+        panel.style.left = x + "px";
+        panel.style.top = y + "px";
+        panel.style.transformOrigin = (r.left / z + r.width / z / 2 - x) + "px 100%";
+    }
+
+    async function draw(force) {
+        const m = await load().catch(() => null);
+        if (button) {
+            button.classList.toggle("on", live());
+            button.classList.toggle("live", live());
+            label();
+        }
+        if (!panel || panel.hidden) return;
+        const key = drawKey(m);
+        if (!force && key === drawn) return;
+        drawn = key;
+        const focusedInside = panel.contains(document.activeElement);
+        panel.replaceChildren(...content(m));
+        place(m);
+        // Focus goes into the panel: the code field when there is one, else the panel itself (Tab reaches its buttons).
+        if (focusedInside || force) (panel.querySelector("input") || panel).focus();
+    }
+
+    async function open() {
+        if (!panel) return;
+        panel.hidden = false;
+        button.setAttribute("aria-expanded", "true");
+        await draw(true);
+    }
+
+    function close(refocus) {
+        if (!isOpen()) return;
+        const inside = panel.contains(document.activeElement);
+        panel.hidden = true;
+        drawn = "";
+        button.setAttribute("aria-expanded", "false");
+        if (refocus || inside) button.focus();
+    }
+
+    // With the panel closed, the things the listener must not miss come as Banana's normal toast.
+    // Joins, leaves and a missing song: Banana's toast while the panel is closed, a polite announcement while it is open
+    // (the toast is a status region itself, so a message is never said twice).
+    async function notify() {
+        const host = status.role === "host";
+        let text = null;
+        if (host && status.state === "together" && (status.connected || 0) > (before.state === "together" ? before.connected || 0 : 0)) {
+            text = "Someone joined";
+        } else if (!host && status.state === "together" && before.state !== "together") {
+            text = "Connected to the host";
+        } else if (status.state === "together" && status.missing && !(before.missing && before.title === status.title)) {
+            text = host ? "They don't have this song" : "You don't have this song";
+        } else if (status.state === "ended" && before.state !== "ended" && ["left", "lost", "tooManyTries", "expired"].includes(status.reason)) {
+            text = reasonText(status);
+        }
+        if (!text) return;
+        if (isOpen()) {
+            said.textContent = "";
+            setTimeout(() => { said.textContent = text; }, 50);
+            return;
+        }
+        const m = await load().catch(() => null);
+        if (m) m.toast.toast(text);
+    }
+
+    // The button names the state too, so it is clear with the panel closed.
+    function label() {
+        const state = who();
+        const name = state ? "Listen together, " + state.text.replace(/…$/, "").replace(/^\w/, (c) => c.toLowerCase()) : "Listen together";
+        if (button) {
+            button.title = name;
+            button.setAttribute("aria-label", name);
+        }
+    }
+
+    Object.defineProperty(window, "__bananaListen", {
+        configurable: false,
+        writable: false,
+        value(next) {
+            if (next && typeof next === "object" && typeof next.state === "string") {
+                before = status;
+                status = next;
+                draw(false);
+                notify();
+            }
+        },
+    });
+
+    function seat() {
+        const right = document.querySelector("#bar .right");
+        const mute = right && right.querySelector("#muteBtn");
+        if (!mute || (button && button.isConnected)) return;
+        if (!button) {
+            button = el("button", "ctl tg");
+            button.id = "ltBtn";
+            button.type = "button";
+            button.title = "Listen together";
+            button.setAttribute("aria-label", "Listen together");
+            button.setAttribute("aria-haspopup", "dialog");
+            button.setAttribute("aria-expanded", "false");
+            button.setAttribute("aria-controls", "ltPanel");
+            button.innerHTML = ICON + '<span class="dot"></span>';
+            button.addEventListener("click", () => (isOpen() ? close(true) : open()));
+        }
+        // Between the Now playing (queue) button and the volume, like its neighbours.
+        right.insertBefore(button, mute);
+        draw(false);
+    }
+
+    function mount() {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        panel = el("div", "menu ltpanel");
+        panel.id = "ltPanel";
+        panel.hidden = true;
+        panel.tabIndex = -1;
+        panel.setAttribute("role", "dialog");
+        panel.setAttribute("aria-label", "Listen together");
+        said = el("div", "sr");
+        said.setAttribute("aria-live", "polite");
+        document.body.append(panel, said);
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && isOpen()) {
+                event.stopPropagation();
+                close(true);
+            }
+        }, true);
+        document.addEventListener("pointerdown", (event) => {
+            if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
+        }, true);
+        addEventListener("resize", () => load().then(place).catch(() => {}));
+        // The song in the panel follows the player while it is open.
+        setInterval(() => { if (isOpen() && status.state === "together") draw(false); }, 1000);
+        // The bar is drawn by the page after load and may be drawn again; the button goes back each time.
+        new MutationObserver(seat).observe(document.body, { childList: true, subtree: true });
+        seat();
+        send({ do: "status" });
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", mount, { once: true });
+    } else {
+        mount();
+    }
+})();

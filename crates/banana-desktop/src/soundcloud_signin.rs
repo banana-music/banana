@@ -331,7 +331,11 @@ fn popup_window<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Option<
         .with_owner_window(owner.hwnd())
         .build(target)
         .ok()?;
-    app_icon::apply(&window, window.scale_factor());
+    app_icon::apply(
+        &window,
+        window.scale_factor(),
+        banana_win32::window_chrome::Frame::Dark,
+    );
     Some(window)
 }
 
@@ -416,7 +420,11 @@ impl SignInWindow {
             .with_min_inner_size(LogicalSize::new(WINDOW_MIN.0, WINDOW_MIN.1))
             .build(target)
             .map_err(|_| SignInError::Window)?;
-        app_icon::apply(&window, window.scale_factor());
+        app_icon::apply(
+            &window,
+            window.scale_factor(),
+            banana_win32::window_chrome::Frame::Dark,
+        );
         signin_window::fit_to_work_area(&window, WINDOW_SIZE);
         let popup = Popup::host(target, &window);
         let mut context = WebContext::new(Some(profile.clone()));
