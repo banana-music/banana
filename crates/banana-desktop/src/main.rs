@@ -105,6 +105,9 @@ mod desktop {
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
+        /// The Banana account's status for its page script.
+        #[cfg(all(feature = "accounts", windows))]
+        Account(String),
         /// Listen together's status for its panel.
         #[cfg(feature = "listen-together")]
         Listen(String),
@@ -469,6 +472,9 @@ mod desktop {
                     }
                 })
                 .with_initialization_script(BRIDGE_INIT_SCRIPT);
+            // The Banana account's page script, only in builds with the feature.
+            #[cfg(all(feature = "accounts", windows))]
+            let builder = builder.with_initialization_script(banana_desktop::account::PAGE_SCRIPT);
             // Listen together's panel, only in builds with the feature.
             #[cfg(feature = "listen-together")]
             let builder = builder.with_initialization_script(banana_desktop::listen::PANEL_SCRIPT);
@@ -999,6 +1005,8 @@ mod desktop {
                             UserEvent::SoundCloudSignIn(command)
                         }
                         CoreEvent::SignInWindow(window) => UserEvent::SignInWindow(window),
+                        #[cfg(all(feature = "accounts", windows))]
+                        CoreEvent::Account(status) => UserEvent::Account(status),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -1242,6 +1250,14 @@ mod desktop {
                             }
                             view.probe(generation);
                         }
+                    }
+                }
+                #[cfg(all(feature = "accounts", windows))]
+                Event::UserEvent(UserEvent::Account(status)) => {
+                    if ready && let Some(webview) = &view.webview {
+                        let script =
+                            format!("window.__bananaAccount && window.__bananaAccount({status})");
+                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
                     }
                 }
                 Event::UserEvent(UserEvent::Deliver(messages)) => {

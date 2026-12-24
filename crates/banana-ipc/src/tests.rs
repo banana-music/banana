@@ -1548,6 +1548,7 @@ fn window_theme_accepts_only_a_boolean_light_flag_from_the_ui() {
 fn quiet_sound() -> SoundSnapshot {
     SoundSnapshot {
         available: false,
+        fades: false,
         lock: None,
         eq_on: false,
         preset: banana_core::sound::EqPreset::Flat,
@@ -1567,6 +1568,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
     use banana_core::sound::{EqPreset, Loudness, LoudnessSource, Normalization};
     let sound = SoundSnapshot {
         available: true,
+        fades: true,
         lock: Some(SoundLock::SoundCloud),
         eq_on: true,
         preset: EqPreset::BassBoost,
@@ -1580,6 +1582,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
         ..quiet_sound()
     };
     let value = serde_json::to_value(&sound).unwrap();
+    assert_eq!(value["fades"], true);
     assert_eq!(value["lock"], "soundCloud");
     assert_eq!(value["preset"], "bassBoost");
     assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
@@ -1720,7 +1723,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"soundcloudHome":false,"soundcloudHomeHidden":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"soundcloudHome":false,"soundcloudHomeHidden":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"fades":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {

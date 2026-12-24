@@ -82,6 +82,10 @@ impl Test {
         let mut router = Router::with_local(Box::new(Engine(pc.clone())), LocalLibrary::default());
         router.enable_soundcloud();
         assert!(router.enable_apple());
+        Self::with(router, pc, songs)
+    }
+
+    fn with(mut router: Router, pc: Arc<Mutex<Pc>>, songs: &[&str]) -> Self {
         router.set_preferences(Preferences {
             volume: 35,
             sound: SoundSettings {
@@ -264,6 +268,31 @@ fn a_soundcloud_song_keeps_its_player_as_the_tail_while_the_next_one_starts_sile
     // Never the listener's own volume.
     assert_eq!(t.router.settings_snapshot().volume, 35);
     assert!(t.router.take_prefs_to_save().is_none());
+}
+
+#[test]
+fn soundcloud_songs_blend_without_a_music_folder_and_without_apple_music() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_soundcloud();
+    let mut t = Test::with(router, Arc::default(), &["sc1", "sc2"]);
+    t.blend();
+    let (_, title, crossfade_ms) = t.current();
+    assert_eq!((title.as_str(), crossfade_ms), ("sc2", Some(6_000)));
+    assert_eq!(
+        t.router.take_soundcloud_lead(),
+        [SoundCloudFade::Tail, SoundCloudFade::Gain(0)]
+    );
+
+    // With crossfade off the second song waits for the end of the first, as before.
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_soundcloud();
+    let mut t = Test::with(router, Arc::default(), &["sc1", "sc2"]);
+    let _ = t.router.relay(Inbound::SetSound(SoundChange {
+        crossfade: Some(false),
+        ..SoundChange::default()
+    }));
+    t.blend();
+    assert_eq!(t.current().1, "sc1");
 }
 
 #[test]

@@ -350,7 +350,9 @@ export function flushSave() {
  clearTimeout(saveTimer); saveTimer = 0; write(true);
 }
 
-export const S = {cur: null, playing: false, playPending: false, fadeMs: 0, posMs: 0, at: performance.now(), up: [], upMore: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
+/* `held`: the song plays, but its sound waits (Apple Music loading or stalled, a SoundCloud song not moving yet). The clock
+   stops with it and the Play button does not change. */
+export const S = {cur: null, playing: false, playPending: false, held: false, fadeMs: 0, posMs: 0, at: performance.now(), up: [], upMore: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 /* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
    Repeat one restarting the same entry at its end. Never persisted. */
 export const seekMarker = {count: 0};
@@ -367,7 +369,7 @@ export const currentLikeId = s => s && S.cur && S.cur.song === s.id && S.cur.was
 export const upTotal = () => S.up.length + S.upMore;
 /* Whether the player shows this song: the current song or one in Up next. */
 export const inPlayer = id => isCurrentSong(id) || S.up.some(e => e.song === id || e.was === id);
-export function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
+export function position() { const s = curSong(); const p = S.posMs + (S.playing && !S.held && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
 export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (Lib.data && Lib.data.local === true));
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
    from Windows each time and lists it as locked where it cannot. */

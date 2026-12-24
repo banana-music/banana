@@ -62,4 +62,4 @@ Send bug reports and other public questions to the Banana GitHub Issues page: [h
 
 Issues are public. Do not post private information, account details or sensitive personal data there.
 
-For privacy requests, email nate@insxnsive.works or insxnsive@proton.me.
+For privacy requests, email support@bananatunes.com.

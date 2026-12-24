@@ -9,6 +9,7 @@ import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {onSpotifyPlaylistPage} from './spotifyRun.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
@@ -159,6 +160,7 @@ function cleanAddon(raw) {
 
 export function resetAddons() {
  ADDONS.list = [];
+ SPOTIFY_BROWSE.refusedIn = null;
  ADDONS.canCheck = false;
  ADDONS.checking = false;
  pendingUninstall = null;
@@ -254,10 +256,14 @@ export function onAddons(payload) {
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
  const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
+ const spotifyStoppedWas = stopped('spotify');
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
  const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ // The end of a Spotify sign-in (a sign-out, Turn off or Uninstall, also one that follows an account check) starts a new
+ // round for Home's Spotify shelves (views/spotifyHome.js).
+ if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
  ADDONS.canCheck = payload.can_check_updates === true;
  ADDONS.checking = payload.checking_updates === true;
  pendingUninstall = null;
@@ -1243,6 +1249,17 @@ function pageSong(source, track) {
 /* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 5000 songs. Older
    Spotify pages are let go before that and load again when they are opened. The add-on answers those from memory. */
 const MAX_SPOTIFY_PAGES = 12;
+/* For Home's Spotify shelves: `signin` goes up when a Spotify sign-in ends (a sign-out, Turn off or Uninstall, not a check).
+   `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
+   page asked and whether or not Home was open. */
+export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null};
+/* Whether Home is open with its Spotify shelves, which are made of artist pages. */
+const homeWaits = entry => entry.source === 'spotify' && route.name === 'home';
+/* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
+export function spotifyBrowseRound() {
+ const addon = browseAddonFor('spotify');
+ return addon ? addon.id + '\u0000' + (addon.account?.display || '') + '\u0000' + SPOTIFY_BROWSE.signin : null;
+}
 export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
@@ -1304,7 +1321,8 @@ export function requestProviderArtist(source, rawRef, force = false) {
    entry.request = null;
    entry.state = 'failed';
    entry.problem = 'timedOut';
-   if (onScreen(entry, true)) renderView({keepFocus: true});
+   // As for an answer: Home's Spotify shelves wait for this page, and go on to the next artist without it.
+   if (onScreen(entry, true) || homeWaits(entry)) renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }
  return entry;
@@ -1408,6 +1426,7 @@ export function onProviderArtistTracks(payload) {
   feed.state = 'ready';
  }
  if (showingFeed(entry.ref)) renderView({keepFocus: true});
+ if (entry.source === 'spotify') onSpotifyPlaylistPage(entry.ref);
  runBus.wake();
 }
 
@@ -1426,6 +1445,7 @@ export function onProviderArtist(payload) {
   entry.collections = [];
   entry.problem = PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
   entry.state = 'failed';
+  if (entry.source === 'spotify' && (entry.problem === 'rateLimited' || entry.problem === 'signedOut')) SPOTIFY_BROWSE.refusedIn = spotifyBrowseRound();
  } else {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
@@ -1436,7 +1456,8 @@ export function onProviderArtist(payload) {
   entry.art = [];
   entry.state = 'done';
  }
- if (onScreen(entry, true)) renderView({keepFocus: true});
+ // Home's Spotify shelves are made of artist pages too.
+ if (onScreen(entry, true) || homeWaits(entry)) renderView({keepFocus: true});
 }
 
 export function onProviderCollection(payload) {
@@ -1484,12 +1505,19 @@ function feedArt(entry, page, covers) {
  }
  // A Spotify playlist's rows take their song's picture when drawn again, once for the covers that come together.
  if (shown && entry.source === 'spotify' && !feedArtTimer) {
-  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (showingFeed(entry.ref)) renderView({keepFocus: true}); }, 120);
+  // Whichever Spotify playlist is open by then: another one opened meanwhile gets its covers drawn too.
+  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (route.name === 'spotifyPlaylist') renderView({keepFocus: true}); }, 120);
   feedArtTimer.unref?.();
  }
 }
 let feedArtTimer = 0;
 
+let homeArtTimer = 0;
+function homeArt() {
+ if (homeArtTimer) return;
+ homeArtTimer = setTimeout(() => { homeArtTimer = 0; if (route.name === 'home') renderView({keepFocus: true}); }, 120);
+ homeArtTimer.unref?.();
+}
 /* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
@@ -1505,6 +1533,8 @@ export function onProviderBrowseArt(payload) {
  const entry = artist || [...providerCollections.values()].find(holds);
  if (!entry) return;
  const shown = onScreen(entry, !!artist);
+ // The covers of an artist's releases are on Home's Spotify shelves as well: Home is drawn again with them.
+ if (artist && entry.source === 'spotify' && route.name === 'home') homeArt();
  for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS + MAX_APPEARS_ON)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 0) continue;

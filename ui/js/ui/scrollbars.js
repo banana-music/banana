@@ -1,11 +1,11 @@
-/* Scrollbar visibility for Up next and the playlist genre picker. Chromium paints the ::-webkit-scrollbar-thumb but does not repaint it when only
+/* Scrollbar visibility for Up next, the playlist genre picker and the player column of Full screen. Chromium paints the ::-webkit-scrollbar-thumb but does not repaint it when only
    :hover or :focus-within on the list changes, so the list also carries .scroll-on: while the pointer is over it,
    while focus is inside it, and while a pointer is held down in it (dragging the thumb). player.css reads the class
    beside the pseudo-classes, and the scrollbar gutter stays reserved at all times. */
 
 export function initScrollbars(doc = document) {
   let over = null, down = null;
-  const listOf = t => t && typeof t.closest === 'function' ? (t.closest('.uplist') ?? t.closest('.plgenreoptions')) : null;
+  const listOf = t => t && typeof t.closest === 'function' ? (t.closest('.uplist') ?? t.closest('.plgenreoptions') ?? t.closest('.fs-main')) : null;
   const holds = (list, node) => !!(list && node && typeof list.contains === 'function' && list.contains(node));
   const sync = list => {
     if (!list || !list.classList) return;
