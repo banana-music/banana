@@ -133,6 +133,13 @@ pub enum PlayerReport {
         entry: EntryId,
         position_ms: u32,
     },
+    /// The Apple song that started is waiting for sound (MusicKit loading, waiting, stalled or seeking) with `held`
+    /// true, and plays again with `held` false. Playback stays started: only the page's clock stops, so the lyrics wait
+    /// with the sound. Only the native Apple engine produces it.
+    Held {
+        entry: EntryId,
+        held: bool,
+    },
     Paused {
         entry: EntryId,
         position_ms: u32,

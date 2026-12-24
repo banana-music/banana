@@ -65,7 +65,7 @@ export function scLikesBody(counted = false) {
  const rows = scItems('likes').map(({item, art, at}) => ({s: registerBrowseTrack(item, art), at})).filter(row => row.s);
  const foot = footHtml('likes', rows.length, 'songs');
  if (!rows.length) return foot || '<p class="scmsg">' + esc(T.noLikes) + '</p>';
- return songListHtml(SC_LIKES_KEY, 'SoundCloud liked songs', rows, null, {hearts: false, counted}) + foot;
+ return songListHtml(SC_LIKES_KEY, 'SoundCloud liked songs', rows, null, {hearts: false, counted, page: ['liked', 'likes']}) + foot;
 }
 
 /* ---------- Library: playlists and followed artists ---------- */

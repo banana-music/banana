@@ -304,6 +304,11 @@ pub enum QueueSnapshot {
         /// keeps Pause as the action and shows a brief Starting state without letting the clock rise.
         #[serde(default)]
         play_pending: bool,
+        /// The song plays but its sound stands still: an Apple song waiting for data, or a SoundCloud song whose widget said
+        /// play before its position moved. The page's clock, and with it the lyrics, waits at `position_ms`. Nothing else
+        /// changes: the song still counts as playing.
+        #[serde(default)]
+        held: bool,
         position_ms: u32,
         /// The current song fades in over the end of the one before it, for this long from its start. Absent once the mix is
         /// over, and for every song that starts without one.
@@ -341,6 +346,7 @@ impl QueueSnapshot {
                 current,
                 playing,
                 play_pending,
+                held,
                 position_ms,
                 crossfade_ms,
                 picks: _,
@@ -361,6 +367,7 @@ impl QueueSnapshot {
                 current: current.clone(),
                 playing: *playing,
                 play_pending: *play_pending,
+                held: *held,
                 position_ms: *position_ms,
                 crossfade_ms: *crossfade_ms,
                 picks: Vec::new(),
@@ -551,6 +558,9 @@ pub struct Session {
     external_started: bool,
     /// The current Apple item reported Started since it became current and playing was requested.
     apple_started: bool,
+    /// The started song's sound stands still, so the page's clock waits (see `QueueSnapshot::Open::held`). For a
+    /// SoundCloud song it holds the position at which the widget said play, until a position after it comes.
+    sound_held: Option<u32>,
     replaying_current: bool,
     /// The song that fades in now, or is about to start, and for how long.
     crossfade: Option<(EntryId, u32)>,
@@ -943,6 +953,11 @@ impl Session {
                 && !self.ended
                 && ((self.current_is_apple() && !self.apple_started)
                     || (self.current_is_external() && !self.external_started)),
+            held: self.sound_held.is_some()
+                && self.playing
+                && !self.ended
+                && ((self.current_is_apple() && self.apple_started)
+                    || (self.current_is_external() && self.external_started)),
             position_ms: self.shown_position_ms(),
             crossfade_ms: self
                 .crossfade
@@ -1982,6 +1997,13 @@ impl Session {
             .is_some_and(|entry| matches!(entry.track.identity, TrackIdentity::Catalog(_)))
     }
 
+    fn current_is_soundcloud(&self) -> bool {
+        self.queue
+            .current
+            .as_ref()
+            .is_some_and(|entry| matches!(entry.track.identity, TrackIdentity::SoundCloud(_)))
+    }
+
     fn start(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
         if self.next_round.contains_key(&entry.id) {
             self.begin_round();
@@ -2019,6 +2041,7 @@ impl Session {
         self.playing = playing;
         self.external_started = false;
         self.apple_started = false;
+        self.sound_held = None;
         self.ever_advanced = true;
         self.refill();
         changes.load();
@@ -2114,6 +2137,7 @@ impl Session {
             self.playing = false;
             self.external_started = false;
             self.apple_started = false;
+            self.sound_held = None;
             changes.load();
             changes.say(NoticeKind::EndOfQueue, None);
         }
@@ -2171,6 +2195,7 @@ impl Session {
         self.playing = !self.playing;
         self.external_started = false;
         self.apple_started = false;
+        self.sound_held = None;
         changes.state = true;
         if self.playing
             && let Some(current) = &self.queue.current
@@ -2412,6 +2437,7 @@ impl Session {
                     self.playing = true;
                     self.external_started = false;
                     self.apple_started = false;
+                    self.sound_held = None;
                     changes.state = true;
                 }
             }
@@ -2537,11 +2563,18 @@ impl Session {
                 if self.current_is(entry) && self.current_is_external() =>
             {
                 self.external_started = self.playing;
+                // The SoundCloud widget says play up to a second or more before its sound moves (measured 1.4 s on
+                // 24 Dec 2026). Its clock waits for the first position after this one.
+                self.sound_held = self.current_is_soundcloud().then_some(self.position_ms);
                 changes.state = true;
             }
             PlayerReport::Started { entry }
                 if self.current_is(entry) && self.current_is_apple() =>
             {
+                // A new start: whatever held the sound before is over, and the engine says again if it waits.
+                if self.sound_held.take().is_some() {
+                    changes.state = true;
+                }
                 // It plays, so a late word of the catalog that it can't was wrong.
                 if let Some(current) = &self.queue.current
                     && self.unavailable.remove(&current.track.identity).is_some()
@@ -2558,6 +2591,7 @@ impl Session {
                 if self.current_is(entry) && self.current_is_apple() =>
             {
                 changes.state |= std::mem::take(&mut self.apple_started);
+                self.sound_held = None;
             }
             PlayerReport::Duration { entry, duration_ms }
                 if self.current_is(entry) && self.current_is_external() =>
@@ -2596,6 +2630,20 @@ impl Session {
                 self.replaying_current = false;
                 self.position_ms = self.clamp_position(position_ms);
                 changes.position = self.seek_preview.is_none();
+                // A SoundCloud song's sound moved (a seek counts too): its clock goes on from here.
+                if self.current_is_soundcloud()
+                    && self.sound_held.is_some_and(|from| position_ms != from)
+                {
+                    self.sound_held = None;
+                    changes.state = true;
+                }
+            }
+            PlayerReport::Held { entry, held }
+                if self.current_is(entry) && self.current_is_apple() =>
+            {
+                let was = self.sound_held.is_some();
+                self.sound_held = held.then_some(self.position_ms);
+                changes.state |= was != held;
             }
             // Only Apple's player pauses by itself. The others answer a Pause, and Play was pressed since.
             PlayerReport::Paused { entry, .. }
@@ -2605,6 +2653,7 @@ impl Session {
                 self.playing = false;
                 self.external_started = false;
                 self.apple_started = false;
+                self.sound_held = None;
                 changes.state = true;
             }
             PlayerReport::Ended { entry } if self.current_is(entry) => self.ended(changes),
@@ -2616,6 +2665,7 @@ impl Session {
         self.playing = false;
         self.external_started = false;
         self.apple_started = false;
+        self.sound_held = None;
         self.seek_preview = None;
         self.awaiting_handoff = false;
         self.replaying_current = false;
@@ -2690,6 +2740,7 @@ impl Session {
                 self.playing = false;
                 self.external_started = false;
                 self.apple_started = false;
+                self.sound_held = None;
             }
             changes.state = true;
         }
@@ -2765,6 +2816,7 @@ impl Session {
     fn ended(&mut self, changes: &mut Changes) {
         self.external_started = false;
         self.apple_started = false;
+        self.sound_held = None;
         self.ended = true;
         self.seek_preview = None;
         if let Some(duration) = self
@@ -2804,6 +2856,7 @@ impl Session {
                 self.playing = false;
                 self.external_started = false;
                 self.apple_started = false;
+                self.sound_held = None;
                 self.seek_preview = None;
                 self.awaiting_handoff = false;
                 self.replaying_current = false;
@@ -2821,6 +2874,7 @@ impl Session {
                     self.playing = false;
                     self.external_started = false;
                     self.apple_started = false;
+                    self.sound_held = None;
                     changes.load();
                     if std::mem::take(&mut self.pending_restart_notice) {
                         changes.say(NoticeKind::PlayerRestarted, None);

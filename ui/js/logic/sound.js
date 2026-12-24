@@ -40,7 +40,8 @@ export const SOUND_NOTES = {
  addon: 'Uses the add-on\'s player.',
  demo: 'Add a music folder to use sound settings.'
 };
-/* Crossfade is about the change between two songs rather than the sound of one, so it says its own reason. */
+/* Crossfade is about the change between two songs rather than the sound of one, so it says its own reason. The host's `fades`
+   opens it: SoundCloud songs blend without a music folder too. */
 export const CROSSFADE_NOTES = {demo: 'Add a music folder to use crossfade.'};
 
 const int = v => Number.isInteger(v) ? v : 0;
@@ -56,7 +57,7 @@ export function cleanSound(p) {
  if (typeof p.available !== 'boolean' || typeof p.eqOn !== 'boolean' || !PRESET_IDS.includes(p.preset) || !NORMALIZATION_IDS.includes(p.normalization) || !st || !custom || !bands) return null;
  // An older host does not send crossfade: its rows stay locked while the equalizer works.
  const fade = typeof p.crossfade === 'boolean' && secs(p.crossfadeSecs) ? {crossfade: p.crossfade, crossfadeSecs: p.crossfadeSecs} : {crossfade: null, crossfadeSecs: null};
- return {available: p.available, lock, eqOn: p.eqOn, preset: p.preset, steps: st, custom, appleEq: APPLE_EQ.includes(p.appleEq) ? p.appleEq : null, normalization: p.normalization, ...fade, bands, loudness: {source: SOURCES.includes(l.source) ? l.source : 'idle', albumFallback: l.albumFallback === true}};
+ return {available: p.available, fades: p.available || p.fades === true, lock, eqOn: p.eqOn, preset: p.preset, steps: st, custom, appleEq: APPLE_EQ.includes(p.appleEq) ? p.appleEq : null, normalization: p.normalization, ...fade, bands, loudness: {source: SOURCES.includes(l.source) ? l.source : 'idle', albumFallback: l.albumFallback === true}};
 }
 
 /* "31", "62", ... "1k", "16k": the band centres as they are printed under the sliders. */

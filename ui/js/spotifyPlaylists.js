@@ -24,7 +24,9 @@ const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'ti
 
 const idle = () => ({state: 'idle', pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, restarted: false});
 /* `quads` holds, by playlist id, the covers of the first songs of a playlist that was opened and has no picture of its own. */
-export const SPP = {key: null, ...idle(), quads: new Map()};
+/* `round` goes up whenever the account or the choice to show the library changes, also back to the same name, so Play on
+   a playlist of the account before adds nothing more (spotifyRun.js). The list starting over after `notFound` keeps it. */
+export const SPP = {key: null, round: 0, ...idle(), quads: new Map()};
 
 /* The add-on that may list the playlists now, or null. */
 export function spotifyPlaylistsAddon() {
@@ -46,6 +48,7 @@ export function syncSpotifyPlaylists() {
  if (key === SPP.key) return;
  clear();
  SPP.key = key;
+ SPP.round++;
  // Pages read for the account before go, and so does a page that was held back while the choice was off.
  dropSpotifyPlaylistPages();
  if (key) more();
@@ -55,6 +58,7 @@ export function resetSpotifyPlaylists() {
  const had = SPP.key !== null;
  clear();
  SPP.key = null;
+ SPP.round++;
  if (had) dropSpotifyPlaylistPages();
  publish();
 }
