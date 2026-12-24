@@ -425,7 +425,9 @@ pub fn song_of(song: &ListenSong) -> Option<Song> {
     let (source, reference) = match &song.identity {
         TrackIdentity::Local(_) => (Source::Pc, None),
         TrackIdentity::Catalog(id) => (Source::Apple, Some(id.as_str().to_owned())),
-        TrackIdentity::LibraryUpload(_) => (Source::Apple, None),
+        // A song uploaded to the listener's own Apple Music library has whatever title Apple shows, which for an
+        // untagged file is its name. It is never sent.
+        TrackIdentity::LibraryUpload(_) => return None,
         TrackIdentity::SoundCloud(link) => (Source::Soundcloud, Some(link.as_str().to_owned())),
         TrackIdentity::Addon(track) if track.source() == "spotify" => (
             Source::Spotify,

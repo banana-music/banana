@@ -33,7 +33,8 @@
         const id = s.identity || {};
         let source = "pc", ref;
         if (id.catalog !== undefined) { source = "apple"; ref = String(id.catalog); }
-        else if (id.libraryUpload !== undefined) source = "apple";
+        // A song uploaded to your own Apple Music library may be titled after its file: it never goes.
+        else if (id.libraryUpload !== undefined) return null;
         else if (id.soundcloud !== undefined || id.soundCloud !== undefined) { source = "soundcloud"; ref = String(id.soundcloud ?? id.soundCloud); }
         else if (id.spotify !== undefined) { source = "spotify"; ref = String(id.spotify).split(":").pop(); }
         else if (id.addon !== undefined) {

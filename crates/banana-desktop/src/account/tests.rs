@@ -178,6 +178,13 @@ fn a_song_from_the_pc_goes_without_any_id_and_services_with_their_public_one() {
         )))
         .is_none()
     );
+    // A song uploaded to the listener's own Apple Music library may carry its file name as its title.
+    assert!(
+        song_of(&listened(TrackIdentity::LibraryUpload(
+            banana_core::ids::LibraryId::new("i.abcDEF123").expect("id")
+        )))
+        .is_none()
+    );
 }
 
 #[test]
@@ -578,4 +585,46 @@ fn each_discarded_key_is_the_one_that_was_sent() {
     );
     let left: Vec<&str> = account.discard.iter().map(|t| t.as_str()).collect();
     assert_eq!(left, ["third"]);
+}
+
+#[test]
+fn account_calls_go_through_the_proxy_they_are_given() {
+    // A stand-in proxy on this PC: it only reads what Banana asks it, and answers nothing.
+    let proxy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let site = Site {
+        base: "https://banana.invalid".to_owned(),
+        local: false,
+    };
+    let caller = std::thread::spawn(move || {
+        let agent = net::agent_with(
+            &site,
+            Duration::from_secs(3),
+            Some(ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).unwrap()),
+        );
+        net::call(
+            &agent,
+            &site,
+            "GET",
+            "/api/v1/device/state",
+            None,
+            Some("key"),
+            None,
+        )
+        .0
+    });
+    let (mut stream, _) = proxy.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut first = [0; 64];
+    let n = std::io::Read::read(&mut stream, &mut first).unwrap();
+    let line = String::from_utf8_lossy(&first[..n]).to_string();
+    assert!(line.starts_with("CONNECT banana.invalid:443"), "{line}");
+    assert!(
+        !line.contains("key"),
+        "the key never goes to the proxy in the clear: {line}"
+    );
+    drop(stream);
+    assert_eq!(caller.join().unwrap(), 0);
 }
