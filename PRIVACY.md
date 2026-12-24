@@ -174,7 +174,13 @@ When the Spotify add-on shows results, Banana itself downloads their pictures fr
 
 Banana can show your Spotify library. This is on when you connect Spotify in a version that has it. If you connected before that, it stays off until you press **Show my Spotify library**. You can turn it off again in the menu on the Spotify row in Settings, under Accounts. Banana remembers the choice as a yes or no in `prefs.json`.
 
-While it is on and the installed add-on supports it, the add-on asks Spotify for your account's liked songs when you open Liked songs. The add-on sends the request with your Spotify sign-in to Spotify's own servers, about 30 songs at a time, and asks for more only when you choose **Show more**. Banana only reads this list. It never likes or changes anything on Spotify. The list stays in memory while Banana runs, is not written to Banana's files or the page's web storage, and is kept apart from likes you make in Banana. It disappears when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the songs' pictures from `i.scdn.co`, as for other results.
+While it is on and the installed add-on supports it, the add-on asks Spotify for these parts of your account's library:
+
+- your liked songs when you open Liked songs, about 30 at a time, and more only when you choose **Show more**
+- the list of your playlists each time the add-on signs in, which is usually every time Banana starts. It covers the ones you made and the ones you follow, private ones too, up to 300, so they can show in the sidebar
+- the songs of a playlist when you open it, 50 at a time, and more only when you choose **Show more songs**
+
+The add-on sends these requests with your Spotify sign-in to Spotify's own servers. Banana only reads these lists. It never likes, follows or changes anything on Spotify. The lists stay in memory while Banana runs, are not written to Banana's files or the page's web storage, and are kept apart from the likes and playlists you make in Banana. They disappear when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the pictures of the songs and playlists from `i.scdn.co`, as for other results.
 
 ### Spotify Soloist
 
@@ -242,7 +248,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 - **Banana:** no Banana account or sign-in exists.
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in. The add-on uses it to read your likes, playlists and followed artists, as described above.
-- **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores, and uses it to read your liked songs if you let Banana show your Spotify library, as described above.
+- **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores, and uses it to read your liked songs and playlists if you let Banana show your Spotify library, as described above.
 - **Spotify Soloist:** only if you set it up, with your own key and a pairing that Soloist keeps on your PC, as described above.
 - **Apple Music:** when the helper is installed and you sign in, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.

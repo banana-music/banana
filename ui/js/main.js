@@ -1,6 +1,8 @@
 import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {unblock} from './dontRecommend.js';
 import {moreSpotifyLikes, retrySpotifyLikes, setSpotifyLibrary} from './spotifyLikes.js';
+import {retrySpotifyPlaylists} from './spotifyPlaylists.js';
+import {isSpotifyId} from './logic/spotify.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {bindSoloistDialogs, soloistAction} from './soloist.js';
@@ -264,6 +266,8 @@ document.addEventListener('click', e => {
   case 'scArtistSongs': if (id && requestProviderArtistTracks('soundcloud', id)) renderView({keepFocus: true}); break;
   case 'scLibMore': if (moreOf(b.dataset.list)) renderView({keepFocus: true}); break;
   case 'scSidebarRetry': retryScPlaylists(); break;
+  case 'spSidebarRetry': retrySpotifyPlaylists(); break;
+  case 'spotifyPlaylistSongs': if (isSpotifyId(id) && requestProviderArtistTracks('spotify', 'spotify:playlist:' + id)) renderView({keepFocus: true}); break;
   case 'scCollectionRetry': if (id) { requestProviderCollection('soundcloud', id, true); if (route.name === 'scCollection') renderView({keepFocus: true}); } break;
   case 'scArtistMore': {
    const ref = scUserLink(id);
