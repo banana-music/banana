@@ -497,7 +497,7 @@ const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web',
 const RISK_FALLBACK = {
  spotify: 'Unofficial. Needs Premium.',
  soundcloud: 'Unofficial. Use at your own risk.',
- get 'last.fm'() { return appleOn() ? 'Scrobbles Apple Music and Spotify songs only.' : 'Scrobbles Spotify songs only.'; }
+ get 'last.fm'() { return `Sends the artist, title, album and length of ${appleOn() ? 'Apple Music and Spotify' : 'Spotify'} songs.`; }
 };
 const ROW_PROBLEM = {
  notPublished: 'Not available yet.',
