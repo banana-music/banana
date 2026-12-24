@@ -143,7 +143,7 @@
 Install it from Settings. It needs Spotify Premium. For some accounts Spotify refuses to play songs through it.
 
 - Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
-- Connect your Spotify Premium account in Settings under Accounts, then choose Spotify under Play songs from.
+- Connect your Spotify Premium account in Settings under Accounts. Spotify's sign-in page opens in your browser. Then choose Spotify under Play songs from.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
 
