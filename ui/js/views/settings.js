@@ -304,7 +304,7 @@ export function sectionHtml(id) {
    sw('openAtStartup', 'Open Banana when Windows starts', ''),
    sw('keepInTray', 'Keep playing in the tray when closed', '')
   ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub when Banana starts; downloads nothing.'),
+   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub about once a day; downloads nothing.'),
    versionRow(),
    H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
    row('legal', 'Terms and privacy', '', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')

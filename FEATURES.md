@@ -180,7 +180,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub once at launch, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.
