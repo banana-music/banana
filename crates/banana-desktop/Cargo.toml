@@ -40,6 +40,8 @@ banana-store.workspace = true
 banana-ipc.workspace = true
 banana-auth.workspace = true
 zeroize.workspace = true
+# Unpacks the Soloist zip the listener downloaded. The release already in the lock file.
+flate2 = "1.1.11"
 # Official add-on releases: the releases already in the lock file.
 sha2.workspace = true
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
