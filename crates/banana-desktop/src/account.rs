@@ -619,7 +619,8 @@ impl Account {
             PageRequest::Sync(on) if self.signed_in() => {
                 self.saved.sync = on;
                 if !on {
-                    // Nothing that waits may go later.
+                    // Plays that wait go: they were heard for a site that may not hear of them now. Like changes made
+                    // before stay and go when Sync is on again; none are made while it is off.
                     self.saved.outbox.clear_plays();
                     self.following = None;
                 }

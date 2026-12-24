@@ -90,6 +90,12 @@ pub enum Done {
 fn agent(site: &Site, longest: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(!site.local)
+        // The proxy set in Windows, like Banana's other requests. A test server on this PC is reached directly.
+        .proxy(if site.local {
+            None
+        } else {
+            banana_api::system_proxy()
+        })
         .tls_config(banana_api::windows_roots())
         .max_redirects(0)
         .http_status_as_error(false)

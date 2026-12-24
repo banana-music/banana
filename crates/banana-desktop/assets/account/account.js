@@ -213,7 +213,7 @@
             s.dataset.acct = "sync";
             rows.push(row("Sync", syncLine(), [s], "sync"));
             if (status.askOld) {
-                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album and length. Plays from before today stay on this PC.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
+                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link. Plays from before today stay on this PC.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
             }
         } else {
             const problem = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." }[status.problem];
