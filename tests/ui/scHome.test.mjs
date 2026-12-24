@@ -6,7 +6,11 @@ import {installEnv} from './env.mjs';
 const env = installEnv();
 const {onBridge} = await import('../../ui/js/host.js');
 const {pickAddonMore, resetAddons} = await import('../../ui/js/addons.js');
-const {SCH} = await import('../../ui/js/views/scHome.js');
+const {SCH, viewScShelf} = await import('../../ui/js/views/scHome.js');
+const {playHomeRow} = await import('../../ui/js/scPlay.js');
+const {cancelRun, resetLink} = await import('../../ui/js/soundcloud.js');
+const {markPlaying} = await import('../../ui/js/player/nowplaying.js');
+const {Lib, S} = await import('../../ui/js/state.js');
 const {homeServiceSections} = await import('../../ui/js/views/homeServices.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {measureCols} = await import('../../ui/js/views/shared.js');
@@ -91,4 +95,74 @@ test('turning it off from the row menu drops the answers at once', async () => {
  settings(false);
  assert.equal(SCH.shelves.size, 0);
  assert.doesNotMatch(section(), /Song 1/);
+});
+
+const linkOf = n => track(n).identity.soundCloud;
+const sentLists = () => env.take().filter(([op]) => /^(startList|extendList|addSoundCloudLink|providerHome|providerLibrary)$/.test(op));
+async function trending(n) {
+ start(true);
+ section();
+ await tick();
+ answer('trending', {tracks: n});
+ section();
+ // The next shelf goes out by itself; it has nothing to do with a click.
+ await tick();
+ env.take();
+ resetLink(); cancelRun();
+}
+
+test('a clicked song plays on through the rest of its row, with nothing more asked of SoundCloud', async () => {
+ await trending([1, 2, 3, 4, 2].map(track));
+ assert.match(section(), new RegExp('data-act="scHomePlay" data-row="trending" data-link="' + linkOf(2) + '"'));
+ playHomeRow('trending', linkOf(2));
+ const [first, earlier, ...more] = sentLists();
+ assert.equal(first[0], 'startList');
+ assert.equal(first[1].source.title, 'Trending');
+ assert.equal(first[1].picked, true);
+ assert.deepEqual(first[1].tracks.map(t => t.identity.soundCloud), [2, 3, 4].map(linkOf), 'the clicked song, then the rest in order, each once');
+ assert.equal(earlier[0], 'extendList');
+ assert.equal(earlier[1].earlier, true, 'the songs before it wait for the second round of Repeat all');
+ assert.deepEqual(earlier[1].tracks.map(t => t.identity.soundCloud), [linkOf(1)]);
+ assert.deepEqual(more, []);
+});
+
+test('with Shuffle on the songs before the clicked one are mixed in, and a row that is gone plays the song alone', async () => {
+ await trending([1, 2, 3].map(track));
+ const was = S.shuffle;
+ S.shuffle = true;
+ try { playHomeRow('trending', linkOf(2)); } finally { S.shuffle = was; }
+ const lists = sentLists();
+ assert.equal(lists.length, 1);
+ assert.deepEqual(lists[0][1].tracks.map(t => t.identity.soundCloud), [2, 3, 1].map(linkOf));
+ globalThis.window.banana.addSoundCloudLink = p => { env.calls.push(['addSoundCloudLink', p]); return 1; };
+ SCH.shelves.clear();
+ playHomeRow('trending', linkOf(2));
+ assert.deepEqual(sentLists(), [['addSoundCloudLink', {permalink: linkOf(2), placement: 'now'}]]);
+ resetLink();
+});
+
+test('See all plays on through its whole list and has no Album column, also when one song has an album', async () => {
+ await trending([track(1), {...track(2), album: 'One Album'}, track(3)]);
+ setRoute({name: 'scShelf', id: 'trending'});
+ const html = viewScShelf('trending');
+ assert.doesNotMatch(html, /Album|findAlbum/);
+ assert.match(html, /class="findRows full noalbum"/);
+ assert.equal([...html.matchAll(/data-act="scHomePlay" data-row="trending"/g)].length, 6, 'the number and the title of each row');
+ assert.doesNotMatch(html, /scBrowsePlay/);
+ playHomeRow('trending', linkOf(1));
+ const lists = sentLists();
+ assert.equal(lists.length, 1);
+ assert.deepEqual(lists[0][1].tracks.map(t => t.identity.soundCloud), [1, 2, 3].map(linkOf));
+});
+
+test('the row of the song that plays is marked on SoundCloud\'s own lists', async () => {
+ await trending([1, 2].map(track));
+ section();
+ const row = n => { const r = {dataset: {song: 'sc.browse.' + linkOf(n)}, on: null, classList: {toggle: (_, on) => { r.on = on; }}}; return r; };
+ const rows = [row(1), row(2)], all = document.querySelectorAll, cur = S.cur;
+ Lib.songs.set('sc.77', {id: 'sc.77', sc: {link: linkOf(2)}});
+ S.cur = {key: 77, song: 'sc.77'};
+ document.querySelectorAll = q => q === '[data-song]' ? rows : [];
+ try { markPlaying(); } finally { document.querySelectorAll = all; S.cur = cur; Lib.songs.delete('sc.77'); }
+ assert.deepEqual(rows.map(r => r.on), [false, true]);
 });

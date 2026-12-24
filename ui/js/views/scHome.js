@@ -191,7 +191,7 @@ function titleOf(key) {
 
 function songCardHtml({s, at}, key) {
  const fk = 'sch:' + key + ':' + esc(s.sc.link);
- return '<div class="card" data-song="' + esc(s.id) + '"><button class="open" data-scart="' + at + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '" data-fk="' + fk + '" aria-label="Play ' + esc(s.title) + '">' + artHtml({cover: fallbackCover(s.title || s.id), art: s.art}) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + overflowBtn(s.title, 'cardmore') + '<span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
+ return '<div class="card" data-song="' + esc(s.id) + '"><button class="open" data-scart="' + at + '" data-act="scHomePlay" data-row="' + key + '" data-link="' + esc(s.sc.link) + '" data-fk="' + fk + '" aria-label="Play ' + esc(s.title) + '">' + artHtml({cover: fallbackCover(s.title || s.id), art: s.art}) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + overflowBtn(s.title, 'cardmore') + '<span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
 }
 function setCardHtml({title, sub, ref, art, id}, key) {
  const open = ' data-act="go" data-route="scCollection" data-id="' + esc(ref) + '"';
@@ -209,7 +209,10 @@ function shelfSection(key, title, cards, see = false) {
  if (cards.length > shelfCols) end += '<span class="shelfnav" role="group" aria-label="Scroll ' + label + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh:sc-' + key + ':p" aria-disabled="true" aria-label="Scroll ' + label + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh:sc-' + key + ':n" aria-label="Scroll ' + label + ' forward">' + icon('right', 2) + '</button></span>';
  return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead"><h3 id="' + id + '">' + label + '</h3>' + (end ? '<span class="shelfend">' + end + '</span>' : '') + '</div><div class="shelf hs" data-cols="' + shelfCols + '" data-sk="sc-' + key + '">' + cards.join('') + '</div></section>';
 }
-const songShelf = key => shelfSection(key, titleOf(key), songsOfShelf(key).slice(0, MAX_SONGS).map(row => songCardHtml(row, key)), true);
+/* What the open page shows of a row: Home its first songs, the page behind See all every one. */
+const shownSongs = key => route.name === 'scShelf' ? songsOfShelf(key) : songsOfShelf(key).slice(0, MAX_SONGS);
+export const homeRow = key => ({title: titleOf(key), tracks: shownSongs(key).map(({s}) => ({identity: s.identity, title: s.title, artist: s.artistName}))});
+const songShelf = key => shelfSection(key, titleOf(key), shownSongs(key).map(row => songCardHtml(row, key)), true);
 
 const setSub = c => String(c.artist || '');
 function ownPlaylistsShelf() {
@@ -266,5 +269,5 @@ export function viewScShelf(key) {
  const rows = songsOfShelf(key);
  const title = titleOf(key) || 'SoundCloud';
  return '<div class="pagehead"><div><h1>' + esc(title) + '</h1></div></div>' +
-  (rows.length ? trackRowsHtml(rows, null) : '<div class="empty"><p role="status">Open Home to load this list again.</p></div>');
+  (rows.length ? trackRowsHtml(rows, null, 1, {homeRow: key}) : '<div class="empty"><p role="status">Open Home to load this list again.</p></div>');
 }

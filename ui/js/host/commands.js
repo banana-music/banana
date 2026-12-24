@@ -250,14 +250,17 @@ export const A = {
   }
  },
  /* The songs of a SoundCloud page, as the add-on listed them: the host has its own copy of each. They start like any other
-    list, the first one playing. Returns the list's number, for the songs of later pages. */
- startTracks(tracks, src, shuffle = false) {
+    list, the first one playing, or the one at `at` when the listener clicked it: then the songs before it wait as in
+    playList. Returns the list's number, for the songs of later pages. */
+ startTracks(tracks, src, shuffle = false, at = null) {
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
   cancelAutoplay();
   cancelQueueJobs();
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
-  return startList(tracks, src);
+  if (at === null) return startList(tracks, src);
+  const before = tracks.slice(0, at), rest = tracks.slice(at);
+  return S.shuffle ? startList(rest.concat(before), src, [], true) : startList(rest, src, before, true);
  },
  // Whether the list that plays, or waits behind the listener's own songs, came from `src`.
  playsFrom(src) { return !!S.source && S.source.id === listSource(src).id; },
