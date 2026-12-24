@@ -8,6 +8,7 @@ import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {onSpotifyPlaylistPage} from './spotifyRun.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
@@ -1324,6 +1325,7 @@ export function onProviderArtistTracks(payload) {
   feed.state = 'ready';
  }
  if (showingFeed(entry.ref)) renderView({keepFocus: true});
+ if (entry.source === 'spotify') onSpotifyPlaylistPage(entry.ref);
  runBus.wake();
 }
 
@@ -1402,7 +1404,8 @@ function feedArt(entry, page, covers) {
  }
  // A Spotify playlist's rows take their song's picture when drawn again, once for the covers that come together.
  if (shown && entry.source === 'spotify' && !feedArtTimer) {
-  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (showingFeed(entry.ref)) renderView({keepFocus: true}); }, 120);
+  // Whichever Spotify playlist is open by then: another one opened meanwhile gets its covers drawn too.
+  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (route.name === 'spotifyPlaylist') renderView({keepFocus: true}); }, 120);
   feedArtTimer.unref?.();
  }
 }

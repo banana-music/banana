@@ -26,6 +26,7 @@ import {onProviderLibrary} from './scLibrary.js';
 import {onScHome, scHomeMoved, scHomeSettingChanged} from './views/scHome.js';
 import {onSpotifyLikes, spotifyLibrarySettingChanged} from './spotifyLikes.js';
 import {onSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {onSpotifyLikesPage} from './spotifyRun.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
@@ -244,7 +245,10 @@ export function onBridge(m) {
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
    case 'providerRelated': onProviderRelated(m.payload); break;
-   case 'providerLibrary': if (!onSpotifyLikes(m.payload) && !onSpotifyPlaylists(m.payload)) { onProviderLibrary(m.payload); scHomeMoved(); } break;
+   case 'providerLibrary':
+    if (onSpotifyLikes(m.payload)) onSpotifyLikesPage();
+    else if (!onSpotifyPlaylists(m.payload)) { onProviderLibrary(m.payload); scHomeMoved(); }
+    break;
    case 'providerHome': onScHome(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',

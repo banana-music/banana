@@ -18,7 +18,8 @@ const TIMEOUT_MS = 17000;
 const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'timedOut', 'off']);
 
 const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, restarted: false});
-export const SPL = {key: null, ...idle()};
+// `round` counts the times the list started again from the top, so Play all on an earlier round adds nothing (spotifyRun.js).
+export const SPL = {key: null, round: 0, ...idle()};
 
 /* The running Spotify add-on that could list the signed-in account's library, whether or not the listener lets it. */
 export function spotifyLibraryAddon() {
@@ -36,7 +37,7 @@ export const spotifyLikesOn = () => !!spotifyLikesAddon();
 function clear() {
  if (SPL.busy) clearTimeout(SPL.busy.timer);
  if (SPL.artTimer) clearTimeout(SPL.artTimer);
- Object.assign(SPL, idle());
+ Object.assign(SPL, idle(), {round: SPL.round + 1});
 }
 /* After every `addons` message: another account, or none, starts the list again. */
 export function syncSpotifyLikes() {

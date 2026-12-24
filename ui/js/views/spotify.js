@@ -5,6 +5,7 @@ import {cleanCredits, isSpotifyId, spotifyId, spotifyRef} from '../logic/spotify
 import {fmtTotal, longDate, plural} from '../logic/util.js';
 import {spotifyLibraryAsk} from '../spotifyLikes.js';
 import {noteSpotifyPlaylistCovers, spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
+import {MAX_RUN_SONGS} from '../spotifyRun.js';
 import {Lib, songFromMeta, totalMs} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
@@ -259,6 +260,8 @@ export function viewSpotifyPlaylist(id) {
  const partial = total > ids.length;
  const foot = paged && ids.length ? playlistFoot(feed, id, ids.length, total) : partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + total + ' songs.</p>' : '';
  const length = ids.length && !partial ? '<div class="albfoot">' + esc(fmtTotal(totalMs(ids))) + '</div>' : '';
+ // Play and Shuffle bring in the rest of the playlist (spotifyRun.js), up to a limit.
+ const capped = paged && total > MAX_RUN_SONGS ? '<p class="scmsg">Play and Shuffle use the first ' + MAX_RUN_SONGS.toLocaleString('en-US') + ' songs.</p>' : '';
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel('playlist')) + '</div><h1>' + esc(title) + '</h1>' + byline +
-  '<div class="chips">' + chips + '</div><div class="colacts">' + play + '</div></div></div>' + table + foot + length;
+  '<div class="chips">' + chips + '</div><div class="colacts">' + play + '</div></div></div>' + table + foot + capped + length;
 }
