@@ -69,12 +69,13 @@ export function registerBrowseTrack(track, art, date) {
    `owner` is the artist whose page this is: a release lists every song's uploader (releases mix uploaders), while an artist's
    own list names one only when it is someone else. The Album column shows only when some song has an album, which a
    SoundCloud track seldom has. Without one, that column holds the day of each song when some song has a day.
+   `page` is the page the list belongs to, as [kind, id]: a click plays on through its list (see scPlay.js).
    `first` is the number of the first row. `homeRow` names the Home row a list belongs to: a click plays on through it, and there
    is no third column, because the few songs with an album would leave it nearly empty. */
-export function trackRowsHtml(rows, owner, first = 1, {hearts = true, homeRow = ''} = {}) {
+export function trackRowsHtml(rows, owner, first = 1, {hearts = true, homeRow = '', page = ['', '']} = {}) {
  if (!rows.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
  const album = rows.some(({s}) => s.albumName), column = homeRow ? '' : album ? 'Album' : dateHeading(rows.map(({s}) => s.date));
- const play = homeRow ? 'data-act="scHomePlay" data-row="' + esc(homeRow) + '"' : 'data-act="scBrowsePlay"';
+ const play = homeRow ? 'data-act="scHomePlay" data-row="' + esc(homeRow) + '"' : 'data-act="scBrowsePlay" data-kind="' + page[0] + '" data-id="' + esc(page[1]) + '"';
  const head = '<div class="findRow findHead"><span>#</span><span>Title</span>' + (column ? '<span class="findAlbum">' + column + '</span>' : '') + '<span>Time</span></div>';
  const body = rows.map(({s, at}, i) => {
   const playing = S.cur && S.cur.song === s.id;
@@ -198,6 +199,6 @@ export function viewScCollection(rawRef) {
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  (!rows.length && col.trackCount === 0 ? noSongsHtml(col.kind) : songListHtml(key, col.title, rows, null, {counted: totalCount > 0})) + shown +
+  (!rows.length && col.trackCount === 0 ? noSongsHtml(col.kind) : songListHtml(key, col.title, rows, null, {counted: totalCount > 0, page: ['collection', ref]})) + shown +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }

@@ -116,6 +116,9 @@ pub enum SoundLock {
 pub struct SoundSnapshot {
     /// True when Banana's own engine plays the audio. In the demo nothing is played.
     pub available: bool,
+    /// True when songs can fade into each other, so crossfade can be chosen. SoundCloud's own player does that without
+    /// Banana's engine.
+    pub fades: bool,
     /// Set while a streaming source is playing, because its audio does not pass through Banana.
     pub lock: Option<SoundLock>,
     pub eq_on: bool,
