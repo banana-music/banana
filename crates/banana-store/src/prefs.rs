@@ -118,6 +118,15 @@ impl Default for Preferences {
 const MAX_PLAYLIST_GENRES: usize = 512;
 
 impl Preferences {
+    /// The settings that replace a file which is there but cannot be used: the defaults, with online lyrics off. A
+    /// listener who turned the lookups off must not have them back without a word.
+    pub fn reset() -> Self {
+        Self {
+            online_lyrics: false,
+            ..Self::default()
+        }
+    }
+
     pub fn playlist_genre(&self, key: &str) -> Option<&str> {
         self.playlist_genres
             .iter()
@@ -210,29 +219,37 @@ pub enum PrefsWarning {
 }
 
 /// Unknown fields are ignored on load and dropped on save. Oversize or invalid
-/// files load defaults and return the warning. Values are clamped.
+/// files load [`Preferences::reset`] and return the warning. Values are clamped.
 pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
     let defaults = Preferences::default();
+    // The update check asks GitHub, so a file that still says it is off keeps it off.
+    let reset = |bytes: &[u8]| {
+        let mut prefs = Preferences::reset();
+        if let Ok(saved) = serde_json::from_slice::<serde_json::Value>(bytes) {
+            prefs.auto_update = saved["autoUpdate"] != false;
+        }
+        (prefs, Some(PrefsWarning::ResetToDefaults))
+    };
     match b.read() {
         Ok(None) => (defaults, None),
         Ok(Some(bytes)) => {
             if bytes.len() > MAX_PREFS_BYTES {
-                return (defaults, Some(PrefsWarning::ResetToDefaults));
+                return reset(&[]);
             }
             match serde_json::from_slice::<Preferences>(&bytes) {
                 Ok(mut prefs) => {
                     if prefs.schema != defaults.schema {
-                        return (defaults, Some(PrefsWarning::ResetToDefaults));
+                        return reset(&bytes);
                     }
                     prefs.volume = prefs.volume.min(100);
                     prefs.sound = prefs.sound.sanitized();
                     prefs.normalize_playlist_genres();
                     (prefs, None)
                 }
-                Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),
+                Err(_) => reset(&bytes),
             }
         }
-        Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),
+        Err(_) => reset(&[]),
     }
 }
 
