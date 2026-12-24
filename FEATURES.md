@@ -140,7 +140,7 @@
 ## Spotify
 
 ### Unofficial Spotify add-on
-Banana can't install this add-on because it has no published release. If you already have a copy, you need Spotify Premium.
+Install it from Settings. It needs Spotify Premium. For some accounts Spotify refuses to play songs through it.
 
 - Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts, then choose Spotify under Play songs from.
