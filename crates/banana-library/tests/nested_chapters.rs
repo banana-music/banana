@@ -230,6 +230,19 @@ fn ape_items_past_the_limit_are_ignored() {
 }
 
 #[test]
+fn a_wav_info_list_keeps_its_first_2000_items() {
+    let scratch = Scratch::new("info-items");
+    let path = scratch.0.join("music/one.wav");
+    chapters::write_wav_with(&tones(), &path, &chapters::too_many_info_items());
+    let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+    let file = WavFile::read_from(&mut fs::File::open(&path).unwrap(), options).unwrap();
+    let info = file.riff_info().unwrap();
+    assert_eq!(info.get("ISBJ"), Some("Good subject"));
+    assert_eq!(info.get("ISRC"), None);
+    assert_eq!(info.into_iter().count(), 2_000);
+}
+
+#[test]
 fn frames_past_the_limit_are_ignored() {
     let (title, artist) = listed("frames", &chapters::too_many_frames(1)[0]);
     assert_eq!(title, "Good title");

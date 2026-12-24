@@ -8,9 +8,9 @@ use banana_core::{
     soundcloud::Permalink,
 };
 use banana_host::{
-    AppleEvent, AppleRequest, FADE_STEP_MS, HostMode, LinkRequest, ListRequest, Listed, Listing,
-    ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, StartupRegistration, UpdateOutcome,
-    resolve_link, resolve_playlist,
+    AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, LinkRequest, ListRequest, Listed,
+    Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, StartupRegistration,
+    UpdateOutcome, resolve_link, resolve_playlist,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, SoloistOp, SoloistPage, TrayActionWire,
@@ -31,6 +31,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+use crate::addons::{CHECK_EVERY, CHECK_SPREAD, RETRY_AFTER, RETRY_SPREAD};
 use crate::{
     addons::{AddonEvent, Addons, EventSink, SignInWindowCommand, install::Releases},
     art::{ArtKind, MemoryArt},
@@ -46,7 +47,8 @@ use crate::{
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
     soloist::SpotifyRoute,
-    update_check,
+    theme_gallery::{self, Gallery},
+    update_check::{self, spread_out},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -175,8 +177,26 @@ impl std::fmt::Debug for UpdateChecker {
     }
 }
 
+/// Where the theme gallery's list comes from, and the way back into the core thread. Only the shell makes one, and
+/// only while the gallery is switched on.
+pub struct GallerySource {
+    releases: Arc<dyn Releases>,
+    back: mpsc::Sender<CoreMsg>,
+}
+
+impl std::fmt::Debug for GallerySource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GallerySource")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub enum CoreMsg {
+    ThemeGallery(GallerySource),
+    /// From the thread that downloaded the gallery's list.
+    ThemeList(theme_gallery::Fetched),
     Updates(UpdateChecker),
     /// From the thread that asked about the newest release.
     UpdateChecked(UpdateOutcome),
@@ -217,6 +237,8 @@ pub enum CoreMsg {
     RootAdded(String),
     /// The picked folder was not added, and why.
     RootRefused(crate::roots::RootError),
+    /// The settings file could not be used at this start. Sent once the page has loaded, and told to it at once.
+    SettingsReset,
     /// A folder request from the page (see [`library_host::take_requests`]).
     Library(LibraryRequest),
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
@@ -442,6 +464,14 @@ impl CoreHandle {
         self.tx
             .send(msg)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+
+    /// Turns the theme gallery on, with where its list comes from. Nothing is asked for until the page does.
+    pub fn enable_theme_gallery(&self, releases: Arc<dyn Releases>) -> io::Result<()> {
+        self.send(CoreMsg::ThemeGallery(GallerySource {
+            releases,
+            back: self.tx.clone(),
+        }))
     }
 
     /// Lets the core ask about newer releases: once while the switch is on, and when the listener asks.
@@ -1072,6 +1102,47 @@ fn on_scan_event(
 }
 
 /// Runs the page's folder requests that the router queued.
+/// Does what the page asked of the theme gallery and returns what the page should hear.
+fn gallery_ask(
+    gallery: &mut Gallery,
+    source: &GallerySource,
+    ask: GalleryAsk,
+    data_dir: &std::path::Path,
+) -> Vec<Outbound> {
+    let (id, done) = match ask {
+        GalleryAsk::Open => {
+            if gallery.open() {
+                let (releases, back) = (Arc::clone(&source.releases), source.back.clone());
+                let started = thread::Builder::new()
+                    .name("banana-theme-gallery".into())
+                    .spawn(move || {
+                        let _ = back.send(CoreMsg::ThemeList(theme_gallery::fetch(&*releases)));
+                    });
+                if started.is_err() {
+                    gallery.fetched(Err(banana_ipc::GalleryStatus::Failed));
+                }
+            }
+            return vec![Outbound::ThemeGallery(gallery.list(None))];
+        }
+        GalleryAsk::Install(id) => {
+            let done = gallery.install(&id);
+            (id, done)
+        }
+        GalleryAsk::Remove(id) => {
+            let done = gallery.remove(&id);
+            (id, done)
+        }
+    };
+    // The picker first, so the theme is there when the gallery says it is installed.
+    vec![
+        Outbound::Themes(crate::themes::read(data_dir)),
+        Outbound::ThemeGallery(gallery.list(Some(banana_ipc::GalleryAnswer {
+            id,
+            problem: done.err(),
+        }))),
+    ]
+}
+
 fn apply_queued_requests(
     router: &mut Router,
     library: &mut Option<LibraryRuntime>,
@@ -1219,6 +1290,9 @@ fn run(
     let mut fade_step: Option<Instant> = None;
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
     let mut updates: Option<UpdateChecker> = None;
+    let mut gallery: Option<(Gallery, GallerySource)> = None;
+    // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
+    let mut next_app_check: Option<Instant> = None;
     let mut saving = None;
 
     loop {
@@ -1266,11 +1340,24 @@ fn run(
                 if !apply_queued_requests(&mut router, &mut library, &mut gate, &mut sink) {
                     break;
                 }
-                if router.take_themes_request()
-                    && let Some(dir) = &data_dir
-                    && !deliver(&mut sink, vec![Outbound::Themes(crate::themes::read(dir))])
-                {
-                    break;
+                let themes_asked = router.take_themes_request();
+                if let Some(dir) = &data_dir {
+                    let mut out = Vec::new();
+                    if themes_asked {
+                        out.push(Outbound::Themes(crate::themes::read(dir)));
+                        // A folder changed by hand also changes what the gallery says about it.
+                        if let Some((gallery, _)) = gallery.as_ref().filter(|(g, _)| g.opened()) {
+                            out.push(Outbound::ThemeGallery(gallery.list(None)));
+                        }
+                    }
+                    for ask in router.take_gallery_asks() {
+                        if let Some((gallery, source)) = gallery.as_mut() {
+                            out.extend(gallery_ask(gallery, source, ask, dir));
+                        }
+                    }
+                    if !deliver(&mut sink, out) {
+                        break;
+                    }
                 }
                 if router.quit_requested() {
                     let _ = flush_prefs(
@@ -1368,6 +1455,11 @@ fn run(
                 }
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
+            Ok(CoreMsg::SettingsReset) => {
+                if !deliver(&mut sink, vec![Outbound::SettingsReset]) {
+                    break;
+                }
+            }
             Ok(CoreMsg::Listener(data)) => listener = Some(data),
             Ok(CoreMsg::RootRefused(error)) => {
                 let message = Outbound::FolderRefused {
@@ -1408,6 +1500,7 @@ fn run(
             }
             Ok(CoreMsg::Addons(mut supervisor)) => {
                 router.enable_addons();
+                supervisor.allow_auto_checks(router.preferences().auto_update);
                 let messages = supervisor.start(Instant::now());
                 spotify_route = supervisor.take_spotify_route();
                 addons = Some(supervisor);
@@ -1527,6 +1620,17 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::ThemeGallery(source)) => {
+                gallery = data_dir.as_deref().map(|dir| (Gallery::new(dir), source));
+            }
+            Ok(CoreMsg::ThemeList(result)) => {
+                if let Some((gallery, _)) = gallery.as_mut() {
+                    gallery.fetched(result);
+                    if !deliver(&mut sink, vec![Outbound::ThemeGallery(gallery.list(None))]) {
+                        break;
+                    }
+                }
+            }
             Ok(CoreMsg::Updates(checker)) => {
                 router.enable_update_check();
                 updates = Some(checker);
@@ -1539,6 +1643,10 @@ fn run(
                 }
             }
             Ok(CoreMsg::UpdateChecked(outcome)) => {
+                if outcome == UpdateOutcome::Failed {
+                    let retry = Instant::now() + spread_out(RETRY_AFTER, RETRY_SPREAD);
+                    next_app_check = next_app_check.map(|next| next.min(retry));
+                }
                 if !deliver(&mut sink, router.finish_update_check(outcome)) {
                     break;
                 }
@@ -1554,6 +1662,10 @@ fn run(
             }
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Before anything below asks the add-ons to do something: the switch counts at once.
+        if let Some(supervisor) = addons.as_mut() {
+            supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
         let now = Instant::now();
@@ -1834,6 +1946,10 @@ fn run(
                     }
                 }
             }
+        }
+        if updates.is_some() && next_app_check.is_none_or(|at| now >= at) {
+            router.queue_quiet_update_check();
+            next_app_check = Some(now + spread_out(CHECK_EVERY, CHECK_SPREAD));
         }
         // Asked on a thread of its own, so a slow answer holds nothing up.
         if let Some(checker) = &updates
