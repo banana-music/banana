@@ -1,10 +1,11 @@
+import {madeUpId} from '../logic/listenerData.js';
 import {shuffleArr} from '../logic/util.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {toast} from '../ui/toast.js';
 import {S, position, save, song, songPlays, store} from '../state.js';
 
-// Silent playback for the browser preview. Live snapshots also use played() to record local history.
+// Silent playback for the browser preview. Live snapshots also use played() to record history.
 export const Sim = {
  hist: [], list: [], key: 0,
  entry(id) { return {key: ++this.key, song: id}; },
@@ -56,11 +57,17 @@ export const Sim = {
  sync() { S.canNext = S.up.length > 0 || (S.repeat === 'all' && this.list.length > 0); S.hasHistory = this.hist.length > 0; persistResume(); onPlayerChange(); }
 };
 export function persistResume() { if (!store.settings.resume || !S.cur) return; store.resume = {song: S.cur.song, posMs: Math.round(position()), up: S.up.slice(0, 100).map(e => e.song)}; save(); }
+/* Recently played keeps local songs and, for this run only, songs an add-on plays (Spotify). An add-on song's id is made up
+   for the run (state.js), so the saved list never holds one. Ids that are saved and ids for this run each keep their own
+   RECENT_MAX, so a long Spotify session does not push local songs out of the saved list. A SoundCloud or Apple Music item
+   lives only in its queue and is not added. */
+export const RECENT_MAX = 50;
 export function played(id) {
- // A SoundCloud, Apple Music or add-on item lives only in this queue: it is not added to recents or play counts.
  const s = song(id); if (!s || s.sc || s.apple) return;
+ const kept = {saved: 0, run: 0};
+ store.recent = [id].concat(store.recent.filter(x => x !== id)).filter(x => ++kept[madeUpId(x) ? 'run' : 'saved'] <= RECENT_MAX);
+ // Play counts stay with local songs: nothing of an add-on song is saved.
  if (s.identity?.addon) return;
- store.recent = [id].concat(store.recent.filter(x => x !== id)).slice(0, 50);
  if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
  store.songPlays[id] = songPlays(id) + 1;
  save();
