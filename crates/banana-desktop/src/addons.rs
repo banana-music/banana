@@ -2156,9 +2156,9 @@ impl Addons {
             self.install_problems.remove(id);
             self.check_problems.remove(id);
             self.updates.remove(id);
-            // The release record goes with the folder, so a copy put there later starts with no claim to be official.
-            let forgot = self.enabled.forget_verified(id);
-            if self.enabled.turn_off(id) || forgot {
+            // The release record goes with the folder, in `refresh`, so a copy put there later starts with no claim to be
+            // official. A folder that cannot be moved keeps it, and stays the add-on Banana installed.
+            if self.enabled.turn_off(id) {
                 out.extend(self.save());
             }
             self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
