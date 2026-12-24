@@ -77,7 +77,7 @@
 .findMatch{margin-top:4px;color:var(--faint);font-size:12px;font-weight:600}
 .findMatch.own{color:var(--accent-text)}
 @media(prefers-reduced-motion:no-preference){
- .app:has(.find):not(.no-np) .np{animation:findPanel .22s cubic-bezier(.2,.8,.2,1)}
+ .app:has(.find):not(.no-np):not(.np-moving) .np{animation:findPanel .22s cubic-bezier(.2,.8,.2,1)}
  @keyframes findPanel{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
 }
 .findPlay{position:absolute;right:12px;top:calc(100cqw - 58px);width:46px;height:46px;border-radius:50%;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;opacity:0;transform:translateY(6px);transition:opacity .15s,transform .15s}
