@@ -320,7 +320,7 @@ export function onProviderRelated(p) {
 function mixFailureMessage(code) {
  if (code === 'appleBusy') return 'Apple Music is busy. Try again in a moment.';
  if (code === 'notFound') return 'Apple Music has no top songs for this artist.';
- if (code === 'notListed') return 'This artist link is out of date. Search for one of their songs again.';
+ if (code === 'notListed') return 'Banana can’t start this mix right now. Search for the artist by name, then try again.';
  if (code === 'empty') return 'No songs were found for this mix.';
  if (code === 'timeout') return 'Apple Music didn\'t answer. Try again in a moment.';
  return 'Apple Music isn\'t available right now.';

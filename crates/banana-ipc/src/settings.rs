@@ -33,6 +33,8 @@ pub enum SettingKey {
     OnlineLyrics,
     /// Ask GitHub at launch whether a newer Banana is released.
     AutoUpdate,
+    /// Show the Spotify account's library. Requests for it are held back while this is off.
+    SpotifyLibrary,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -155,6 +157,8 @@ pub struct SettingsSnapshot {
     pub online_lyrics: bool,
     /// Ask GitHub at launch whether a newer Banana is released. False, and listed in `locked`, where the host cannot ask.
     pub auto_update: bool,
+    /// Whether the page may ask for the Spotify account's library.
+    pub spotify_library: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

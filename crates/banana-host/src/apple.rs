@@ -30,7 +30,7 @@ use banana_ipc::{
     MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider,
     ResourceRef,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 
 mod account;
@@ -47,9 +47,10 @@ pub const APPLE_ALLOWLIST_CAP: usize = 6_144;
 /// How many of the latest searches may still receive covers. The page keeps the same number of searches.
 pub const SEARCH_ART_QUERIES: usize = 8;
 
-/// Apple artists the router remembers from search, lookup and artist page answers. The page may open only these. The oldest
-/// are forgotten first.
-pub const APPLE_ARTIST_CAP: usize = 512;
+/// Apple artists the router remembers from search, lookup, browse and artist page answers. The page may open only these. The
+/// one seen or opened longest ago is forgotten first. A song can credit six artists, so the cap is above the number of tracks
+/// remembered (`APPLE_ALLOWLIST_CAP`); an entry is a short id, under 1 MB in all.
+pub const APPLE_ARTIST_CAP: usize = 8_192;
 
 /// Artist requests that may wait for an answer at once. The oldest is forgotten first, and its answer is then dropped.
 pub const APPLE_ARTIST_REQUESTS: usize = 16;
@@ -409,9 +410,10 @@ pub(super) struct Apple {
     /// The latest searches and the catalog ids of their results, oldest search first. A cover is accepted only for a search
     /// and a track in here.
     pub(super) search_art: VecDeque<(u32, HashSet<String>)>,
-    /// The artists the page may open, and the order to forget them in.
-    artists: HashSet<CatalogId>,
-    artist_order: VecDeque<CatalogId>,
+    /// The artists the page may open, each with the turn it was last seen or opened, and those turns oldest first.
+    artists: HashMap<CatalogId, u64>,
+    artist_order: BTreeMap<u64, CatalogId>,
+    artist_turn: u64,
     /// The address of a picture of each song's first artist (see `Router::artist_picture`).
     pub(super) artist_pictures: HashMap<CatalogId, String>,
     pub(super) song_albums: HashMap<CatalogId, ResourceRef>,

@@ -58,6 +58,10 @@ pub struct Preferences {
     pub online_lyrics: bool,
     /// Ask GitHub at launch whether a newer Banana is released. On until the user turns it off.
     pub auto_update: bool,
+    /// Whether Banana may show the Spotify account's library (liked songs). Yes or no only. Off in files written before it
+    /// existed, so nobody connected before sees it without pressing Show my Spotify library. Connect turns it on, Disconnect
+    /// off.
+    pub spotify_library: bool,
     /// The newest version whose notice the user put away.
     #[serde(
         deserialize_with = "or_default",
@@ -102,6 +106,7 @@ impl Default for Preferences {
             discord_card: DiscordCard::default(),
             online_lyrics: true,
             auto_update: true,
+            spotify_library: false,
             dismissed_update: None,
             playlist_genres: Vec::new(),
             apple_sign_out_owed: false,

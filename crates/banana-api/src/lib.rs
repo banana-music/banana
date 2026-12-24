@@ -36,7 +36,7 @@ mod tests;
 pub use editorial::editorial_to_plain;
 pub use loader::{LibraryLoader, LoaderAction, LoaderState};
 pub use mock::MockAppleCatalog;
-pub use proxy::system_proxy;
+pub use proxy::{AddonProxy, addon_proxy, system_proxy};
 pub use storefront::{StorefrontChange, StorefrontTracker};
 
 /// The TLS settings of every download Banana makes itself. It trusts what Windows trusts, as the browser does: a virus

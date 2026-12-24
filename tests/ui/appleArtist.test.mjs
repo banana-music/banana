@@ -237,7 +237,7 @@ test('opening an Apple artist asks the host once and shows Loading until the pag
   const { request, sent } = open('5765');
   assert.deepEqual(sent, [['appleArtist', { artist: '5765' }]]);
   assert.deepEqual(router.route, { name: 'appleArtist', id: '5765' });
-  assert.match(view(), /<h1>Artist<\/h1>/);
+  assert.match(view(), /<h1>Loathe<\/h1>/);
   assert.match(view(), /Loading from Apple Music/);
   assert.equal(artistData.appleArtistOf('5765').state, 'loading');
   assert.equal(artistData.AA.pending.get(request).key, '5765');
@@ -471,7 +471,7 @@ test('a failed page says why in calm words and Try again asks once more, except 
   withTimers(() => failed(request, 'appleBusy'));
   assert.match(view(), /Apple Music is busy\. Try again in a moment\./);
   assert.match(view(), /data-act="appleArtistRetry" data-id="5765"/);
-  assert.match(view(), /<h1>Artist<\/h1>/);
+  assert.match(view(), /<h1>The Band<\/h1>/);
   env.take();
   again();
   assert.deepEqual(env.take(), [['appleArtist', { artist: '5765' }]]);
@@ -563,7 +563,7 @@ test('a page for another artist than the route\'s never renders under it, and ne
   assert.equal(artistData.appleArtistOf('5765').state, 'failed');
   assert.equal(artistData.appleArtistOf('5765').name, '', 'nothing of it was kept');
   assert.equal(songOf('m1'), undefined, 'its songs were not taken in either');
-  assert.match(view(), /<h1>Artist<\/h1>/);
+  assert.match(view(), /<h1>The Band<\/h1>/);
   assert.match(view(), /data-act="appleArtistRetry"/);
   assert.equal(artistData.AA.pending.size, 0);
   // A good page after Try again works, and the artist's picture must name that artist.
@@ -590,16 +590,20 @@ test('an artist the host no longer holds ends at once with a clear state, drops 
   withTimers(t => { failed(request, 'notListed'); assert.ok(!t.some(([, ms]) => ms >= artistData.ARTIST_TIMEOUT_MS)); });
   assert.equal(artistData.AA.pending.size, 0, 'no request is left waiting for the timeout');
   assert.equal(artistData.appleArtistOf('4242').state, 'failed');
-  assert.match(view(), /This artist link is out of date/);
-  assert.match(view(), /<h1>Artist<\/h1>/);
+  assert.match(view(), /Banana can’t open this artist page right now/);
+  assert.match(view(), /data-act="findArtist" data-id="The Band">Search for The Band</);
+  assert.doesNotMatch(view(), /one of their songs/);
+  assert.match(view(), /<h1>The Band<\/h1>/);
   assert.doesNotMatch(view(), /appleArtistRetry/, 'Try again would send the same refused request');
   assert.equal(firstArtist('n1'), undefined, 'the stale link is gone');
   assert.equal(firstArtist('n2'), '4343', 'other links stay');
   assert.doesNotMatch(artistLinkHtml(songOf('n1')), /appleArtist/);
-  // Going to the page again by navigating does not send the refused request again.
+  // Going to the page again by navigating asks again: the host may hold the artist by now, and it asks Apple nothing if not.
   env.take();
   withTimers(() => { setRoute({ name: 'home' }); go({ name: 'appleArtist', id: '4242' }); });
-  assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), []);
+  assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), [['appleArtist', { artist: '4242' }]]);
+  withTimers(() => failed(nextArtist, 'notListed'));
+  assert.match(view(), /<h1>The Band<\/h1>/, 'the name stays after the credits are gone');
   // A search that names the artist again lets it be asked for again, and the open page starts over.
   apple.appleSearch('stale link');
   results(nextQuery, [track('n1', 'Stale song')]);

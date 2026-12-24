@@ -76,7 +76,7 @@ impl Router {
             Inbound::AppleArtist { artist } => {
                 // Only an artist this router handed to the page: the same rule as for a catalog track. One it no longer holds
                 // (forgotten after the cap) ends the request with its own code, so the page can say so at once.
-                if !self.apple.artists.contains(artist) {
+                if !self.apple.artists.contains_key(artist) {
                     return Some(vec![Outbound::AppleArtistFailed {
                         request: id,
                         code: AppleArtistFailure::NotListed,
@@ -88,6 +88,7 @@ impl Router {
                         code: AppleArtistFailure::AppleUnavailable,
                     }]);
                 }
+                self.allow_apple_artist(artist.clone());
                 self.apple.artist_requests.push_back((id, artist.clone()));
                 while self.apple.artist_requests.len() > APPLE_ARTIST_REQUESTS {
                     self.apple.artist_requests.pop_front();
@@ -100,9 +101,10 @@ impl Router {
             }
             Inbound::AppleArtistPlay { artist } => {
                 self.cancel_artist_play();
-                if self.apple.artists.contains(artist)
+                if self.apple.artists.contains_key(artist)
                     && matches!(self.apple.state, Some((AppleState::Connected, _)))
                 {
+                    self.allow_apple_artist(artist.clone());
                     self.apple.artist_play = Some(id);
                     self.apple.requests.push(AppleRequest::ArtistPlay {
                         request: id,
@@ -124,7 +126,7 @@ impl Router {
             } => {
                 let connected = matches!(self.apple.state, Some((AppleState::Connected, _)));
                 match artist {
-                    Some(artist) if connected && self.apple.artists.contains(artist) => {
+                    Some(artist) if connected && self.apple.artists.contains_key(artist) => {
                         self.apple.artist_motion = Some(id);
                         self.apple.requests.push(AppleRequest::ArtistMotion {
                             request: id,
@@ -152,7 +154,7 @@ impl Router {
             }
             Inbound::AppleMix { seed, artist } => {
                 // Seed song and credited artist must both be ids the host already gave the page.
-                if !self.apple.artists.contains(artist)
+                if !self.apple.artists.contains_key(artist)
                     || !self
                         .apple
                         .allowed
@@ -225,7 +227,7 @@ impl Router {
                         AppleLibraryWrite::FavoriteArtist { artist }
                         | AppleLibraryWrite::UnfavoriteArtist { artist }
                             if !CatalogId::new(artist.as_str())
-                                .is_ok_and(|id| self.apple.artists.contains(&id)) =>
+                                .is_ok_and(|id| self.apple.artists.contains_key(&id)) =>
                         {
                             Some(AppleFavoriteResult::NotListed)
                         }
