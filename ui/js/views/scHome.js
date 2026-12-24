@@ -103,7 +103,8 @@ function pump() {
    if (!ref) continue;
    const entry = providerArtistState('soundcloud', ref);
    if (entry?.state === 'loading') return false;
-   if (!entry) { requestProviderArtist('soundcloud', ref); return true; }
+   // An add-on that lists no artist pages is asked for none.
+   if (!entry) { if (!requestProviderArtist('soundcloud', ref)) continue; return true; }
   } else if (!shelf(step)) {
    // An account shelf that found nobody signed in means the other account shelves would find the same.
    if (ACCOUNT_SHELVES.includes(step) && ACCOUNT_SHELVES.some(n => shelf(n)?.problem === 'signedOut')) continue;
@@ -162,6 +163,12 @@ export function scHomeMoved() {
 
 export function retryScHome() {
  for (const [name, entry] of SCH.shelves) if (entry.state === 'failed') SCH.shelves.delete(name);
+ // A list of the account that failed is read again too; what it already holds stays.
+ for (const name of ['likes', 'following']) {
+  const list = scList(name);
+  if (list.state !== 'failed') continue;
+  if (list.pages.length) list.state = 'ready'; else SCL.lists.delete(name);
+ }
  SCH.stopped = false;
  redraw();
 }
@@ -257,9 +264,10 @@ export function scHomeDraw() {
   ownPlaylistsShelf() + followingShelf() + songShelf('trending') + pickShelves() + (SCL.key ? '' : songShelf('more'));
  pumpSoon();
  const waiting = !!SCH.busy || (!SCH.stopped && !SCH.shelves.size);
- if (body) return {body, busy: waiting};
+ const again = text => serviceLineHtml(text, 'scHomeRetry', 'Try again', 'sch:retry');
+ if (body) return {body: body + (SCH.stopped ? again('Could not load the rest of SoundCloud.') : ''), busy: waiting};
  if (waiting) return {body: loading, busy: true};
- return [...SCH.shelves.values()].some(e => e.state === 'failed') ? {body: serviceLineHtml('Could not load SoundCloud.', 'scHomeRetry', 'Try again', 'sch:retry')} : null;
+ return [...SCH.shelves.values()].some(e => e.state === 'failed') ? {body: again('Could not load SoundCloud.')} : null;
 }
 addHomeService('soundcloud', scHomeDraw);
 

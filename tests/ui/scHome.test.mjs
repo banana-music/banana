@@ -6,12 +6,12 @@ import {installEnv} from './env.mjs';
 const env = installEnv();
 const {onBridge} = await import('../../ui/js/host.js');
 const {pickAddonMore, resetAddons} = await import('../../ui/js/addons.js');
-const {SCH, viewScShelf} = await import('../../ui/js/views/scHome.js');
+const {SCH, retryScHome, scHomeDraw, viewScShelf} = await import('../../ui/js/views/scHome.js');
 const {playHomeRow} = await import('../../ui/js/scPlay.js');
 const {cancelRun, resetLink} = await import('../../ui/js/soundcloud.js');
 const {markPlaying} = await import('../../ui/js/player/nowplaying.js');
 const {Lib, S} = await import('../../ui/js/state.js');
-const {homeServiceSections} = await import('../../ui/js/views/homeServices.js');
+const {addHomeService, homeServiceSections} = await import('../../ui/js/views/homeServices.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {measureCols} = await import('../../ui/js/views/shared.js');
 env.el('#view').clientWidth = 1340;
@@ -82,6 +82,41 @@ test('a refusal for asking too often stops the rest', async () => {
  assert.match(section(), /Could not load SoundCloud\./);
  await tick();
  assert.deepEqual(asked(), []);
+});
+
+test('shelves that came before a refusal stay, and Try again reads the missing ones', async () => {
+ start(true);
+ section();
+ await tick();
+ answer('trending', {tracks: [track(1)]});
+ assert.doesNotMatch(section(), /scHomeRetry/);
+ await tick();
+ answer('picks', {failed: true, problem: 'rateLimited'});
+ env.take();
+ const html = section();
+ assert.match(html, /Song 1/);
+ assert.match(html, /Could not load the rest of SoundCloud\.[\s\S]*data-act="scHomeRetry"/);
+ await tick();
+ assert.deepEqual(asked(), [], 'nothing is asked for before the press');
+ retryScHome();
+ assert.doesNotMatch(section(), /scHomeRetry/);
+ await tick();
+ assert.deepEqual(asked(), ['picks']);
+});
+
+test('an add-on without artist pages is not asked for one again and again', async () => {
+ start(true, false, [addon({capabilities: ['search', 'account', 'home']})]);
+ SCH.played = 'https://soundcloud.com/someone';
+ section();
+ await tick();
+ answer('trending', {tracks: [track(1)]});
+ section();
+ await tick();
+ answer('picks', {rows: []});
+ let draws = 0;
+ addHomeService('soundcloud', () => { if (++draws > 20) throw new Error('drawn without an end'); return scHomeDraw(); });
+ try { section(); await tick(); } finally { addHomeService('soundcloud', scHomeDraw); }
+ assert.ok(draws <= 2, 'drawn ' + draws + ' times');
 });
 
 test('turning it off from the row menu drops the answers at once', async () => {

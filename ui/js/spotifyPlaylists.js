@@ -75,7 +75,7 @@ function more() {
 export function retrySpotifyPlaylists() {
  if (SPP.state !== 'failed') return false;
  if (SPP.problem === 'notFound') {
-  const {key, quads} = SPP;
+  const key = SPP.key, quads = new Map(SPP.quads);
   clear();
   Object.assign(SPP, {key, quads});
  } else SPP.state = SPP.pages.length ? 'ready' : 'idle';
@@ -92,7 +92,7 @@ export function onSpotifyPlaylists(payload) {
  SPP.busy = null;
  if (payload.failed !== false && payload.problem === 'notFound' && busy.cursor && !SPP.restarted) {
   // The add-on no longer knows that place in the list: start the list again, once.
-  const {key, quads} = SPP;
+  const key = SPP.key, quads = new Map(SPP.quads);
   clear();
   Object.assign(SPP, {key, quads, restarted: true});
   more();
@@ -104,7 +104,8 @@ export function onSpotifyPlaylists(payload) {
   SPP.pages.push({answered: payload.query_id, items, art: []});
   SPP.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
   if (payload.partial === true) SPP.partial = true;
-  if (busy.cursor) SPP.restarted = false;
+  // `restarted` stays: the pages here follow on their own, so a place that is lost again would start the list over and over.
+  // Only Retry, a click, lets it start again.
   SPP.state = 'ready';
   // The sidebar shows every playlist, so the pages after this one come on their own, up to the limit.
   more();

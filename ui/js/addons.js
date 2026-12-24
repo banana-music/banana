@@ -1383,9 +1383,13 @@ function feedArt(entry, page, covers) {
    watchCover(art.querySelector('img'));
   }
  }
- // A Spotify playlist's rows take their song's picture when drawn again.
- if (shown && entry.source === 'spotify') renderView({keepFocus: true});
+ // A Spotify playlist's rows take their song's picture when drawn again, once for the covers that come together.
+ if (shown && entry.source === 'spotify' && !feedArtTimer) {
+  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (showingFeed(entry.ref)) renderView({keepFocus: true}); }, 120);
+  feedArtTimer.unref?.();
+ }
 }
+let feedArtTimer = 0;
 
 /* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
