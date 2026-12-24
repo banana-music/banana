@@ -2615,7 +2615,10 @@ impl Addons {
         }) else {
             return vec![failed_artist_tracks(source, query_id)];
         };
-        let Some(target) = browse_ref(source, BrowseKind::Artist, &target) else {
+        // An artist's songs, or those of an album or playlist.
+        let Some(target) = browse_ref(source, BrowseKind::Artist, &target)
+            .or_else(|| browse_ref(source, BrowseKind::Collection, &target))
+        else {
             return vec![failed_artist_tracks(source, query_id)];
         };
         if running.searches_out() >= MAX_IN_FLIGHT {

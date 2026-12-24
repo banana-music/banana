@@ -1136,6 +1136,61 @@ fn spotify_views_need_an_id_and_the_public_page_of_that_id() {
     }
 }
 
+const PLAYLIST: &str = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+
+#[test]
+fn a_spotify_playlist_is_a_collection_with_a_playlist_page() {
+    use BrowseKind::{Artist, Collection};
+    assert_eq!(
+        browse_ref("spotify", Collection, PLAYLIST).as_deref(),
+        Some(PLAYLIST)
+    );
+    assert_eq!(browse_ref("spotify", Artist, PLAYLIST), None);
+    assert_eq!(
+        browse_ref(
+            "spotify",
+            Collection,
+            "spotify:playlist:37i9dQZF1DXcBWIGoYBM5"
+        ),
+        None
+    );
+    let page = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+    let summary = |changes: serde_json::Value| {
+        let mut raw = json!({"id": PLAYLIST, "title": "Late drives", "kind": "playlist", "artist": "Nate",
+            "permalink": page, "trackCount": 24});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        to_collection_summary_view("spotify", &serde_json::from_value(raw).unwrap())
+    };
+    let view = summary(json!({})).unwrap();
+    assert_eq!(
+        (view.id.as_str(), view.permalink.as_str(), view.track_count),
+        (PLAYLIST, page, Some(24))
+    );
+    // The kind has to fit the id, and the page has to be that playlist's.
+    assert_eq!(summary(json!({"kind": "album"})), None);
+    assert_eq!(
+        summary(json!({"permalink": "https://open.spotify.com/album/37i9dQZF1DXcBWIGoYBM5M"})),
+        None
+    );
+    assert_eq!(
+        summary(
+            json!({"id": ALBUM, "permalink": "https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy"})
+        ),
+        None,
+        "an album is never a playlist"
+    );
+    let full = json!({"id": PLAYLIST, "title": "Late drives", "kind": "playlist", "artist": "Nate", "permalink": page});
+    assert!(to_collection_view("spotify", &serde_json::from_value(full).unwrap()).is_some());
+    // SoundCloud keeps its own rules.
+    let set = json!({"id": "soundcloud:playlists:1", "title": "Set", "kind": "playlist", "artist": "Nate",
+        "permalink": "https://soundcloud.com/nate/sets/late"});
+    assert!(
+        to_collection_summary_view("soundcloud", &serde_json::from_value(set).unwrap()).is_some()
+    );
+}
+
 #[test]
 fn credits_name_artist_pages_of_their_source_and_are_bounded() {
     let credit = |id: &str, name: &str| AddonCredit {
