@@ -121,7 +121,20 @@ pub fn web_device(devices: &[OutputDevice], id: &str) -> Option<WebDevice> {
     })
 }
 
+/// Where an engine's song is, as last heard: `position_ms` came out of the speakers at `at`. Only an engine that knows
+/// when its sound is heard gives one; listen together uses it to line two players up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Playhead {
+    pub entry: EntryId,
+    pub position_ms: u32,
+    pub at: std::time::Instant,
+    pub playing: bool,
+}
+
 pub trait PlaybackEngine {
+    fn playhead(&self) -> Option<Playhead> {
+        None
+    }
     fn native_output(&self) -> Option<NativeOutput> {
         None
     }

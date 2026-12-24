@@ -267,6 +267,14 @@ fn bridge_window_theme_accepts_only_the_ui_envelope_with_its_boolean_flags() {
         (r#"{"light":false,"black":false}"#, Some(Frame::Dark)),
         (r#"{"light":false,"black":true}"#, Some(Frame::Black)),
         (r#"{"light":true,"black":true}"#, None),
+        (
+            r#"{"light":false,"christmas":true}"#,
+            Some(Frame::Christmas),
+        ),
+        (r#"{"light":false,"christmas":false}"#, Some(Frame::Dark)),
+        (r#"{"light":true,"christmas":true}"#, None),
+        (r#"{"light":false,"black":true,"christmas":true}"#, None),
+        (r#"{"light":false,"christmas":"yes"}"#, None),
         (r#"{"light":false,"black":1}"#, None),
         (r#"{"black":true}"#, None),
     ] {
