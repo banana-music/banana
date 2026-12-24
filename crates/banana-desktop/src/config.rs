@@ -5,7 +5,8 @@ use std::{
 
 pub const CUSTOM_SCHEME: &str = "banana";
 pub const INITIAL_URL: &str = "banana://localhost/";
-pub const UI_ORIGIN: &str = "https://banana.localhost";
+/// The page's origin as the web view reports it, which differs per system. `banana-ipc` holds the only copy.
+pub use banana_ipc::UI_ORIGIN;
 pub const ORIGIN_ALLOWLIST: &[&str] = &[UI_ORIGIN];
 pub const WINDOW_CLASS: &str = "Banana.Main";
 pub const WINDOW_TITLE: &str = "Banana";
@@ -114,7 +115,7 @@ pub fn serve_ui_asset(method: &str, uri: &str) -> (u16, UiHeaders, &'static [u8]
 }
 
 pub fn is_navigation_allowed(uri: &str) -> bool {
-    uri == "https://banana.localhost/"
+    uri.strip_suffix('/') == Some(UI_ORIGIN)
 }
 
 pub fn is_new_window_allowed(_uri: &str) -> bool {
