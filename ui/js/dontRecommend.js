@@ -3,6 +3,7 @@
 
 import {activeBlocks, addBlockEntry, blockEntry, blockedBy} from './logic/blocks.js';
 import {blockFacts, dropBlockedPicks} from './radio.js';
+import {undoQuiet} from './host/commands.js';
 import {addonSong, save, song, store} from './state.js';
 import {toast} from './ui/toast.js';
 
@@ -46,9 +47,10 @@ export function runBlockPick(id, pick) {
  if (!entry) return false;
  store.blocked = addBlockEntry(store.blocked, entry, Date.now());
  save();
- dropBlockedPicks();
+ const dropped = dropBlockedPicks();
  const what = kind === 'song' ? '“' + entry.title + '”' : 'songs by ' + entry.artist;
- toast('Banana won\'t pick ' + what + ' ' + (LENGTH_WORDS[length] || LENGTH_WORDS['1w']) + '.', () => unblock(entry.id));
+ // Undo also puts back the picks that left Up next.
+ toast('Banana won\'t pick ' + what + ' ' + (LENGTH_WORDS[length] || LENGTH_WORDS['1w']) + '.', () => { unblock(entry.id); undoQuiet(dropped); });
  return true;
 }
 
