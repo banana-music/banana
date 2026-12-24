@@ -273,7 +273,7 @@ fn a_file_with_an_unknown_preset_or_mode_falls_back_to_all_defaults() {
         backend.write_atomic(text).unwrap();
         let (loaded, warning) = load_prefs(&backend);
         assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
-        assert_eq!(loaded, Preferences::default());
+        assert_eq!(loaded, Preferences::reset());
     }
 }
 
@@ -350,34 +350,54 @@ fn oversize_invalid_or_future_schema_resets_to_defaults() {
     let oversize = vec![b' '; MAX_PREFS_BYTES + 1];
     backend.write_atomic(&oversize).expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     backend.write_atomic(b"{ not json").expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     backend
         .write_atomic(br#"{"schema":2,"volume":10,"muted":true}"#)
         .expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     backend
         .write_atomic(br#"{"schema":1,"volume":"loud"}"#)
         .expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+}
+
+#[test]
+fn a_file_that_cannot_be_used_leaves_online_lyrics_off() {
+    let mut backend = MemoryPrefsBackend::default();
+    assert!(load_prefs(&backend).0.online_lyrics, "on for a first start");
+    backend
+        .write_atomic(br#"{"schema":1,"volume":"0","onlineLyrics":false}"#)
+        .expect("write works");
+    let (prefs, warning) = load_prefs(&backend);
+    assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+    assert!(!prefs.online_lyrics);
+    assert_eq!(
+        Preferences {
+            online_lyrics: true,
+            ..prefs
+        },
+        Preferences::default(),
+        "only that switch differs"
+    );
 }
 
 #[test]
 fn read_failure_resets_to_defaults_and_write_failure_propagates() {
     let failing = FailingBackend;
     let (prefs, warning) = load_prefs(&failing);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     let mut failing = FailingBackend;
@@ -532,7 +552,7 @@ fn file_backend_oversize_and_garbage_files_load_defaults_with_a_warning() {
     );
     assert_eq!(
         load_prefs(&backend),
-        (Preferences::default(), Some(PrefsWarning::ResetToDefaults))
+        (Preferences::reset(), Some(PrefsWarning::ResetToDefaults))
     );
 
     // Garbage.
@@ -540,7 +560,7 @@ fn file_backend_oversize_and_garbage_files_load_defaults_with_a_warning() {
         std::fs::write(&path, garbage).expect("write the file");
         assert_eq!(
             load_prefs(&FileBackend::new(&path)),
-            (Preferences::default(), Some(PrefsWarning::ResetToDefaults)),
+            (Preferences::reset(), Some(PrefsWarning::ResetToDefaults)),
             "{garbage:?}"
         );
     }
@@ -550,7 +570,7 @@ fn file_backend_oversize_and_garbage_files_load_defaults_with_a_warning() {
     std::fs::create_dir_all(&path).expect("make a directory at the path");
     assert_eq!(
         load_prefs(&FileBackend::new(&path)),
-        (Preferences::default(), Some(PrefsWarning::ResetToDefaults))
+        (Preferences::reset(), Some(PrefsWarning::ResetToDefaults))
     );
 }
 
