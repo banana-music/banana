@@ -6,7 +6,17 @@ This policy explains what the Banana app does with information. It describes Ban
 
 ## Coming changes
 
-No changes to this policy are announced.
+### Last.fm scrobbling, from January 25, 2027
+
+Announced December 23, 2026. This change takes effect on January 25, 2027 at the earliest, and no released version of Banana has the feature before then.
+
+Banana will be able to scrobble to [Last.fm](https://www.last.fm), which adds what you play to your Last.fm profile. It is optional and off until you connect a Last.fm account.
+
+- **Which songs.** Only Apple Music songs and songs from the Spotify add-on. Nothing is sent for local files, SoundCloud or demo songs.
+- **What is sent.** The song's artist, title, album and length, the time you started playing it, and the session key that stands for your Last.fm account. Last.fm also sees your IP address and ordinary request details. A "now playing" message goes out when a song starts, and a scrobble once you have played half of the song or 4 minutes of it. Songs of 30 seconds or less are not scrobbled.
+- **Signing in.** You sign in on Last.fm's own page. Banana never sees your password.
+- **What stays on your PC.** The session key and your Last.fm account name, in Windows Credential Manager. Whether scrobbling is paused, and a short list of scrobbles that could not be sent yet, in Banana's data folder.
+- **How to stop it.** Pause scrobbling or choose **Disconnect** in Settings under Integrations. Disconnect deletes the session key and the waiting list from your PC. What Last.fm already received stays there under Last.fm's own policy, and you can remove Banana's access in your Last.fm settings.
 
 ## Who runs Banana
 

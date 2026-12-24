@@ -81,4 +81,4 @@ npm test
 
 See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md), which describe the released version and the main branch at their dates.
 
-See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes).
+**Coming from January 25, 2027 at the earliest:** optional Last.fm scrobbling for Apple Music and Spotify songs, off until you connect an account. See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes).

@@ -4,6 +4,10 @@ Last updated: December 23, 2026
 
 Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.1.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
+## Coming changes
+
+Announced December 23, 2026, and in effect from January 25, 2027 at the earliest: Banana will be able to send the Apple Music and Spotify songs you play to Last.fm, if you connect your own Last.fm account. It is optional. Your use of Last.fm is governed by Last.fm's own terms, and Banana is not affiliated with or endorsed by Last.fm. The [Privacy Policy](PRIVACY.md#coming-changes) says what is sent.
+
 ## What Banana is
 
 Banana is early software under active development. Some features are unfinished, may change, may stop working or may be switched off. Banana is provided free of charge. Banana itself has no paid tier.
