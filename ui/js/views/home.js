@@ -1,14 +1,15 @@
+import {streamingReady} from '../addons.js';
 import {homeOn} from '../appleBrowse.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {fmtTotal, plural} from '../logic/util.js';
-import {Lib, artist, artistName, song, songsOf, store, totalMs} from '../state.js';
+import {Lib, addonSong, artist, artistName, song, songsOf, store, totalMs} from '../state.js';
 import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {icon} from '../ui/icons.js';
 import {appleConnectHtml, appleHomeHtml} from './appleBrowse.js';
 import {localGenreRowHtml} from './genreTiles.js';
-import {albumCard, artistCircle, circleCols, overflowBtn, setTint, shelfCols, songCard, yearOf} from './shared.js';
+import {SEARCH_BUTTON, albumCard, artistCircle, circleCols, overflowBtn, setTint, shelfCols, songCard, yearOf} from './shared.js';
 import {sortedPlaylists} from './sidebar.js';
 
 /* The local Home sections. `h` is the shelf heading level: h2 on a Home with only local music, h3 under "On this PC" when the
@@ -28,8 +29,10 @@ function localSections(h) {
   const by = named.slice(0, 3).map(artistLinkHtml).filter(Boolean).join(', ') + (named.length > 3 ? ' and more' : '');
   out.push('<section class="sec"><div class="hero"><div class="copy"><div class="eyebrow">Your playlist</div><' + hero + '>' + esc(feat.title) + '</' + hero + '><div class="meta">' + [esc(plural(feat.songIds.length, 'song', 'songs')), esc(fmtTotal(totalMs(feat.songIds))), by].filter(Boolean).join(' · ') + '</div><div class="acts"><button class="btn primary" data-act="playPlaylist" data-id="' + esc(feat.id) + '">' + icon('play') + 'Play</button><button class="btn ghost" data-act="go" data-route="playlist" data-id="' + esc(feat.id) + '">Open playlist</button></div></div>' + artHtml({cover: feat.cover, art: feat.art}, '', {stretch: true}) + '</div></section>');
  }
- const recent = store.recent.filter(id => song(id) && !song(id).unplayable).slice(0, shelfCols);
- if (recent.length) out.push('<section class="sec"><div class="sechead"><' + h + '>Jump back in</' + h + '><button class="linkbtn" data-act="go" data-route="library">Show library</button></div><div class="shelf" data-cols="' + shelfCols + '">' + recent.map(songCard).join('') + '</div></section>');
+ // Songs an add-on played (Spotify) are not on this PC, so they stay out of the section under that heading.
+ const recent = store.recent.filter(id => song(id) && !song(id).unplayable && (h === 'h2' || !addonSong(song(id)))).slice(0, shelfCols);
+ const libLink = Lib.data?.songs?.length ? '<button class="linkbtn" data-act="go" data-route="library">Show library</button>' : '';
+ if (recent.length) out.push('<section class="sec"><div class="sechead"><' + h + '>Jump back in</' + h + '>' + libLink + '</div><div class="shelf" data-cols="' + shelfCols + '">' + recent.map(songCard).join('') + '</div></section>');
  const genres = localGenreRowHtml(h);
  if (genres) out.push(genres);
  const added = [...Lib.albums.values()].sort((a, b) => String(b.added).localeCompare(String(a.added))).slice(0, shelfCols);
@@ -41,7 +44,8 @@ function localSections(h) {
 }
 
 /* Home. With a confirmed Apple Music account the Apple section comes first and the local music follows under "On this PC";
-   otherwise Home is the local page it always was, with one line about connecting Apple Music where that is possible. */
+   otherwise Home is the local page it always was, with one line about connecting Apple Music where that is possible, and with
+   the songs Spotify played in this run under Jump back in. */
 export function viewHome() {
  setTint(null);
  if (homeOn()) {
@@ -53,6 +57,8 @@ export function viewHome() {
  // local music still comes first.
  const connect = appleConnectHtml();
  const html = localHomeHtml('h2', connect);
- if (!html) return '<div class="empty"><h2>Your library is empty</h2><p>Add a music folder in Settings to get started.</p></div>' + connect;
- return html;
+ if (html) return html;
+ // With Spotify or SoundCloud ready, the way in is Search. What plays then shows under Jump back in.
+ if (streamingReady()) return '<div class="empty"><h2>Nothing played yet</h2><p>' + SEARCH_BUTTON + ' <button class="btn ghost" data-act="librarySettings" data-fk="folders">' + esc(BROWSE_LINES.addFolders) + '</button></p></div>' + connect;
+ return '<div class="empty"><h2>Your library is empty</h2><p>Add a music folder in Settings to get started.</p></div>' + connect;
 }
