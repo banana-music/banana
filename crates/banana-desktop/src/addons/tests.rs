@@ -1271,6 +1271,44 @@ fn two_add_ons_for_one_source_take_turns_and_turning_off_stops_the_process() {
     harness.until(has_state("second", AddonState::On));
 }
 
+/// A proxy reaches the add-on only as Banana hands it over, never from Banana's own environment.
+#[test]
+fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
+    use super::launch::environment;
+    let names = |proxy| {
+        environment("C:\\Windows".into(), Path::new("C:\\data"), proxy)
+            .into_iter()
+            .map(|(name, _)| name.to_string_lossy().to_ascii_uppercase())
+            .collect::<Vec<_>>()
+    };
+    let none = names(None);
+    assert!(!none.iter().any(|name| name.contains("PROXY")), "{none:?}");
+    let passed = environment(
+        "C:\\Windows".into(),
+        Path::new("C:\\data"),
+        Some(banana_api::AddonProxy {
+            https_proxy: "http://proxy.corp:8080".into(),
+        }),
+    );
+    let proxies: Vec<_> = passed
+        .iter()
+        .filter(|(name, _)| name.to_string_lossy().contains("PROXY"))
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        proxies,
+        [(
+            "HTTPS_PROXY".to_owned(),
+            "http://proxy.corp:8080".to_owned()
+        )]
+    );
+}
+
 /// The real launcher, with a copy of `cmd.exe` standing in for an add-on: it runs in its container, sees only the
 /// environment Banana gives it, and can write its own folder.
 #[cfg(windows)]
