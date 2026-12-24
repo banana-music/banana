@@ -21,11 +21,11 @@ fn windows_proxy() -> Option<Proxy> {
     settings_proxy(WINDOWS_SETTINGS)
 }
 
-/// The proxy an add-on is told about, as `HTTPS_PROXY` and `NO_PROXY`.
+/// The proxy an add-on is told about, as `HTTPS_PROXY`. The bypass list is not passed on: on a work PC it names
+/// internal hosts, and add-ons only reach services on the internet, where it never applies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddonProxy {
     pub https_proxy: String,
-    pub no_proxy: String,
 }
 
 /// The same proxy as [`system_proxy`], for an add-on. None when there is none, when it is on this PC (an add-on's
@@ -84,9 +84,7 @@ fn windows_addon_proxy(_this_pc: Option<&str>) -> Option<AddonProxy> {
     None
 }
 
-/// `proxy` written for an add-on. The bypass list keeps the entries both of the add-ons' HTTP libraries read the same
-/// way: names, addresses and `*.name` (as `.name`). `<local>` and entries such as `192.168.*` are left out; add-ons only
-/// reach their service on the internet, so these never apply to them.
+/// `proxy` written for an add-on: `scheme://host:port` only. A bypass list of `*` sends everything direct.
 fn for_addon<'a>(
     proxy: &Proxy,
     bypass: impl Iterator<Item = &'a str>,
@@ -107,20 +105,11 @@ fn for_addon<'a>(
     } else {
         host.to_owned()
     };
-    let mut direct = Vec::new();
-    for entry in bypass.map(str::trim).filter(|one| !one.is_empty()) {
-        if entry == "*" {
-            return None;
-        }
-        if let Some(rest) = entry.strip_prefix("*.") {
-            direct.push(format!(".{rest}"));
-        } else if !entry.contains(['*', '<', '>']) {
-            direct.push(entry.to_owned());
-        }
+    if bypass.map(str::trim).any(|entry| entry == "*") {
+        return None;
     }
     Some(AddonProxy {
         https_proxy: format!("{scheme}://{host}:{}", proxy.port()),
-        no_proxy: direct.join(","),
     })
 }
 
@@ -268,12 +257,11 @@ mod tests {
     }
 
     #[test]
-    fn an_add_on_gets_a_proxy_elsewhere_and_what_it_can_read_of_the_bypass_list() {
+    fn an_add_on_gets_a_proxy_elsewhere_without_the_bypass_list() {
         assert_eq!(
             for_pc("proxy.corp:8080", "<local>; *.corp ;10.0.0.5;192.168.*"),
             Some(AddonProxy {
                 https_proxy: "http://proxy.corp:8080".into(),
-                no_proxy: ".corp,10.0.0.5".into(),
             })
         );
         assert_eq!(
@@ -354,7 +342,6 @@ mod tests {
             ]),
             Some(Some(AddonProxy {
                 https_proxy: "http://proxy.corp:8080".into(),
-                no_proxy: ".corp,intranet".into(),
             }))
         );
     }

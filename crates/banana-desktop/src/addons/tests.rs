@@ -1288,7 +1288,6 @@ fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
         Path::new("C:\\data"),
         Some(banana_api::AddonProxy {
             https_proxy: "http://proxy.corp:8080".into(),
-            no_proxy: ".corp".into(),
         }),
     );
     let proxies: Vec<_> = passed
@@ -1303,13 +1302,10 @@ fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
         .collect();
     assert_eq!(
         proxies,
-        [
-            (
-                "HTTPS_PROXY".to_owned(),
-                "http://proxy.corp:8080".to_owned()
-            ),
-            ("NO_PROXY".to_owned(), ".corp".to_owned())
-        ]
+        [(
+            "HTTPS_PROXY".to_owned(),
+            "http://proxy.corp:8080".to_owned()
+        )]
     );
 }
 
