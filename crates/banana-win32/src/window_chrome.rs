@@ -27,6 +27,8 @@ pub const DARK_BACKGROUND: (u8, u8, u8, u8) = (14, 13, 11, 255);
 pub const LIGHT_BACKGROUND: (u8, u8, u8, u8) = (247, 243, 234, 255);
 /// Window background for the Blackout theme, matching `--bg` in `ui/js/logic/blackout.js` (`#000000`).
 pub const BLACK_BACKGROUND: (u8, u8, u8, u8) = (0, 0, 0, 255);
+/// Window background for the Christmas theme, matching `--bg` in `ui/js/logic/christmas.js` (`#0b1524`).
+pub const CHRISTMAS_BACKGROUND: (u8, u8, u8, u8) = (11, 21, 36, 255);
 
 /// `COLORREF` is `0x00BBGGRR`.
 const fn colorref(r: u8, g: u8, b: u8) -> u32 {
@@ -71,6 +73,15 @@ pub const BLACK: WindowChrome = WindowChrome {
     dark_mode: true,
 };
 
+/// Christmas palette: night blue surface and snow white text, dark system caption buttons.
+pub const CHRISTMAS: WindowChrome = WindowChrome {
+    background: CHRISTMAS_BACKGROUND,
+    caption: colorref(11, 21, 36),
+    border: colorref(11, 21, 36),
+    text: colorref(244, 248, 252),
+    dark_mode: true,
+};
+
 /// Which palette the page asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Frame {
@@ -78,6 +89,7 @@ pub enum Frame {
     Dark,
     Light,
     Black,
+    Christmas,
 }
 
 /// The native chrome that matches the app's theme.
@@ -86,6 +98,7 @@ pub const fn for_theme(frame: Frame) -> WindowChrome {
         Frame::Dark => DARK,
         Frame::Light => LIGHT,
         Frame::Black => BLACK,
+        Frame::Christmas => CHRISTMAS,
     }
 }
 
@@ -155,6 +168,7 @@ mod tests {
         assert_eq!(for_theme(Frame::default()), DARK);
         assert_eq!(for_theme(Frame::Light), LIGHT);
         assert_eq!(for_theme(Frame::Black), BLACK);
+        assert_eq!(for_theme(Frame::Christmas), CHRISTMAS);
         assert_ne!(
             std::hint::black_box(DARK).background,
             std::hint::black_box(LIGHT).background

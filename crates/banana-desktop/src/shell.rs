@@ -9,9 +9,12 @@ use banana_os::{CloseOutcome, on_window_close};
 pub const INSTANCE_APP_ID: &str = "Banana.Main";
 
 /// Icon resource ordinals in `banana.rc`: 1 is the yellow app icon (window and
-/// taskbar), 2 is the dark tile for the tray.
+/// taskbar), 2 is the dark tile for the tray, 3 is the Christmas icon for all of
+/// them while the Christmas theme is on. 1 stays the lowest, so the exe keeps
+/// the yellow icon.
 pub const APP_ICON_ORDINAL: u16 = 1;
 pub const TRAY_ICON_ORDINAL: u16 = 2;
+pub const CHRISTMAS_ICON_ORDINAL: u16 = 3;
 
 /// No new web view could be built after the old one failed. A page that stops answering or keeps failing never ends
 /// the app by itself: rebuilds wait instead (bridge.rs `Probe`).

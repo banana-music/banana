@@ -64,6 +64,8 @@ A color theme from the listener's PC ([themes.md](themes.md)) is a set of values
 
 Blackout is built in: `ui/js/logic/blackout.js` holds its colors in the format of a theme file, and a Rust test puts them through the same checks. Its id, `banana:blackout`, can't be a folder name. It alone puts the class `blackout` on `<html>`, for the rules at the end of `themes.css`, and sends `black` with `windowTheme` for a black window frame.
 
+Christmas works the same way from `ui/js/logic/christmas.js`, with the id `banana:christmas`. It puts the class `christmas` on `<html>` for `styles/christmas.css` and sends `christmas` with `windowTheme`. The desktop then paints the frame night blue and swaps the window, taskbar and tray icons for icon 3 in `banana.rc` (`assets/brand/seasonal/christmas-ice`). `ui/js/christmas.js` swaps the sidebar mark for the pack's medium cut and adds the snow layers behind the main area and full screen. The snow is three tiles moved by CSS transforms. It stops with reduced motion and while the page is hidden. When `listener.json` has Christmas saved, the window starts with its frame and icons before the page loads. The exe, Start menu and shortcut icons stay yellow.
+
 ## Styles and the CSP
 
 `ui/styles/tokens.css` defines the design tokens (colors, font stacks, layout sizes) and `base.css` the font faces and base rules. Each other stylesheet covers one area, for example `sidebar.css`, `tracks.css`, `player.css`, `settings.css` and `responsive.css`. Order matters: `index.html` links them in cascade order, and `tests/ui/componentStyles.mjs` loads the component sheets in that same order for tests that span several sheets.
