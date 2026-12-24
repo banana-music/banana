@@ -956,14 +956,12 @@ impl Account {
                             .and_then(serde_json::Value::as_str)
                             .filter(|id| site_id(id)),
                         sent.iter().find(|c| c.op_id == op),
-                    ) {
-                        if self.saved.site_keys.len() < MAX_SITE_KEYS
-                            || self.saved.site_keys.contains_key(song_id)
-                        {
-                            self.saved
-                                .site_keys
-                                .insert(song_id.to_owned(), change.song.key());
-                        }
+                    ) && (self.saved.site_keys.len() < MAX_SITE_KEYS
+                        || self.saved.site_keys.contains_key(song_id))
+                    {
+                        self.saved
+                            .site_keys
+                            .insert(song_id.to_owned(), change.song.key());
                     }
                 }
                 let before = self.saved.outbox.waiting_likes();
