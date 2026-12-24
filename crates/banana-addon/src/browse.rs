@@ -230,13 +230,15 @@ pub(crate) fn spotify_id<'a>(uri: &'a str, kind: &str) -> Option<&'a str> {
 }
 
 /// The page reference `value` in the form an add-on of `source` is asked with, or `None` when it cannot name a page of that
-/// source. Spotify pages are named by `spotify:artist:<id>` and `spotify:album:<id>` only. The other sources keep the
+/// source. Spotify pages are named by `spotify:artist:<id>`, `spotify:album:<id>` and `spotify:playlist:<id>` only. The other sources keep the
 /// check every reference has passed already ([`is_browse_ref`]).
 pub fn browse_ref(source: &str, kind: BrowseKind, value: &str) -> Option<String> {
     let value = value.trim();
     let ok = match (source, kind) {
         ("spotify", BrowseKind::Artist) => spotify_id(value, "artist").is_some(),
-        ("spotify", BrowseKind::Collection) => spotify_id(value, "album").is_some(),
+        ("spotify", BrowseKind::Collection) => {
+            spotify_id(value, "album").is_some() || spotify_id(value, "playlist").is_some()
+        }
         _ => is_browse_ref(value),
     };
     ok.then(|| value.to_owned())
@@ -251,13 +253,20 @@ fn artist_permalink(source: &str, id: &str, raw: &str) -> Option<String> {
     }
 }
 
-/// The same for an album or playlist. Spotify has albums only: EPs and singles are albums there too.
+/// The same for an album or playlist. On Spotify EPs and singles are albums too, and a playlist has a page of its own.
 fn collection_permalink(source: &str, id: &str, raw: &str) -> Option<String> {
     match source {
         "soundcloud" => canonical_soundcloud_set(raw),
+        "spotify" if spotify_id(id, "playlist").is_some() => spotify_page("playlist", id, raw),
         "spotify" => spotify_page("album", id, raw),
         _ => generic_https_permalink(raw),
     }
+}
+
+/// Whether the kind fits the id: a Spotify playlist is a playlist and an album is never one. Other sources say what they are.
+fn kind_fits(source: &str, id: &str, kind: CollectionKind) -> bool {
+    source != "spotify"
+        || (spotify_id(id, "playlist").is_some() == (kind == CollectionKind::Playlist))
 }
 
 fn spotify_page(kind: &str, uri: &str, raw: &str) -> Option<String> {
@@ -452,7 +461,7 @@ pub fn to_collection_summary_view(
     source: &str,
     summary: &AddonCollectionSummary,
 ) -> Option<ProviderCollectionSummaryView> {
-    if !item_id(&summary.id) {
+    if !item_id(&summary.id) || !kind_fits(source, &summary.id, summary.kind) {
         return None;
     }
     let title = clean_text(&summary.title, MAX_TEXT_BYTES)?;
@@ -477,7 +486,7 @@ pub fn to_collection_view(
     source: &str,
     collection: &AddonCollection,
 ) -> Option<ProviderCollectionView> {
-    if !item_id(&collection.id) {
+    if !item_id(&collection.id) || !kind_fits(source, &collection.id, collection.kind) {
         return None;
     }
     let title = clean_text(&collection.title, MAX_TEXT_BYTES)?;

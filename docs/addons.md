@@ -226,7 +226,7 @@ The fields of `artist` and of a `collections` entry are those of `catalogSearch`
 | Source | `ref` | `id` and `permalink` |
 |---|---|---|
 | `soundcloud` | the page's permalink | A profile `https://soundcloud.com/<user>` or a set `https://soundcloud.com/<user>/sets/<slug>`. |
-| `spotify` | `spotify:artist:<id>` or `spotify:album:<id>`; anything else is answered `notFound` without asking the add-on | `<id>` is exactly 22 letters and digits, and the permalink is `https://open.spotify.com/artist/<id>` or `https://open.spotify.com/album/<id>` with the same id. `artistPermalink` is the page of the first of `artists`. |
+| `spotify` | `spotify:artist:<id>`, `spotify:album:<id>` or `spotify:playlist:<id>`; anything else is answered `notFound` without asking the add-on. `artistTracks` takes any of the three | `<id>` is exactly 22 letters and digits, and the permalink is `https://open.spotify.com/artist/<id>`, `/album/<id>` or `/playlist/<id>` with the same id. A playlist has `kind: "playlist"`, and an album never has. `artistPermalink` is the page of the first of `artists`. |
 | others | 1 to 500 printable ASCII characters without `<`, `>` or quotes | Any plain `https://` address. |
 
 An `artist` answer holds at most 50 releases of the artist's own, and 20 more with `appearsOn: true`. Put those last, because Banana leaves out releases from the end when a page is too long for one message. They get a shelf of their own, which names whose release each one is. Leave them out when `appearsOn` is not in `BANANA_ADDON_FEATURES`. Banana stops an add-on that sends the field in any other answer.

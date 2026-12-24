@@ -788,6 +788,39 @@ fn a_song_with_a_new_id_keeps_its_rows_and_is_checked_again() {
     assert_eq!(s.queue.lane[2].track.identity, new, "every row of the song");
     assert_eq!(s.availability(&s.queue.lane[0]), Availability::Checking);
     assert!(s.handle(moved()).is_empty(), "nothing left to change");
+    // The page hears the id its rows still list, on every row of the song and only there.
+    let QueueSnapshot::Open { lane, current, .. } = s.snapshot() else {
+        panic!("open")
+    };
+    assert_eq!(lane[0].moved_from.as_ref(), Some(&old));
+    assert_eq!(lane[2].moved_from.as_ref(), Some(&old));
+    assert_eq!(lane[1].moved_from, None);
+    assert_eq!(current.unwrap().moved_from, None);
+    // Moved again, the rows still list the first id.
+    let newer = track("B3").identity;
+    s.handle(Input::SongMoved {
+        from: new.clone(),
+        to: newer.clone(),
+    });
+    let QueueSnapshot::Open { lane, .. } = s.snapshot() else {
+        panic!("open")
+    };
+    assert_eq!(
+        (&lane[0].entry.track.identity, lane[0].moved_from.as_ref()),
+        (&newer, Some(&old))
+    );
+    // Cleared and brought back with Undo, the rows still know it.
+    command(&mut s, Command::ClearQueue);
+    command(
+        &mut s,
+        Command::Undo {
+            scope: UndoScope::Global,
+        },
+    );
+    let QueueSnapshot::Open { lane, .. } = s.snapshot() else {
+        panic!("open")
+    };
+    assert_eq!(lane[0].moved_from.as_ref(), Some(&old));
 
     // The current song is loaded again, unless it plays after all.
     for plays in [false, true] {
