@@ -280,8 +280,8 @@ impl SpotifyRoute {
             return;
         }
         self.mark = mark;
-        // Only a refused account leaves a file. What led up to it is kept for this run only.
-        if !mark.refused {
+        // "Played" has to last: after a restart, one refused key must not mark an account that has played before.
+        if mark == Mark::default() {
             let _ = fs::remove_file(&self.mark_path);
             return;
         }
