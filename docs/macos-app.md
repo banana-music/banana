@@ -31,7 +31,7 @@ Without a certificate, the script signs the app with no name behind the signatur
 - The signature fits only this one build. After the next build, macOS can't tell that it is the same app and asks for the folders again ([Apple's explanation](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)).
 - Another Mac blocks a downloaded copy, because macOS can't tell who made it and Apple hasn't checked it. The owner of that Mac can still allow it: try to open the app, then click **Open Anyway** in System Settings, Privacy & Security, and confirm ([Apple's steps](https://support.apple.com/en-us/102445)). Apple advises this only for an app from a source you trust.
 
-To avoid that block, the app needs a Developer ID certificate and [Apple's check](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), called notarization. With `BANANA_SIGN_IDENTITY="Developer ID Application: <name> (<team>)"` the script adds the two things the check asks of a signature, the hardened runtime and a signed time. It doesn't send the app to Apple. Nobody has tried this with a real certificate yet.
+To avoid that block, the app needs a Developer ID certificate and [Apple's check](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), called notarization. With `BANANA_SIGN_IDENTITY="Developer ID Application: <name> (<team>)"` the script adds the two things the check asks of a signature, the hardened runtime and a secure timestamp. It doesn't send the app to Apple. Nobody has tried this with a real certificate yet.
 
 ## Licence texts
 

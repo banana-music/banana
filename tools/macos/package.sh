@@ -56,7 +56,12 @@ version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([0-9][0-9]*\.[0
 out=${out:-$PWD/target/macos}
 app=$out/Banana.app
 { mkdir -p "$out" && work=$(mktemp -d "$out/.banana.XXXXXX"); } 2>/dev/null || fail "Can't write to the folder $out. Choose another one with --out."
-trap 'rm -rf "$work"' EXIT
+# A run that stops halfway through the swap puts the old app back.
+finish() {
+  [ -e "$app" ] || [ ! -e "$work/old.app" ] || mv "$work/old.app" "$app"
+  rm -rf "$work"
+}
+trap finish EXIT
 trap 'exit 1' HUP INT TERM
 if [ -e "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" != "$identifier" ]; then
   fail "$app is a different app. Move it, or choose another folder with --out."
@@ -91,12 +96,17 @@ case " $archs " in
   *" $arch "*) ;;
   *) fail "Wrong architecture: this Mac needs $arch and $binary has $archs." ;;
 esac
-needs=$(vtool -show-build -arch "$arch" "$binary" | awk '$1 == "minos" { print $2; exit }')
-[ "$(printf '%s\n' "$minimum" "${needs:-0}" | sort -V | tail -n 1)" = "$minimum" ] ||
+otool -hv -arch "$arch" "$binary" | grep -q ' EXECUTE ' || fail "$binary is not a finished program. It looks like a library or an object file."
+# For a program made for macOS 10.13 or older, vtool writes "version" instead of "minos".
+needs=$(vtool -show-build -arch "$arch" "$binary" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
+[ -n "$needs" ] || fail "Can't tell which macOS $binary needs."
+[ "$(printf '%s\n' "$minimum" "$needs" | sort -V | tail -n 1)" = "$minimum" ] ||
   fail "$binary needs macOS $needs, but Banana.app has to open on macOS $minimum. Build it with MACOSX_DEPLOYMENT_TARGET=$minimum."
-if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$binary"; then
-  [ -z "$built" ] || fail 'The program contains folder names of this Mac. Look for the crate that puts them there.'
-  echo "Warning: $binary contains folder names of this Mac. Don't share this app." >&2
+# The name of any home folder gives away an account. /Users/Shared belongs to everyone.
+if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$binary" ||
+  LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$binary" | LC_ALL=C grep -qvxF /Users/Shared/; then
+  [ -z "$built" ] || fail 'The program contains folder names of the Mac that built it. Look for the crate that puts them there.'
+  echo "Warning: $binary contains folder names of the Mac that built it. Don't share this app." >&2
 fi
 
 contents=$work/Banana.app/Contents
@@ -176,7 +186,7 @@ identity=${BANANA_SIGN_IDENTITY:--}
 if [ "$identity" = - ]; then
   codesign --force --sign - "$work/Banana.app"
 else
-  # Apple only checks (notarizes) an app with the hardened runtime and a signed time.
+  # Apple only checks (notarizes) an app with the hardened runtime and a secure timestamp.
   codesign --force --sign "$identity" --options runtime --timestamp "$work/Banana.app"
 fi
 codesign --verify --strict "$work/Banana.app"

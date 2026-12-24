@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
+const identifier = 'io.github.banana-music.banana';
 const legal = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'PRIVACY.md', 'TERMS.md', 'THIRD-PARTY-LICENSES.txt'];
 
 /** What `cargo metadata` says about a Banana that links the crate `a`, which comes with its own licence text. */
@@ -61,15 +62,26 @@ if (process.platform === 'darwin') {
   const pack = (args, env) => run('/bin/sh', [path.join(root, 'tools/macos/package.sh'), ...args], env);
   const native = run('uname', ['-m']).stdout.trim();
 
-  /** A new folder with a small program for `arch` that stands in for Banana. */
-  function standIn(t, arch = native) {
+  /** Compiles a small C file that has the name of a `folder` in it. */
+  function compile(file, { arch = native, folder = '/Users/Shared/', options = [] } = {}) {
+    fs.writeFileSync(`${file}.c`, `const char text[] = "${folder}main.rs";\nint main(void) { return 0; }\n`);
+    const cc = run('cc', ['-arch', arch, '-mmacosx-version-min=15.0', ...options, '-o', file, `${file}.c`]);
+    assert.equal(cc.status, 0, cc.stderr);
+    return file;
+  }
+
+  /** A new folder with a small program that stands in for Banana. */
+  function standIn(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'banana-app-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const [source, program, out] = ['main.c', 'program', 'out'].map((name) => path.join(dir, name));
-    fs.writeFileSync(source, 'int main(void) { return 0; }\n');
-    const cc = run('cc', ['-arch', arch, '-mmacosx-version-min=15.0', '-o', program, source]);
-    assert.equal(cc.status, 0, cc.stderr);
-    return { dir, program, out };
+    return { dir, program: compile(path.join(dir, 'program')), out: path.join(dir, 'out') };
+  }
+
+  /** A PATH where a shell script stands in for `command`. */
+  function fake(dir, command, script) {
+    const bin = fs.mkdtempSync(path.join(dir, 'bin-'));
+    fs.writeFileSync(path.join(bin, command), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    return { PATH: `${bin}:${process.env.PATH}` };
   }
 
   /** Every file in the app with the hash of its bytes. */
@@ -85,6 +97,7 @@ if (process.platform === 'darwin') {
     const first = pack(['--binary', program, '--out', out]);
     assert.equal(first.status, 0, first.stderr);
     assert.match(first.stderr, /^Warning: the app has no THIRD-PARTY-LICENSES\.txt/m);
+    assert.doesNotMatch(first.stderr, /folder names/); // /Users/Shared belongs to everyone.
     const files = contents(app);
     assert.equal(pack(['--binary', program, '--out', out]).status, 0);
     assert.deepEqual(contents(app), files);
@@ -109,23 +122,47 @@ if (process.platform === 'darwin') {
     ])));
   });
 
+  test('package.sh puts the old app back when the new one cannot take its place', (t) => {
+    const { dir, out } = standIn(t);
+    const old = path.join(out, 'Banana.app/Contents/Info.plist');
+    fs.mkdirSync(path.dirname(old), { recursive: true });
+    fs.writeFileSync(old, `<plist><dict><key>CFBundleIdentifier</key><string>${identifier}</string></dict></plist>`);
+    const files = contents(out);
+    // By the time this fails, the script has moved the old app away.
+    const failing = fake(dir, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"');
+    const foreign = compile(path.join(dir, 'foreign'), { folder: '/Users/someone/' });
+    const result = pack(['--binary', foreign, '--out', out], failing);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Warning: .*foreign contains folder names of the Mac that built it/m);
+    assert.deepEqual(contents(out), files);
+  });
+
   test('package.sh says what is wrong and leaves nothing behind', (t) => {
     const { dir, program, out } = standIn(t);
-    const other = standIn(t, native === 'arm64' ? 'x86_64' : 'arm64').program;
+    const [other, object, library, archive] = ['other', 'part.o', 'library.dylib', 'library.a'].map((name) => path.join(dir, name));
+    compile(other, { arch: native === 'arm64' ? 'x86_64' : 'arm64' });
+    compile(object, { options: ['-c'] });
+    compile(library, { options: ['-dynamiclib'] });
+    assert.equal(run('ar', ['rcs', archive, object]).status, 0);
     const locked = path.join(dir, 'locked');
     fs.mkdirSync(locked, { mode: 0o555 });
     const taken = path.join(dir, 'taken');
     fs.mkdirSync(path.join(taken, 'Banana.app'), { recursive: true });
-    for (const [args, message] of [
+    for (const [args, message, env] of [
       [['--binary', path.join(dir, 'missing'), '--out', out], /There is no program at .*missing/],
-      [['--binary', path.join(dir, 'main.c'), '--out', out], /main\.c is not a macOS program/],
+      [['--binary', path.join(dir, 'program.c'), '--out', out], /program\.c is not a macOS program/],
       [['--binary', other, '--out', out], new RegExp(`Wrong architecture: this Mac needs ${native}`)],
+      [['--binary', object, '--out', out], /part\.o is not a finished program/],
+      [['--binary', library, '--out', out], /library\.dylib is not a finished program/],
+      [['--binary', archive, '--out', out], /library\.a is not a finished program/],
+      [['--binary', program, '--out', out], /Can't tell which macOS .*program needs/, fake(dir, 'vtool', 'exit 1')],
+      [['--binary', program, '--out', out], /program needs macOS 15\.1, but Banana\.app has to open on macOS 15\.0/, fake(dir, 'vtool', 'echo "  version 15.1"')],
       [['--binary', program, '--out', locked], /Can't write to the folder .*locked/],
       [['--binary', program, '--out', taken], /Banana\.app is a different app/],
       [['--binary'], /--binary needs a file/],
       [['--bin', program], /Unknown option: --bin/],
     ]) {
-      const result = pack(args);
+      const result = pack(args, env);
       assert.equal(result.status, 1, args.join(' '));
       assert.match(result.stderr, message);
     }
@@ -134,20 +171,17 @@ if (process.platform === 'darwin') {
 
   test('package.sh builds for the oldest macOS in Info.plist and keeps the folders of this Mac out of the program', (t) => {
     const { dir, out } = standIn(t);
-    const [bin, target, library] = ['bin', 'target', '.cargo/library.c'].map((name) => path.join(dir, name));
-    fs.mkdirSync(bin);
+    const [target, library] = ['target', '.cargo/library.c'].map((name) => path.join(dir, name));
     fs.mkdirSync(path.dirname(library));
     fs.writeFileSync(path.join(dir, 'metadata.json'), metadata(dir));
     // Stands in for cargo: writes down what it was asked and compiles C from Cargo's folder, as the real one does for Opus.
-    fs.writeFileSync(path.join(bin, 'cargo'), `#!/bin/sh
-printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >"${dir}/asked-$1"
+    const cargo = fake(dir, 'cargo', `printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >"${dir}/asked-$1"
 [ "$1" != metadata ] || exec cat '${dir}/metadata.json'
 mkdir -p '${target}/release'
-cc $CPPFLAGS -o '${target}/release/banana' '${library}'
-`, { mode: 0o755 });
+cc $CPPFLAGS -o '${target}/release/banana' '${library}'`);
     const build = (text) => {
       fs.writeFileSync(library, `const char text[] = ${text};\nint main(void) { return 0; }\n`);
-      return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, PATH: `${bin}:${process.env.PATH}` });
+      return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, ...cargo });
     };
 
     const built = build('__FILE__');
@@ -173,9 +207,11 @@ cc $CPPFLAGS -o '${target}/release/banana' '${library}'
     assert.deepEqual(contents(path.join(out, 'Banana.app')), files);
 
     fs.rmSync(out, { recursive: true });
-    const leaking = build(`"${dir}/main.rs"`);
-    assert.equal(leaking.status, 1);
-    assert.match(leaking.stderr, /^package\.sh: The program contains folder names of this Mac/m);
-    assert.deepEqual(fs.readdirSync(out), []);
+    for (const folder of [dir, '/Users/someone']) {
+      const leaking = build(`"${folder}/main.rs"`);
+      assert.equal(leaking.status, 1);
+      assert.match(leaking.stderr, /^package\.sh: The program contains folder names of the Mac that built it/m);
+      assert.deepEqual(fs.readdirSync(out), []);
+    }
   });
 }
