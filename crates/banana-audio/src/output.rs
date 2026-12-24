@@ -997,7 +997,15 @@ pub(crate) fn default_output_busy() -> bool {
 /// Whether another app can play on the device `id` now. A device that another program holds for itself refuses the
 /// stream. The stream opened here is dropped at once and carries only silence.
 pub(crate) fn takes_shared_stream(id: &str) -> bool {
-    open_shared(Some(id), 0, &Arc::new(Controls::default())).is_some()
+    takes_shared_stream_on(cfg!(target_os = "macos"), || {
+        open_shared(Some(id), 0, &Arc::new(Controls::default())).is_some()
+    })
+}
+
+/// [`takes_shared_stream`] for a named system: `mac` is true on a Mac. There the answer is yes and nothing is opened: a
+/// stream switches the device on, even with nothing to play, and no player that needs the answer runs there yet.
+fn takes_shared_stream_on(mac: bool, opens: impl FnOnce() -> bool) -> bool {
+    mac || opens()
 }
 
 /// Fills an exclusive-mode buffer from `render`, in the device's sample format.
@@ -1433,6 +1441,19 @@ mod tests {
             open_configured(default, supported, 48_000, |config, _| Some(config)),
             Some(default)
         );
+    }
+
+    /// The question comes at start and as Settings opens, so on a Mac it must leave the device alone. Elsewhere the device is
+    /// asked, because another program may hold it for itself.
+    #[test]
+    fn a_mac_answers_for_the_web_players_without_opening_the_device() {
+        assert!(takes_shared_stream_on(true, || panic!("it was opened")));
+        for opens in [true, false] {
+            assert_eq!(takes_shared_stream_on(false, || opens), opens);
+        }
+        // What the engine asks follows the system it runs on. No device has this id, so opening it fails.
+        let answer = takes_shared_stream("no such device");
+        assert_eq!(answer, cfg!(target_os = "macos"));
     }
 
     /// What a fake device at 48 kHz is asked for, and what it opened with. It has its own configuration and a wider one in
