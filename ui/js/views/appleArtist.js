@@ -4,7 +4,7 @@ import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
 import {AM, showsMotion} from '../appleArtistMotion.js';
 import {ensureCol, reg} from '../appleBrowse.js';
-import {ARTIST_LINES, BROWSE_LINES} from '../logic/appleText.js';
+import {ARTIST_LINES, BROWSE_LINES, artistSearchLabel} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, longDate, plural} from '../logic/util.js';
 import {S, Lib, store} from '../state.js';
@@ -143,11 +143,14 @@ export function viewAppleArtist(id) {
   return head(ARTIST_LINES.title) + '<div class="empty"><p>' + esc(ARTIST_LINES.notConnected) + ' <button class="textlink" data-act="appleSettings">' + esc(ARTIST_LINES.openSettings) + '</button></p></div>';
  }
  const e = appleArtistOf(id);
- if (!e || e.state === 'loading') return head(ARTIST_LINES.title) + note(ARTIST_LINES.loading);
+ if (!e || e.state === 'loading') return head(e?.known || ARTIST_LINES.title) + note(ARTIST_LINES.loading);
  if (e.state === 'failed') {
   const text = ARTIST_LINES[e.error] || ARTIST_LINES.unavailable;
-  const retry = e.error === 'notFound' || e.error === 'notListed' ? '' : '<p><button class="btn ghost" data-act="appleArtistRetry" data-id="' + esc(id) + '">' + esc(ARTIST_LINES.retry) + '</button></p>';
-  return head(ARTIST_LINES.title) + '<div class="empty"><p class="warn" role="status">' + esc(text) + '</p>' + retry + '</div>';
+  const button = (act, value, label) => '<p><button class="btn ghost" data-act="' + act + '" data-id="' + esc(value) + '">' + esc(label) + '</button></p>';
+  // Asking again for an artist the host does not hold gets the same answer, so that failure searches for the name instead.
+  const action = e.error === 'notListed' ? (e.known ? button('findArtist', e.known, artistSearchLabel(e.known)) : '')
+   : e.error === 'notFound' ? '' : button('appleArtistRetry', id, ARTIST_LINES.retry);
+  return head(e.known || ARTIST_LINES.title) + '<div class="empty"><p class="warn" role="status">' + esc(text) + '</p>' + action + '</div>';
  }
  const src = {cover: personCover(id), art: e.art, token: e.artToken};
  // With motion artwork or a banner the header is wide and the picture fills it: no glow and no round picture.

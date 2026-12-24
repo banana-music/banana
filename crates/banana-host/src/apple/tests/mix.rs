@@ -216,7 +216,7 @@ fn a_page_of_another_artist_than_the_one_asked_for_is_not_an_answer() {
         ),
         "{out:?}"
     );
-    assert!(!router.apple.artists.contains(&cid("9999")));
+    assert!(!router.apple.artists.contains_key(&cid("9999")));
     assert!(
         router
             .allowed_apple_track(&apple("100", "t").identity)

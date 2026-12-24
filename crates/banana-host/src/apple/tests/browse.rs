@@ -330,6 +330,8 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
         card_fields(&shelf_items(&found, 3)[0]),
         (Some("pl.2b0e6e332fdf4b7a91164da3162127b5".into()), None)
     );
+    // The artist card of the search opens its page.
+    assert!(!not_listed(&open_artist(&mut router, 71, "4466387"), 71));
     // Found songs join the play allowlist like any browse row.
     let window = {
         play_now(&mut router, apple("9014", "Found"));
@@ -351,4 +353,60 @@ fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() 
         card_fields(&shelf_items(&browsed, 3)[0]),
         (Some("pl.2b0e6e332fdf4b7a91164da3162127b5".into()), None)
     );
+}
+
+#[test]
+fn every_artist_card_of_a_search_page_can_be_opened_without_one_of_their_songs() {
+    let card = |namespace, handle: &str, catalog: &str| {
+        AppleBrowseItem::Card(AppleBrowseCard {
+            reference: apple_ref(namespace, ResourceKind::Artist, handle),
+            title: "Made Up".into(),
+            subtitle: None,
+            track_count: None,
+            catalog_id: Some(catalog.into()),
+            art_key: None,
+            year: None,
+            can_add: false,
+            can_delete: false,
+            mix_line: None,
+        })
+    };
+    let (mut router, _) = router();
+    browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+    let request = AppleBrowseRequest {
+        query: Some("made up".into()),
+        ..browse_request(AppleBrowseView::Search)
+    };
+    router.relay_with_id(80, Inbound::AppleBrowse(request.clone()));
+    router.take_apple_requests();
+    router.apple_event(AppleEvent::BrowsePage {
+        playlist_genre_key: None,
+        id: 80,
+        generation: 1,
+        scope: 80,
+        collection: browse_collection(1),
+        request,
+        items: vec![
+            card(ResourceNamespace::Catalog, "d1", "8001"),
+            AppleBrowseItem::Shelf(AppleBrowseShelf {
+                reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d2"),
+                title: "Artists".into(),
+                artist: None,
+                items: vec![
+                    card(ResourceNamespace::Catalog, "d3", "8002"),
+                    card(ResourceNamespace::Library, "d4", "8003"),
+                ],
+            }),
+        ],
+        next_cursor: None,
+        total: None,
+    });
+    for (request, artist) in [(81, "8001"), (82, "8002")] {
+        assert!(!not_listed(
+            &open_artist(&mut router, request, artist),
+            request
+        ));
+    }
+    // A library card carries no catalog id to the page, so nothing was handed out for it.
+    assert!(not_listed(&open_artist(&mut router, 83, "8003"), 83));
 }
