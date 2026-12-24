@@ -152,17 +152,19 @@ test('Spotify checking its account and starting have no Connect yet', () => {
  assert.doesNotMatch(row, /addonSignIn/);
 });
 
-test('Spotify signs in in its own window, with no address or code on show; Open link only stands by', () => {
+test('Spotify signs in through the browser, with the address, code and Open link on show', () => {
+ // Spotify's login failed in Banana's own window, so the host opens the browser instead and the row keeps the link.
  const url = 'https://accounts.spotify.com/pair?code=ABCD&x=%20';
  const row = rowOf(show([spotify({account: {state: 'signingIn', url, code: 'ABCD-1234'}})]), SP);
- assert.equal(statusOf(row), 'Finish in the Spotify window.');
- assert.doesNotMatch(row, /addonurl|addoncode|ABCD|accounts\.spotify\.com|Your code|href=/);
- assert.deepEqual(buttons(row), [['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.equal(statusOf(row), 'Finish in your browser.');
+ assert.match(row, /addonurl/);
+ assert.match(row, /Your code: <strong class="addoncode">ABCD-1234</);
+ assert.doesNotMatch(row, /href=/);
+ assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
  assert.equal(addonSignIn(SP, true), false);
- // The host opens the window, and the system browser if that fails, so the page has no escape button for it.
- assert.doesNotMatch(row, /Open link/);
+ assert.equal(openAddonSignIn(SP, true), true);
  assert.equal(addonSignOut(SP), true);
- assert.deepEqual(sentOps(), [['addonAccount', {id: SP, action: 'signOut'}]]);
+ assert.deepEqual(sentOps(), [['openAddonSignIn', {id: SP}], ['addonAccount', {id: SP, action: 'signOut'}]]);
 });
 
 test('a Spotify add-on that Banana did not install says so in every state and signs in through the browser', () => {
@@ -299,7 +301,7 @@ test('an update shows Update as the main button, and Connect moves to the More m
  assert.deepEqual(menuItems(SP), ['disconnect', 'turnOff', 'uninstall']);
  // A sign-in in progress comes first, then the update.
  const signing = rowOf(show([spotify({update: true, account: {state: 'signingIn', url: 'https://accounts.spotify.com/x', code: 'A1'}})]), SP);
- assert.deepEqual(buttons(signing).map(b => b[0]), ['addonSignOut', 'addonMore']);
+ assert.deepEqual(buttons(signing).map(b => b[0]), ['addonOpenSignIn', 'addonSignOut', 'addonMore']);
  assert.deepEqual(menuItems(SP), ['update', 'turnOff', 'uninstall']);
 });
 
