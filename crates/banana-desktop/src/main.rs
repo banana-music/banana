@@ -852,10 +852,9 @@ mod desktop {
         // The Volume mixer would list these two by the names in their files. Without it Banana works the same.
         let _ = banana_win32::audio_sessions::name_helper_sessions(&config::MIXER_NAMES);
 
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .filter(|path| Path::new(path).is_absolute())
-            .ok_or(StartupError::Setup("local app data folder"))?;
-        let data_dir = config::ui_data_directory(Path::new(&local_app_data));
+        let local_app_data =
+            config::base_data_directory().ok_or(StartupError::Setup("local app data folder"))?;
+        let data_dir = config::ui_data_directory(&local_app_data);
         if wry::webview_version().is_err() {
             return Err(StartupError::WebView2Missing);
         }
@@ -867,7 +866,7 @@ mod desktop {
         // Settings load before the window exists, so the first close and the
         // first media key already follow them. A bad file loads the defaults.
         let app_dir = config::app_data_directory(
-            Path::new(&local_app_data),
+            &local_app_data,
             test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
@@ -997,10 +996,8 @@ mod desktop {
         let addon_art = Arc::clone(&memory_art);
         start.step("core");
         let core_proxy = proxy.clone();
-        let apple = banana_desktop::core_thread::apple_side(
-            Path::new(&local_app_data),
-            Arc::clone(&memory_art),
-        );
+        let apple =
+            banana_desktop::core_thread::apple_side(&local_app_data, Arc::clone(&memory_art));
         let (core, worker) = CoreHandle::spawn_desktop_with_apple(
             MODE,
             prefs,
