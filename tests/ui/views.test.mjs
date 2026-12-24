@@ -223,8 +223,8 @@ test('Integrations holds Discord and its choices, which the host owns, and the L
  env.take();
  press('discordCover');
  assert.deepEqual(env.take(), [], 'a locked control sends nothing');
- // Without its add-on the row offers Install, and nothing about what plays now.
- assert.match(page(), /data-addon-row="lastfm"[\s\S]*Not installed[\s\S]*Sends the artist, title, album and length of [^<]*Spotify songs\./);
+ // Last.fm keeps Discord's row shape; without its add-on it says what it sends, and nothing about what plays now.
+ assert.match(page(), /<span class="igtile lastfm">[\s\S]*Last\.fm<\/span><span class="igsub" role="status">Sends the [^<]*Spotify songs you play\./);
  assert.deepEqual(controls('lastfmNowPlaying'), []);
  assert.match(page(), /href="https:\/\/www\.last\.fm\/"[^>]*>Powered by AudioScrobbler/);
 });

@@ -6,7 +6,7 @@ import {isSpotifyId} from './logic/spotify.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {bindSoloistDialogs, soloistAction} from './soloist.js';
-import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, lastfmSwitch, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop, transferRow} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -219,6 +219,7 @@ document.addEventListener('click', e => {
   case 'addonSignIn': if (b?.dataset?.addon) addonSignIn(b.dataset.addon, e.isTrusted); break;
   case 'addonSignOut': if (b?.dataset?.addon) addonSignOut(b.dataset.addon); break;
   case 'addonOpenSignIn': if (b?.dataset?.addon) openAddonSignIn(b.dataset.addon, e.isTrusted); break;
+  case 'lastfmSwitch': lastfmSwitch(e.isTrusted); break;
   case 'toggle': A.toggle(); break;
   case 'next': A.next(); break;
   case 'prev': A.prev(); break;

@@ -838,4 +838,18 @@ mod tests {
             serde_json::json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
         );
     }
+
+    #[test]
+    fn last_fms_sign_in_page_passes_with_the_dashes_and_underscores_of_its_tokens() {
+        // Last.fm's tokens are 32 letters, digits, `-` and `_`; the key here is made up.
+        let page = "https://www.last.fm/api/auth?api_key=0123456789abcdef0123456789abcdef&token=Ab3-dE6_gH9-jK2_mN5-pQ8_sT1-vW4_";
+        assert!(is_sign_in_url(page));
+        for bad in [
+            "https://www.last.fm/api/auth?api_key=k&token=a b",
+            "https://www.last.fm/api/auth?api_key=k&token=a\"b",
+            "https://user@www.last.fm/api/auth?token=a",
+        ] {
+            assert!(!is_sign_in_url(bad), "{bad}");
+        }
+    }
 }

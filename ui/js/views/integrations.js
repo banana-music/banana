@@ -1,4 +1,4 @@
-import {lastfmConnected, lastfmRowHtml} from '../addons.js';
+import {lastfmConnected, lastfmView} from '../addons.js';
 import {appleOn} from '../apple.js';
 import {artPath} from '../logic/clean.js';
 import {artHtml} from '../ui/art.js';
@@ -13,6 +13,7 @@ import {isLocked, lockOf, refreshSettings, setSetting, settingsTab, valueOf} fro
    decides what the card shows. */
 
 const DISCORD_LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#FFFFFF" d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.4 18.4 0 0 0-5.6 0L8.6 3a19.7 19.7 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 18.1A19.9 19.9 0 0 0 6.2 21l1.2-2a12.9 12.9 0 0 1-1.9-.9l.5-.4a14.2 14.2 0 0 0 12.1 0l.5.4c-.6.4-1.2.7-1.9.9l1.2 2a19.8 19.8 0 0 0 6-3c.5-5.2-.9-9.7-3.6-13.6zM8 15.3c-1.2 0-2.2-1.1-2.2-2.4S6.8 10.5 8 10.5s2.2 1.1 2.2 2.4-1 2.4-2.2 2.4zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4z"/></svg>';
+const LASTFM_LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><text x="12" y="16" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">fm</text></svg>';
 // The page draws only Banana's own pictures: this figure stands in until the host holds the artist's, and if it cannot.
 const ARTIST_PICTURE = '<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="#C9A98A"/><circle cx="50" cy="40" r="18" fill="#6B4A3A"/><path d="M18 100a32 32 0 0 1 64 0z" fill="#6B4A3A"/></svg>';
 
@@ -45,6 +46,22 @@ export function lineOrderMenu(btn) {
 }
 const optionRow = (label, control) => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + control + '</div>';
 const serviceRow = (tile, cls, title, sub, control) => '<div class="igservice"><span class="igtile ' + cls + '">' + tile + '</span><span class="igname"><span class="igtitle">' + title + '</span><span class="igsub">' + esc(sub) + '</span></span>' + control + '</div>';
+
+/* Last.fm: the Discord row's shape, run by its add-on (addons.js `lastfmView`). The line offers Last.fm's page again while
+   it waits; Disconnect and the add-on's other steps are in the small menu beside the switch. */
+function lastfmHtml() {
+ const v = lastfmView();
+ const id = esc(v.id);
+ const tag = v.tag ? ' <span class="addonver">Not from Banana</span>' : '';
+ const again = v.link ? ' <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="' + id + '">Open it again</button>' : '';
+ const more = v.menu.length ? '<button class="btn ghost addonmore" data-act="addonMore" data-addon="' + id + '" aria-haspopup="menu" aria-expanded="false" aria-label="More for Last.fm">' + icon('more', 2).replace('<svg', '<svg width="18" height="18"') + '</button>' : '';
+ const control = v.confirm
+  ? '<button class="btn ghost acctbtn" data-act="cancelUninstallAddon" data-addon="' + id + '">Keep</button><button class="btn ghost acctbtn" data-act="confirmUninstallAddon" data-addon="' + id + '">Remove</button>'
+  : '<button class="switch" role="switch" data-act="lastfmSwitch" aria-checked="' + v.on + '" aria-label="Send what I play to Last.fm"' + (v.disabled || v.busy ? ' disabled' : '') + (v.busy ? ' aria-busy="true"' : '') + '></button>';
+ const row = '<div class="igservice" data-addon-row="' + id + '" tabindex="-1"><span class="igtile lastfm">' + LASTFM_LOGO + '</span><span class="igname"><span class="igtitle">Last.fm' + tag + '</span><span class="igsub" role="status">' + esc(v.sub) + again + '</span></span>' + more + control + '</div>';
+ const nowPlaying = lastfmConnected() ? '<section class="iggroup" aria-label="Last.fm">' + optionRow('Show what\'s playing now', toggle('lastfmNowPlaying', 'Show on Last.fm what is playing now')) + '</section>' : '';
+ return row + nowPlaying + '<p class="ighelp igcredit"><a href="https://www.last.fm/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last.fm</a></p>';
+}
 
 /* ---------- The preview's song: what the host last sent, and the state shown ---------- */
 let preview = null;
@@ -157,9 +174,6 @@ export function integrationsHtml() {
   optionRow('Listen on Banana', toggle('discordBananaButton', 'Listen on Banana button')) +
   '</section></div>';
  const body = on ? '<div class="igbody' + (reveal ? ' reveal' : '') + (preview ? '' : ' solo') + '">' + options + (preview ? previewHtml() : '') + '</div>' : '';
- const nowPlaying = lastfmConnected() ? optionRow('Show what\'s playing now', toggle('lastfmNowPlaying', 'Show on Last.fm what is playing now')) : '';
- const lastfm = '<section class="iglastfm" aria-label="Last.fm">' + lastfmRowHtml() + nowPlaying +
-  '<p class="ighelp"><a href="https://www.last.fm/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last.fm</a></p></section>';
  if (on && preview && !timer) timer = setInterval(tick, 1000);
- return '<div class="integ">' + discord + body + lastfm + '</div>';
+ return '<div class="integ">' + discord + body + lastfmHtml() + '</div>';
 }
