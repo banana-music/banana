@@ -74,8 +74,9 @@ function rememberCard(map, ref, value) {
  map.set(k, value);
 }
 export function clearReg() { AB.reg.clear(); AB.regN = 0; }
+function rememberCover(card) { rememberCard(AB.cardArt, card.ref, card.art); rememberCard(AB.cardToken, card.ref, card.artToken); }
 export function reg(x) {
- if (x && x.item && x.item.kind === 'card') { rememberCard(AB.cardArt, x.item.ref, x.item.art); rememberCard(AB.cardToken, x.item.ref, x.item.artToken); }
+ if (x && x.item && x.item.kind === 'card') rememberCover(x.item);
  const t = 'a' + (++AB.regN); AB.reg.set(t, x); return t;
 }
 export const regOf = el => { const t = el && el.dataset ? el.dataset.ai : undefined; return t ? AB.reg.get(t) || null : null; };
@@ -165,6 +166,8 @@ export function openList(view, detail, title, sub = null, origin = null, genre =
  if (ref) {
   const key = colKey(view, ref);
   if (origin) AB.origins.set(key, origin);
+  // A sidebar row is no registered card, and its list can be read again while the page opens: the page keeps the row's cover.
+  if (origin && origin.item && origin.item.kind === 'card') rememberCover(origin.item);
   // A reference that already failed honestly after its one recovery gets a fresh user-initiated attempt on reopen.
   const old = AB.cols.get(key);
   if (old && old.state === 'failed' && (old.error === 'notFound' || old.error === 'ambiguous')) { retire(old); AB.cols.delete(key); }

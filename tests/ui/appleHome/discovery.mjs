@@ -100,7 +100,7 @@ test('an expired genre that the refreshed feed no longer lists ends on the hones
  page(refresh, 'genres', [genreCard('n7', 'Rock')]);
  assert.deepEqual(browses().filter(b => b.detail && b.detail.id === 'g1'), [], 'no chart read is sent for a genre that is gone');
  assert.match(view(), /This Apple Music item is no longer available\./);
- assert.doesNotMatch(view(), /browseRetry/);
+ assert.match(view(), /data-act="browseRetry"[^>]*>Try again</);
 });
 
 test('empty genre or chart lists are omitted instead of inventing shelves, and a genre failure stays scoped', () => {

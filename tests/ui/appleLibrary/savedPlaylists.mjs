@@ -333,7 +333,7 @@ test('stale playlist recovery refuses a same-named card with a different or miss
   card('playlist', 'noIdP', 'Catalog mix', 'Curated')
  ])]);
  assert.deepEqual(browses(), [], 'metadata alone never opens a rotated playlist handle');
- assert.match(view(), /could not be matched after the list changed/);
+ assert.match(view(), /Couldn&#39;t open this from Apple Music\./);
 });
 
 
