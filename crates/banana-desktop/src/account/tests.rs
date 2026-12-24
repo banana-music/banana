@@ -537,3 +537,41 @@ fn the_like_book_stays_small() {
     let first = Song::new("Song 0", "Band", None, None, Source::Pc, None).unwrap();
     assert!(book.mark(&first).is_none(), "the oldest went");
 }
+
+#[test]
+fn a_long_file_name_is_held_back_too() {
+    let stem = "a".repeat(240);
+    let path = std::path::PathBuf::from(format!(r"C:\Music\{stem}.mp3"));
+    assert!(!has_own_title(&path, &stem));
+    // The like's song is cut to 200 characters; the host compares the page's whole title, so the cut one doesn't pass.
+    let cut = Song::new(&stem, "Me", None, None, Source::Pc, None).unwrap();
+    assert_eq!(cut.title.chars().count(), banana_account::MAX_TEXT_CHARS);
+    assert!(
+        has_own_title(&path, &cut.title),
+        "the cut title alone would pass"
+    );
+}
+
+#[test]
+fn each_discarded_key_is_the_one_that_was_sent() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.discard.push(Zeroizing::new("second".to_owned()));
+    account.step(&mut router, now);
+    assert!(
+        matches!(jobs.try_recv(), Ok(net::Job::Call { kind: Kind::Discard, ref token, .. }) if token.as_str() == "second")
+    );
+    // Another key comes while that call is out: the answer takes out the one it was for.
+    account.discard.push(Zeroizing::new("third".to_owned()));
+    account.done(
+        Done::Answer {
+            kind: Kind::Discard,
+            status: 200,
+            body: String::new(),
+        },
+        &mut router,
+    );
+    let left: Vec<&str> = account.discard.iter().map(|t| t.as_str()).collect();
+    assert_eq!(left, ["third"]);
+}

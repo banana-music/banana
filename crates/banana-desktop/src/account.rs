@@ -657,7 +657,8 @@ impl Account {
                     .local
                     .as_deref()
                     .and_then(|id| LocalId::parse(id).ok())
-                    .is_some_and(|id| self.tagged(&id, &song.title))
+                    // The page's whole title: the song's is cut to 200 characters, a file name may be longer.
+                    .is_some_and(|id| self.tagged(&id, &like.title))
             {
                 continue;
             }
@@ -831,9 +832,10 @@ impl Account {
             return;
         }
         if kind == Kind::Discard {
-            if matches!(status, 200..=299 | 401) {
-                self.discard.pop();
-            } else {
+            // The key sent is the first; one added while the call was out waits behind it.
+            if matches!(status, 200..=299 | 401) && !self.discard.is_empty() {
+                self.discard.remove(0);
+            } else if !matches!(status, 200..=299 | 401) {
                 self.failed(now);
             }
             return;
@@ -1129,7 +1131,7 @@ impl Account {
                 token,
             ));
         }
-        if let Some(token) = self.discard.last() {
+        if let Some(token) = self.discard.first() {
             let token = token.clone();
             return self.send(net::Job::call(
                 Kind::Discard,
