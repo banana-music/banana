@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 
 const env = installEnv({retried: true});
+// The row redraws itself once a sign-in it asked for has waited long enough; that timer must not keep the test run alive.
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (f, ms, ...rest) => { const timer = realSetTimeout(f, ms, ...rest); timer.unref?.(); return timer; };
 globalThis.innerWidth = 1000;
 globalThis.innerHeight = 800;
 const {lastfmSwitch, lastfmView, openAddonMore, pickAddonMore, resetAddons} = await import('../../ui/js/addons.js');
@@ -102,6 +105,69 @@ test('off stops sending and keeps the sign-in; Disconnect is in the small menu; 
  env.take();
  lastfmSwitch(true);
  assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signOut'}]]);
+});
+
+test('after a failed download or a stop, the switch still connects: only a later message can say a step failed', () => {
+ for (const [before, start, middle] of [
+  [lastfm({state: 'available', problem: 'downloadFailed'}), ['installAddon', {id: ID}], lastfm({state: 'installing'})],
+  [lastfm({state: 'failed', problem: 'stopped'}), ['setAddonEnabled', {id: ID, enabled: true}], lastfm({state: 'starting'})]
+ ]) {
+  resetAddons();
+  show(before);
+  sent();
+  assert.equal(lastfmSwitch(true), true);
+  assert.deepEqual(sent(), [start]);
+  // The list as it was when the switch was pressed comes again: that is no answer.
+  show(before);
+  assert.match(sw(), /aria-checked="true"/, before.state);
+  show(middle);
+  show(signedOut());
+  assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signIn'}]], before.state);
+  assert.equal(line(), 'Opening Last.fm...');
+ }
+ // A download that fails after the press does end it.
+ resetAddons();
+ show(lastfm({state: 'available'}));
+ lastfmSwitch(true);
+ show(lastfm({state: 'installing'}));
+ show(lastfm({state: 'available', problem: 'downloadFailed'}));
+ assert.match(sw(), /aria-checked="false"/);
+ assert.equal(line(), 'Couldn&#39;t download. Check your connection and try again.');
+ sent();
+});
+
+test('a slow Last.fm keeps the row opening until an answer, and the page still opens then', t => {
+ t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 1000000});
+ resetAddons();
+ show(signedOut({problem: 'signInFailed'}));
+ sent();
+ lastfmSwitch(true);
+ assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signIn'}]]);
+ // The app waits up to 15 s for the add-on, and the add-on up to 10 s for Last.fm.
+ t.mock.timers.tick(20000);
+ show(signedOut());
+ assert.equal(line(), 'Opening Last.fm...');
+ assert.match(sw(), /aria-checked="true"/);
+ show(lastfm({account: {state: 'signingIn', url: URL}}));
+ assert.deepEqual(sent(), [['openAddonSignIn', {id: ID}]]);
+ // A problem after the ask is its answer.
+ resetAddons();
+ show(signedOut());
+ sent();
+ lastfmSwitch(true);
+ sent();
+ show(signedOut({problem: 'signInFailed'}));
+ assert.match(sw(), /aria-checked="false"/);
+ assert.equal(line(), 'Sign-in did not work. Try again.');
+ // No answer at all: after half a minute the row stops waiting.
+ resetAddons();
+ show(signedOut());
+ sent();
+ lastfmSwitch(true);
+ sent();
+ t.mock.timers.tick(31000);
+ assert.match(sw(), /aria-checked="false"/);
+ assert.match(line(), /^Sends the (Apple Music and )?Spotify songs you play, and shows the one playing now\.$/);
 });
 
 test('a sign-in that did not work says only that, never the update check\'s answer beside it', () => {

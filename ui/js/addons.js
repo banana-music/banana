@@ -305,7 +305,7 @@ export function onAddons(payload) {
  const spotifyAddons = ADDONS.list.filter(a => a.source === 'spotify');
  const soloistChanged = !spotifyAddons.some(a => a.state === 'installing')
   && setSpotifyInstalled(spotifyAddons.some(a => a.state !== 'available'));
- lastfmAdvance();
+ lastfmAdvance(true);
  refreshSettingsSafe();
  if (trackedInstallId) {
   if (focusMovedElsewhere(active, trackedInstallId)) {
@@ -773,8 +773,9 @@ export function addonRowsHtml() {
    add-on off; the sign-in stays for next time. Disconnect and the add-on's other steps sit in the small menu. Only a
    click of the listener's starts this, and what it started ends after two minutes. */
 const LASTFM_PENDING_MS = 120000;
-// How long the row says Last.fm is opening after the sign-in was asked for, before an answer that it did not work shows.
-const LASTFM_ASK_MS = 4000;
+/* How long the row says Last.fm is opening after the sign-in was asked for, while no answer came. Above the app's own wait
+   for the add-on (15 s), which itself waits up to 10 s for Last.fm. */
+const LASTFM_ASK_MS = 30000;
 let lastfmPending = null;
 // While it is on, the song playing now shows on Last.fm too.
 const lastfmSends = () => 'Sends the ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs you play, and shows the one playing now.';
@@ -815,20 +816,27 @@ export function lastfmView() {
   const name = account.display ? 'Connected as ' + account.display : 'Connected';
   return {...view, on: true, sub: account.problem ? accountProblemText(account) : name};
  }
- // Signed out: while the sign-in just asked for has no answer yet, it is opening.
+ // Signed out: while the sign-in just asked for has no answer yet, it is opening (a failed answer ends it in lastfmAdvance).
  const asked = lastfmPending?.askedAt;
  if (lastfmPending && (!asked || now - asked < LASTFM_ASK_MS)) return {...view, on: true, sub: 'Opening Last.fm...', disabled: !hasOp('addonAccount')};
  lastfmPending = null;
  return {...view, on: false, sub: account.problem ? accountProblemText(account) : lastfmSends(), disabled: !hasOp('addonAccount')};
 }
 
-// The next step of a connect the listener started, as the add-on gets there.
-function lastfmAdvance() {
+/* The next step of a connect the listener started, as the add-on gets there. `heard` is true for an add-ons message that
+   came after the press: only such a message can say that a step failed, never the list as it was when the switch was
+   pressed (a download that failed before, or an add-on that had stopped). */
+function lastfmAdvance(heard) {
  if (!lastfmPending) return;
  const addon = serviceAddon('lastfm');
- if (!addon || addon.state === 'invalid' || addon.state === 'failed' || (addon.state === 'available' && addon.problem)) { lastfmPending = null; return; }
- const account = addon.state === 'on' ? addon.account : null;
+ const state = addon ? addon.state : 'available';
+ if (heard && state !== lastfmPending.from) lastfmPending.moved = true;
+ const broken = !addon || state === 'invalid' || state === 'failed' || (state === 'available' && addon.problem);
+ if (broken) { if (heard && lastfmPending.moved) lastfmPending = null; return; }
+ const account = state === 'on' ? addon.account : null;
  if (account?.state === 'signedIn') { lastfmPending = null; return; }
+ // The app clears the last problem when it asks, so a problem after the ask is its answer.
+ if (heard && account?.state === 'signedOut' && lastfmPending.askedAt && account.problem) { lastfmPending = null; return; }
  if (account?.state === 'signedOut' && !lastfmPending.askedAt && hasOp('addonAccount')) {
   send('addonAccount', {id: addon.id, action: 'signIn'});
   lastfmPending.askedAt = Date.now();
@@ -854,10 +862,10 @@ export function lastfmSwitch(trusted) {
   refreshSettingsSafe();
   return true;
  }
- lastfmPending = {at: Date.now(), askedAt: 0};
+ lastfmPending = {at: Date.now(), askedAt: 0, from: addon ? addon.state : 'available', moved: false};
  const started = !addon || addon.state === 'available' ? installAddon(view.id) : addon.state !== 'on' ? toggleAddon(addon.id, true) : true;
  if (!started) { lastfmPending = null; return false; }
- lastfmAdvance();
+ lastfmAdvance(false);
  refreshSettingsSafe();
  return true;
 }
