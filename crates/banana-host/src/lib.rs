@@ -157,7 +157,7 @@ pub struct Router {
     lookups: lyrics::Lookups,
     updates: update::Updates,
     /// Song trackers callers asked for ([`Router::listen_to_songs`]). Empty unless one did.
-    listens: Vec<listen::Listen>,
+    listens: Vec<Option<listen::Listen>>,
 }
 
 impl std::fmt::Debug for Router {

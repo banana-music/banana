@@ -223,3 +223,45 @@ fn a_router_keeps_no_tracker_until_one_is_asked_for() {
     assert_eq!(router.listen_heard_now(id), None);
     assert!(router.take_listen_events(ListenId(7)).is_empty());
 }
+
+#[test]
+fn a_stopped_tracker_is_dropped_and_its_place_is_taken_again() {
+    let mut router = Router::new(crate::HostMode::Local);
+    let first = router.listen_to_songs(Sources::AllButDemo);
+    let second = router.listen_to_songs(Sources::AddOns);
+    router.stop_listening(first);
+    assert!(router.listens[first.0].is_none());
+    assert_eq!(router.listen_heard_now(first), None);
+    // A sign-in after a sign-out takes the free place, so trackers never pile up.
+    let again = router.listen_to_songs(Sources::AllButDemo);
+    assert_eq!(again, first);
+    assert_eq!(router.listens.len(), 2);
+    router.stop_listening(second);
+    router.stop_listening(second);
+    router.stop_listening(ListenId(9));
+    assert_eq!(router.listens.iter().flatten().count(), 1);
+}
+
+#[test]
+fn events_nobody_takes_are_capped_and_the_oldest_go() {
+    let mut listen = Listen::new(Sources::AllButDemo);
+    let mut clock = 0;
+    let song = entry(1, local());
+    play(&mut listen, &mut clock, &song, 0, 1_000);
+    // Each pause and resume is two events; far more than the cap.
+    for _ in 0..MAX_EVENTS {
+        listen.step(clock, Some((&song, false, 1_000)), false);
+        clock += 250;
+        play(&mut listen, &mut clock, &song, 1_000, 500);
+    }
+    let told = taken(&mut listen);
+    assert_eq!(told.len(), MAX_EVENTS);
+    assert!(
+        !matches!(told[0], ListenEvent::Start { .. }),
+        "the oldest went first"
+    );
+    assert!(matches!(
+        told.last(),
+        Some(ListenEvent::Resume { .. } | ListenEvent::Seek { .. })
+    ));
+}

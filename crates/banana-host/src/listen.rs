@@ -13,6 +13,8 @@ const MAX_STEP_MS: u64 = 5_000;
 const STEP_SLACK_MS: u64 = 1_500;
 /// A song whose position stands still this long while it should play is told as paused.
 const STALL_MS: u64 = 10_000;
+/// The most events a tracker keeps for its caller. A caller that stops taking them loses the oldest, never memory.
+pub const MAX_EVENTS: usize = 256;
 
 /// A song as a caller is told about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +126,14 @@ impl Sources {
     }
 }
 
+/// Adds an event, letting the oldest go past [`MAX_EVENTS`].
+fn push(events: &mut Vec<ListenEvent>, event: ListenEvent) {
+    if events.len() == MAX_EVENTS {
+        events.remove(0);
+    }
+    events.push(event);
+}
+
 impl Listen {
     pub(crate) fn new(sources: Sources) -> Self {
         Self {
@@ -146,10 +156,13 @@ impl Listen {
         if let Some(play) = self.play.take()
             && let Some(id) = play.id
         {
-            self.events.push(ListenEvent::End {
-                id,
-                position_ms: play.position_ms,
-            });
+            push(
+                &mut self.events,
+                ListenEvent::End {
+                    id,
+                    position_ms: play.position_ms,
+                },
+            );
         }
     }
 
@@ -187,10 +200,13 @@ impl Listen {
                 && !play.paused
             {
                 play.paused = true;
-                self.events.push(ListenEvent::Pause {
-                    id,
-                    position_ms: play.position_ms,
-                });
+                push(
+                    &mut self.events,
+                    ListenEvent::Pause {
+                        id,
+                        position_ms: play.position_ms,
+                    },
+                );
             }
             play.at = None;
             return;
@@ -205,10 +221,13 @@ impl Listen {
                 && now_ms.saturating_sub(moved_at) >= STALL_MS
             {
                 play.paused = true;
-                self.events.push(ListenEvent::Pause {
-                    id,
-                    position_ms: last,
-                });
+                push(
+                    &mut self.events,
+                    ListenEvent::Pause {
+                        id,
+                        position_ms: last,
+                    },
+                );
             }
             return;
         }
@@ -223,21 +242,24 @@ impl Listen {
                 play.id = Some(self.plays);
                 play.heard_ms = u64::from(position_ms - last);
                 let track = &entry.track;
-                self.events.push(ListenEvent::Start {
-                    id: self.plays,
-                    song: ListenSong {
-                        identity: track.identity.clone(),
-                        artist: track.artist.as_str().to_owned(),
-                        title: track.title.as_str().to_owned(),
-                        album: (track.album.as_ref())
-                            .map(|album| album.as_str().to_owned())
-                            .filter(|album| !album.is_empty()),
-                        duration_ms: track.duration_ms,
+                push(
+                    &mut self.events,
+                    ListenEvent::Start {
+                        id: self.plays,
+                        song: ListenSong {
+                            identity: track.identity.clone(),
+                            artist: track.artist.as_str().to_owned(),
+                            title: track.title.as_str().to_owned(),
+                            album: (track.album.as_ref())
+                                .map(|album| album.as_str().to_owned())
+                                .filter(|album| !album.is_empty()),
+                            duration_ms: track.duration_ms,
+                        },
+                        position_ms: last,
+                        ago_ms: u64::from(position_ms - last),
+                        now_playing,
                     },
-                    position_ms: last,
-                    ago_ms: u64::from(position_ms - last),
-                    now_playing,
-                });
+                );
             }
             return;
         };
@@ -245,53 +267,74 @@ impl Listen {
             play.heard_ms = play.heard_ms.saturating_add(u64::from(position_ms - last));
         }
         if std::mem::take(&mut play.paused) {
-            self.events.push(ListenEvent::Resume {
-                id,
-                position_ms: last,
-            });
+            push(
+                &mut self.events,
+                ListenEvent::Resume {
+                    id,
+                    position_ms: last,
+                },
+            );
         }
         if jumped {
-            self.events.push(ListenEvent::Seek {
-                id,
-                from_ms: last,
-                position_ms,
-            });
+            push(
+                &mut self.events,
+                ListenEvent::Seek {
+                    id,
+                    from_ms: last,
+                    position_ms,
+                },
+            );
         }
     }
 }
 
 impl Router {
-    /// Starts a tracker for the songs `sources` names. Its events wait until [`Router::take_listen_events`]; a caller
-    /// that stops taking them should not have asked. A few callers at most: one per kind of listener.
+    /// Starts a tracker for the songs `sources` names, in a stopped tracker's place when there is one. Its events wait
+    /// until [`Router::take_listen_events`], at most [`MAX_EVENTS`] of them: past that the oldest go.
     pub fn listen_to_songs(&mut self, sources: Sources) -> ListenId {
-        self.listens.push(Listen::new(sources));
+        let listen = Some(Listen::new(sources));
+        if let Some(free) = self.listens.iter().position(Option::is_none) {
+            self.listens[free] = listen;
+            return ListenId(free);
+        }
+        self.listens.push(listen);
         ListenId(self.listens.len() - 1)
+    }
+
+    /// Ends a tracker and drops what it still held. Its id means nothing afterwards.
+    pub fn stop_listening(&mut self, id: ListenId) {
+        if let Some(slot) = self.listens.get_mut(id.0) {
+            *slot = None;
+        }
     }
 
     /// What happened since the last call, in order.
     pub fn take_listen_events(&mut self, id: ListenId) -> Vec<ListenEvent> {
-        self.listens
-            .get_mut(id.0)
+        self.listen(id)
             .map(|listen| std::mem::take(&mut listen.events))
             .unwrap_or_default()
+    }
+
+    fn listen(&mut self, id: ListenId) -> Option<&mut Listen> {
+        self.listens.get_mut(id.0)?.as_mut()
     }
 
     /// The play being heard now on this tracker, and how much of it was heard: forward movement at normal speed,
     /// without jumps or pauses. `None` before the song has really started.
     pub fn listen_heard_now(&self, id: ListenId) -> Option<(u32, u64)> {
-        self.listens.get(id.0)?.heard_now()
+        self.listens.get(id.0)?.as_ref()?.heard_now()
     }
 
     /// Whether the listener wants the playing song shown as what they are playing now, for [`ListenEvent::Start`].
     pub fn set_listen_now_playing(&mut self, id: ListenId, on: bool) {
-        if let Some(listen) = self.listens.get_mut(id.0) {
+        if let Some(listen) = self.listen(id) {
             listen.now_playing = on;
         }
     }
 
     pub(crate) fn tick_listen(&mut self, now_ms: u64) {
         let heard = self.session.heard();
-        for listen in &mut self.listens {
+        for listen in self.listens.iter_mut().flatten() {
             let now_playing = listen.now_playing;
             listen.step(now_ms, heard, now_playing);
         }
@@ -299,7 +342,7 @@ impl Router {
 
     /// A song played to its end: the next time through is a new play, also with Repeat one.
     pub(crate) fn listen_song_ended(&mut self) {
-        for listen in &mut self.listens {
+        for listen in self.listens.iter_mut().flatten() {
             listen.ends += 1;
         }
     }
