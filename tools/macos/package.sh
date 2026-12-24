@@ -1,0 +1,177 @@
+#!/bin/sh
+# Builds Banana.app for macOS. It publishes nothing. See docs/macos-app.md.
+#   sh tools/macos/package.sh [--binary <file>] [--out <folder>]
+# Needs Apple's Command Line Tools and, without --binary, Rust and CMake.
+set -eu
+umask 022
+
+# Don't change it after a release: macOS would see another app and ask for every permission again.
+identifier=io.github.banana-music.banana
+# The oldest macOS that opens the app. The build gets the same number.
+minimum=15.0
+
+fail() {
+  printf 'package.sh: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: sh tools/macos/package.sh [--binary <file>] [--out <folder>]
+
+  --binary <file>  Pack this program instead of building Banana.
+  --out <folder>   Put Banana.app here instead of in target/macos.
+
+BANANA_SIGN_IDENTITY names the certificate to sign with. Without it, the app
+gets a temporary (ad hoc) signature.
+EOF
+}
+
+absolute() {
+  case $1 in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$PWD/$1" ;;
+  esac
+}
+
+binary=
+out=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --binary) [ -n "${2:-}" ] || fail '--binary needs a file.'; binary=$(absolute "$2"); shift 2 ;;
+    --out) [ -n "${2:-}" ] || fail '--out needs a folder.'; out=$(absolute "$2"); shift 2 ;;
+    -h | --help) usage; exit ;;
+    *) fail "Unknown option: $1. --help lists the options." ;;
+  esac
+done
+
+[ "$(uname -s)" = Darwin ] || fail 'Banana.app can only be built on macOS.'
+xcode-select -p >/dev/null 2>&1 || fail "Apple's Command Line Tools are missing. Install them with: xcode-select --install"
+
+CDPATH='' cd -P -- "$(dirname -- "$0")/../.."
+version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' Cargo.toml)
+[ -n "$version" ] || fail 'No version like 1.2.3 under [workspace.package] in Cargo.toml.'
+
+# The app is put together in a folder of its own and moved into place at the end, so a failed run leaves the old one alone.
+out=${out:-$PWD/target/macos}
+app=$out/Banana.app
+{ mkdir -p "$out" && work=$(mktemp -d "$out/.banana.XXXXXX"); } 2>/dev/null || fail "Can't write to the folder $out. Choose another one with --out."
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+if [ -e "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" != "$identifier" ]; then
+  fail "$app is a different app. Move it, or choose another folder with --out."
+fi
+
+built=
+if [ -z "$binary" ]; then
+  command -v cargo >/dev/null || fail 'cargo is not on the PATH. Install Rust, or pass a finished program with --binary.'
+  target=$(absolute "${CARGO_TARGET_DIR:-target}")
+  binary=$target/release/banana
+  rm -f "$binary"
+  unset CARGO_BUILD_TARGET
+  export MACOSX_DEPLOYMENT_TARGET="$minimum"
+  # Error messages in the program name its source files. These flags keep this Mac's folders out of them. CPPFLAGS is for the
+  # C libraries, which all come from Cargo's folder.
+  crates=${CARGO_HOME:-$HOME/.cargo}
+  CARGO_ENCODED_RUSTFLAGS=$(printf -- '--remap-path-prefix=%s\037--remap-path-prefix=%s\037--remap-path-prefix=%s' \
+    "$crates=/cargo" "$PWD=/banana" "$target=/banana/target")
+  export CARGO_ENCODED_RUSTFLAGS CPPFLAGS="-ffile-prefix-map=$crates=/cargo"
+  cargo build -p banana-desktop --release --locked --bin banana --target-dir "$target"
+  built=yes
+fi
+
+[ -f "$binary" ] || fail "There is no program at $binary."
+archs=$(lipo -archs "$binary" 2>/dev/null) || fail "$binary is not a macOS program, or this account can't read it."
+arch=$(uname -m)
+case " $archs " in
+  *" $arch "*) ;;
+  *) fail "Wrong architecture: this Mac needs $arch and $binary has $archs." ;;
+esac
+needs=$(vtool -show-build -arch "$arch" "$binary" | awk '$1 == "minos" { print $2; exit }')
+[ "$(printf '%s\n' "$minimum" "${needs:-0}" | sort -V | tail -n 1)" = "$minimum" ] ||
+  fail "$binary needs macOS $needs, but Banana.app has to open on macOS $minimum. Build it with MACOSX_DEPLOYMENT_TARGET=$minimum."
+if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$binary"; then
+  [ -z "$built" ] || fail 'The program contains folder names of this Mac. Look for the crate that puts them there.'
+  echo "Warning: $binary contains folder names of this Mac. Don't share this app." >&2
+fi
+
+contents=$work/Banana.app/Contents
+mkdir -p "$contents/MacOS" "$contents/Resources" "$work/Banana.iconset"
+cp -X "$binary" "$contents/MacOS/Banana"
+cp -X LICENSE THIRD-PARTY-NOTICES.md PRIVACY.md TERMS.md "$contents/Resources/"
+
+# Each size has its own drawing. macOS wants a margin of 100 in 1024 around the tile, and puts a grey frame behind an icon without it.
+icon() {
+  tile=$(($1 - 2 * ($1 * 100 / 1024)))
+  sips -s format png -z "$tile" "$tile" -p "$1" "$1" "assets/brand/app-icons/png/yellow/icon-yellow-$1.png" --out "$work/Banana.iconset/$2.png" >/dev/null
+}
+for size in 16 32 128 256 512; do
+  icon "$size" "icon_${size}x$size"
+  icon $((size * 2)) "icon_${size}x$size@2x"
+done
+iconutil -c icns -o "$contents/Resources/Banana.icns" "$work/Banana.iconset"
+# sips and iconutil skip a picture they can't use and still end well, so count the sizes in the finished icon.
+iconutil -c iconset -o "$work/check.iconset" "$contents/Resources/Banana.icns"
+[ "$(ls "$work/check.iconset" | wc -l)" -eq 10 ] || fail 'The icon does not have all 10 sizes.'
+
+cat >"$contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>Banana</string>
+	<key>CFBundleIconFile</key>
+	<string>Banana</string>
+	<key>CFBundleIdentifier</key>
+	<string>$identifier</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Banana</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$version</string>
+	<key>CFBundleVersion</key>
+	<string>$version</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$minimum</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Banana finds and plays the music you keep on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Banana finds and plays the music you keep in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Banana finds and plays the music you keep in your Downloads folder.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Banana finds and plays the music you keep on external drives.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Banana finds and plays the music you keep on network drives.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Banana finds and plays the music you keep in iCloud Drive or another cloud folder.</string>
+</dict>
+</plist>
+EOF
+plutil -lint -s "$contents/Info.plist"
+
+chmod -R u=rwX,go=rX "$work/Banana.app"
+chmod 755 "$contents/MacOS/Banana"
+identity=${BANANA_SIGN_IDENTITY:--}
+if [ "$identity" = - ]; then
+  codesign --force --sign - "$work/Banana.app"
+else
+  # Apple only checks (notarizes) an app with the hardened runtime and a signed time.
+  codesign --force --sign "$identity" --options runtime --timestamp "$work/Banana.app"
+fi
+codesign --verify --strict "$work/Banana.app"
+
+[ ! -e "$app" ] || mv "$app" "$work/old.app"
+mv "$work/Banana.app" "$app"
+echo "Banana $version ($archs): $app"
+[ "$identity" != - ] || echo 'The signature is temporary: another Mac blocks the app until its owner allows it. See docs/macos-app.md.'
