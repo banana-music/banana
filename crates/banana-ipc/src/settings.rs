@@ -39,8 +39,6 @@ pub enum SettingKey {
     SoundcloudHome,
     /// The button that offers SoundCloud on Home was put away. The menu on the SoundCloud row still turns it on.
     SoundcloudHomeHidden,
-    /// Also show a song on Last.fm while it plays, through the Last.fm add-on.
-    LastfmNowPlaying,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -172,9 +170,6 @@ pub struct SettingsSnapshot {
     pub soundcloud_home: bool,
     /// Whether the button that offers it was put away.
     pub soundcloud_home_hidden: bool,
-    /// Also show a song on Last.fm while it plays. Left out while off.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub lastfm_now_playing: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

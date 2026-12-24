@@ -1748,11 +1748,11 @@ fn run(
                 .as_millis()
                 .try_into()
                 .unwrap_or(u64::MAX);
-            if addons.is_some() {
-                let id =
-                    *addon_listen.get_or_insert_with(|| router.listen_to_songs(Sources::AddOns));
-                let now_playing = router.preferences().lastfm_now_playing;
-                router.set_listen_now_playing(id, now_playing);
+            if addons.is_some() && addon_listen.is_none() {
+                let id = router.listen_to_songs(Sources::AddOns);
+                // A listening add-on also shows the song playing now, as other scrobblers do. Its own switch stops both.
+                router.set_listen_now_playing(id, true);
+                addon_listen = Some(id);
             }
             let mut messages = router.tick(now_ms);
             let heard = addon_listen

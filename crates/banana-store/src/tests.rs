@@ -113,7 +113,6 @@ fn save_then_load_round_trips() {
         spotify_library: true,
         soundcloud_home: false,
         soundcloud_home_hidden: false,
-        lastfm_now_playing: true,
         dismissed_update: Some("9.0.0".into()),
         playlist_genres: Vec::new(),
         apple_sign_out_owed: false,
@@ -320,7 +319,8 @@ fn unknown_fields_are_ignored_on_load_and_dropped_on_save() {
     let mut backend = MemoryPrefsBackend::default();
     backend
         .write_atomic(
-            br#"{"schema":1,"volume":80,"muted":false,"librarySync":"enabled","tourDismissed":true,"closeToTray":false,"accountId":"acct-1","token":"secret-value","queue":["a","b"]}"#,
+            // `lastfmNowPlaying` was a switch in test builds of the Last.fm add-on; a file that still has it loads.
+            br#"{"schema":1,"volume":80,"muted":false,"librarySync":"enabled","tourDismissed":true,"closeToTray":false,"accountId":"acct-1","token":"secret-value","queue":["a","b"],"lastfmNowPlaying":true}"#,
         )
         .expect("write works");
     let (loaded, warning) = load_prefs(&backend);
@@ -336,6 +336,7 @@ fn unknown_fields_are_ignored_on_load_and_dropped_on_save() {
     assert!(!raw.contains("accountId"));
     assert!(!raw.contains("secret-value"));
     assert!(!raw.contains("queue"));
+    assert!(!raw.contains("lastfmNowPlaying"));
 }
 
 #[test]

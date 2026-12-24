@@ -34,11 +34,11 @@ test('the row is a tile, the name, one line and a switch, like Discord\'s, with 
  resetAddons();
  show(lastfm({state: 'available'}));
  assert.match(row(), /^<div class="igservice" data-addon-row="lastfm" tabindex="-1"><span class="igtile lastfm"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="igname"><span class="igtitle">Last\.fm<\/span><span class="igsub" role="status">/);
- assert.match(line(), /^Sends the (Apple Music and )?Spotify songs you play\.$/);
+ assert.match(line(), /^Sends the (Apple Music and )?Spotify songs you play, and shows the one playing now\.$/);
  assert.match(sw(), /aria-checked="false" aria-label="Send what I play to Last\.fm">$/);
  assert.doesNotMatch(page(), /acctrow|Not installed|>Install</, 'no add-on row of its own');
  assert.match(page(), /<p class="ighelp igcredit"><a href="https:\/\/www\.last\.fm\/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last\.fm<\/a><\/p>/);
- assert.doesNotMatch(page(), /data-set="lastfmNowPlaying"/);
+ assert.doesNotMatch(page(), /lastfmNowPlaying|Show what's playing now/, 'one row, one switch');
 });
 
 test('turned on, it installs, turns on, asks for a sign-in and opens Last.fm\'s page once, only for a real click', () => {
@@ -66,7 +66,7 @@ test('turned on, it installs, turns on, asks for a sign-in and opens Last.fm\'s 
  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
  assert.equal(line(), 'Connected as made-up-listener');
  assert.match(sw(), /aria-checked="true"/);
- assert.match(page(), /<section class="iggroup" aria-label="Last\.fm"><div class="igrow"><span class="iglabel" aria-hidden="true">Show what's playing now<\/span><button class="switch" role="switch" data-set="lastfmNowPlaying"/);
+ assert.doesNotMatch(page(), /lastfmNowPlaying|Show what's playing now/, 'nothing more to set once connected');
 });
 
 test('an add-on that is off turns on and signs in; one that is on and signed out signs in at once', () => {

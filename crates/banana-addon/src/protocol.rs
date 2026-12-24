@@ -244,8 +244,8 @@ pub enum HostMessage {
         percent: u8,
     },
     /// Only to an add-on with `listen`: a song is heard from `positionMs`. `id` names this play, and the four messages
-    /// below carry it. `startedAt` is in seconds since 1970. `nowPlaying` is true when the listener also wants it shown
-    /// as what they play now. None of these has an answer.
+    /// below carry it. `startedAt` is in seconds since 1970. `nowPlaying` asks the add-on to show it as what plays now
+    /// too; Banana always sends true. None of these has an answer.
     ListenStart {
         id: u32,
         title: String,

@@ -689,7 +689,6 @@ impl Router {
             soundcloud_home: self.prefs.soundcloud_home,
             soundcloud_home_hidden: self.prefs.soundcloud_home_hidden,
             auto_update: self.update_check_enabled() && self.prefs.auto_update,
-            lastfm_now_playing: self.prefs.lastfm_now_playing,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -909,7 +908,6 @@ impl Router {
             SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
             SettingKey::SoundcloudHome => &mut self.prefs.soundcloud_home,
             SettingKey::SoundcloudHomeHidden => &mut self.prefs.soundcloud_home_hidden,
-            SettingKey::LastfmNowPlaying => &mut self.prefs.lastfm_now_playing,
             SettingKey::AutoUpdate => {
                 if !self.update_check_enabled() {
                     return vec![Outbound::Settings(self.settings_snapshot())];

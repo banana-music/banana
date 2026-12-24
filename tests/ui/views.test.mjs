@@ -223,10 +223,21 @@ test('Integrations holds Discord and its choices, which the host owns, and the L
  env.take();
  press('discordCover');
  assert.deepEqual(env.take(), [], 'a locked control sends nothing');
- // Last.fm keeps Discord's row shape; without its add-on it says what it sends, and nothing about what plays now.
- assert.match(page(), /<span class="igtile lastfm">[\s\S]*Last\.fm<\/span><span class="igsub" role="status">Sends the [^<]*Spotify songs you play\./);
- assert.deepEqual(controls('lastfmNowPlaying'), []);
+ // Last.fm keeps Discord's row shape; without its add-on it says what it sends.
+ assert.match(page(), /<span class="igtile lastfm">[\s\S]*Last\.fm<\/span><span class="igsub" role="status">Sends the [^<]*Spotify songs you play, and shows the one playing now\./);
  assert.match(page(), /href="https:\/\/www\.last\.fm\/"[^>]*>Powered by AudioScrobbler/);
+});
+
+test('every setting the host owns survives the page\'s check of the settings message', async () => {
+ const { HOST_KEYS } = await import('../../ui/js/state.js');
+ const { cleanSettings } = await import('../../ui/js/logic/settingsModel.js');
+ const base = { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false };
+ for (const value of [true, false]) {
+  const sent = { ...base, ...Object.fromEntries(HOST_KEYS.map(key => [key, value])) };
+  const kept = cleanSettings(sent);
+  // A switch whose key is dropped here always draws as off, whatever the host says.
+  for (const key of HOST_KEYS) assert.equal(kept[key], value, key);
+ }
 });
 
 test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {

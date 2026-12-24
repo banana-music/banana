@@ -1282,7 +1282,6 @@ fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
         (SettingKey::PreferEmbedded, "preferEmbedded"),
         (SettingKey::WatchFolders, "watchFolders"),
         (SettingKey::OnlineLyrics, "onlineLyrics"),
-        (SettingKey::LastfmNowPlaying, "lastfmNowPlaying"),
     ] {
         for value in [true, false] {
             match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
@@ -1706,7 +1705,6 @@ fn settings_serialize_to_the_agreed_json() {
         spotify_library: false,
         soundcloud_home: false,
         soundcloud_home_hidden: false,
-        lastfm_now_playing: false,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),

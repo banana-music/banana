@@ -139,8 +139,6 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 
 ## Newer versions
 
-The `lastfmNowPlaying` setting is off until the user turns it on, and is left out of the settings while off. It only sets `nowPlaying` in what a listening add-on is told (docs/addons.md).
-
 `checkForUpdate`, `dismissUpdate` and `openReleasePage` take no payload. The answer is `updateStatus {state, version?, dismissed}`, where `state` is `idle`, `checking`, `current`, `available`, `noRelease` or `failed`. It is also sent after `requestSettings`. Only a host that can ask GitHub sends it; otherwise `autoUpdate` stays in the `locked` list of the settings. The page never sends or receives an address: the desktop builds the release page from its fixed repository and the version.
 
 ## Color themes

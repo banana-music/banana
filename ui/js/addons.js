@@ -776,8 +776,8 @@ const LASTFM_PENDING_MS = 120000;
 // How long the row says Last.fm is opening after the sign-in was asked for, before an answer that it did not work shows.
 const LASTFM_ASK_MS = 4000;
 let lastfmPending = null;
-const lastfmSends = () => 'Sends the ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs you play.';
-export const lastfmConnected = () => serviceAddon('lastfm')?.account?.state === 'signedIn';
+// While it is on, the song playing now shows on Last.fm too.
+const lastfmSends = () => 'Sends the ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs you play, and shows the one playing now.';
 
 // What the row shows now: the switch (on, disabled, busy), its one line, whether it offers the page again, and the menu.
 export function lastfmView() {

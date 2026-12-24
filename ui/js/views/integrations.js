@@ -1,4 +1,4 @@
-import {lastfmConnected, lastfmView} from '../addons.js';
+import {lastfmView} from '../addons.js';
 import {appleOn} from '../apple.js';
 import {artPath} from '../logic/clean.js';
 import {artHtml} from '../ui/art.js';
@@ -59,8 +59,7 @@ function lastfmHtml() {
   ? '<button class="btn ghost acctbtn" data-act="cancelUninstallAddon" data-addon="' + id + '">Keep</button><button class="btn ghost acctbtn" data-act="confirmUninstallAddon" data-addon="' + id + '">Remove</button>'
   : '<button class="switch" role="switch" data-act="lastfmSwitch" aria-checked="' + v.on + '" aria-label="Send what I play to Last.fm"' + (v.disabled || v.busy ? ' disabled' : '') + (v.busy ? ' aria-busy="true"' : '') + '></button>';
  const row = '<div class="igservice" data-addon-row="' + id + '" tabindex="-1"><span class="igtile lastfm">' + LASTFM_LOGO + '</span><span class="igname"><span class="igtitle">Last.fm' + tag + '</span><span class="igsub" role="status">' + esc(v.sub) + again + '</span></span>' + more + control + '</div>';
- const nowPlaying = lastfmConnected() ? '<section class="iggroup" aria-label="Last.fm">' + optionRow('Show what\'s playing now', toggle('lastfmNowPlaying', 'Show on Last.fm what is playing now')) + '</section>' : '';
- return row + nowPlaying + '<p class="ighelp igcredit"><a href="https://www.last.fm/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last.fm</a></p>';
+ return row + '<p class="ighelp igcredit"><a href="https://www.last.fm/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last.fm</a></p>';
 }
 
 /* ---------- The preview's song: what the host last sent, and the state shown ---------- */

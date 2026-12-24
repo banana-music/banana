@@ -205,11 +205,11 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 ## Last.fm
 
 ### Last.fm add-on
-Install it from Settings under Integrations. Banana tells it only about songs from Apple Music and Spotify.
+Turn on Last.fm in Settings under Integrations. Banana tells it only about songs from Apple Music and Spotify.
 
-- Connect your Last.fm account, and disconnect to remove the sign-in and the scrobbles still waiting.
+- Connect your Last.fm account with the switch. Turn it off to stop sending, or use Disconnect in its menu to remove the sign-in and the scrobbles still waiting.
 - Scrobble songs you play for half their length or 4 minutes. Songs of 30 seconds or less don't count. Scrobbles are sent in groups, so they can reach your profile late.
-- Show on Last.fm what is playing now. This is off by default.
+- See the song playing now on your Last.fm profile while it plays.
 
 ## Discord
 - Choose the cover, small image, time display, line order and name in the member list.

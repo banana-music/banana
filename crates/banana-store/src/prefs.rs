@@ -67,8 +67,6 @@ pub struct Preferences {
     pub soundcloud_home: bool,
     /// Whether the button that offers SoundCloud on Home was put away. Uninstalling the add-on brings it back.
     pub soundcloud_home_hidden: bool,
-    /// With the Last.fm add-on: also show a song there while it plays. Off until the user turns it on.
-    pub lastfm_now_playing: bool,
     /// The newest version whose notice the user put away.
     #[serde(
         deserialize_with = "or_default",
@@ -116,7 +114,6 @@ impl Default for Preferences {
             spotify_library: false,
             soundcloud_home: false,
             soundcloud_home_hidden: false,
-            lastfm_now_playing: false,
             dismissed_update: None,
             playlist_genres: Vec::new(),
             apple_sign_out_owed: false,
