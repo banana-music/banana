@@ -555,7 +555,7 @@ const ROW_SOURCES = ['spotify', 'soundcloud'];
 const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
 const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
 const RISK_FALLBACK = {
- spotify: 'Unofficial. Needs Premium.',
+ spotify: 'Unofficial. Needs Premium. Use at your own risk.',
  soundcloud: 'Unofficial. Use at your own risk.'
 };
 const ROW_PROBLEM = {
