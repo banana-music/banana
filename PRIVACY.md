@@ -1,6 +1,6 @@
 # Banana Privacy Policy
 
-Last updated: December 23, 2026
+Last updated: December 24, 2026
 
 This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
 
@@ -247,7 +247,7 @@ These links open the privacy policies of the services named in this policy. They
 
 ## Changes to this policy
 
-Banana is early software, so its data practices can change as features change. Material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
+Banana is early software, so its data practices can change as features change. Material changes to what Banana already does with your information will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. A new optional feature that does nothing until you set it up is described in this file on the day it comes out, with a new date at the top and a note in the release notes. The public code and its commit history show what each version does.
 
 ## Contact
 
