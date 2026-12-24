@@ -2,7 +2,7 @@
 
 Last updated: December 24, 2026
 
-This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
+This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare or Proton. Those services have their own policies, linked at the bottom.
 
 ## Coming changes
 
@@ -10,11 +10,11 @@ No changes to this policy are announced.
 
 ## Who runs Banana
 
-The controller for Banana is insxnsive, the Banana maintainer. For privacy requests, email nate@insxnsive.works or insxnsive@proton.me. Bug reports go to the GitHub Issues page linked below.
+The controller for Banana is insxnsive, the Banana maintainer. For privacy requests, email support@bananatunes.com. Bug reports go to the GitHub Issues page linked below.
 
 ### Privacy emails
 
-The Banana maintainer reads and answers privacy emails himself. Emails sent to nate@insxnsive.works or insxnsive@proton.me are used only to answer and follow up on that request. They are kept in his email account for as long as needed for that, with no fixed retention period, until he deletes them. You can ask for your emails to be deleted by writing to either of the same addresses. The email provider's own privacy policy applies to how the mailbox stores mail.
+The Banana maintainer reads and answers privacy emails himself. Since December 24, 2026, the address for them is support@bananatunes.com. Mail sent to it goes to the maintainer's own mailbox at Proton. The earlier addresses, nate@insxnsive.works and insxnsive@proton.me, still reach the same mailbox, so a request sent to them is not lost. Emails are used only to answer and follow up on that request. They are kept in his email account for as long as needed for that, with no fixed retention period, until he deletes them. You can ask for your emails to be deleted by writing to the same address. Proton's own privacy policy applies to how it stores mail.
 
 ## The short version
 
@@ -176,11 +176,11 @@ Banana can show your Spotify library. This is on when you connect Spotify in a v
 
 While it is on and the installed add-on supports it, the add-on asks Spotify for these parts of your account's library:
 
-- your liked songs when you open Liked songs, about 30 at a time, and more only when you choose **Show more**
+- your liked songs when you open Liked songs, about 30 at a time, and more when you choose **Show more**, or the rest of them, up to 1,200, when you press **Play all** or **Shuffle** or play one of them
 - the list of your playlists each time the add-on signs in, which is usually every time Banana starts. It covers the ones you made and the ones you follow, private ones too, up to 300, so they can show in the sidebar
-- the songs of a playlist when you open it, 50 at a time, and more only when you choose **Show more songs**
+- the songs of a playlist when you open it, 50 at a time, and more when you choose **Show more songs**, or the rest of the playlist, up to 2,000 songs, when you press **Play** or **Shuffle** or play one of its songs
 
-The add-on sends these requests with your Spotify sign-in to Spotify's own servers. Banana only reads these lists. It never likes, follows or changes anything on Spotify. The lists stay in memory while Banana runs, are not written to Banana's files or the page's web storage, and are kept apart from the likes and playlists you make in Banana. They disappear when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the pictures of the songs and playlists from `i.scdn.co`, as for other results.
+The add-on sends these requests with your Spotify sign-in to Spotify's own servers. Banana only reads these lists. It never likes, follows or changes anything on Spotify. The lists stay in memory while Banana runs, are not written to Banana's files or the page's web storage, and are kept apart from the likes and playlists you make in Banana. They disappear when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Songs already in Up next stay there until you clear it or quit. Banana downloads the pictures of the songs and playlists from `i.scdn.co`, as for other results.
 
 ### Spotify Soloist
 
@@ -265,7 +265,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 Depending on where you live, you may have rights over personal data about you. These can include asking for access, correction, deletion, a copy, information about who it is shared with, and the ability to withdraw consent or object to certain uses. In Brazil, the LGPD (Law 13.709/2018) gives people rights such as confirmation of processing, access, correction, anonymization, blocking or deletion of unnecessary or excessive data, portability where applicable, deletion of data processed with consent, information about sharing, and the right to petition the ANPD.
 
-This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Banana runs on your device and has no user accounts. The only server of the Banana project that it contacts is the [backup token server](#backup-token-server), which uses your IP address to limit requests. Most information Banana uses is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For a privacy request, email nate@insxnsive.works or insxnsive@proton.me. For bug reports, use the GitHub Issues page linked below. Issues are public, so do not post private information there.
+This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Banana runs on your device and has no user accounts. The only server of the Banana project that it contacts is the [backup token server](#backup-token-server), which uses your IP address to limit requests. Most information Banana uses is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For a privacy request, email support@bananatunes.com. For bug reports, use the GitHub Issues page linked below. Issues are public, so do not post private information there.
 
 ## Other services' policies
 
@@ -278,6 +278,7 @@ These links open the privacy policies of the services named in this policy. They
 - [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 - [Discord Privacy Policy](https://discord.com/privacy)
 - [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/)
+- [Proton Privacy Policy](https://proton.me/legal/privacy)
 - [LRCLIB](https://lrclib.net), the lyrics service's own website
 - [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)
 
@@ -287,7 +288,7 @@ Banana is early software, so its data practices can change as features change. M
 
 ## Contact
 
-For privacy requests, email nate@insxnsive.works or insxnsive@proton.me. See Privacy emails above for how those messages are handled.
+For privacy requests, email support@bananatunes.com. See Privacy emails above for how those messages are handled.
 
 For bug reports, use the Banana GitHub Issues page: [https://github.com/banana-music/banana/issues](https://github.com/banana-music/banana/issues)
 

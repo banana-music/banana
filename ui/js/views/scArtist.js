@@ -34,12 +34,12 @@ function head(message, extra = '') {
 }
 
 /* The big rows of Top songs, as on the Apple page. */
-function topRowHtml({s, at}) {
+function topRowHtml({s, at}, ref) {
  const playing = S.cur && S.cur.song === s.id;
  const heart = likeableSong(s) ? heartBtn(s.id, 'topheart') : '';
  const more = overflowBtn(s.title, 'topmore', ' data-song="' + esc(s.id) + '"');
  const sub = s.albumName || s.artistName;
- return '<div class="toprow' + (heart ? ' hearted' : '') + '" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '" data-song="' + esc(s.id) + '" aria-label="Play ' + esc(s.title) + '">' +
+ return '<div class="toprow' + (heart ? ' hearted' : '') + '" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="scBrowsePlay" data-kind="artist" data-top="1" data-id="' + esc(ref) + '" data-link="' + esc(s.sc.link) + '" data-song="' + esc(s.id) + '" aria-label="Play ' + esc(s.title) + '">' +
   '<span class="bcov" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
   '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + esc(s.durationMs ? fmt(s.durationMs) : '') + '</span></button><span class="topacts">' + heart + more + '</span></div>';
 }
@@ -86,7 +86,7 @@ function songsHtml(entry, a, rows, ref) {
   const more = feedHasMore(feed);
   // The filter looks through the whole list, so while words are typed the rest of the pages are asked for as well.
   if (more && feed.state === 'ready' && listQueryOf(key).trim()) requestProviderArtistTracks('soundcloud', ref);
-  const list = shown.length ? songListHtml(key, 'songs by ' + a.name, shown, a.name) : '';
+  const list = shown.length ? songListHtml(key, 'songs by ' + a.name, shown, a.name, {page: ['artist', ref]}) : '';
   const foot = pagedFootHtml({feed, count: shown.length, have: feedRows.length, total: a.trackCount || 0, ref, unit: 'tracks'});
   return list || foot ? section(list, foot) : '';
  }
@@ -94,7 +94,7 @@ function songsHtml(entry, a, rows, ref) {
  // While words are typed, the list is searched, so it says plainly that only the songs it holds can be.
  const searching = !!listQueryOf(key).trim();
  const short = a.trackCount > rows.length ? '<p class="scmsg" role="status">' + (searching ? 'Only ' + rows.length + ' of ' + a.trackCount + ' songs can be searched here.' : 'Showing ' + rows.length + ' of ' + a.trackCount + ' tracks.') + '</p>' : '';
- return section(songListHtml(key, 'songs by ' + a.name, rows, a.name), short);
+ return section(songListHtml(key, 'songs by ' + a.name, rows, a.name, {page: ['artist', ref]}), short);
 }
 
 /* The glow takes its colour from the avatar once the picture has been read, which is after the page was drawn. */
@@ -154,7 +154,7 @@ export function viewScArtist(rawRef) {
  // Top songs shows six big rows, like the Apple page. Every song is in the list below the releases.
  if (rows.length || latest) {
   const top = rows.length
-   ? '<section aria-label="Top songs"><div class="sechead"><h2>Top songs</h2></div><div class="topsongs" role="list">' + rows.slice(0, SC_ARTIST_TOP_ROWS).map(topRowHtml).join('') + '</div></section>'
+   ? '<section aria-label="Top songs"><div class="sechead"><h2>Top songs</h2></div><div class="topsongs" role="list">' + rows.slice(0, SC_ARTIST_TOP_ROWS).map(row => topRowHtml(row, ref)).join('') + '</div></section>'
    : '';
   html += '<div class="artgrid' + (latest && top ? '' : ' solo') + '">' + (latest ? latestHtml(latest) : '') + top + '</div>';
  }

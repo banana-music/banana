@@ -47,9 +47,9 @@ import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTar
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
-import {playHomeRow, playPage, queuePage} from './scPlay.js';
+import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
-import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
+import {addLink, looksLikeSoundCloud, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {openList} from './browse/collections.js';
 import {Lib, S, album, albumTitle, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
@@ -277,7 +277,7 @@ document.addEventListener('click', e => {
   case 'scCollectionMore': openScCollectionContextMenu(b, id, b.dataset.artistRef || ''); break;
   case 'spotifyRetry': retrySpotifyPage(b.dataset.kind, id); renderView({keepFocus: true}); break;
   case 'spotifyAlbumMore': openSpotifyAlbumMenu(b, id); break;
-  case 'scBrowsePlay': if (b.dataset.link) { cancelRun(); playLink(b.dataset.link); } break;
+  case 'scBrowsePlay': playPageFrom(b.dataset.kind, id, b.dataset.link, b.dataset.top === '1'); break;
   case 'scHomePlay': playHomeRow(b.dataset.row, b.dataset.link); break;
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
   case 'scBrowseQueue': queuePage(id); break;

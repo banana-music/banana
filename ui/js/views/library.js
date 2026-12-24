@@ -81,7 +81,8 @@ export function appendLibrarySongs(entry, from) {
 
 /* ---------- The Spotify account's liked songs (spotifyLikes.js) ---------- */
 const SP_KEY = 'liked:spotify';
-const spCtx = () => ({key: SP_KEY, ids: SPL.ids, src: {kind: 'liked', id: 'liked', title: 'Liked songs'}});
+// `spotifyLikes` lets Play all and a click bring in the pages not read yet (spotifyRun.js); the host sees the same source.
+const spCtx = () => ({key: SP_KEY, ids: SPL.ids, src: {kind: 'liked', id: 'liked', title: 'Liked songs', spotifyLikes: true}});
 function spotifyLikesMeta() {
  const n = SPL.ids.length;
  return n ? (SPL.next ? n.toLocaleString('en-US') + '+ songs' : plural(n, 'song', 'songs')) : '';
