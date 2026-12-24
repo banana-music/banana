@@ -95,6 +95,8 @@ pub(crate) struct Addons {
     /// The desktop runs a supervisor. Without one both add-on ops are refused, and Settings asks for nothing.
     pub(crate) enabled: bool,
     pub(crate) requests: Vec<AddonRequest>,
+    /// Soloist's setup steps and switch, which go to the desktop's Spotify route and not to the supervisor.
+    pub(crate) soloist: Vec<banana_ipc::SoloistOp>,
     /// The entry an add-on plays now.
     pub(crate) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,

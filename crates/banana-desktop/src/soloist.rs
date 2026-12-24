@@ -141,6 +141,8 @@ mod real {
     }
 
     const KEPT: usize = 4096;
+    /// How long a killed Soloist may take to be gone. It takes milliseconds.
+    const ENDING_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
     #[derive(Debug)]
     struct JobProcess {
@@ -185,7 +187,8 @@ mod real {
 
         fn kill(&mut self) {
             self.stdin = None;
-            let _ = self.child.kill();
+            // Waits, because Remove and an update touch the program's files right after.
+            let _ = self.child.kill_and_wait(ENDING_LIMIT);
             self.job = None;
         }
     }

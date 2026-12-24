@@ -129,6 +129,15 @@ pub enum OpName {
     CheckForUpdate,
     DismissUpdate,
     OpenReleasePage,
+    SoloistState,
+    SoloistPick,
+    SoloistKey,
+    SoloistPair,
+    SoloistCancel,
+    SoloistRemove,
+    SetUseSoloist,
+    SoloistGuideClosed,
+    OpenSoloistPage,
     // Player
     PlayerReport,
     Authorized,
@@ -187,6 +196,35 @@ pub enum ListenerSave {
     Refused,
     /// The saved file is not Banana's to change in this run, so nothing is written.
     Off,
+}
+
+/// What Settings and the setup guide ask about Spotify's Soloist. The key prints redacted.
+#[derive(Clone, Debug)]
+pub enum SoloistOp {
+    /// Send the `soloist` view now.
+    State,
+    /// Choose the downloaded zip, or `soloist.exe`, in a file dialog.
+    Pick,
+    /// Save the listener's own key in Soloist.
+    Key(Secret),
+    Pair,
+    /// Stop a pairing or a key being saved, and forget the last problem.
+    Cancel,
+    /// Delete Banana's Soloist folder.
+    Remove,
+    /// The "Use Soloist" switch.
+    Use(bool),
+    /// "Not now" in the setup guide.
+    GuideClosed,
+    OpenPage(SoloistPage),
+}
+
+/// The two Spotify pages the guide opens. The page names one; the host holds the addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoloistPage {
+    Download,
+    Key,
 }
 
 /// Stage 2: typed. Each payload struct uses deny_unknown_fields.
@@ -397,6 +435,8 @@ pub enum Inbound {
     DismissUpdate,
     /// Open the release page of the newer version. The page sends no address: the host builds it.
     OpenReleasePage,
+    /// The Soloist setup steps and switch.
+    Soloist(SoloistOp),
 }
 
 impl fmt::Debug for Inbound {
@@ -572,6 +612,7 @@ impl fmt::Debug for Inbound {
             Self::CheckForUpdate => f.write_str("CheckForUpdate"),
             Self::DismissUpdate => f.write_str("DismissUpdate"),
             Self::OpenReleasePage => f.write_str("OpenReleasePage"),
+            Self::Soloist(op) => f.debug_tuple("Soloist").field(op).finish(),
         }
     }
 }
@@ -827,6 +868,9 @@ pub enum Outbound {
         songs: Vec<LyricsMatch>,
         done: bool,
     },
+    /// Where the listener's Soloist stands, for Settings and the setup guide. The host shapes it; it holds no key, no
+    /// account and no file path.
+    Soloist(Value),
     /// The installed add-ons for Settings. Sent only once there is at least one, so a Banana without add-ons sends
     /// nothing new.
     Addons {
@@ -2187,6 +2231,15 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | CheckForUpdate
                 | DismissUpdate
                 | OpenReleasePage
+                | SoloistState
+                | SoloistPick
+                | SoloistKey
+                | SoloistPair
+                | SoloistCancel
+                | SoloistRemove
+                | SetUseSoloist
+                | SoloistGuideClosed
+                | OpenSoloistPage
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -2417,6 +2470,27 @@ struct ProviderArtistTracksPayload {
     cursor: Option<String>,
 }
 
+/// The longest key Soloist takes.
+const MAX_SOLOIST_KEY_BYTES: usize = 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SoloistKeyPayload {
+    key: Secret,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SoloistUsePayload {
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SoloistPagePayload {
+    page: SoloistPage,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddonIdPayload {
@@ -2463,6 +2537,38 @@ pub fn is_apple_path_id(s: &str) -> bool {
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
+        SoloistState | SoloistPick | SoloistPair | SoloistCancel | SoloistRemove
+        | SoloistGuideClosed => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            Inbound::Soloist(match op {
+                SoloistState => SoloistOp::State,
+                SoloistPick => SoloistOp::Pick,
+                SoloistPair => SoloistOp::Pair,
+                SoloistCancel => SoloistOp::Cancel,
+                SoloistRemove => SoloistOp::Remove,
+                _ => SoloistOp::GuideClosed,
+            })
+        }
+        SoloistKey => {
+            let SoloistKeyPayload { key } = parse(payload)?;
+            // The host checks the characters; this only bounds what it is handed.
+            if key.expose_secret().len() > MAX_SOLOIST_KEY_BYTES {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::Soloist(SoloistOp::Key(key))
+        }
+        SetUseSoloist => {
+            let SoloistUsePayload { on } = parse(payload)?;
+            Inbound::Soloist(SoloistOp::Use(on))
+        }
+        OpenSoloistPage => {
+            let SoloistPagePayload { page } = parse(payload)?;
+            Inbound::Soloist(SoloistOp::OpenPage(page))
+        }
         LyricsSearch => {
             let SearchPayload { query } = parse(payload)?;
             if query.len() > MAX_QUERY_BYTES {

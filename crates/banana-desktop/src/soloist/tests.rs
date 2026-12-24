@@ -619,3 +619,30 @@ fn remove_deletes_the_program_key_and_session_and_keeps_the_choice() {
     let view = self::soloist(&setup).view();
     assert!(!view.program && !view.key_saved && !view.paired && !view.use_soloist);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_remove_that_fails_says_so_and_can_be_done_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let setup = setup("remove-held");
+    let (mut soloist, _fake) = ready(&setup);
+    let data = setup.dir.join("Soloist").join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("held");
+    std::fs::write(&file, b"made up").unwrap();
+    // No sharing at all, as a program that still has the file open would hold it.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    assert!(soloist.remove().is_err());
+    let view = soloist.view();
+    assert_eq!(view.problem, Some(Problem::RemoveFailed));
+    assert!(view.program && view.key_saved && view.paired);
+    assert!(self::soloist(&setup).view().key_saved);
+    drop(held);
+    soloist.remove().unwrap();
+    assert_eq!(soloist.view().problem, None);
+    assert!(!data.exists());
+}

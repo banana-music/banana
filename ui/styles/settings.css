@@ -240,3 +240,30 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .igmode{display:flex;justify-content:center}
 /* Too narrow for two columns: the preview goes under the options, and the card keeps its size. */
 @container (max-width:640px){.igbody{flex-direction:column;align-items:stretch;gap:24px}.igpreview{width:100%}}
+/* Soloist: the setup guide, the turn-off warning and its part of Accounts. */
+.prompt.solguide{width:min(460px,calc(var(--ui-view-w,100vw) - 32px))}
+.solguide .solhead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.solguide p{margin:0 0 12px;font-size:14px;line-height:1.55;color:var(--text2)}
+.solguide b{color:var(--text);font-weight:700}
+.solstep .sollist{margin:0 0 12px;padding-left:20px;list-style:decimal;font-size:14px;line-height:1.55;color:var(--text2)}
+@media (max-height:600px){.prompt.solguide{padding-block:16px}.solguide .solstep{margin:10px 0;padding-top:12px}.solguide p,.solguide .sollist{margin-bottom:8px;line-height:1.4}}
+.solstep{margin:16px 0;padding:16px 16px 4px;border-radius:14px;background:var(--s4)}
+.solstep h3{margin-bottom:8px;font-size:16px}
+.solstep .solfile{padding:9px 11px;border-radius:8px;background:var(--s1);font-family:Consolas,monospace;font-size:12.5px;color:var(--accent-text);overflow-wrap:anywhere;user-select:text}
+.solstep .solproblem{padding-left:10px;border-left:3px solid var(--accent);color:var(--text)}
+.solstep .soldone{display:flex;align-items:flex-start;gap:8px;color:var(--text)}
+.solstep .soldone svg{flex:none;width:18px;height:18px;margin-top:2px;color:var(--accent-text)}
+.solkey{width:100%;height:40px;margin-bottom:12px;padding:0 12px;border-radius:10px;border:1px solid var(--field-line);background:var(--field);color:var(--text);font:inherit}
+.solacts{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.solacts .btn{height:36px;padding:0 14px;font-size:13px}
+.solfoot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
+.solfoot .btn{height:38px;padding:0 20px;font-size:14px}
+.solbars{display:flex;gap:8px}
+.solbars span{flex:1;height:8px;border-radius:8px;background:var(--b3)}
+.solbars span.on{background:var(--accent)}
+.soloff{min-width:132px;font-variant-numeric:tabular-nums}
+.srow.solrow{flex-wrap:nowrap;align-items:flex-start}
+.solrow .l{flex:1 1 auto}
+.solrow .solrowacts{justify-content:flex-start;margin-top:10px}
+.solrow .switch{margin-top:4px}
+.solrow .addonproblem b,.solrow .solold{color:var(--text)}
