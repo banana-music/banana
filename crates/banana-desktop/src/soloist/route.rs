@@ -280,6 +280,11 @@ impl SpotifyRoute {
             return;
         }
         self.mark = mark;
+        // Only a refused account leaves a file. What led up to it is kept for this run only.
+        if !mark.refused {
+            let _ = fs::remove_file(&self.mark_path);
+            return;
+        }
         if let Ok(bytes) = serde_json::to_vec(&mark) {
             let temp = self.mark_path.with_extension("json.tmp");
             if fs::write(&temp, bytes).is_ok() {
