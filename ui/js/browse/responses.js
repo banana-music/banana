@@ -1,7 +1,7 @@
 // Host replies, cover metadata and account changes.
 
 import {appleConnected, appleTrackId} from '../apple.js';
-import {forgetArtistLinks} from '../appleArtist.js';
+import {forgetArtistLinks, noteArtistName} from '../appleArtist.js';
 import {dropHiRes} from '../appleHiRes.js';
 import {cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, refKey, sameRef} from '../logic/appleWire.js';
 import {identKey} from '../logic/clean.js';
@@ -54,6 +54,13 @@ function noteFavorites(entry) {
  AB.favorites = new Set(entry.cursor === null ? ids : [...(AB.favorites || []), ...ids]);
  favoritesChanged();
 }
+/* The artists a page's cards name, for the artist page of one that cannot open. */
+function noteArtists(items) {
+ for (const it of items) {
+  if (it.kind === 'shelf') noteArtists(shelfCards(it));
+  else if (it.ref?.kind === 'artist' && it.catalogId) noteArtistName(it.catalogId, it.title);
+ }
+}
 export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
  const pend = page && pendingOf(page.id);
@@ -64,6 +71,7 @@ export function onAppleBrowsePage(p) {
  if (page.view !== entry.view || !sameRef(page.detail, entry.detail)) { fail(entry, mode, 'unavailable'); return; }
  if (mode === 'more' && entry.collection && (entry.collection.key !== page.collection.key || entry.collection.revision !== page.collection.revision)) { fail(entry, mode, 'stale'); return; }
  retire(entry);
+ noteArtists(page.items);
  const oldSongs = mode === 'more' ? null : entry.songs;
  if (mode !== 'more') entry.songs = new Set();
  const ordered = ORDERED.includes(entry.view);

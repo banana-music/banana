@@ -2,7 +2,7 @@ import {onLeavingForPage, routeValid} from '../router.js';
 import {canProviderBrowse} from '../addons.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {S, album, albumTitle, artist, artistName, curSong, song} from '../state.js';
+import {S, album, albumTitle, artist, artistName, curSong, currentLikeId, song} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
 import {settleSongPlace} from './songTransition.js';
@@ -125,7 +125,7 @@ export function headHtml(s) {
  if (!s) return '<div class="fs-ti"><h2 class="fs-title">Nothing playing</h2></div>';
  const warn = S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
  const albumPart = albumTitle(s) ? ' · ' + albumLinkHtml(s) : '';
- return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + albumPart + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
+ return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + albumPart + '</div></div>' + (likeableSong(song(currentLikeId(s)) || s) ? heartBtn(currentLikeId(s), 'fsheart') : '') + warn;
 }
 export function toolsHtml() {
  const own = [...actions.values()].map(actionHtml).join('');

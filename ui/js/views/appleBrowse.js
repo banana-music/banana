@@ -9,7 +9,7 @@ import {genreFromSubtitle, refKey} from '../logic/appleWire.js';
 import {appleItemFields, appleItemText} from '../logic/listTools.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
-import {S, song} from '../state.js';
+import {S, isCurrentSong, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
@@ -375,7 +375,7 @@ export function linkRowArtists(ids) {
 }
 export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) {
  const t = esc(it.track.title), playable = it.availability === 'playable';
- const playing = playable && S.cur && S.cur.song === it.sid;
+ const playing = playable && isCurrentSong(it.sid);
  const x = reg({item: it, entry, title});
  const id = 'arn' + i;
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';

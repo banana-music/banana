@@ -244,11 +244,13 @@ impl Router {
 
     pub(super) fn allow_apple_artist(&mut self, artist: CatalogId) {
         let apple = &mut self.apple;
-        if apple.artists.insert(artist.clone()) {
-            apple.artist_order.push_back(artist);
+        apple.artist_turn += 1;
+        if let Some(turn) = apple.artists.insert(artist.clone(), apple.artist_turn) {
+            apple.artist_order.remove(&turn);
         }
+        apple.artist_order.insert(apple.artist_turn, artist);
         while apple.artist_order.len() > APPLE_ARTIST_CAP {
-            if let Some(oldest) = apple.artist_order.pop_front() {
+            if let Some((_, oldest)) = apple.artist_order.pop_first() {
                 apple.artists.remove(&oldest);
             }
         }

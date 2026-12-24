@@ -577,7 +577,7 @@ impl Router {
                 self.remember_browse_art(scope, generation, &collection, &items);
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
-                for artist in shelf_artists(&items) {
+                for artist in page_artists(&items) {
                     self.allow_apple_artist(artist);
                 }
                 let mut out = Vec::new();

@@ -201,16 +201,28 @@ fn bound_artist(card: AppleBrowseCard) -> Option<Box<AppleBrowseCard>> {
     }))
 }
 
-/// The artists the shelf titles of a bounded page name.
-pub(super) fn shelf_artists(items: &[AppleBrowseItem]) -> Vec<CatalogId> {
-    items
-        .iter()
-        .filter_map(|item| match item {
-            AppleBrowseItem::Shelf(shelf) => shelf.artist.as_ref()?.catalog_id.clone(),
-            _ => None,
-        })
-        .filter_map(|id| CatalogId::new(id).ok())
-        .collect()
+/// The artists a bounded page can open: its artist cards, inside shelves too, and the artists its shelf titles name.
+pub(super) fn page_artists(items: &[AppleBrowseItem]) -> Vec<CatalogId> {
+    fn card_artist(card: &AppleBrowseCard) -> Option<CatalogId> {
+        let reference = &card.reference;
+        (reference.provider == ResourceProvider::AppleMusic
+            && reference.namespace == ResourceNamespace::Catalog
+            && reference.kind == ResourceKind::Artist)
+            .then(|| CatalogId::new(card.catalog_id.clone()?).ok())
+            .flatten()
+    }
+    let mut artists = Vec::new();
+    for item in items {
+        match item {
+            AppleBrowseItem::Card(card) => artists.extend(card_artist(card)),
+            AppleBrowseItem::Shelf(shelf) => {
+                artists.extend(shelf.artist.as_deref().and_then(card_artist));
+                artists.extend(page_artists(&shelf.items));
+            }
+            AppleBrowseItem::Song(_) => {}
+        }
+    }
+    artists
 }
 
 /// Removes one display item from the tail of a page, preferring nested shelf rows so a long shelf is shortened before
