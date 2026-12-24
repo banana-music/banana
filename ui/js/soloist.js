@@ -34,10 +34,10 @@ const PROBLEM_TEXT = {
 
 // `view` is the host's last answer; `installed` is whether the Spotify add-on is; `removing` is Settings asking before it
 // deletes.
-export const SOLOIST = {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false};
+export const SOLOIST = {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false, auto: false};
 
 export function resetSoloist() {
- Object.assign(SOLOIST, {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false});
+ Object.assign(SOLOIST, {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false, auto: false});
  stopCountdown();
 }
 
@@ -73,9 +73,15 @@ export function askSoloist() {
 export function onSoloist(payload) {
  const view = cleanSoloist(payload);
  if (!view) return;
+ const wasRefused = SOLOIST.view?.refused === true;
  SOLOIST.view = view;
  warnAboutAge(view);
- if (view.needsSetup && !guide().open) openGuide(1);
+ // A guide that opened by itself goes again when a song plays after all, unless something is under way in it.
+ if (wasRefused && !view.refused && SOLOIST.auto && guide().open && !['checking', 'savingKey', 'pairing', 'starting'].includes(view.state)) {
+  dismissGuide();
+  focusSettings();
+ }
+ if (view.needsSetup && !guide().open) openByItself();
  else if (guide().open) renderGuide();
  if ($('#settings').open && settingsTab === 'accounts') refreshSettings();
 }
@@ -96,7 +102,7 @@ export function spotifyAddonChanged() {
  if (!v) return;
  if (SOLOIST.installed) {
   warnAboutAge(v);
-  if (v.needsSetup && !guide().open) openGuide(1);
+  if (v.needsSetup && !guide().open) openByItself();
   return;
  }
  SOLOIST.removing = false;
@@ -216,7 +222,12 @@ function showStep(step) {
  renderGuide(true);
  announceStep();
 }
+function openByItself() {
+ openGuide(1);
+ SOLOIST.auto = true;
+}
 export function openGuide(step) {
+ SOLOIST.auto = false;
  if (!SOLOIST.view || !SOLOIST.installed) return;
  const d = guide();
  if (!$('#soloistBody') || !d.innerHTML) d.innerHTML = '<div id="soloistBody"></div><p class="sr" id="soloistSay" role="status"></p>';

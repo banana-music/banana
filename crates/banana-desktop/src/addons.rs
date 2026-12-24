@@ -151,6 +151,8 @@ pub enum SpotifyNews {
     Refused {
         /// The queue entry of the refused song.
         entry: EntryId,
+        /// The add-on's id for that song.
+        track: String,
     },
     /// The user signed out of Spotify.
     SignedOut,
