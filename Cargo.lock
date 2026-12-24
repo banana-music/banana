@@ -233,6 +233,7 @@ dependencies = [
  "banana-win32",
  "base64 0.22.1",
  "embed-resource",
+ "flate2",
  "rfd",
  "serde",
  "serde_json",
