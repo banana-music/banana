@@ -265,7 +265,7 @@ These links open the privacy policies of the services named in this policy. They
 
 ## Changes to this policy
 
-Banana is early software, so its data practices can change as features change. Material changes to this policy will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. The public code and its commit history show what each version does.
+Banana is early software, so its data practices can change as features change. Material changes to what Banana already does with your information will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. A new optional feature that does nothing until you set it up is described in this file on the day it comes out, with a new date at the top and a note in the release notes. The public code and its commit history show what each version does.
 
 ## Contact
 
