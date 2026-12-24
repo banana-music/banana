@@ -7,6 +7,7 @@ import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
+import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
@@ -166,6 +167,7 @@ export function resetAddons() {
  resetProviderBrowse();
  resetScLibrary();
  resetSpotifyLikes();
+ resetSpotifyPlaylists();
 }
 
 export function clearUninstallConfirm() {
@@ -281,6 +283,7 @@ export function onAddons(payload) {
  }
  syncScLibrary();
  syncSpotifyLikes();
+ syncSpotifyPlaylists();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
  if (spotifyChanged) dropPages('spotify');
@@ -1116,6 +1119,9 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
 /* The routes of a source's artist and release pages. A SoundCloud route carries the page's address, a Spotify route the bare id. */
 const PAGE_ROUTES = {soundcloud: ['scArtist', 'scCollection'], spotify: ['spotifyArtist', 'spotifyAlbum']};
 function onScreen(entry, artist) {
+ // A Spotify playlist is a collection with a page of its own.
+ const playlist = entry.source === 'spotify' && !artist && spotifyId(entry.ref, 'playlist');
+ if (playlist) return route.name === 'spotifyPlaylist' && route.id === playlist;
  const name = PAGE_ROUTES[entry.source]?.[artist ? 0 : 1];
  const id = entry.source === 'spotify' ? spotifyId(entry.ref, artist ? 'artist' : 'album') : entry.ref;
  return !!name && route.name === name && route.id === id;
@@ -1133,6 +1139,12 @@ export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
+}
+/* The pages of the Spotify account's playlists belong to that account and to the listener's choice to show its library: when
+   either goes, they go, so a private playlist is never shown again from memory. */
+export function dropSpotifyPlaylistPages() {
+ for (const [key, e] of providerCollections) if (e.source === 'spotify' && spotifyId(e.ref, 'playlist')) { clearProviderEntry(e); providerCollections.delete(key); }
+ if (route.name === 'spotifyPlaylist') renderView({keepFocus: true});
 }
 let pagesAsked = 0;
 
@@ -1231,7 +1243,7 @@ const MAX_FEED_PAGES = 40;
 
 const feedOwner = (source, ref) => providerArtists.get(browseKey(source, ref)) || providerCollections.get(browseKey(source, ref)) || null;
 const feedOwners = () => [...providerArtists.values(), ...providerCollections.values()];
-const showingFeed = ref => (route.name === 'scArtist' || route.name === 'scCollection') && route.id === ref;
+const showingFeed = ref => ((route.name === 'scArtist' || route.name === 'scCollection') && route.id === ref) || (route.name === 'spotifyPlaylist' && spotifyId(ref, 'playlist') === route.id);
 
 export function providerFeedState(source, ref) {
  return feedOwner(source, ref)?.feed || null;
@@ -1362,13 +1374,15 @@ function feedArt(entry, page, covers) {
    watchCover(art.querySelector('img'));
   }
  }
+ // A Spotify playlist's rows take their song's picture when drawn again.
+ if (shown && entry.source === 'spotify') renderView({keepFocus: true});
 }
 
 /* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScLibraryArt(payload) || onSpotifyLikesArt(payload)) return;
+ if (onScLibraryArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
  const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);
  const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;

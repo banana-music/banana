@@ -17,6 +17,8 @@ use std::{
 
 /// The module the page reads its saved document from.
 pub const SAVED_URL: &str = "banana://localhost/js/saved.js";
+/// The id the page gives its built-in Christmas theme (`ui/js/logic/christmas.js`).
+const CHRISTMAS_THEME: &str = "banana:christmas";
 /// The fastest the file is written, so a burst of changes is one write.
 const WRITE_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a refused write waits before the next try.
@@ -67,6 +69,17 @@ pub struct ListenerData {
     pending: Option<(u32, ListenerDocument)>,
     last_attempt: Option<Instant>,
     failing: bool,
+    christmas: bool,
+}
+
+/// Whether the saved settings pick the Christmas theme.
+fn picks_christmas(data: Option<&str>) -> bool {
+    data.and_then(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+        .is_some_and(|data| {
+            data.pointer("/settings/themePack")
+                .and_then(serde_json::Value::as_str)
+                == Some(CHRISTMAS_THEME)
+        })
 }
 
 impl ListenerData {
@@ -86,12 +99,18 @@ impl ListenerData {
             pending: None,
             last_attempt: None,
             failing: false,
+            christmas: picks_christmas(data.as_deref()),
         };
         (data, start)
     }
 
     pub fn page(&self) -> SavedPage {
         self.page.clone()
+    }
+
+    /// The Christmas theme was on when Banana last saved, so the window can start with its frame and icons.
+    pub fn starts_in_christmas(&self) -> bool {
+        self.christmas
     }
 
     /// Takes a document from the page. Answers at once when it cannot be kept; otherwise [`ListenerData::flush`] does.
@@ -153,6 +172,24 @@ fn answer(save: u32, error: ListenerSaveError) -> Outbound {
 mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
+
+    #[test]
+    fn only_a_saved_christmas_choice_starts_in_christmas() {
+        assert!(picks_christmas(Some(
+            r#"{"settings":{"themePack":"banana:christmas"}}"#
+        )));
+        for other in [
+            None,
+            Some(""),
+            Some("not json"),
+            Some(r#"{"settings":{"themePack":""}}"#),
+            Some(r#"{"settings":{"themePack":"banana:blackout"}}"#),
+            Some(r#"{"settings":{"themePack":"christmas"}}"#),
+            Some(r#"{"themePack":"banana:christmas"}"#),
+        ] {
+            assert!(!picks_christmas(other), "{other:?}");
+        }
+    }
 
     struct Scratch(PathBuf);
 

@@ -1271,6 +1271,44 @@ fn two_add_ons_for_one_source_take_turns_and_turning_off_stops_the_process() {
     harness.until(has_state("second", AddonState::On));
 }
 
+/// A proxy reaches the add-on only as Banana hands it over, never from Banana's own environment.
+#[test]
+fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
+    use super::launch::environment;
+    let names = |proxy| {
+        environment("C:\\Windows".into(), Path::new("C:\\data"), proxy)
+            .into_iter()
+            .map(|(name, _)| name.to_string_lossy().to_ascii_uppercase())
+            .collect::<Vec<_>>()
+    };
+    let none = names(None);
+    assert!(!none.iter().any(|name| name.contains("PROXY")), "{none:?}");
+    let passed = environment(
+        "C:\\Windows".into(),
+        Path::new("C:\\data"),
+        Some(banana_api::AddonProxy {
+            https_proxy: "http://proxy.corp:8080".into(),
+        }),
+    );
+    let proxies: Vec<_> = passed
+        .iter()
+        .filter(|(name, _)| name.to_string_lossy().contains("PROXY"))
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        proxies,
+        [(
+            "HTTPS_PROXY".to_owned(),
+            "http://proxy.corp:8080".to_owned()
+        )]
+    );
+}
+
 /// The real launcher, with a copy of `cmd.exe` standing in for an add-on: it runs in its container, sees only the
 /// environment Banana gives it, and can write its own folder.
 #[cfg(windows)]
@@ -2922,6 +2960,67 @@ fn hello_browse_tracks(message: &Value) -> Vec<Value> {
                 "tracks": [track(2, cursor)]})],
         },
         _ => Vec::new(),
+    }
+}
+
+/// A Spotify add-on that answers a songs request only for the one playlist it knows, so an answer proves which ref it got.
+fn hello_spotify_playlist(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1,
+            "capabilities": ["search", "browse", "browseTracks"]})],
+        Some("artistTracks") if message["ref"] == "spotify:playlist:MadeUpPlaylist00000001" => {
+            vec![json!({"type": "artistTracks", "id": message["id"], "tracks": []})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_spotify_playlists_songs_are_asked_for_with_its_ref_and_other_kinds_are_refused() {
+    let mut harness = Harness::new(
+        "playlist-tracks",
+        &[("sp-tracks", "spotify", hello_spotify_playlist)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sp-tracks", true);
+    harness.until(has_state("sp-tracks", AddonState::On));
+
+    assert!(
+        harness
+            .request(AddonRequest::ArtistTracks {
+                query_id: 60,
+                source: "spotify".into(),
+                target: "spotify:playlist:MadeUpPlaylist00000001".into(),
+                cursor: None,
+            })
+            .is_empty(),
+        "a playlist goes to the add-on"
+    );
+    let out = harness.until(|out| artist_tracks_of(out, 60).is_some());
+    assert!(matches!(
+        artist_tracks_of(&out, 60),
+        Some(Outbound::ProviderArtistTracks { failed: false, .. })
+    ));
+
+    // A ref of a kind Spotify has no page for here is answered at once, without asking the add-on.
+    for bad in [
+        "spotify:show:MadeUpPlaylist00000001",
+        "spotify:playlist:short",
+        "https://open.spotify.com/playlist/MadeUpPlaylist00000001",
+    ] {
+        let out = harness.request(AddonRequest::ArtistTracks {
+            query_id: 61,
+            source: "spotify".into(),
+            target: bad.into(),
+            cursor: None,
+        });
+        assert!(
+            matches!(
+                artist_tracks_of(&out, 61),
+                Some(Outbound::ProviderArtistTracks { failed: true, .. })
+            ),
+            "{bad}"
+        );
     }
 }
 

@@ -29,6 +29,7 @@ const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
 mod addons;
 mod apple;
 mod demo_library;
+mod listen;
 mod listener;
 mod local;
 mod lyrics;
@@ -48,6 +49,7 @@ pub enum GalleryAsk {
     Remove(String),
 }
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
 pub use lyrics::{LyricsRequest, OnlineRequest};
@@ -154,6 +156,8 @@ pub struct Router {
     lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
     updates: update::Updates,
+    /// Song trackers callers asked for ([`Router::listen_to_songs`]). Empty unless one did.
+    listens: Vec<Option<listen::Listen>>,
 }
 
 impl std::fmt::Debug for Router {
@@ -173,6 +177,13 @@ fn idle_scan() -> ScanStatus {
 }
 
 impl Router {
+    /// Whether a request for `target` of `source` is a Spotify playlist that the listener does not let Banana show yet.
+    fn spotify_playlist_held(&self, source: &str, target: &str) -> bool {
+        source == "spotify"
+            && target.trim().starts_with("spotify:playlist:")
+            && !self.prefs.spotify_library
+    }
+
     pub fn new(mode: HostMode) -> Self {
         match mode {
             HostMode::Demo => {
@@ -272,6 +283,7 @@ impl Router {
             lyrics_search: None,
             lookups: lyrics::Lookups::default(),
             updates: update::Updates::default(),
+            listens: Vec::new(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -512,6 +524,24 @@ impl Router {
         self.addons.soundcloud_art(&mut snapshot);
         self.queue_cover(&mut snapshot);
         snapshot
+    }
+
+    /// The current song and nothing after it, without covers. Cheap enough for every turn of the core loop.
+    pub fn current_only(&self) -> QueueSnapshot {
+        self.session.snapshot_of_current()
+    }
+
+    /// Where the local engine's song is as last heard, in Local mode. Other players give none.
+    pub fn playhead(&self) -> Option<banana_playback::Playhead> {
+        match self.mode {
+            HostMode::Local => self.local_engine.as_deref()?.playhead(),
+            _ => None,
+        }
+    }
+
+    /// The local library's songs, for listen together to look one up by its tags.
+    pub fn local_songs(&self) -> impl Iterator<Item = &TrackMeta> {
+        self.local.songs()
     }
 
     /// The public address of a picture of the first artist of an Apple Music song, when Apple named one in an answer Banana
@@ -1065,6 +1095,35 @@ impl Router {
                 });
                 return Vec::new();
             }
+            // A Spotify playlist is part of the account's library: while the listener does not let Banana show it, neither the
+            // playlist nor its songs are asked for.
+            Inbound::ProviderCollection { source, target }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderCollection {
+                    source,
+                    query_id: id,
+                    collection: None,
+                    tracks: Vec::new(),
+                    credits: Vec::new(),
+                    dates: Vec::new(),
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
+            Inbound::ProviderArtistTracks { source, target, .. }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderArtistTracks {
+                    source,
+                    query_id: id,
+                    tracks: Vec::new(),
+                    dates: Vec::new(),
+                    next: None,
+                    partial: false,
+                    failed: true,
+                }];
+            }
             Inbound::ProviderCollection { source, target } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Collection {
                     query_id: id,
@@ -1316,6 +1375,7 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        self.tick_listen(now_ms);
         outbound.extend(self.soundcloud_covers());
         self.tick_online_lyrics();
         let audio_output = self.audio_output();
@@ -1799,6 +1859,9 @@ impl Router {
         self.soundcloud.note_input(&input);
         if let Input::Player(report) = &input {
             let current = matches!(report, PlayerReport::Ended { entry } if self.session.is_visible_current(*entry));
+            if current {
+                self.listen_song_ended();
+            }
             self.stream_fade
                 .report(report, current, self.session.continues());
         }

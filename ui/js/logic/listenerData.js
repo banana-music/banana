@@ -3,8 +3,8 @@
 
 /* A page id made up for one run ("x1"). After a restart the same id names another song, so it is never saved. */
 export const madeUpId = id => /^x\d+$/.test(id);
-/* An id that comes from a connected account's own rows (`scl:` is the SoundCloud library's). Those stay with the provider and out of the file. */
-export const accountId = id => /^(?:apple|appleSaved|spotify|soundcloud|scl):/.test(id);
+/* An id that comes from a connected account's own rows (`scl:` is the SoundCloud library's, `spl:` the Spotify one's). Those stay with the provider and out of the file. */
+export const accountId = id => /^(?:apple|appleSaved|spotify|soundcloud|scl|spl):/.test(id);
 export const keepKeys = (map, keep) => Object.fromEntries(Object.entries(map).filter(([k]) => keep(k)));
 
 /* The host takes 65,536 bytes per message; the rest is room for the envelope. The host takes at most 512 parts. */

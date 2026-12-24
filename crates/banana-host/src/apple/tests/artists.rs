@@ -540,6 +540,15 @@ fn artists_are_remembered_up_to_a_cap_and_forgotten_with_the_account() {
     );
     let newest = format!("{}", 10_000 + APPLE_ARTIST_CAP as u32 + 9);
     assert!(open_artist(&mut router, 2, &newest).is_empty());
+    // Ten were forgotten, so 10010 is the oldest and 10011 the next. Opening 10010, and naming 10011 again, keeps both
+    // past one more artist: the one forgotten is 10012.
+    assert!(open_artist(&mut router, 3, "10010").is_empty());
+    for artist in ["10011", "90000"] {
+        router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit(artist))]));
+    }
+    assert!(open_artist(&mut router, 4, "10010").is_empty());
+    assert!(open_artist(&mut router, 5, "10011").is_empty());
+    assert!(not_listed(&open_artist(&mut router, 6, "10012"), 6));
     // Sign out wipes the artists and the waiting pictures.
     artist_page(&mut router, 7, vec![apple("100", "t")], Vec::new());
     router.relay(Inbound::AppleSignOut);

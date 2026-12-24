@@ -20,7 +20,7 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 - Banana runs on your device and has no user accounts. A build can have the address of one small server, which Banana asks only for an Apple Music token, when Apple's own can't be used. The server may have none to give. It uses your IP address to limit how often it can be asked ([details](#backup-token-server)). Banana has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. That includes your likes, playlists and play counts, so they are there the next time you open Banana.
-- Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics unless you turn that off (and Apple, for Apple Music songs LRCLIB doesn't have), GitHub to see whether a newer Banana is out and for optional add-ons, and services you reach through an installed add-on.
+- Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics unless you turn that off (and Apple, for Apple Music songs LRCLIB doesn't have), GitHub to see whether a newer Banana is out, for optional add-ons and for the theme gallery when you open it, and services you reach through an installed add-on.
 - Discord sharing is off by default. Online lyrics are on by default: Banana sends the title, artist, album and length of songs you play to LRCLIB, and asks Apple about Apple Music songs while you are signed in ([details and how to turn it off](#online-lyrics-lrclib)). Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
@@ -135,7 +135,7 @@ If you choose an output device other than the Windows default, WebView2 only let
 
 ### GitHub
 
-Banana contacts GitHub to see whether a newer Banana is out, and for the optional add-ons listed in its catalog. The [theme gallery](#theme-gallery) will use it too, once it is switched on.
+Banana contacts GitHub to see whether a newer Banana is out, and for the optional add-ons listed in its catalog. The [theme gallery](#theme-gallery) uses it too.
 
 **Newer versions of Banana.** While **Check for updates automatically** in Settings under System is on, which it is by default, Banana asks GitHub for the newest release of `banana-music/banana` once each time it starts, then about once a day while it stays open, and again about an hour after a check that got no answer. **Check now** asks again when you press it, also while the switch is off. The request does not include your version: Banana compares on your PC. It reads only the version number from the answer and does not save the result. If it is newer than yours, a notice offers to open that release page in your browser. Banana does not download or run anything. To stop these automatic checks, turn the switch off. A check that was already sent when you turn it off still finishes.
 
@@ -148,13 +148,13 @@ Banana asks `github.com` release pages, not GitHub's API. Like its other request
 
 ### Theme gallery
 
-The theme gallery is not switched on yet. Once it is, pressing **Browse** under Settings, Appearance asks GitHub for the newest release of the `banana-music/banana-themes` repository and downloads its list of themes. Nothing is asked for before you press it, there is no check at startup or on a timer, and a theme changes only when you press **Install**, **Update** or **Remove**. Installing uses the list that was already downloaded. GitHub receives the request like any other download, with your IP address. Banana sends only the word `Banana` about itself, through your PC's proxy when one is set.
+Pressing **Browse** under Settings, Appearance asks GitHub for the newest release of the `banana-music/banana-themes` repository and downloads its list of themes. Nothing is asked for before you press it, there is no check at startup or on a timer, and a theme changes only when you press **Install**, **Update** or **Remove**. Installing uses the list that was already downloaded. GitHub receives the request like any other download, with your IP address. Banana sends only the word `Banana` about itself, through your PC's proxy when one is set.
 
 ### Add-ons you choose to install
 
 An add-on is a separate program. Banana lists two add-ons, and the app labels both **Unofficial**: SoundCloud (use at your own risk) and Spotify (needs Premium). Banana downloads them from their GitHub releases. Clicking **Install** on one of them also turns it on once its checks pass. An **Update** of an add-on that was already on keeps it on; an update of one that was off leaves it off. You can also copy another add-on's folder into Banana's add-ons folder by hand. Banana does not install or vouch for copied add-ons.
 
-Enabled add-ons start automatically on later launches after the main window has loaded. While an add-on is on, Banana sends it what it needs for the task: search text you type, artist or collection requests, track IDs and playback controls, or account status and sign-in requests. A search across all sources sends your typed search text to every enabled add-on that offers search. The add-on answers with results and status. It runs in its own AppContainer with internet access and one writable folder, so it can contact its own service and keep its own data there.
+Enabled add-ons start automatically on later launches after the main window has loaded. While an add-on is on, Banana sends it what it needs for the task: search text you type, artist or collection requests, track IDs and playback controls, or account status and sign-in requests. A search across all sources sends your typed search text to every enabled add-on that offers search. The add-on answers with results and status. It runs in its own AppContainer with internet access and one writable folder, so it can contact its own service and keep its own data there. When a proxy is set in Windows or in `HTTPS_PROXY`, Banana passes its address to add-ons, and that proxy can then see which hosts they contact. Banana does not pass on a proxy that runs on your PC, or one whose address contains a user name or password.
 
 An add-on's network activity is between that add-on and the service it talks to. Each add-on shows its own disclaimer in Settings. Read an add-on's own information before using it. Spotify sign-in is described next.
 
@@ -170,7 +170,13 @@ When the Spotify add-on shows results, Banana itself downloads their pictures fr
 
 Banana can show your Spotify library. This is on when you connect Spotify in a version that has it. If you connected before that, it stays off until you press **Show my Spotify library**. You can turn it off again in the menu on the Spotify row in Settings, under Accounts. Banana remembers the choice as a yes or no in `prefs.json`.
 
-While it is on and the installed add-on supports it, the add-on asks Spotify for your account's liked songs when you open Liked songs. The add-on sends the request with your Spotify sign-in to Spotify's own servers, about 30 songs at a time, and asks for more only when you choose **Show more**. Banana only reads this list. It never likes or changes anything on Spotify. The list stays in memory while Banana runs, is not written to Banana's files or the page's web storage, and is kept apart from likes you make in Banana. It disappears when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the songs' pictures from `i.scdn.co`, as for other results.
+While it is on and the installed add-on supports it, the add-on asks Spotify for these parts of your account's library:
+
+- your liked songs when you open Liked songs, about 30 at a time, and more only when you choose **Show more**
+- the list of your playlists each time the add-on signs in, which is usually every time Banana starts. It covers the ones you made and the ones you follow, private ones too, up to 300, so they can show in the sidebar
+- the songs of a playlist when you open it, 50 at a time, and more only when you choose **Show more songs**
+
+The add-on sends these requests with your Spotify sign-in to Spotify's own servers. Banana only reads these lists. It never likes, follows or changes anything on Spotify. The lists stay in memory while Banana runs, are not written to Banana's files or the page's web storage, and are kept apart from the likes and playlists you make in Banana. They disappear when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the pictures of the songs and playlists from `i.scdn.co`, as for other results.
 
 ### Spotify Soloist
 
@@ -238,7 +244,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 - **Banana:** no Banana account or sign-in exists.
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in. The add-on uses it to read your likes, playlists and followed artists, as described above.
-- **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores, and uses it to read your liked songs if you let Banana show your Spotify library, as described above.
+- **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores, and uses it to read your liked songs and playlists if you let Banana show your Spotify library, as described above.
 - **Spotify Soloist:** only if you set it up, with your own key and a pairing that Soloist keeps on your PC, as described above.
 - **Apple Music:** when the helper is installed and you sign in, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.
