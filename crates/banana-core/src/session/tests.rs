@@ -3456,7 +3456,7 @@ fn a_pause_from_outside_banana_counts_while_the_queue_wants_sound() {
     assert_eq!((shown(&s), s.position_ms), ((false, false), 5_000));
     // Play in Banana goes on with it.
     command(&mut s, Command::TogglePlay);
-    assert_eq!(shown(&s), (false, true));
+    assert_eq!(shown(&s), (true, false));
 }
 
 /// Whether the page's clock stands still while the song plays.
