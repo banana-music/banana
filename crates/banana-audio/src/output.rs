@@ -1435,6 +1435,45 @@ mod tests {
         );
     }
 
+    /// What a fake device at 48 kHz is asked for, and what it opened with. It has its own configuration and a wider one in
+    /// its list, and takes only the try `takes` says yes to, counted from 1.
+    fn tries_of_a_device(
+        takes: impl Fn(usize, u16) -> bool,
+    ) -> (Option<SupportedStreamConfig>, Vec<u16>) {
+        let default =
+            SupportedStreamConfig::new(2, 48_000, SupportedBufferSize::Unknown, SampleFormat::F32);
+        let wider = SupportedStreamConfigRange::new(
+            8,
+            44_100,
+            96_000,
+            SupportedBufferSize::Unknown,
+            SampleFormat::F32,
+        );
+        let mut channels = Vec::new();
+        let opened = open_configured(default, [wider].into_iter(), 48_000, |config, _| {
+            assert_eq!(config.sample_rate(), 48_000);
+            channels.push(config.channels());
+            takes(channels.len(), config.channels()).then_some(config)
+        });
+        (opened, channels)
+    }
+
+    /// A Mac's device with more than one stream has a list that is wider than its own configuration.
+    #[test]
+    fn a_device_that_refuses_its_own_configuration_opens_with_one_from_its_list() {
+        let (opened, tried) = tries_of_a_device(|_, channels| channels == 8);
+        assert_eq!(opened.map(|config| config.channels()), Some(8));
+        assert_eq!(tried, [2, 8]);
+    }
+
+    /// The first refusal may have been only for a moment, so the device's own configuration also comes last.
+    #[test]
+    fn a_device_that_refuses_every_configuration_is_asked_for_its_own_again() {
+        let (opened, tried) = tries_of_a_device(|attempt, _| attempt == 3);
+        assert_eq!(opened.map(|config| config.channels()), Some(2));
+        assert_eq!(tried, [2, 8, 2]);
+    }
+
     /// A Mac's device can run faster than any file, and its rate is the only one tried there. Elsewhere, and in exclusive
     /// mode, the limit is the files' own.
     #[test]
