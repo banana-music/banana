@@ -85,11 +85,16 @@ export function onScLikeCover(payload, now = Date.now()) {
   if (s) { s.art = path; draw(s.id); }
  }
  scheduleDemand();
+ // The second try must not wait for something else to redraw or scroll the list.
+ if (!path && known.fails < 1) unref(setTimeout(() => syncScLikeCovers(), RETRY_MS + 50));
 }
+
+/* A pending timer must not keep the Node tests running. */
+const unref = t => { if (t && typeof t.unref === 'function') t.unref(); };
 
 let timer = 0;
 demandHooks.add(() => {
  if (timer) return;
  timer = setTimeout(() => { timer = 0; syncScLikeCovers(); }, 100);
- if (timer && typeof timer.unref === 'function') timer.unref();
+ unref(timer);
 });
