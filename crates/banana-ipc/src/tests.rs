@@ -813,6 +813,15 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::CheckForUpdate,
         OpName::DismissUpdate,
         OpName::OpenReleasePage,
+        OpName::SoloistState,
+        OpName::SoloistPick,
+        OpName::SoloistKey,
+        OpName::SoloistPair,
+        OpName::SoloistCancel,
+        OpName::SoloistRemove,
+        OpName::SetUseSoloist,
+        OpName::SoloistGuideClosed,
+        OpName::OpenSoloistPage,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -4344,4 +4353,66 @@ fn sleep_at_takes_a_time_or_null_and_nothing_else() {
             "{payload}"
         );
     }
+}
+
+#[test]
+fn soloist_operations_accept_only_exact_ui_payloads_and_never_print_the_key() {
+    let run = |sender, op, payload| {
+        decode(
+            &input(&envelope(sender, op, payload)),
+            if sender == "ui" {
+                Sender::Ui
+            } else {
+                Sender::Shell
+            },
+        )
+    };
+    for op in [
+        "soloistState",
+        "soloistPick",
+        "soloistPair",
+        "soloistCancel",
+        "soloistRemove",
+        "soloistGuideClosed",
+    ] {
+        assert!(matches!(
+            run("ui", op, json!({})),
+            Ok((7, Inbound::Soloist(_)))
+        ));
+        assert_eq!(
+            run("ui", op, json!({"path":"C:/a.zip"})).unwrap_err(),
+            IpcError::Schema
+        );
+        assert_eq!(
+            run("shell", op, json!({})).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+    let (_, message) = run("ui", "soloistKey", json!({"key":"made-up-key"})).unwrap();
+    assert!(!format!("{message:?}").contains("made-up-key"));
+    assert!(matches!(
+        message,
+        Inbound::Soloist(SoloistOp::Key(key)) if key.expose_secret() == "made-up-key"
+    ));
+    assert_eq!(
+        run("ui", "soloistKey", json!({"key":"k".repeat(4097)})).unwrap_err(),
+        IpcError::Bounds
+    );
+    assert!(matches!(
+        run("ui", "setUseSoloist", json!({"on":false})),
+        Ok((7, Inbound::Soloist(SoloistOp::Use(false))))
+    ));
+    assert!(matches!(
+        run("ui", "openSoloistPage", json!({"page":"key"})),
+        Ok((7, Inbound::Soloist(SoloistOp::OpenPage(SoloistPage::Key))))
+    ));
+    assert_eq!(
+        run(
+            "ui",
+            "openSoloistPage",
+            json!({"page":"https://example.com/"})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
 }

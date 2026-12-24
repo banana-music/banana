@@ -13,8 +13,8 @@ use banana_host::{
     resolve_link, resolve_playlist,
 };
 use banana_ipc::{
-    IpcError, ListenerSave, Outbound, Sender, TrayActionWire, encode_shell_activate,
-    encode_shell_quit, encode_shell_tray_action, encode_shell_window_closed,
+    IpcError, ListenerSave, Outbound, Sender, SoloistOp, SoloistPage, TrayActionWire,
+    encode_shell_activate, encode_shell_quit, encode_shell_tray_action, encode_shell_window_closed,
 };
 use banana_store::{
     FileBackend, MemoryPrefsBackend, Preferences, PrefsBackend, load_resume, resume_backend,
@@ -29,6 +29,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 use crate::{
     addons::{AddonEvent, Addons, EventSink, SignInWindowCommand, install::Releases},
@@ -269,6 +270,8 @@ pub enum CoreMsg {
     SoundCloudSignInCleared,
     /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
     SignInWindowClosed,
+    /// The file picked for Soloist, or `None` when the dialog was closed.
+    SoloistPicked(Option<std::path::PathBuf>),
     /// Save and end. The sender is dropped as soon as the last save is done.
     Stop(Option<mpsc::Sender<()>>),
 }
@@ -297,6 +300,10 @@ pub enum CoreEvent {
     },
     /// Open the release page of this version in the user's browser, on the main thread. Sent only after they asked.
     OpenReleasePage(String),
+    /// Open the file dialog for Soloist's zip on the main thread. It answers with [`CoreMsg::SoloistPicked`].
+    PickSoloist,
+    /// Open one of the two Spotify pages of the Soloist guide in the user's browser. Sent only after they asked.
+    OpenSoloistPage(SoloistPage),
     /// Open an add-on's sign-in link in the user's browser, on the main thread. Sent only after they asked.
     OpenSignIn(String),
     /// Open, bring forward or close the SoundCloud sign-in window on the main thread.
@@ -858,6 +865,52 @@ fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
     Some((kind, picture.bytes))
 }
 
+/// Carries out what the page asked about Soloist. A step that fails shows in the view's `problem`, and the page gets
+/// the view after every request. False when the sink is gone.
+fn soloist_requests(
+    requests: Vec<SoloistOp>,
+    route: &mut SpotifyRoute,
+    picking: &mut bool,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+    now: Instant,
+) -> bool {
+    for request in requests {
+        match request {
+            SoloistOp::State => {}
+            SoloistOp::Pick => {
+                if !std::mem::replace(picking, true) && !sink(CoreEvent::PickSoloist) {
+                    return false;
+                }
+            }
+            SoloistOp::Key(key) => {
+                let key = Zeroizing::new(key.expose_secret().to_owned());
+                let _ = route.soloist_mut().save_key(key, now);
+            }
+            SoloistOp::Pair => {
+                let _ = route.soloist_mut().pair(now);
+            }
+            SoloistOp::Cancel => {
+                route.soloist_mut().stop();
+                route.soloist_mut().clear_problem();
+            }
+            SoloistOp::Remove => {
+                if let Err(error) = route.soloist_mut().remove() {
+                    log_line(&format!("soloist removal failed kind={:?}", error.kind()));
+                }
+            }
+            SoloistOp::Use(on) => route.soloist_mut().set_use(on),
+            SoloistOp::GuideClosed => route.close_guide(),
+            SoloistOp::OpenPage(page) => {
+                if !sink(CoreEvent::OpenSoloistPage(page)) {
+                    return false;
+                }
+            }
+        }
+        route.show_again();
+    }
+    true
+}
+
 /// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
 /// both are quiet. Spotify songs go through `route`, which picks the add-on or Soloist. False when the sink is gone.
 fn pump_addons(
@@ -1157,6 +1210,8 @@ fn run(
     let mut addons: Option<Box<Addons>> = None;
     // Soloist and the choice between it and the Spotify add-on. Soloist is stopped when this thread ends.
     let mut spotify_route: Option<Box<SpotifyRoute>> = None;
+    // A Soloist file dialog is open.
+    let mut picking_soloist = false;
     // What the main thread was last told about the Spotify sign-in window.
     let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
@@ -1430,6 +1485,16 @@ fn run(
                     ) {
                         break;
                     }
+                }
+            }
+            Ok(CoreMsg::SoloistPicked(file)) => {
+                picking_soloist = false;
+                if let Some(route) = spotify_route.as_deref_mut() {
+                    if let Some(file) = file {
+                        // A refused file shows in the view's `problem`.
+                        let _ = route.soloist_mut().take_download(&file, Instant::now());
+                    }
+                    route.show_again();
                 }
             }
             Ok(CoreMsg::Scan(event)) => {
@@ -1826,6 +1891,12 @@ fn run(
         {
             break;
         }
+        let soloist = router.take_soloist_requests();
+        if let Some(route) = spotify_route.as_deref_mut()
+            && !soloist_requests(soloist, route, &mut picking_soloist, &mut sink, now)
+        {
+            break;
+        }
         if let Some(supervisor) = addons.as_mut()
             && !pump_addons(
                 &mut router,
@@ -1834,6 +1905,15 @@ fn run(
                 &mut sink,
                 now,
             )
+        {
+            break;
+        }
+        // After the pump, so a change it made goes out now.
+        if let Some(view) = spotify_route
+            .as_deref_mut()
+            .and_then(SpotifyRoute::take_view)
+            && let Ok(view) = serde_json::to_value(view)
+            && !deliver(&mut sink, vec![Outbound::Soloist(view)])
         {
             break;
         }
@@ -1858,4 +1938,87 @@ fn run(
     flush_listener(&mut router, &mut listener, Instant::now(), true);
     // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
     drop(saving);
+}
+
+#[cfg(test)]
+mod soloist_request_tests {
+    use super::*;
+    use crate::soloist::{LaunchError, Launcher, Problem, Process};
+    use banana_core::secret::Secret;
+    use std::{ffi::OsString, path::Path};
+
+    struct NoProgram;
+    impl Launcher for NoProgram {
+        fn check(&mut self, _exe: &Path) -> Result<(), LaunchError> {
+            Err(LaunchError::NotSpotify)
+        }
+        fn launch(
+            &mut self,
+            _exe: &Path,
+            _args: &[OsString],
+            _keep_output: bool,
+        ) -> Result<Box<dyn Process>, LaunchError> {
+            Err(LaunchError::NotFound)
+        }
+    }
+
+    #[test]
+    fn requests_change_the_view_and_ask_the_window_only_for_a_file_or_a_page() {
+        let dir =
+            std::env::temp_dir().join(format!("banana-soloist-requests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut route = SpotifyRoute::new(&dir, Box::new(NoProgram));
+        let _ = route.take_view();
+        let mut picking = false;
+        let mut asked = Vec::new();
+        let mut sink = |event| {
+            asked.push(event);
+            true
+        };
+        let requests = vec![
+            SoloistOp::State,
+            SoloistOp::Pick,
+            SoloistOp::Pick,
+            SoloistOp::OpenPage(SoloistPage::Key),
+            SoloistOp::Key(Secret::new("made-up-key".into())),
+            SoloistOp::Use(false),
+        ];
+        assert!(soloist_requests(
+            requests,
+            &mut route,
+            &mut picking,
+            &mut sink,
+            Instant::now()
+        ));
+        let view = route.take_view().unwrap().soloist;
+        assert_eq!(view.problem, Some(Problem::NotFound));
+        assert!(!view.use_soloist);
+        assert!(!view.key_saved);
+        assert!(soloist_requests(
+            vec![SoloistOp::Cancel],
+            &mut route,
+            &mut picking,
+            &mut sink,
+            Instant::now()
+        ));
+        assert_eq!(route.take_view().unwrap().soloist.problem, None);
+        assert!(matches!(
+            asked[..],
+            [
+                CoreEvent::PickSoloist,
+                CoreEvent::OpenSoloistPage(SoloistPage::Key)
+            ]
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_guide_opens_only_spotify_s_two_pages() {
+        for page in [SoloistPage::Download, SoloistPage::Key] {
+            assert!(
+                crate::config::soloist_page(page).starts_with("https://developer.spotify.com/")
+            );
+        }
+    }
 }

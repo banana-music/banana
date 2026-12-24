@@ -60,7 +60,7 @@ mod desktop {
         window_mode::WindowModes,
     };
     use banana_host::HostMode;
-    use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, UI_ORIGIN, to_ui_script};
+    use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, SoloistPage, UI_ORIGIN, to_ui_script};
     use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
     use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
@@ -144,6 +144,10 @@ mod desktop {
         OpenLink(String),
         /// Open the release page of this version, as the user asked.
         OpenReleasePage(String),
+        /// Open the file dialog for Soloist's zip.
+        PickSoloist,
+        /// Open one of Spotify's two pages for Soloist, as the user asked.
+        OpenSoloistPage(SoloistPage),
         /// An add-on's sign-in link the user asked to open.
         OpenSignIn(String),
         /// Open, bring forward or close the SoundCloud sign-in window.
@@ -212,6 +216,39 @@ mod desktop {
         if opened.is_err() {
             log("link open failed");
         }
+    }
+
+    /// Opens one of Spotify's two pages for Soloist. The addresses are fixed here.
+    fn open_soloist_page(page: SoloistPage, last: &mut Option<Instant>) {
+        if !link_allowed_now(last) {
+            return;
+        }
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = banana_win32::open_https_url(config::soloist_page(page));
+        drop(spawn_guard);
+        if opened.is_err() {
+            log("link open failed");
+        }
+    }
+
+    /// The zip, or `soloist.exe`, the user picks, starting in Downloads. In `cdp-test` builds
+    /// `BANANA_TEST_PICK_SOLOIST` answers instead of the dialog.
+    fn pick_soloist(window: &Window) -> Option<PathBuf> {
+        if let Some(path) = config::test_pick_folder(
+            std::env::var_os("BANANA_TEST_PICK_SOLOIST").as_deref(),
+            cfg!(feature = "cdp-test"),
+        ) {
+            return Some(path);
+        }
+        let dialog = rfd::FileDialog::new()
+            .set_title("Choose the Soloist zip")
+            .set_parent(window)
+            .add_filter("Soloist (zip or exe)", &["zip", "exe"]);
+        match std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads")) {
+            Some(downloads) if downloads.is_dir() => dialog.set_directory(downloads),
+            _ => dialog,
+        }
+        .pick_file()
     }
 
     /// Opens an add-on's sign-in link in the default browser. The add-on chose the address, so it is checked again here:
@@ -914,6 +951,8 @@ mod desktop {
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
                         CoreEvent::OpenReleasePage(version) => UserEvent::OpenReleasePage(version),
+                        CoreEvent::PickSoloist => UserEvent::PickSoloist,
+                        CoreEvent::OpenSoloistPage(page) => UserEvent::OpenSoloistPage(page),
                         CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
                         CoreEvent::SoundCloudSignIn(command) => {
                             UserEvent::SoundCloudSignIn(command)
@@ -1339,6 +1378,14 @@ mod desktop {
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
                 Event::UserEvent(UserEvent::OpenReleasePage(version)) => {
                     open_release_page(&version, &mut last_link);
+                }
+                Event::UserEvent(UserEvent::PickSoloist) => {
+                    // Modal over the window, like the folder picker.
+                    let picked = pick_soloist(&view.window);
+                    let _ = view.core.send(CoreMsg::SoloistPicked(picked));
+                }
+                Event::UserEvent(UserEvent::OpenSoloistPage(page)) => {
+                    open_soloist_page(page, &mut last_link);
                 }
                 Event::UserEvent(UserEvent::OpenSignIn(link)) => {
                     open_sign_in(&link, &mut last_link);
