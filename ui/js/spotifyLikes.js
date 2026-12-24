@@ -69,9 +69,16 @@ export function moreSpotifyLikes() {
  busy.timer.unref?.();
  return true;
 }
-/* Try again after a failure, from the page that failed. */
+/* Try again after a failure, from the page that failed. When the add-on no longer knew that place, the list starts again
+   from the top, as sending the same handle would only fail again. */
 export function retrySpotifyLikes() {
  if (SPL.state !== 'failed') return false;
+ if (SPL.problem === 'notFound') {
+  const key = SPL.key;
+  clear();
+  SPL.key = key;
+  return moreSpotifyLikes();
+ }
  SPL.state = SPL.pages.length ? 'ready' : 'idle';
  return moreSpotifyLikes();
 }
@@ -107,6 +114,9 @@ export function onSpotifyLikes(payload) {
   SPL.pages.push({answered: payload.query_id, byIndex});
   SPL.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
   if (payload.partial === true) SPL.partial = true;
+  // A later page that came back shows the handles work again, so a place lost after this may restart the list once more.
+  // The first page alone does not count, or an add-on that always forgets would start the list over and over.
+  if (busy.cursor) SPL.restarted = false;
   SPL.state = 'ready';
  }
  redraw();

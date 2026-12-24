@@ -123,6 +123,25 @@ test('a place the add-on no longer knows starts the list again, once', () => {
  assert.deepEqual(asked(), [], 'not a second time');
  assert.equal(SPL.state, 'failed');
  assert.match(liked('spotify'), /data-act="spotifyLikesRetry"/);
+ assert.ok(retrySpotifyLikes());
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes'}], 'Try again starts from the top, not with the lost place');
+});
+
+test('after a later page came back, a place lost again starts the list once more', () => {
+ start();
+ liked('spotify');
+ answer(nextRequest, [1, 2].map(track), {next: 'a'.repeat(32)});
+ moreSpotifyLikes();
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'notFound'}});
+ answer(nextRequest, [1, 2].map(track), {next: 'b'.repeat(32)});
+ moreSpotifyLikes();
+ answer(nextRequest, [3, 4].map(track), {next: 'c'.repeat(32)});
+ assert.equal(SPL.ids.length, 4);
+ assert.ok(moreSpotifyLikes());
+ env.take();
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'notFound'}});
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes'}], 'the first page again');
+ assert.notEqual(SPL.state, 'failed');
 });
 
 test('nothing of the account is read until the listener chooses Show my Spotify library, and Hide drops it at once', () => {
