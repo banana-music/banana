@@ -29,7 +29,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 
 | File or folder | What it holds |
 | --- | --- |
-| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord, online lyrics and update check switches, the newest version whose update notice you put away, whether the first-run tour was dismissed, the genres you set on playlists, and a yes or no for whether you may be signed in to Apple Music on this PC. If Banana can't use the file, it resets the settings with **Find lyrics online** off and tries to keep a copy of the file beside it as `prefs.json.damaged`, replaced the next time this happens. |
+| `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord, online lyrics and update check switches, the newest version whose update notice you put away, whether the first-run tour was dismissed, the genres you set on playlists, whether Banana may show your Spotify library, and a yes or no for whether you may be signed in to Apple Music on this PC. If Banana can't use the file, it resets the settings with **Find lyrics online** off and tries to keep a copy of the file beside it as `prefs.json.damaged`, replaced the next time this happens. |
 | `mini-window.json` | The position and size of the mini player window. |
 | `library.json` | The music folder paths you added, up to 16. |
 | `listener.json` and `listener.backup.json` | What you made in Banana: likes, playlists and playlist folders, followed artists, songs and artists you asked Banana not to recommend (their titles, names, genres and IDs, and until when), recently played local songs, play counts, page settings such as theme, accent, zoom and the service songs play from, sort orders and the layout of the window. The second file is an older copy, used if the first is damaged. A damaged file is kept beside them with `.damaged` at the end of its name. |
@@ -164,6 +164,10 @@ The add-on, not Banana, completes the sign-in and keeps the resulting Spotify si
 
 When the Spotify add-on shows results, Banana itself downloads their pictures from `i.scdn.co`, Spotify's picture server. Spotify sees your IP address and which picture was asked for. The pictures stay in memory. With the add-on turned off, new searches and pages do not go to it, so Banana asks for no pictures for them.
 
+Banana can show your Spotify library. This is on when you connect Spotify in a version that has it. If you connected before that, it stays off until you press **Show my Spotify library**. You can turn it off again in the menu on the Spotify row in Settings, under Accounts. Banana remembers the choice as a yes or no in `prefs.json`.
+
+While it is on and the installed add-on supports it, the add-on asks Spotify for your account's liked songs when you open Liked songs. The add-on sends the request with your Spotify sign-in to Spotify's own servers, about 30 songs at a time, and asks for more only when you choose **Show more**. Banana only reads this list. It never likes or changes anything on Spotify. The list stays in memory while Banana runs, is not written to Banana's files or the page's web storage, and is kept apart from likes you make in Banana. It disappears when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the songs' pictures from `i.scdn.co`, as for other results.
+
 ### Spotify Soloist
 
 Spotify refuses to play songs for some accounts through the add-on. For those, Banana can play them through **Spotify Soloist**, Spotify's own player. You download it from Spotify yourself. Banana never ships or downloads it, and uses it only after you have set it up. **Use Soloist** in Settings, under Accounts, is on by default and does nothing until then.
@@ -230,7 +234,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 - **Banana:** no Banana account or sign-in exists.
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in. The add-on uses it to read your likes, playlists and followed artists, as described above.
-- **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores.
+- **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores, and uses it to read your liked songs if you let Banana show your Spotify library, as described above.
 - **Spotify Soloist:** only if you set it up, with your own key and a pairing that Soloist keeps on your PC, as described above.
 - **Apple Music:** when the helper is installed and you sign in, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.

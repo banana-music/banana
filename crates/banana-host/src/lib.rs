@@ -13,15 +13,18 @@ use banana_core::sound::{
 };
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
-    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, ListenerSave, LocalLibrary,
-    LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot,
-    Skipped, SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
+    BrowseProblem, Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, ListenerSave,
+    LocalLibrary, LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey,
+    SettingsSnapshot, Skipped, SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The official Spotify add-on. Connecting it lets Banana show the account's library; disconnecting it takes that back.
+const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
 
 mod addons;
 mod apple;
@@ -619,6 +622,7 @@ impl Router {
             discord: self.discord_available && self.prefs.discord,
             discord_card: self.prefs.discord_card,
             online_lyrics: self.prefs.online_lyrics,
+            spotify_library: self.prefs.spotify_library,
             auto_update: self.update_check_enabled() && self.prefs.auto_update,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
@@ -827,6 +831,7 @@ impl Router {
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
+            SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
             SettingKey::AutoUpdate => {
                 if !self.update_check_enabled() {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -1068,6 +1073,23 @@ impl Router {
                 });
                 return Vec::new();
             }
+            // The Spotify library is read only while the listener lets Banana show it.
+            Inbound::ProviderLibrary { source, list, .. }
+                if self.addons.enabled && source == "spotify" && !self.prefs.spotify_library =>
+            {
+                return vec![Outbound::ProviderLibrary {
+                    source,
+                    query_id: id,
+                    list,
+                    tracks: Vec::new(),
+                    collections: Vec::new(),
+                    artists: Vec::new(),
+                    next: None,
+                    partial: false,
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
             Inbound::ProviderLibrary {
                 source,
                 list,
@@ -1096,9 +1118,16 @@ impl Router {
                 return Vec::new();
             }
             Inbound::AddonAccount { id, sign_in } if self.addons.enabled => {
+                // Connecting Spotify lets Banana show its library, and Disconnect takes that back.
+                let spotify = id == SPOTIFY_ADDON_ID && self.prefs.spotify_library != sign_in;
                 self.addons
                     .requests
                     .push(AddonRequest::Account { id, sign_in });
+                if spotify {
+                    self.prefs.spotify_library = sign_in;
+                    self.prefs_dirty = true;
+                    return vec![Outbound::Settings(self.settings_snapshot())];
+                }
                 return Vec::new();
             }
             Inbound::OpenAddonSignIn { id } if self.addons.enabled => {

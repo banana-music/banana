@@ -22,6 +22,7 @@ import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
 import {askSoloist, onSoloist} from './soloist.js';
 import {onProviderLibrary} from './scLibrary.js';
+import {onSpotifyLikes, spotifyLibrarySettingChanged} from './spotifyLikes.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
@@ -176,6 +177,7 @@ export function onSettings(p) {
  const s = cleanSettings(p); if (!s) return;
  const prev = H.settings; H.settings = s; SET.got = true;
  if (prev && prev.onlineLyrics !== s.onlineLyrics) lyricsSettingChanged();
+ if (!prev || prev.spotifyLibrary !== s.spotifyLibrary) spotifyLibrarySettingChanged();
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
  renderVolume();
@@ -237,7 +239,7 @@ export function onBridge(m) {
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
    case 'providerRelated': onProviderRelated(m.payload); break;
-   case 'providerLibrary': onProviderLibrary(m.payload); break;
+   case 'providerLibrary': if (!onSpotifyLikes(m.payload)) onProviderLibrary(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',
    //   account?: display name only, never an email or token (max 64 characters),
