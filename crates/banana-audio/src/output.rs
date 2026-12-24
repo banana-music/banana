@@ -36,7 +36,17 @@ pub(crate) struct Format {
 
 impl Format {
     fn new(rate: u32, channels: usize) -> Option<Self> {
-        ((8_000..=384_000).contains(&rate) && (1..=MAX_CHANNELS).contains(&channels))
+        Self::up_to(384_000, rate, channels)
+    }
+
+    /// The layout of a shared stream for a named system: `mac` is true on a Mac. There the stream takes the rate the device
+    /// already has (see [`shared_rate`]), and some devices run at up to 768 kHz, faster than any file Banana plays.
+    fn shared(mac: bool, rate: u32, channels: usize) -> Option<Self> {
+        Self::up_to(if mac { 768_000 } else { 384_000 }, rate, channels)
+    }
+
+    fn up_to(highest: u32, rate: u32, channels: usize) -> Option<Self> {
+        ((8_000..=highest).contains(&rate) && (1..=MAX_CHANNELS).contains(&channels))
             .then_some(Self { rate, channels })
     }
 }
@@ -779,7 +789,8 @@ pub(crate) struct LiveStream {
 impl LiveStream {
     #[cfg(test)]
     pub(crate) fn fake(rate: u32, controls: &Arc<Controls>) -> (Self, Pipe, Render) {
-        let (render, pipe) = Render::new(Format::new(rate, 1).unwrap(), controls.clone());
+        let format = Format::shared(cfg!(target_os = "macos"), rate, 1).unwrap();
+        let (render, pipe) = Render::new(format, controls.clone());
         let stream = Self {
             _stream: None,
             #[cfg(windows)]
@@ -912,14 +923,19 @@ const fn shared_rate(mac: bool, wanted: u32, device: u32) -> u32 {
 
 /// Tries the configurations of a shared stream in order until `open` takes one: at the rate from [`shared_rate`], in the
 /// device's own configuration when that has it, else in a matching one from `supported`, and at last as the device runs
-/// now. `supported` is read only when the first try did not open.
+/// now. `supported` is read only when the first try did not open. A configuration Banana has no [`Format`] for is skipped.
 fn open_configured<T>(
     default: cpal::SupportedStreamConfig,
     supported: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
     wanted: u32,
-    mut open: impl FnMut(cpal::SupportedStreamConfig) -> Option<T>,
+    mut open: impl FnMut(cpal::SupportedStreamConfig, Format) -> Option<T>,
 ) -> Option<T> {
-    let rate = shared_rate(cfg!(target_os = "macos"), wanted, default.sample_rate());
+    let mac = cfg!(target_os = "macos");
+    let rate = shared_rate(mac, wanted, default.sample_rate());
+    let mut open = |config: cpal::SupportedStreamConfig| {
+        let channels = usize::from(config.channels());
+        open(config, Format::shared(mac, config.sample_rate(), channels)?)
+    };
     if default.sample_rate() == rate
         && let Some(opened) = open(default)
     {
@@ -948,8 +964,8 @@ fn open_shared(
     let supported = std::iter::once_with(|| device.supported_output_configs())
         .flatten()
         .flatten();
-    open_configured(default, supported, rate, |config| {
-        open_stream(&device, config, controls).ok()
+    open_configured(default, supported, rate, |config, format| {
+        open_stream(&device, config, format, controls).ok()
     })
 }
 
@@ -1142,10 +1158,7 @@ fn matching_configs(
     let mut configs: Vec<_> = supported
         .filter_map(|range| range.try_with_sample_rate(rate))
         // Matching the rate should not cost channels compared with the default.
-        .filter(|config| {
-            config.channels() >= default.channels()
-                && Format::new(rate, usize::from(config.channels())).is_some()
-        })
+        .filter(|config| config.channels() >= default.channels())
         .collect();
     configs.sort_by_key(|config| {
         (
@@ -1160,9 +1173,9 @@ fn matching_configs(
 fn open_stream(
     device: &Device,
     config: cpal::SupportedStreamConfig,
+    format: Format,
     controls: &Arc<Controls>,
 ) -> Result<(Stream, Pipe, Arc<AtomicBool>), ()> {
-    let format = Format::new(config.sample_rate(), usize::from(config.channels())).ok_or(())?;
     let sample_format = config.sample_format();
     let config = config.into();
     let (render, pipe) = Render::new(format, controls.clone());
@@ -1380,7 +1393,7 @@ mod tests {
         );
         let tried = |wanted: u32, takes: bool| {
             let mut rates = Vec::new();
-            let opened = open_configured(default, [range].into_iter(), wanted, |config| {
+            let opened = open_configured(default, [range].into_iter(), wanted, |config, _| {
                 rates.push(config.sample_rate());
                 takes.then_some(config.sample_rate())
             });
@@ -1417,9 +1430,48 @@ mod tests {
             panic!("the list was read")
         });
         assert_eq!(
-            open_configured(default, supported, 48_000, Some),
+            open_configured(default, supported, 48_000, |config, _| Some(config)),
             Some(default)
         );
+    }
+
+    /// A Mac's device can run faster than any file, and its rate is the only one tried there. Elsewhere, and in exclusive
+    /// mode, the limit is the files' own.
+    #[test]
+    fn a_shared_stream_follows_a_mac_device_up_to_768_khz() {
+        let takes = |format: Option<Format>| format.map(|format| (format.rate, format.channels));
+        for (rate, on_a_mac, elsewhere) in [
+            (384_000, true, true),
+            (384_001, true, false),
+            (705_600, true, false),
+            (768_000, true, false),
+            (768_001, false, false),
+        ] {
+            let layout = Some((rate, 2));
+            assert_eq!(
+                takes(Format::shared(true, rate, 2)),
+                layout.filter(|_| on_a_mac)
+            );
+            assert_eq!(
+                takes(Format::shared(false, rate, 2)),
+                layout.filter(|_| elsewhere)
+            );
+            assert_eq!(takes(Format::new(rate, 2)), layout.filter(|_| elsewhere));
+        }
+        // What opens the device follows the system it runs on.
+        for rate in [705_600, 768_000] {
+            let default = SupportedStreamConfig::new(
+                2,
+                rate,
+                SupportedBufferSize::Unknown,
+                SampleFormat::F32,
+            );
+            let opened = open_configured(default, std::iter::empty(), 44_100, |config, format| {
+                Some((config, format.rate, format.channels))
+            });
+            let mac = cfg!(target_os = "macos");
+            assert_eq!(opened, mac.then_some((default, rate, 2)));
+        }
     }
 
     /// Frames in, device bytes out: the file's 16-bit samples arrive unchanged at full volume with nothing in the path,

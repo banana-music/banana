@@ -2344,6 +2344,53 @@ fn a_song_of_another_rate_keeps_the_stream_on_a_mac_and_opens_a_new_one_elsewher
     assert_eq!(fake.alive.load(Ordering::Acquire), 1);
 }
 
+/// On a Mac the stream takes the rate the device has, also when that is faster than any file Banana plays.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_song_plays_on_a_mac_device_that_runs_above_384_khz() {
+    let files = Fixtures::new();
+    let song = files.write("song.wav", &wav(44_100, 44_100 / 10, |_| 1000));
+    for rate in [705_600, 768_000] {
+        let mut engine = NativeEngine::new(resolver([(1, song.clone())]), SinkFactory::Cpal);
+        let fake = fake_outputs(&engine, Some(rate), None);
+        play_window(&mut engine, &[1]);
+        let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+        let mut block = vec![0.0_f32; rate as usize / 100];
+        wait(|| {
+            render.write(&mut block, Duration::ZERO);
+            block
+                .iter()
+                .any(|sample| (sample - 1000.0 / 32768.0).abs() < 0.0001)
+        });
+        wait(|| engine.native_output().unwrap().path.is_some());
+        let path = engine.native_output().unwrap().path.unwrap();
+        assert_eq!((path.source_rate, path.stream_rate), (44_100, rate));
+    }
+}
+
+/// Only the device may run that fast: a file above 384 kHz is refused on every system, and no device is opened for it.
+#[test]
+fn a_file_above_384_khz_is_refused() {
+    let files = Fixtures::new();
+    let entry = slot(1).entry;
+    for (rate, plays) in [(384_000, true), (705_600, false)] {
+        let song = files.write("song.wav", &wav(rate, rate / 10, |_| 1000));
+        let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+        let fake = fake_outputs(&engine, Some(RATE), None);
+        play_window(&mut engine, &[1]);
+        let reason = UnavailableReason::DecodeFailed;
+        let failed = PlayerReport::Failed { entry, reason };
+        let mut reports = Vec::new();
+        let mut opened = false;
+        wait(|| {
+            reports.extend(engine.drain_reports());
+            opened |= fake.opened.try_recv().is_ok();
+            opened || reports.contains(&failed)
+        });
+        assert_eq!((opened, reports.contains(&failed)), (plays, !plays));
+    }
+}
+
 /// The 16-bit exclusive output skips dither only for a file's own samples. A crossfade changes them while the two songs
 /// overlap, so exactly those blocks are dithered and the rest of both 16-bit files still pass exactly.
 #[test]
