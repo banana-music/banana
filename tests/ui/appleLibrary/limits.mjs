@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   env, onBridge, renderView, Lib, browse, AB, browseAct, router, renderPlaylists, read, view, sentLog, browses,
-  lastId, ALL, GEN, status, ref, songRow, card, page, failed, tok, el, connectApple, openLibrary,
+  lastId, ALL, GEN, status, ref, songRow, card, page, failed, tok, el, connectApple, openLibrary, tableOf,
   sideHtml, art
 } from './fixture.mjs';
 const { listPages } = await import('../../../ui/js/browse/collections.js');
@@ -273,7 +273,7 @@ test('a list that Apple refuses says why, and only a lost connection is called o
  }
 });
 
-test('a playlist that was deleted on Apple says it is gone, without Retry', () => {
+test('a playlist that was deleted on Apple says it is gone, and Try again looks once more', () => {
  const gone = ref('playlist', 'pgone', 'library');
  const list = [card('playlist', 'pgone', 'Gone List', 'Curator', { ns: 'library' })];
  connectApple();
@@ -285,5 +285,11 @@ test('a playlist that was deleted on Apple says it is gone, without Retry', () =
  page(lastId('libraryPlaylists'), 'libraryPlaylists', []);
  const html = view();
  assert.match(html, /This Apple Music item is no longer available\./);
- assert.doesNotMatch(html, /offline|browseRetry/);
+ assert.doesNotMatch(html, /offline/);
+ browseAct('browseRetry', el(/data-act="browseRetry" data-ai="(a\d+)"[^>]*>Try again</.exec(html)[1]));
+ const again = lastId('playlistTracks');
+ failed(again, 'playlistTracks', 'notFound', { detail: gone });
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', list);
+ page(lastId('playlistTracks'), 'playlistTracks', [songRow(702, { pos: 0, key: 'back' })], { detail: gone });
+ assert.match(tableOf(view()), /Song 702/, 'it was listed again');
 });
