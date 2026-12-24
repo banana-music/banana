@@ -296,6 +296,47 @@ fn nothing_is_offered_in_the_demo_or_with_an_engine_that_does_not_shape_sound() 
 }
 
 #[test]
+fn with_soundcloud_alone_only_crossfade_and_its_length_can_be_changed() {
+    let mut router = Router::new(HostMode::Demo);
+    let fade = SoundChange {
+        crossfade: Some(true),
+        crossfade_secs: Some(9),
+        ..SoundChange::default()
+    };
+    assert!(!router.settings_snapshot().sound.fades);
+    assert_eq!(set(&mut router, fade).len(), 2, "refused without a player");
+
+    router.enable_soundcloud();
+    let sound = router.settings_snapshot().sound;
+    assert!(sound.fades && !sound.available);
+    let answer = set(&mut router, fade);
+    assert_eq!(answer.len(), 1);
+    let sound = sound_of(&answer);
+    assert!(sound.crossfade);
+    assert_eq!(sound.crossfade_secs, 9);
+    assert!(router.take_prefs_to_save().is_some());
+
+    let level = SoundChange {
+        normalization: Some(Normalization::Track),
+        ..fade
+    };
+    let apple = SoundChange {
+        apple_eq: Some(true),
+        ..SoundChange::default()
+    };
+    for change in [rock(), level, apple] {
+        let answer = set(&mut router, change);
+        assert!(matches!(
+            answer[0],
+            Outbound::Error {
+                code: IpcError::NotAllowed
+            }
+        ));
+        assert!(router.take_prefs_to_save().is_none());
+    }
+}
+
+#[test]
 fn a_tick_tells_the_page_once_when_the_loudness_source_or_the_lock_changes() {
     let (mut router, shared) = router();
     let settings = |messages: &[Outbound]| {

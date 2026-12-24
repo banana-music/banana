@@ -14,7 +14,7 @@ The controller for Banana is insxnsive, the Banana maintainer. For privacy reque
 
 ### Privacy emails
 
-The Banana maintainer reads and answers privacy emails himself. Since December 24, 2026, the address for them is support@bananatunes.com. Cloudflare forwards mail sent to that address to the maintainer's own mailbox at Proton. Cloudflare passes the mail on and does not keep it in a mailbox, but it logs each forwarded email and whether it was delivered. The earlier addresses, nate@insxnsive.works and insxnsive@proton.me, still reach the same mailbox, so a request sent to them is not lost. Emails are used only to answer and follow up on that request. They are kept in his email account for as long as needed for that, with no fixed retention period, until he deletes them. You can ask for your emails to be deleted by writing to the same address. Cloudflare's and Proton's own privacy policies apply to how they forward and store mail.
+The Banana maintainer reads and answers privacy emails himself. Since December 24, 2026, the address for them is support@bananatunes.com. Mail sent to it goes to the maintainer's own mailbox at Proton. The earlier addresses, nate@insxnsive.works and insxnsive@proton.me, still reach the same mailbox, so a request sent to them is not lost. Emails are used only to answer and follow up on that request. They are kept in his email account for as long as needed for that, with no fixed retention period, until he deletes them. You can ask for your emails to be deleted by writing to the same address. Proton's own privacy policy applies to how it stores mail.
 
 ## The short version
 
@@ -176,11 +176,11 @@ Banana can show your Spotify library. This is on when you connect Spotify in a v
 
 While it is on and the installed add-on supports it, the add-on asks Spotify for these parts of your account's library:
 
-- your liked songs when you open Liked songs, about 30 at a time, and more only when you choose **Show more**
+- your liked songs when you open Liked songs, about 30 at a time, and more when you choose **Show more**, or the rest of them, up to 1,200, when you press **Play all** or **Shuffle** or play one of them
 - the list of your playlists each time the add-on signs in, which is usually every time Banana starts. It covers the ones you made and the ones you follow, private ones too, up to 300, so they can show in the sidebar
-- the songs of a playlist when you open it, 50 at a time, and more only when you choose **Show more songs**
+- the songs of a playlist when you open it, 50 at a time, and more when you choose **Show more songs**, or the rest of the playlist, up to 2,000 songs, when you press **Play** or **Shuffle** or play one of its songs
 
-The add-on sends these requests with your Spotify sign-in to Spotify's own servers. Banana only reads these lists. It never likes, follows or changes anything on Spotify. The lists stay in memory while Banana runs, are not written to Banana's files or the page's web storage, and are kept apart from the likes and playlists you make in Banana. They disappear when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the pictures of the songs and playlists from `i.scdn.co`, as for other results.
+The add-on sends these requests with your Spotify sign-in to Spotify's own servers. Banana only reads these lists. It never likes, follows or changes anything on Spotify. The lists stay in memory while Banana runs, are not written to Banana's files or the page's web storage, and are kept apart from the likes and playlists you make in Banana. They disappear when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Songs already in Up next stay there until you clear it or quit. Banana downloads the pictures of the songs and playlists from `i.scdn.co`, as for other results.
 
 ### Spotify Soloist
 
