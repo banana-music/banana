@@ -240,6 +240,9 @@ function focusMovedElsewhere(active, id) {
  return !isFocusOnAddon(active, id);
 }
 
+/* On its way to the state that shows the next button: the row has none to press yet. */
+const settling = addon => addon.state === 'installing' || addon.state === 'starting' || (addon.state === 'on' && addon.account?.state === 'checking');
+
 function restoreAddonFocus(id) {
  return focusAddonAction('addonSignIn', id)
   || focusAddonAction('addonSignOut', id)
@@ -316,7 +319,7 @@ export function onAddons(payload) {
    installingFocusId = null;
   } else {
    const tracked = ADDONS.list.find(a => a.id === trackedInstallId);
-   if (tracked && tracked.state === 'installing') {
+   if (tracked && settling(tracked)) {
     installingFocusId = tracked.id;
     focusAddonRow(tracked.id);
    } else {
@@ -337,8 +340,13 @@ export function onAddons(payload) {
  } else if (clearedId && !focusMovedElsewhere(active, clearedId)) {
   focusAddonAction('addonMore', clearedId) || focusAddonRow(clearedId);
  } else if (activeAddon && !eqDragging()) {
+  const addon = ADDONS.list.find(a => a.id === activeAddon);
+  if (activeAccountAct && activeAccountAct !== 'addonMore' && addon && settling(addon)) {
+   // The button that was pressed waits. Focus waits with it on the row, then goes to the button that comes next.
+   installingFocusId = activeAddon;
+   focusAddonRow(activeAddon);
   // A step replaces the row's buttons, so focus moves to the one that took their place.
-  if (!activeAccountAct || (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon)))) {
+  } else if (!activeAccountAct || (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon)))) {
    focusAddonRow(activeAddon);
   }
  }
@@ -760,10 +768,11 @@ function rowHtml(addon, label, manual = false) {
   + '</div><div class="addonacts">' + model.main + more + '</div></div>';
 }
 
+// The button stays focusable while a check runs, so the keyboard doesn't lose its place.
 function checkRowHtml() {
  return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div></div>'
   + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates"'
-  + (ADDONS.checking ? ' disabled>Checking...' : '>Check for update') + '</button></div></div>';
+  + (ADDONS.checking ? ' aria-disabled="true">Checking...' : '>Check for update') + '</button></div></div>';
 }
 
 // The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the update check.
@@ -777,7 +786,7 @@ export function addonRowsHtml() {
 }
 
 export function checkAddonUpdates() {
- if (!ADDONS.canCheck || !hasOp('checkAddonUpdates')) return false;
+ if (!ADDONS.canCheck || ADDONS.checking || !hasOp('checkAddonUpdates')) return false;
  installingFocusId = null;
  postUninstallFocusId = null;
  addonNotices.clear();

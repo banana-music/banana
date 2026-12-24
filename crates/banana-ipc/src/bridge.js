@@ -10,7 +10,7 @@
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes", "requestThemeGallery", "installTheme", "removeTheme",
+        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "requestLyricsOffset", "setLyricsOffset", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes", "requestThemeGallery", "installTheme", "removeTheme",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleStation", "appleFavorite", "appleLibraryWrite", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
         "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "providerRelated", "providerLibrary", "providerHome", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates",
         "checkForUpdate", "dismissUpdate", "openReleasePage",
