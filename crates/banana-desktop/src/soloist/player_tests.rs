@@ -1,6 +1,6 @@
 //! The Soloist player against recorded commands, and the route against the fake Soloist.
 
-use super::player::ASK_AGAIN_AFTER;
+use super::player::{ASK_AGAIN_AFTER, PAUSE_SETTLES};
 use super::player::{Remote, SoloistPlayer, track_uri};
 use super::protocol::{Command, Event, parse};
 use super::route::{
@@ -416,6 +416,45 @@ fn another_device_taking_over_shows_paused_and_banana_does_not_take_it_back() {
 }
 
 #[test]
+fn a_pause_at_the_end_of_a_song_does_not_stop_the_queue() {
+    for after in [status("idle"), track(C)] {
+        let (mut player, mut sent, now) = playing_a();
+        player.heard(events(&[&status("paused")]), &mut sent, now, NOW_MS);
+        player.tick(&mut sent, now + PAUSE_SETTLES / 2, NOW_MS + 350);
+        assert_eq!(player.take_reports(), []);
+        player.heard(events(&[&after]), &mut sent, now, NOW_MS + 400);
+        player.tick(&mut sent, now + PAUSE_SETTLES, NOW_MS + 700);
+        assert_eq!(
+            player.take_reports(),
+            [PlayerReport::Ended { entry: entry(1) }]
+        );
+    }
+    // A short stop in the middle shows nothing either, and the position goes on from there.
+    let (mut player, mut sent, now) = playing_a();
+    player.heard(
+        events(&[&status("paused")]),
+        &mut sent,
+        now,
+        NOW_MS + 10_000,
+    );
+    player.heard(
+        events(&[&status("playing")]),
+        &mut sent,
+        now,
+        NOW_MS + 10_300,
+    );
+    let later = now + Duration::from_secs(2);
+    player.tick(&mut sent, later, NOW_MS + 12_300);
+    assert_eq!(
+        player.take_reports(),
+        [PlayerReport::Position {
+            entry: entry(1),
+            position_ms: 12_000
+        }]
+    );
+}
+
+#[test]
 fn a_pause_from_elsewhere_shows_paused() {
     let (mut player, mut sent, now) = playing_a();
     player.heard(
@@ -424,6 +463,7 @@ fn a_pause_from_elsewhere_shows_paused() {
         now,
         NOW_MS,
     );
+    player.tick(&mut sent, now + PAUSE_SETTLES, NOW_MS + 700);
     assert_eq!(
         player.take_reports(),
         [
@@ -846,6 +886,77 @@ fn a_song_paused_before_its_refusal_starts_soloist_only_on_play() {
     route.player(&PlayerCommand::Play, &mut addons, now);
     assert_eq!(setup.runs.count(), ran + 1);
     assert_eq!(route.view().soloist.state, State::Starting);
+}
+
+#[test]
+fn a_song_the_add_on_plays_stays_there_when_soloist_gets_set_up_or_turned_on() {
+    let setup = setup("route-addon-keeps");
+    let _ = paired(&setup);
+    let ran = setup.runs.count();
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    route.soloist_mut().set_use(false);
+    let mut addons = AddonSide::default();
+    let now = Instant::now();
+    route.player(&load(window(1, 1, A, true)), &mut addons, now);
+    route.soloist_mut().set_use(true);
+    // The queue changes around it.
+    let same = load(window(2, 1, A, true));
+    route.player(&same, &mut addons, now);
+    assert_eq!(addons.0.last(), Some(&same));
+    assert_eq!(addons.0.len(), 2);
+    assert_eq!(setup.runs.count(), ran);
+    // It ends and comes again, as with Repeat one: now it is Soloist's.
+    let ended = PlayerReport::Ended { entry: entry(1) };
+    route.from_addons(vec![ended], Vec::new(), now);
+    route.player(&load(window(3, 1, A, true)), &mut addons, now);
+    assert_eq!(addons.0.last(), Some(&PlayerCommand::ResetSession));
+    assert_eq!(setup.runs.count(), ran + 1);
+}
+
+/// Polls until Soloist's state is `state`.
+fn until_state(route: &mut SpotifyRoute, addons: &mut AddonSide, state: State) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while route.view().soloist.state != state {
+        assert!(Instant::now() < until, "still {:?}", route.view());
+        pass(route, addons, Instant::now());
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_login_lost_under_a_song_leaves_a_paused_one_alone_and_takes_a_playing_one_to_the_add_on() {
+    for playing in [false, true] {
+        let setup = setup(&format!("route-login-lost-{playing}"));
+        let _ = paired(&setup);
+        let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+        let mut addons = AddonSide::default();
+        let fake = playing_soloist(Login::Done);
+        route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
+        write_port(&setup, fake.port);
+        starts(&mut route, &mut addons, 1);
+        if !playing {
+            route.player(&PlayerCommand::Pause, &mut addons, Instant::now());
+        }
+        addons.0.clear();
+        route.take_reports();
+        fake.out.send(Out::Text(auth_state(false))).unwrap();
+        until_state(&mut route, &mut addons, State::Starting);
+        pass(
+            &mut route,
+            &mut addons,
+            Instant::now() + Duration::from_secs(11),
+        );
+        assert_eq!(route.view().soloist.state, State::NotPaired);
+        assert_eq!(route.take_reports(), [], "it did not fail");
+        if !playing {
+            assert_eq!(addons.0, [], "nothing plays a paused song");
+            route.player(&PlayerCommand::Play, &mut addons, Instant::now());
+        }
+        assert!(matches!(
+            &addons.0[..],
+            [PlayerCommand::LoadWindow(window)] if window.playing
+        ));
+    }
 }
 
 #[test]

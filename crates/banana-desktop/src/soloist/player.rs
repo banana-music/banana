@@ -20,6 +20,9 @@ pub const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// Spotify can play a song under another URI than the asked one, when the asked one has moved. It is taken as ours when
 /// its length is this close.
 const SAME_LENGTH_MS: u32 = 2_000;
+/// How long a pause that nobody asked for in Banana has to last. At the end of a song Soloist may say `paused` just before
+/// it goes idle or on to the next song, and the queue must go on then.
+pub const PAUSE_SETTLES: Duration = Duration::from_millis(700);
 /// Events logged for one song. The first ones tell whether it started.
 const MAX_NOTES: u8 = 30;
 
@@ -74,6 +77,8 @@ struct Play {
     /// The song played at some point.
     played: bool,
     ended: bool,
+    /// Since when Soloist says that it is paused, while the queue wants sound.
+    pausing: Option<Instant>,
     /// A play that should be playing and has not said so by then failed. Unset while paused or ended.
     answer_by: Option<Instant>,
     /// Where to seek once the song plays: Soloist starts a song from its beginning.
@@ -177,6 +182,7 @@ impl SoloistPlayer {
                 let position_ms = self.position_now(now_ms);
                 if let Some(play) = &mut self.play {
                     play.playing = false;
+                    play.pausing = None;
                     play.started = false;
                     play.answer_by = None;
                     if play.played {
@@ -277,6 +283,7 @@ impl SoloistPlayer {
             started: false,
             played: false,
             ended: false,
+            pausing: None,
             answer_by: None,
             seek_on_start: None,
             anchor: None,
@@ -305,6 +312,7 @@ impl SoloistPlayer {
         play.started = false;
         play.played = false;
         play.ended = false;
+        play.pausing = None;
         play.anchor = None;
         play.moved_uri = None;
         play.before.clone_from(&self.last_item);
@@ -465,6 +473,15 @@ impl SoloistPlayer {
                 play.answer_by = None;
                 play.ask_again_at = None;
                 play.played = true;
+                if play.pausing.take().is_some()
+                    && let Some(anchor) = &mut play.anchor
+                {
+                    // It goes on from where it stood.
+                    *anchor = Position {
+                        speed: 1.0,
+                        ..still(anchor.at(now_ms), now_ms)
+                    };
+                }
                 if !std::mem::replace(&mut play.started, true) {
                     let from = play.seek_on_start.take();
                     let position_ms = from.unwrap_or(play.position_ms);
@@ -489,9 +506,15 @@ impl SoloistPlayer {
             }
             Status::Paused => {
                 // While the queue wants sound, a pause before the start is Soloist getting there.
-                if !play.playing || play.started {
+                if !play.playing {
                     let position_ms = self.position_now(now_ms);
                     self.pause_shown(position_ms);
+                } else if play.started && play.pausing.is_none() {
+                    play.pausing = Some(now);
+                    let position_ms = self.position_now(now_ms);
+                    if let Some(play) = &mut self.play {
+                        play.anchor = Some(still(u64::from(position_ms), now_ms));
+                    }
                 }
             }
             Status::Idle if play.played => self.end(),
@@ -559,6 +582,7 @@ impl SoloistPlayer {
         };
         // The queue still wants sound: nobody pressed Pause in Banana.
         let elsewhere = std::mem::replace(&mut play.playing, false);
+        play.pausing = None;
         play.started = false;
         play.answer_by = None;
         play.position_ms = position_ms;
@@ -606,6 +630,14 @@ impl SoloistPlayer {
             } else {
                 play.sent = false;
             }
+            return;
+        }
+        if play
+            .pausing
+            .is_some_and(|since| now.saturating_duration_since(since) >= PAUSE_SETTLES)
+        {
+            let position_ms = self.position_now(now_ms);
+            self.pause_shown(position_ms);
             return;
         }
         if play.answer_by.is_some_and(|by| now >= by) {

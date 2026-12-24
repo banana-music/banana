@@ -142,6 +142,8 @@ pub struct SpotifyRoute {
     window: Option<PlayerWindow>,
     /// Soloist has the current song.
     on_soloist: bool,
+    /// The song the add-on has, until it ends or fails. It stays there when Soloist gets set up or turned on meanwhile.
+    on_addon: Option<EntryId>,
     waiting: Option<Waiting>,
     /// The song that waited for Soloist in vain. It goes to the add-on.
     tried: Option<EntryId>,
@@ -182,6 +184,7 @@ impl SpotifyRoute {
             parked: false,
             window: None,
             on_soloist: false,
+            on_addon: None,
             waiting: None,
             tried: None,
             failed_at: None,
@@ -305,7 +308,7 @@ impl SpotifyRoute {
                     == entry;
                 let kept = self.on_soloist && self.soloist.is_ready() && same;
                 self.window = spotify.then(|| window.clone());
-                let chosen = spotify && self.soloist_chosen(addons);
+                let chosen = spotify && self.on_addon != entry && self.soloist_chosen(addons);
                 if spotify && (kept || chosen && self.soloist.is_ready()) {
                     self.waiting = None;
                     if !same {
@@ -314,6 +317,7 @@ impl SpotifyRoute {
                     if !self.on_soloist {
                         addons.player(&PlayerCommand::ResetSession, now);
                         self.on_soloist = true;
+                        self.on_addon = None;
                     }
                     self.player.player(command, &mut self.soloist, now, now_ms);
                 } else if self.waiting.is_some() {
@@ -329,6 +333,7 @@ impl SpotifyRoute {
                         && self.soloist.may_start()
                     {
                         self.note_choice("soloist", addons);
+                        self.on_addon = None;
                         if !window.playing {
                             addons.player(&PlayerCommand::ResetSession, now);
                             self.accept(window);
@@ -343,6 +348,7 @@ impl SpotifyRoute {
                     } else if spotify && !same {
                         self.note_choice("addon", addons);
                     }
+                    self.on_addon = entry.filter(|_| spotify);
                     addons.player(command, now);
                 }
             }
@@ -356,6 +362,7 @@ impl SpotifyRoute {
                 addons.player(command, now);
                 self.player.player(command, &mut self.soloist, now, now_ms);
                 self.on_soloist = false;
+                self.on_addon = None;
                 self.waiting = None;
                 self.tried = None;
                 self.window = None;
@@ -391,6 +398,11 @@ impl SpotifyRoute {
         now: Instant,
     ) -> Vec<PlayerReport> {
         for report in &reports {
+            if let PlayerReport::Ended { entry } | PlayerReport::Failed { entry, .. } = report
+                && self.on_addon == Some(*entry)
+            {
+                self.on_addon = None;
+            }
             // With a refusal, the next line says so.
             if let PlayerReport::Failed { .. } = report
                 && (self.mark.refused || self.soloist.is_set_up())
@@ -570,16 +582,19 @@ impl SpotifyRoute {
                 self.player.tick(&mut self.soloist, now, now_ms);
             } else {
                 self.on_soloist = false;
-                let playing = self.player.is_playing();
                 if self.soloist.state() == State::Starting
-                    && playing
                     && let Some(window) = &mut self.window
                     && let Some(entry) = self.player.entry()
                 {
-                    // It signs in again: the song goes on from here after that.
+                    // It signs in again: the song goes on from here after that, or on the add-on. A paused one waits for
+                    // Play.
                     window.position_ms = self.player.position_ms();
+                    window.playing = self.player.is_playing();
+                    self.parked = !window.playing;
                     self.player.stop(&mut self.soloist);
-                    self.wait(entry, true, now);
+                    if !self.parked {
+                        self.wait(entry, false, now);
+                    }
                 } else {
                     self.log.line("song failed: soloist went away");
                     self.player.fail(&mut self.soloist);
@@ -604,7 +619,10 @@ impl SpotifyRoute {
                     self.soloist.state()
                 ));
                 match self.window.clone().filter(|_| !waiting.refused) {
-                    Some(window) => addons.player(&PlayerCommand::LoadWindow(window), now),
+                    Some(window) => {
+                        self.on_addon = Some(waiting.entry);
+                        addons.player(&PlayerCommand::LoadWindow(window), now);
+                    }
                     None => self.reports.push(failed(waiting.entry)),
                 }
             }
