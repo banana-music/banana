@@ -1,6 +1,6 @@
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
-import {setSpotifyInstalled, soloistRowHtml, spotifyAddonChanged} from './soloist.js';
+import {setSpotifyInstalled, soloistRowHtml, soloistSaved, spotifyAddonChanged} from './soloist.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
@@ -599,7 +599,8 @@ function rowModel(addon, label) {
   return model;
  }
  if (pendingUninstall === addon.id) {
-  model.status = 'Remove ' + label + ' and its saved data?';
+  model.status = addon.source === 'spotify' && soloistSaved()
+   ? 'Remove ' + label + ', its saved data and your Soloist setup?' : 'Remove ' + label + ' and its saved data?';
   model.main = rowBtn('cancelUninstallAddon', 'Keep', id) + rowBtn('confirmUninstallAddon', 'Remove', id);
   return model;
  }

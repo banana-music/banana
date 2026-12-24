@@ -13,6 +13,7 @@
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
 use crate::diag_log::DiagLog;
+use crate::soloist::route::{SPOTIFY_SOURCE, ask_removal, cancel_removal};
 use crate::update_check::spread_out;
 use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
@@ -154,10 +155,14 @@ pub const SPOTIFY_ADDON: &str = "spotify-librespot";
 pub enum SpotifyNews {
     /// A song started playing.
     Played,
+    /// The listener uninstalled the add-on. An update or a reinstall is not this.
+    Uninstalled,
     /// Spotify refused the key for this song, so it never started.
     Refused {
         /// The queue entry of the refused song.
         entry: EntryId,
+        /// The add-on's id for that song.
+        track: String,
     },
     /// The user signed out of Spotify.
     SignedOut,
@@ -1744,8 +1749,7 @@ impl Addons {
                 let _ = thread.join();
             }
             if matches!(stopping.after, After::Uninstall) {
-                let _ = install::remove_folder(&self.dir, &id);
-                self.refresh();
+                self.delete(&id);
             }
         }
     }
@@ -2061,6 +2065,11 @@ impl Addons {
                 self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
                 out.extend(self.refresh());
                 if swapped {
+                    if self.is_spotify(id)
+                        && let Some(data_dir) = self.dir.parent()
+                    {
+                        cancel_removal(data_dir);
+                    }
                     self.updates.remove(id);
                     // Recorded only here, after the release passed every check and its files are in place, and for
                     // what the signed list vouched for. It is what makes the add-on count as official.
@@ -2163,12 +2172,34 @@ impl Addons {
     /// Deletes the folder of an add-on that does not run. One that cannot be moved stays listed, turned off, and its row
     /// says so. Once it is gone, `refresh` removes the sandbox.
     fn delete(&mut self, id: &str) -> Vec<Outbound> {
+        let spotify = self.is_spotify(id);
         if let Err(error) = install::remove_folder(&self.dir, id)
             && error.kind() != io::ErrorKind::NotFound
         {
             self.install_problems.insert(id.to_owned(), NOT_REMOVED);
         }
-        self.refresh()
+        let out = self.refresh();
+        // Soloist goes with the last Spotify add-on.
+        let left = self.found.iter().any(|one| self.is_spotify(&one.id));
+        if spotify && !left {
+            if let Some(data_dir) = self.dir.parent() {
+                ask_removal(data_dir);
+            }
+            self.spotify_news.push(SpotifyNews::Uninstalled);
+        }
+        out
+    }
+
+    /// Whether the installed add-on `id` serves Spotify.
+    fn is_spotify(&self, id: &str) -> bool {
+        self.found.iter().any(|one| {
+            one.id == id
+                && (id == SPOTIFY_ADDON
+                    || one
+                        .manifest
+                        .as_ref()
+                        .is_ok_and(|manifest| manifest.provider.source == SPOTIFY_SOURCE))
+        })
     }
 
     /// Whether add-on `id` is being installed or removed, so nothing else may be done with it.

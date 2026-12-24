@@ -211,3 +211,29 @@ test('without the Spotify add-on nothing of Soloist shows, and an uninstall clos
  assert.equal(s.soloistRowHtml(), '');
  assert.deepEqual(sent(), [['soloistCancel', undefined]]);
 });
+
+test('a removal that failed with the add-on gone keeps a Remove button', () => {
+ reset();
+ s.setSpotifyInstalled(false);
+ say({program: true, keySaved: true, paired: true, state: 'stopped', problem: 'removeFailed'});
+ const row = s.soloistRowHtml();
+ assert.match(row, /<b>couldn't remove Soloist<\/b>/);
+ assert.doesNotMatch(row, /solToggle/);
+ env.take();
+ press('solRemoveYes');
+ assert.deepEqual(sent(), [['soloistRemove', undefined]]);
+ say({});
+ assert.equal(s.soloistRowHtml(), '');
+});
+
+test('a guide that opened by itself goes when a song plays after all, but not during a pairing', () => {
+ reset();
+ say({needsSetup: true});
+ env.take();
+ say({refused: false});
+ assert.equal(env.el('#soloist').open, false);
+ assert.deepEqual(sent(), []);
+ say({needsSetup: true, program: true, keySaved: true, state: 'pairing'});
+ say({refused: false, program: true, keySaved: true, state: 'pairing'});
+ assert.equal(env.el('#soloist').open, true);
+});
