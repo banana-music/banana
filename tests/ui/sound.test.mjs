@@ -461,6 +461,23 @@ test('crossfade stays locked off for a host that does not send it and for the de
   for (const text of [...Object.values(sound.CROSSFADE_NOTES), sound.crossfadeText(true), sound.CROSSFADE_ADDON_NOTE]) assert.doesNotMatch(text, /[\u2013\u2014]/);
 });
 
+test('with SoundCloud alone, crossfade and its length can be used and the rest stays locked', () => {
+  clearSong();
+  send({ available: false, fades: true });
+  assert.equal(lockOf('crossfade'), null);
+  assert.equal(lockOf('crossfadeSec'), null);
+  for (const key of ['eq', 'normalization']) assert.equal(lockOf(key).note, sound.SOUND_NOTES.demo, key);
+  env.take();
+  settingControl(button('crossfade'));
+  assert.deepEqual(sent(), [{ crossfade: true }]);
+  send({ available: false, fades: true, crossfade: true });
+  const text = html();
+  assert.match(control(text, 'crossfade')[0], /aria-checked="true"/);
+  assert.doesNotMatch(control(text, 'crossfadeSec')[0], / disabled/);
+  assert.match(control(text, 'normalization')[0], / disabled|data-locked/);
+  send({});
+});
+
 test('the host sound state needs a whole crossfade choice or none', () => {
   assert.equal(sound.cleanSound(hostSound()).crossfade, false);
   assert.equal(sound.cleanSound(hostSound({ crossfadeSecs: 12 })).crossfadeSecs, 12);
