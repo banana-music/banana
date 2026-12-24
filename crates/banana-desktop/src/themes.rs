@@ -4,7 +4,7 @@
 //! make text hard to read is refused, so nobody can lock themselves out of Settings with one. Nothing here writes a file.
 
 use crate::config::{self, UiHeaders};
-use banana_ipc::{RefusedTheme, Theme, ThemeBase, ThemeList, ThemeProblem};
+use banana_ipc::{GalleryPreview, RefusedTheme, Theme, ThemeBase, ThemeList, ThemeProblem};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
@@ -18,14 +18,14 @@ use std::{
 
 /// The folder in the data folder that holds one folder per theme.
 pub const THEMES_DIR: &str = "themes";
-const THEME_FILE: &str = "theme.json";
+pub(crate) const THEME_FILE: &str = "theme.json";
 /// The page reads the themes of this start from here, so the first frame already has the chosen colors.
 const INSTALLED_URL: &str = "banana://localhost/js/installedThemes.js";
 /// The most theme folders read. With every field at its longest they still fit one page message.
-const MAX_THEMES: usize = 24;
+pub(crate) const MAX_THEMES: usize = 24;
 /// The most names looked at in the themes folder.
 const MAX_ENTRIES: usize = 256;
-const MAX_THEME_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_THEME_BYTES: usize = 16 * 1024;
 const MAX_ID: usize = 40;
 const MAX_TEXT: usize = 60;
 const MAX_VERSION: usize = 20;
@@ -141,7 +141,7 @@ const TEXTS: &[(&str, f64)] = &[
 ];
 
 type Colors = BTreeMap<&'static str, String>;
-type Refusal = (ThemeProblem, Option<String>);
+pub(crate) type Refusal = (ThemeProblem, Option<String>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,7 +211,7 @@ fn load(dir: &Path, folder: &str) -> Result<Theme, Refusal> {
     parse(&bytes, folder)
 }
 
-fn parse(bytes: &[u8], folder: &str) -> Result<Theme, Refusal> {
+pub(crate) fn parse(bytes: &[u8], folder: &str) -> Result<Theme, Refusal> {
     if bytes.len() > MAX_THEME_BYTES {
         return Err((ThemeProblem::TooLarge, None));
     }
@@ -259,7 +259,7 @@ fn parse(bytes: &[u8], folder: &str) -> Result<Theme, Refusal> {
 }
 
 /// Lower case letters, digits and single hyphens inside. Nothing that could name another folder.
-fn is_id(id: &str) -> bool {
+pub(crate) fn is_id(id: &str) -> bool {
     (1..=MAX_ID).contains(&id.len())
         && id.split('-').all(|part| {
             !part.is_empty() && part.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'))
@@ -282,7 +282,7 @@ fn is_unprintable(c: char) -> bool {
 }
 
 /// Text from outside, cut to a length that fits a line of Settings.
-fn shown(value: &str) -> String {
+pub(crate) fn shown(value: &str) -> String {
     value
         .chars()
         .filter(|c| !is_unprintable(*c))
@@ -426,16 +426,40 @@ fn unreadable(base: ThemeBase, colors: &Colors) -> Option<&'static str> {
     None
 }
 
+/// The colors the gallery draws a theme's small picture with: what the page would show, built-in values included.
+pub(crate) fn preview(theme: &Theme) -> Option<GalleryPreview> {
+    let part = |name: &str| {
+        let [r, g, b, _] = color(name, theme.base, &theme.colors)?;
+        Some(format!("#{:02x}{:02x}{:02x}", r as u8, g as u8, b as u8))
+    };
+    Some(GalleryPreview {
+        bg: part("--bg")?,
+        side: part("--side-bg")?,
+        bar: part("--bar-bg")?,
+        card: part("--s4")?,
+        text: part("--text")?,
+        text2: part("--text2")?,
+        accent: part("--accent")?,
+    })
+}
+
 /// The themes found at this start, as the page's module `js/installedThemes.js`. The copy in the repository is the empty
 /// one for the browser preview.
 #[derive(Clone, Debug)]
 pub struct InstalledThemes(Arc<str>);
 
 impl InstalledThemes {
-    pub fn new(list: &ThemeList) -> Self {
+    /// `gallery` says whether this run offers the theme gallery.
+    pub fn new(list: &ThemeList, gallery: bool) -> Self {
         // One string literal for `JSON.parse`, so nothing in it can run as code.
         let text = serde_json::to_string(list).unwrap_or_else(|_| "null".to_owned());
-        Self(format!("export const THEMES = JSON.parse({});\n", Value::from(text)).into())
+        Self(
+            format!(
+                "export const THEMES = JSON.parse({});\nexport const GALLERY = {gallery};\n",
+                Value::from(text)
+            )
+            .into(),
+        )
     }
 
     /// The answer for `GET` on the module's address; `None` for every other request.

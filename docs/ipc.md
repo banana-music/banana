@@ -77,6 +77,10 @@ A shelf can carry `artist`, a catalog artist card with its `catalogId`, when App
 
 The settings snapshot may list `missing`: the entries of `folders` the last scan could not reach, such as a folder on an unplugged drive. Their songs stay as that folder was last seen. Removing the folder removes them. The field is omitted when every folder is there.
 
+## A settings file that can't be used
+
+When `prefs.json` is there but can't be read or parsed, the host starts with the defaults, with online lyrics off and the update check off if the file still says so. It copies the file to `prefs.json.damaged` before the next change saves over it, and sends `settingsReset` (no payload) once, when the page has loaded. The page owns the wording.
+
 ## Output device
 
 `setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the Windows default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.
@@ -144,6 +148,16 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 - `more` is true when the folder holds more than the 24 that are read.
 
 The page asks when its window gets the focus, at most once a second. For the first frame it imports `js/installedThemes.js`: in the repository that file is empty, and the desktop answers its address with what the folder held at the start. The chosen theme's `id` is saved with the page settings as `themePack`. The limits and the list of variables are in `crates/banana-desktop/src/themes.rs`.
+
+## Theme gallery
+
+`requestThemeGallery` takes no payload. The page sends it when the listener opens the gallery or asks to try again. `installTheme {id}` installs or updates a theme of the downloaded list, and `removeTheme {id}` removes an installed one. The answer to each is `themeGallery {status, themes, answered?}`:
+
+- `status` is `loading`, `ready`, `unreachable`, `failed` or `newer`.
+- `themes` holds `{id, name, author, state, preview?}`. `state` is `available`, `installed`, `update`, `own` (the themes folder has one of the listener's own with this id), `broken` or `newer`. `preview` holds the colors of the small picture: `bg`, `side`, `bar`, `card`, `text`, `text2` and `accent`.
+- `answered` comes with the answer to an install or remove: `{id, problem?}`, where `problem` is `full` or `notWritten`. A `themes` message is sent before it.
+
+The page shows the gallery only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
 
 ## Adding a command
 
