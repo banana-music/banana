@@ -13,6 +13,7 @@ import {renderPlaylists} from '../views/sidebar.js';
 import {isSongPlayable} from '../providers.js';
 import {cancelAutoplay, wantRelated} from '../radio.js';
 import {cancelStation} from '../appleStation.js';
+import {spotifyListStarted, stopSpotifyRun} from '../spotifyRun.js';
 import {WIRE, cleanMix} from '../logic/appleWire.js';
 import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
@@ -239,6 +240,9 @@ export const A = {
   const before = metas(ids.slice(0, at)), tracks = metas(ids.slice(at)).concat(mixed ? before : []);
   if (!tracks.length) return;
   const list = startList(tracks, src, mixed ? [] : before, pick);
+  // A Spotify playlist, or the Spotify liked songs, can be longer than the songs the page has: the rest follows this list
+  // (spotifyRun.js).
+  if (src?.kind === 'spotifyPlaylist' || src?.spotifyLikes === true) spotifyListStarted(list, src, ids);
   if (src?.kind === 'appleArtist' && !shuffle && !pick) {
    const request = send(WIRE.in.artistPlay, {artist: src.id});
    if (Number.isSafeInteger(request)) {
@@ -265,6 +269,8 @@ export const A = {
  // Whether the list that plays, or waits behind the listener's own songs, came from `src`.
  playsFrom(src) { return !!S.source && S.source.id === listSource(src).id; },
  extendTracks(list, tracks) { queueListParts(list, listParts(tracks)); },
+ // The same for songs the page has: the list number of a list that started from a page, and more of its songs in order.
+ extendIds(list, ids) { queueListParts(list, listParts(ids.map(metaOf).filter(Boolean))); },
  /* The same songs at the end of the queue, in one step with one Undo. A later part of a list says nothing. */
  addTracks(tracks, later = false) {
   for (const [i, part] of listParts(tracks).entries()) {
@@ -405,7 +411,7 @@ export const A = {
   return true;
  },
  // A long Play or Add to queue still loading, or a SoundCloud song still waiting its turn, would fill Up next again, so Clear ends both, even while it looks empty.
- clear() { cancelAutoplay(); cancelRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ clear() { cancelAutoplay(); cancelRun(); stopSpotifyRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
