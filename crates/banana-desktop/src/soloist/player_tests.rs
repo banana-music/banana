@@ -829,6 +829,26 @@ fn a_song_goes_to_the_add_on_when_soloist_does_not_start() {
 }
 
 #[test]
+fn a_song_paused_before_its_refusal_starts_soloist_only_on_play() {
+    let setup = setup("route-paused-refusal");
+    let _ = paired(&setup);
+    let ran = setup.runs.count();
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide(Vec::new(), true);
+    let now = Instant::now();
+    route.player(&load(window(1, 1, A, true)), &mut addons, now);
+    route.player(&PlayerCommand::Pause, &mut addons, now);
+    let reports = route.from_addons(vec![failed(1)], vec![refusal(1)], now);
+    assert_eq!(reports, [], "it waits for Play, it did not fail");
+    route.poll(&mut addons, now);
+    assert_eq!(setup.runs.count(), ran);
+    let mut addons = AddonSide::default();
+    route.player(&PlayerCommand::Play, &mut addons, now);
+    assert_eq!(setup.runs.count(), ran + 1);
+    assert_eq!(route.view().soloist.state, State::Starting);
+}
+
+#[test]
 fn a_song_goes_on_after_soloist_signed_in_again() {
     let setup = setup("route-login-again");
     let _ = paired(&setup);

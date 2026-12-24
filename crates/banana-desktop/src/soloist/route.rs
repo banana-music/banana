@@ -486,6 +486,11 @@ impl SpotifyRoute {
             self.hand_over(now);
             return true;
         }
+        if self.window.as_ref().is_some_and(|window| !window.playing) {
+            // Paused since the add-on was asked: nothing starts before Play.
+            self.parked = true;
+            return true;
+        }
         let rested = self
             .failed_at
             .is_none_or(|at| now.saturating_duration_since(at) >= TRY_AGAIN);
