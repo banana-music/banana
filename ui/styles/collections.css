@@ -22,6 +22,8 @@
 .card .t{display:block;margin-top:9px;font-weight:500;font-size:15px;line-height:20px}
 .card .s{display:block;font-size:13px;line-height:18px;color:var(--text2)}
 .card .t,.card .s{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A button is as wide as its text unless told otherwise, so a long title ran over the next card and never got its ellipsis */
+.card button.t{max-width:100%;text-align:start}
 /* Only a title that is a button looks like a link: a card that only shows has no underline on hover */
 .card button.t:hover,.card .s button:hover{text-decoration:underline}
 .hoverplay{position:absolute;right:12px;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--on-accent);box-shadow:0 8px 20px rgba(0,0,0,.4);opacity:0;transform:translateY(8px);transition:opacity var(--t),transform var(--t) var(--ease)}

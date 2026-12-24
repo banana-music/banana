@@ -1,7 +1,11 @@
 ; Banana's Windows installer. package.ps1 builds the files and calls this. See docs/windows-installer.md.
-#ifndef Version
-  #error Run tools/windows/package.ps1. It passes the version and the folders.
+#if !Defined(Version) || !Defined(Program)
+  #error Run tools/windows/package.ps1. It passes the version, the program's name and the folders.
 #endif
+; 0.1.0 installed the program as banana.exe. Discord's list of games has "banana/banana.exe" for another app, so in the
+; folder Banana it showed that game whenever Banana's own status was empty. This setup replaces the file and moves the
+; shortcuts and the startup entry that pointed at it.
+#define OldProgram "banana.exe"
 #ifndef AppName
   #define AppName "Banana"
 #endif
@@ -26,7 +30,7 @@ MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\assets\brand\app-icons\windows\icon-yellow.ico
-UninstallDisplayIcon={app}\banana.exe
+UninstallDisplayIcon={app}\{#Program}
 UninstallDisplayName={#AppName}
 OutputBaseFilename={#AppName}-Setup-{#Version}
 ; Light or dark, as Windows is set.
@@ -37,9 +41,10 @@ WizardImageFile=..\..\assets\brand\installer\setup-side.png
 WizardImageFileDynamicDark=..\..\assets\brand\installer\setup-side.png
 Compression=lzma2
 SolidCompression=yes
-; Banana may sit in the tray. Windows asks it to end, as at sign-out, and it takes the Apple helper with it.
+; Banana may sit in the tray. Windows asks it to end, as at sign-out, and it takes the Apple helper with it. The old name
+; is here because [InstallDelete] removes that file, which counts as an update.
 CloseApplications=force
-CloseApplicationsFilter=banana.exe
+CloseApplicationsFilter={#Program},{#OldProgram}
 RestartApplications=no
 #ifdef Sign
 SignTool=banana
@@ -55,17 +60,18 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 [InstallDelete]
 ; Banana refuses a helper folder with a file it does not know, so nothing of an older version may stay.
 Type: filesandordirs; Name: "{app}\apple-player"
+Type: files; Name: "{app}\{#OldProgram}"
 
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Bootstrapper}"; DestName: "WebView2Setup.exe"; Flags: dontcopy
 
 [Icons]
-Name: "{userprograms}\{#AppName}"; Filename: "{app}\banana.exe"
-Name: "{userdesktop}\{#AppName}"; Filename: "{app}\banana.exe"; Tasks: desktopicon
+Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#Program}"
+Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#Program}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\banana.exe"; Description: "Open {#AppName}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\{#Program}"; Description: "Open {#AppName}"; Flags: postinstall nowait skipifsilent
 
 [Code]
 const
@@ -206,9 +212,9 @@ begin
     Service := Locator.ConnectServer('.', 'root\cimv2');
     for Tries := 1 to 30 do
     begin
-      EndCopies(Service, 'banana.exe');
+      EndCopies(Service, '{#Program}');
       EndCopies(Service, 'apple-player\BananaMusicPlayer.exe');
-      if not InUse('banana.exe') and not InUse('apple-player\BananaMusicPlayer.exe') then Exit;
+      if not InUse('{#Program}') and not InUse('apple-player\BananaMusicPlayer.exe') then Exit;
       Sleep(500);
     end;
     Log('A running copy did not end in time.');
@@ -223,8 +229,79 @@ var
   Command: String;
 begin
   if RegQueryStringValue(HKCU, RunKey, '{#AppName}', Command)
-    and (CompareText(Trim(Command), '"' + ExpandConstant('{app}\banana.exe') + '"') = 0) then
+    and (CompareText(Trim(Command), '"' + ExpandConstant('{app}\{#Program}') + '"') = 0) then
     RegDeleteValue(HKCU, RunKey, '{#AppName}');
+end;
+
+// An older version's "Open Banana when Windows starts" opens the old file. Banana writes the entry in this form.
+procedure MoveStartupEntry;
+var
+  Command: String;
+begin
+  if RegQueryStringValue(HKCU, RunKey, '{#AppName}', Command)
+    and (CompareText(Trim(Command), '"' + ExpandConstant('{app}\{#OldProgram}') + '"') = 0) then
+  begin
+    RegWriteStringValue(HKCU, RunKey, '{#AppName}', '"' + ExpandConstant('{app}\{#Program}') + '"');
+    Log('Moved the startup entry to {#Program}.');
+  end;
+end;
+
+// Setup makes its own shortcuts again. These are the ones it did not make: a taskbar or Start pin, or a shortcut the
+// listener put on the desktop. Only those that open the old file in this folder change.
+procedure MoveShortcutsIn(Shell: Variant; const Folder: String);
+var
+  Found: TFindRec;
+  Link: Variant;
+  OldPath, NewPath, Icon: String;
+begin
+  OldPath := ExpandConstant('{app}\{#OldProgram}');
+  NewPath := ExpandConstant('{app}\{#Program}');
+  if not FindFirst(AddBackslash(Folder) + '*.lnk', Found) then Exit;
+  try
+    repeat
+      try
+        Link := Shell.CreateShortcut(AddBackslash(Folder) + Found.Name);
+        if CompareText(Link.TargetPath, OldPath) = 0 then
+        begin
+          Link.TargetPath := NewPath;
+          Icon := Link.IconLocation;
+          if CompareText(Copy(Icon, 1, Length(OldPath)), OldPath) = 0 then
+            Link.IconLocation := NewPath + Copy(Icon, Length(OldPath) + 1, Length(Icon));
+          Link.Save();
+          Log('Moved the shortcut ' + AddBackslash(Folder) + Found.Name + ' to {#Program}.');
+        end;
+      except
+        Log('Could not read the shortcut ' + Found.Name + ': ' + GetExceptionMessage);
+      end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure MoveShortcuts;
+var
+  Shell: Variant;
+  Pinned: String;
+begin
+  try
+    Shell := CreateOleObject('WScript.Shell');
+  except
+    Log('Could not move the shortcuts: ' + GetExceptionMessage);
+    Exit;
+  end;
+  Pinned := ExpandConstant('{userappdata}\Microsoft\Internet Explorer\Quick Launch\User Pinned\');
+  MoveShortcutsIn(Shell, Pinned + 'TaskBar');
+  MoveShortcutsIn(Shell, Pinned + 'StartMenu');
+  MoveShortcutsIn(Shell, ExpandConstant('{userdesktop}'));
+  MoveShortcutsIn(Shell, ExpandConstant('{userprograms}'));
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then Exit;
+  MoveStartupEntry;
+  MoveShortcuts;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

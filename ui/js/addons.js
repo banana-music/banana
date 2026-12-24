@@ -320,6 +320,12 @@ export function searchAddonFor(source) {
 
 export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source);
 
+/* The add-on of `source` that has stopped and can be restarted, as in Settings > Accounts. */
+export function stoppedSearchAddon(source) {
+ if (!hasOp('setAddonEnabled') || searchAddonFor(source)) return null;
+ return ADDONS.list.find(a => a.state === 'failed' && a.source === source && !OFFICIAL_SOURCES.has(a.source)) || null;
+}
+
 /* Whether `source` can also be asked for artists, albums and playlists. */
 export const canCatalogSearch = source => hasOp('providerSearchCatalog') && canProviderSearch(source)
  && searchAddonFor(source).capabilities.includes('catalogSearch');
@@ -548,11 +554,11 @@ function signingInPart(addon, label) {
  const account = addon.account;
  const lines = [];
  let status;
- // Banana opens a sign-in window of its own for the Spotify add-on it installed, for an add-on whose account says so
- // (`window`), and for one that gives neither an address nor a code. The row then says only that, with Cancel and no
- // address, code or Open link (the host opens the system browser itself if the window fails). Any other add-on, a
- // hand-copied Spotify one included, signs in through the browser, so the address, code and Open link are shown.
- const inWindow = (addon.id === OFFICIAL_ID.spotify && !notFromBanana(addon)) || account.window === true || (!account.url && !account.code);
+ // Banana opens a sign-in window of its own for an add-on whose account says so (`window`), and for one that gives
+ // neither an address nor a code. The row then says only that, with Cancel and no address, code or Open link. Every
+ // other add-on, Spotify included, signs in through the browser, so the address, code and Open link are shown. For
+ // the Spotify add-on that Banana installed, the host also opens the browser by itself.
+ const inWindow = account.window === true || (!account.url && !account.code);
  if (inWindow) {
   status = 'Finish in the ' + label + ' window.';
  } else {

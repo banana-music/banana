@@ -1,4 +1,4 @@
-// Collects the licence texts of everything built into banana.exe, for the installer.
+// Collects the licence texts of everything built into Banana (BananaMusic.exe), for the installer.
 //   cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc > <json>
 //   node tools/windows/licenses.mjs <json> <output>
 // Electron brings its own texts (apple-player/LICENSE and LICENSES.chromium.html).
@@ -77,7 +77,7 @@ export function render(parts) {
     return `${part.name}\n  Licence: ${part.license}\n  Source: ${part.source}\n  Text: ${[...new Set(numbers)].join(', ')}\n`;
   });
   return [
-    'Third-party software in banana.exe\n',
+    'Third-party software in BananaMusic.exe\n',
     'Banana uses these parts unmodified, except those marked as changed. The numbers point to the texts below. The Rust standard library is included under Apache-2.0.\nThe Apple Music helper has its own notices in the apple-player folder.\n',
     ...entries,
     ...[...texts].map(([text, n]) => `${'='.repeat(80)}\nText ${n}\n${'='.repeat(80)}\n\n${text}\n`),

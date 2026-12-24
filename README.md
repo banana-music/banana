@@ -14,14 +14,14 @@
 </p>
 
 
-Banana brings your own music files and SoundCloud links into one fast Windows player. It plays your music folders through a Rust audio engine and plays public SoundCloud links through SoundCloud's embedded player. An optional, unofficial add-on from Settings adds SoundCloud search.
+Banana brings your own music files, Apple Music and SoundCloud links into one fast Windows player. It plays your music folders through a Rust audio engine, Apple Music through Apple's MusicKit and public SoundCloud links through SoundCloud's embedded player. An optional, unofficial add-on from Settings adds SoundCloud search.
 
 > [!NOTE]
-> Banana is early. Your own files and public SoundCloud links work today. Apple Music is on in current builds and uses its helper when it is installed. Optional unofficial add-ons for SoundCloud and Spotify are listed in Settings. The Spotify add-on has no published release yet, so it can't be installed there, and it needs Premium.
+> Banana is early, so expect rough edges. It plays your own files, public SoundCloud links, and Apple Music with your own subscription. Optional unofficial add-ons for SoundCloud and Spotify can be installed in Settings. The Spotify add-on needs Premium.
 
 ## Features
 
-- **Your files, as they are.** FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis, played straight from your folders.
+- **Your files, as they are.** FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus, played straight from your folders.
 - **A queue that keeps up.** Up next, shuffle, repeat, autoplay, playlists and a sleep timer, all in one place.
 - **Sound you can tune.** A 10-band equalizer, loudness normalization, optional WASAPI exclusive mode, and sample rate, bit depth and resampler controls.
 - **Feels at home on Windows.** Dark and light themes, accent colors from the album art, zoom, keyboard shortcuts, media keys, tray playback and launch at startup.
@@ -32,7 +32,21 @@ Banana brings your own music files and SoundCloud links into one fast Windows pl
 
 ## Get Banana
 
-There are no releases yet, so for now you build Banana from source. It runs on Windows only.
+Download `Banana-Setup-0.1.0.exe` from the [latest release](https://github.com/banana-music/banana/releases/latest) and open it. Banana runs on 64-bit Windows 10 (version 1809 or later) and Windows 11. It installs for your account only and doesn't need administrator rights.
+
+**Windows will probably warn you.** Banana has no paid signing certificate, so Windows may say "Windows protected your PC" and call the publisher unknown. If you downloaded the file from this repository's release page, choose **More info**, then **Run anyway**. Smart App Control in Windows 11 can block Banana without offering that choice. Please don't turn off your protection for Banana.
+
+To check the file, run this in PowerShell and compare the result with `SHA256SUMS.txt` in the release. Capital and small letters make no difference:
+
+```powershell
+Get-FileHash .\Banana-Setup-0.1.0.exe
+```
+
+By installing or using Banana, you agree to the [Terms of Service](TERMS.md). The [Privacy Policy](PRIVACY.md) says what Banana stores and which services it contacts.
+
+## For developers
+
+Banana pairs a Rust desktop host with a plain JavaScript web UI. You can build it from source on Windows.
 
 **You need:**
 
@@ -46,10 +60,6 @@ git clone https://github.com/banana-music/banana.git
 cd banana
 cargo run -p banana-desktop
 ```
-
-## For developers
-
-Banana pairs a Rust desktop host with a plain JavaScript web UI.
 
 - **[CONTRIBUTING.md](CONTRIBUTING.md):** setup, building, tests and pull requests. Start here.
 - **[AGENTS.md](AGENTS.md):** commands, a map of the repo and the rules, for coding agents.
@@ -69,6 +79,6 @@ npm test
 
 [Apache-2.0](LICENSE)
 
-See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md), which describe the main branch at their dates.
+See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md), which describe the released version and the main branch at their dates.
 
 See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes).
