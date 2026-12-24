@@ -260,3 +260,15 @@ test('local liked songs and a filtered Spotify list read nothing more', () => {
  assert.deepEqual(likesAsked(), []);
  assert.equal(RUN.run, null);
 });
+
+test('Clear stops the reading at once, even before the host reports the list', () => {
+ const ctx = open();
+ A.playList(ctx.ids, 0, ctx.src);
+ tick();
+ page(range(1, 50), 'p2');
+ env.take();
+ A.clear();
+ tick();
+ assert.deepEqual(sent('providerArtistTracks'), []);
+ assert.equal(RUN.run, null);
+});
