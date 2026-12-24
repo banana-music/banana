@@ -119,7 +119,10 @@ impl SoloistPlayer {
                 };
                 play.playing = true;
                 if play.sent && !play.ended {
-                    play.answer_by = Some(now + PLAY_TIMEOUT);
+                    // A song that plays already may hear nothing new from Soloist: no deadline for it.
+                    if !play.started {
+                        play.answer_by = Some(now + PLAY_TIMEOUT);
+                    }
                     if !remote.send(&Command::Play(None)) {
                         self.fail(remote);
                     }

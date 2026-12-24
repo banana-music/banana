@@ -523,8 +523,24 @@ fn an_account_that_played_before_is_marked_after_three_refused_songs_in_a_row() 
     route.from_addons(Vec::new(), refused(3), now);
     route.from_addons(Vec::new(), refused(4), now);
     assert!(!route.view().refused);
+    // Played songs and refusals short of the mark leave no file behind.
+    assert!(!setup.dir.join(MARK_FILE).exists());
     route.from_addons(Vec::new(), refused(5), now);
     assert!(route.view().refused);
+    assert!(setup.dir.join(MARK_FILE).exists());
+}
+
+#[test]
+fn play_on_a_song_that_plays_already_sets_no_deadline() {
+    let (mut player, mut sent, now) = playing_a();
+    player.player(&PlayerCommand::Play, &mut sent, now, NOW_MS);
+    player.tick(&mut sent, now + PLAY_TIMEOUT, NOW_MS);
+    assert!(
+        !player
+            .take_reports()
+            .iter()
+            .any(|r| matches!(r, PlayerReport::Failed { .. }))
+    );
 }
 
 #[test]
