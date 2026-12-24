@@ -2752,6 +2752,8 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "onlineLyrics": true,
                 "autoUpdate": false,
                 "spotifyLibrary": false,
+                "soundcloudHome": false,
+                "soundcloudHomeHidden": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -3638,6 +3640,49 @@ fn soloist_requests_are_queued_only_where_the_desktop_runs_add_ons() {
         [banana_ipc::SoloistOp::Use(false)]
     ));
     assert!(router.take_addon_requests().is_empty());
+}
+
+#[test]
+fn soundcloud_home_is_held_back_until_shown_and_an_install_turns_it_on() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let ask = |id| {
+        wire(
+            "ui",
+            id,
+            "providerHome",
+            r#"{"source":"soundcloud","shelf":"trending"}"#,
+        )
+    };
+    let reply = router.handle(Sender::Ui, &ask(90));
+    let [
+        Outbound::ProviderHome {
+            failed: true,
+            query_id: 90,
+            ..
+        },
+    ] = reply.as_slice()
+    else {
+        panic!("expected a held-back answer, got {reply:?}");
+    };
+    assert!(
+        router.take_addon_requests().is_empty(),
+        "nothing reaches the add-on"
+    );
+    let installed = router.soundcloud_home_installed(true);
+    assert_eq!(settings_of(&installed)["soundcloudHome"], true);
+    assert!(router.handle(Sender::Ui, &ask(91)).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 1);
+    let hide = wire(
+        "ui",
+        92,
+        "setSetting",
+        r#"{"key":"soundcloudHomeHidden","value":true}"#,
+    );
+    router.handle(Sender::Ui, &hide);
+    let uninstalled = router.soundcloud_home_installed(false);
+    assert_eq!(settings_of(&uninstalled)["soundcloudHome"], false);
+    assert_eq!(settings_of(&uninstalled)["soundcloudHomeHidden"], false);
 }
 
 #[test]
