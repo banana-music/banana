@@ -842,3 +842,17 @@ fn accounts_leave_no_trace_in_a_normal_build() {
     }
     assert!(!banana_ipc::BRIDGE_INIT_SCRIPT.contains("__bananaAccount"));
 }
+
+/// Listen together is a test-build switch: a normal build serves none of it and its bridge knows nothing of it.
+#[cfg(not(feature = "listen-together"))]
+#[test]
+fn listen_together_leaves_no_trace_in_a_normal_build() {
+    for (url, _, body) in UI_ASSETS {
+        let text = String::from_utf8_lossy(body);
+        assert!(
+            !text.contains("listenTogether") && !text.contains("__bananaListen"),
+            "{url}"
+        );
+    }
+    assert!(!banana_ipc::BRIDGE_INIT_SCRIPT.contains("listenTogether"));
+}

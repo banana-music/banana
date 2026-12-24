@@ -26,6 +26,8 @@ apple-dev = []
 # Banana accounts: sign-in to the Banana website, plays and likes synced. Off in public builds: nothing of it is compiled,
 # served or sent without it.
 accounts = ["dep:banana-account", "dep:base64"]
+# Listen together on one network, first step. Off in every normal build: nothing of it is compiled or shown without it.
+listen-together = ["dep:banana-listen"]
 
 [dependencies]
 banana-account = { workspace = true, optional = true }
@@ -44,6 +46,7 @@ banana-host.workspace = true
 banana-store.workspace = true
 banana-ipc.workspace = true
 banana-auth.workspace = true
+banana-listen = { workspace = true, optional = true }
 zeroize.workspace = true
 # Unpacks the Soloist zip the listener downloaded. The release already in the lock file.
 flate2 = "1.1.11"

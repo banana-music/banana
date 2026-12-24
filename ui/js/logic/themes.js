@@ -1,4 +1,5 @@
 import {BLACKOUT} from './blackout.js';
+import {CHRISTMAS} from './christmas.js';
 
 /* ---------- Color themes from the listener's PC (docs/themes.md) ----------
    The host reads the themes folder and checks every file. The page still takes nothing but variable names and hex colors. */
@@ -19,8 +20,8 @@ export function cleanThemes(p) {
  };
 }
 
-/* Every theme there is: Banana's own Blackout, then the ones from the folder. */
-export const allThemes = found => [BLACKOUT, ...found.themes];
+/* Every theme there is: Banana's own Blackout and Christmas, then the ones from the folder. */
+export const allThemes = found => [BLACKOUT, CHRISTMAS, ...found.themes];
 
 const PROBLEMS = {
  badId: () => 'the folder name can only have small letters, digits and single hyphens',
@@ -50,8 +51,8 @@ export function themesNote(found, chosen) {
 }
 /* The picker's choices. A chosen theme that is gone stays in the list, so the listener sees what was picked and can leave it. */
 export function themeChoices(found, chosen) {
- const twice = name => found.themes.filter(t => t.name === name).length > 1 || name === 'Banana' || name === BLACKOUT.name;
- const out = [['', 'Banana'], [BLACKOUT.id, BLACKOUT.name], ...found.themes.map(t => [t.id, twice(t.name) ? t.name + ' (' + t.id + ')' : t.name])];
+ const twice = name => found.themes.filter(t => t.name === name).length > 1 || name === 'Banana' || name === BLACKOUT.name || name === CHRISTMAS.name;
+ const out = [['', 'Banana'], [BLACKOUT.id, BLACKOUT.name], [CHRISTMAS.id, CHRISTMAS.name], ...found.themes.map(t => [t.id, twice(t.name) ? t.name + ' (' + t.id + ')' : t.name])];
  if (chosen && !allThemes(found).some(t => t.id === chosen)) out.push([chosen, chosen + ' (not available)']);
  return out;
 }

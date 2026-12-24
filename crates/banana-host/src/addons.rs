@@ -18,7 +18,7 @@ use banana_core::{
     session::{EntryView, Input, QueueSnapshot},
     track::TrackMeta,
 };
-use banana_ipc::{LibraryList, Outbound, ProviderCover};
+use banana_ipc::{HomeShelf, LibraryList, Outbound, ProviderCover};
 
 use crate::{Router, apple::is_art_path};
 
@@ -67,6 +67,12 @@ pub enum AddonRequest {
         source: String,
         list: LibraryList,
         cursor: Option<String>,
+    },
+    /// Load one shelf of Home from an add-on with `home`. Answered by `providerHome`.
+    Home {
+        query_id: u32,
+        source: String,
+        shelf: HomeShelf,
     },
     /// Ask an add-on with `related` for songs similar to one track. Answered by `providerRelated`.
     Related {
@@ -362,6 +368,9 @@ impl Router {
                     query_id, tracks, ..
                 }
                 | Outbound::ProviderLibrary {
+                    query_id, tracks, ..
+                }
+                | Outbound::ProviderHome {
                     query_id, tracks, ..
                 }
                 | Outbound::ProviderRelated {

@@ -12,7 +12,7 @@
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
         "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes", "requestThemeGallery", "installTheme", "removeTheme",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleStation", "appleFavorite", "appleLibraryWrite", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
-        "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "providerRelated", "providerLibrary", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates",
+        "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "providerRelated", "providerLibrary", "providerHome", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates",
         "checkForUpdate", "dismissUpdate", "openReleasePage",
         "soloistState", "soloistPick", "soloistKey", "soloistPair", "soloistCancel", "soloistRemove", "setUseSoloist", "soloistGuideClosed", "openSoloistPage"
     ];

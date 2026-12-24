@@ -138,6 +138,8 @@ pub(crate) struct Controls {
     pub(crate) sound: SoundControls,
     /// The levels of what plays now, packed by [`crate::meter::pack`]; 0 while nothing plays.
     pub(crate) levels: AtomicU64,
+    /// Where the song is as last heard, kept by the decoder thread (see [`banana_playback::Playhead`]).
+    pub(crate) playhead: std::sync::Mutex<Option<banana_playback::Playhead>>,
     /// Test only: what the worker last said about how far ahead of the sink it is, so a test that moves the manual clock
     /// can wait for the worker instead of racing it (a worker that falls behind a clock that runs faster than real time
     /// leaves silence in the output).
@@ -167,6 +169,7 @@ impl Default for Controls {
             blend: AtomicU32::new(1.0_f32.to_bits()),
             sound: SoundControls::default(),
             levels: AtomicU64::new(0),
+            playhead: std::sync::Mutex::new(None),
             #[cfg(test)]
             feed: Feed::default(),
         }

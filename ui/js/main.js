@@ -1,6 +1,8 @@
 import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {unblock} from './dontRecommend.js';
 import {moreSpotifyLikes, retrySpotifyLikes, setSpotifyLibrary} from './spotifyLikes.js';
+import {retrySpotifyPlaylists} from './spotifyPlaylists.js';
+import {isSpotifyId} from './logic/spotify.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {bindSoloistDialogs, soloistAction} from './soloist.js';
@@ -45,7 +47,7 @@ import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTar
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
-import {playPage, queuePage} from './scPlay.js';
+import {playHomeRow, playPage, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
 import {addLink, cancelRun, looksLikeSoundCloud, playLink, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
@@ -58,6 +60,7 @@ import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
 import {initAutoTip} from './ui/autoMark.js';
 import {initTitleAlign} from './ui/titleAlign.js';
+import {hideScHomeOffer, retryScHome, setScHome} from './views/scHome.js';
 import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
@@ -263,6 +266,8 @@ document.addEventListener('click', e => {
   case 'scArtistSongs': if (id && requestProviderArtistTracks('soundcloud', id)) renderView({keepFocus: true}); break;
   case 'scLibMore': if (moreOf(b.dataset.list)) renderView({keepFocus: true}); break;
   case 'scSidebarRetry': retryScPlaylists(); break;
+  case 'spSidebarRetry': retrySpotifyPlaylists(); break;
+  case 'spotifyPlaylistSongs': if (isSpotifyId(id) && requestProviderArtistTracks('spotify', 'spotify:playlist:' + id)) renderView({keepFocus: true}); break;
   case 'scCollectionRetry': if (id) { requestProviderCollection('soundcloud', id, true); if (route.name === 'scCollection') renderView({keepFocus: true}); } break;
   case 'scArtistMore': {
    const ref = scUserLink(id);
@@ -273,6 +278,7 @@ document.addEventListener('click', e => {
   case 'spotifyRetry': retrySpotifyPage(b.dataset.kind, id); renderView({keepFocus: true}); break;
   case 'spotifyAlbumMore': openSpotifyAlbumMenu(b, id); break;
   case 'scBrowsePlay': if (b.dataset.link) { cancelRun(); playLink(b.dataset.link); } break;
+  case 'scHomePlay': playHomeRow(b.dataset.row, b.dataset.link); break;
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
   case 'scBrowseQueue': queuePage(id); break;
   case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
@@ -281,6 +287,9 @@ document.addEventListener('click', e => {
   case 'spotifyLikesMore': if (moreSpotifyLikes()) renderView({keepFocus: true}); break;
   case 'spotifyLikesRetry': if (retrySpotifyLikes()) renderView({keepFocus: true}); break;
   case 'showSpotifyLibrary': setSpotifyLibrary(true); break;
+  case 'scHomeShow': setScHome(true); break;
+  case 'scHomeHide': hideScHomeOffer(); break;
+  case 'scHomeRetry': retryScHome(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
   // Apple Music Home and list controls (appleBrowse.js).
   default: browseAct(act, b);

@@ -310,6 +310,16 @@ export function playRun(source, src, {shuffle = false} = {}) {
  SC.run = run;
  return true;
 }
+/* A clicked song of a row that is there in full: it plays, and the rest of the row follows in order. */
+export function playRowFrom(tracks, link, src) {
+ const seen = new Set();
+ const row = tracks.filter(track => { const l = linkOf(track); return l && !seen.has(l) && !!seen.add(l); });
+ const at = row.findIndex(track => linkOf(track) === link);
+ // A row that is gone meanwhile, or no desktop app to play it: the song by itself.
+ if (at < 0 || !live) { playLink(link); return; }
+ cancelRun(); cancelStation(); cancelAdds();
+ A.startTracks(row, src, false, at);
+}
 /* Called with every queue the host shows, and when a page of the list arrived or failed (`woken`). */
 export function runPump(woken = false) {
  const run = SC.run;

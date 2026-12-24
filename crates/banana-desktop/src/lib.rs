@@ -25,6 +25,8 @@ mod discord_rpc;
 mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
+#[cfg(feature = "listen-together")]
+pub mod listen;
 pub mod listener;
 mod lyrics_index;
 mod lyrics_worker;
